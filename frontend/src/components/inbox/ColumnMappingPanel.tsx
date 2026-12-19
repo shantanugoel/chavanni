@@ -7,6 +7,7 @@ interface InstrumentChoice {
   ticker?: string | null;
   name?: string | null;
   kind?: string | null;
+  existing?: boolean;
   [key: string]: unknown;
 }
 
@@ -20,10 +21,25 @@ interface MappingDraft {
   date_order: string | null;
   type_source: string | null;
   words: Record<string, string>;
+  status_words: Record<string, Record<string, string>>;
   instruments: Record<string, InstrumentChoice>;
-  amount_includes_fees: boolean;
+  amount_basis: string | null;
+  charges_are_credits: boolean;
   [key: string]: unknown;
 }
+
+const DRAFT_KEYS = [
+  "fields",
+  "kind",
+  "account_name",
+  "date_order",
+  "type_source",
+  "words",
+  "status_words",
+  "instruments",
+  "amount_basis",
+  "charges_are_credits",
+] as const;
 
 const FIELD_OPTIONS: Array<[string, string]> = [
   ["ignore", "Not used"],
@@ -45,6 +61,16 @@ const FIELD_OPTIONS: Array<[string, string]> = [
 
 function asDraft(plan: ColumnMappingPlan): MappingDraft {
   const raw = (plan.mapping ?? {}) as Record<string, unknown>;
+  const statusRaw =
+    raw.status_words && typeof raw.status_words === "object"
+      ? (raw.status_words as Record<string, unknown>)
+      : {};
+  const statusWords: Record<string, Record<string, string>> = {};
+  for (const [col, val] of Object.entries(statusRaw)) {
+    if (val && typeof val === "object") {
+      statusWords[col] = { ...(val as Record<string, string>) };
+    }
+  }
   return {
     ...raw,
     fields: Array.isArray(raw.fields) ? [...(raw.fields as string[])] : [],
@@ -55,19 +81,22 @@ function asDraft(plan: ColumnMappingPlan): MappingDraft {
     words: (raw.words && typeof raw.words === "object"
       ? { ...(raw.words as Record<string, string>) }
       : {}) as Record<string, string>,
+    status_words: statusWords,
     instruments: (raw.instruments && typeof raw.instruments === "object"
       ? { ...(raw.instruments as Record<string, InstrumentChoice>) }
       : {}) as Record<string, InstrumentChoice>,
-    amount_includes_fees: Boolean(raw.amount_includes_fees),
+    amount_basis: typeof raw.amount_basis === "string" ? raw.amount_basis : null,
+    charges_are_credits: Boolean(raw.charges_are_credits),
   };
 }
 
 export const ColumnMappingPanel: React.FC<{
   file: File;
   fileName: string;
+  initialMapping?: Record<string, unknown> | null;
   onContinue: (mapping: Record<string, unknown>) => Promise<unknown>;
   onClose: () => void;
-}> = ({ file, fileName, onContinue, onClose }) => {
+}> = ({ file, fileName, initialMapping, onContinue, onClose }) => {
   const [plan, setPlan] = useState<ColumnMappingPlan | null>(null);
   const [draft, setDraft] = useState<MappingDraft | null>(null);
   const [sheet, setSheet] = useState<string>("");
@@ -76,6 +105,17 @@ export const ColumnMappingPanel: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
   const timerRef = useRef<number | null>(null);
+  const draftRef = useRef<MappingDraft | null>(null);
+  const sheetRef = useRef<string>("");
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
+  const firstFocusDoneRef = useRef(false);
+  const focusAfterLoadRef = useRef(false);
+
+  const applyDraft = (next: MappingDraft | null) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
 
   const fetchPlan = useCallback(
     async (
@@ -86,6 +126,7 @@ export const ColumnMappingPanel: React.FC<{
       const seq = ++seqRef.current;
       setLoading(true);
       setError(null);
+      const sentDraft = nextDraft ? ({ ...nextDraft } as MappingDraft) : null;
       try {
         const fd = new FormData();
         fd.append("file", file);
@@ -96,9 +137,36 @@ export const ColumnMappingPanel: React.FC<{
           body: fd,
         });
         if (seq !== seqRef.current) return;
+        const incoming = asDraft(res);
+        const cur = draftRef.current;
+        let merged = incoming;
+        let userChanged = false;
+        if (cur && sentDraft) {
+          merged = { ...incoming };
+          for (const key of DRAFT_KEYS) {
+            if (JSON.stringify(cur[key]) !== JSON.stringify(sentDraft[key])) {
+              (merged as Record<string, unknown>)[key] = (
+                cur as Record<string, unknown>
+              )[key];
+              userChanged = true;
+            }
+          }
+        }
+        applyDraft(merged);
         setPlan(res);
-        setDraft(asDraft(res));
-        if (!opts.keepSheet) setSheet(res.selected_sheet ?? nextSheet ?? "");
+        if (!opts.keepSheet) {
+          const selected = res.selected_sheet ?? nextSheet ?? "";
+          setSheet(selected);
+          sheetRef.current = selected;
+        }
+        if (userChanged) {
+          // The plan was worked out with the older values; ask again for what was typed since.
+          window.setTimeout(() => {
+            if (seq === seqRef.current) {
+              void fetchPlan(sheetRef.current, draftRef.current, { keepSheet: true });
+            }
+          }, 0);
+        }
       } catch (err) {
         if (seq !== seqRef.current) return;
         setError(err instanceof Error ? err.message : "Could not read this file");
@@ -110,20 +178,47 @@ export const ColumnMappingPanel: React.FC<{
   );
 
   useEffect(() => {
-    void fetchPlan("", null);
+    const firstSheet =
+      typeof initialMapping?.sheet === "string" ? initialMapping.sheet : "";
+    setSheet(firstSheet);
+    sheetRef.current = firstSheet;
+    const initial = initialMapping ? asDraft({ mapping: initialMapping } as ColumnMappingPlan) : null;
+    void fetchPlan(firstSheet, initial);
     return () => {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchPlan]);
 
+  useEffect(() => {
+    if (plan && !firstFocusDoneRef.current) {
+      firstFocusDoneRef.current = true;
+      window.setTimeout(() => sectionRef.current?.focus(), 0);
+    }
+  }, [plan]);
+
+  useEffect(() => {
+    if (error) {
+      window.setTimeout(() => errorRef.current?.focus(), 0);
+    }
+  }, [error]);
+
+  useEffect(() => {
+    if (!loading && plan && focusAfterLoadRef.current) {
+      focusAfterLoadRef.current = false;
+      window.setTimeout(() => sectionRef.current?.focus(), 0);
+    }
+  }, [loading, plan]);
+
   const refresh = (next: MappingDraft, delay = 0) => {
-    setDraft(next);
+    applyDraft(next);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    const run = () => void fetchPlan(sheet, next, { keepSheet: true });
+    const run = () =>
+      void fetchPlan(sheetRef.current, draftRef.current, { keepSheet: true });
     if (delay > 0) {
       timerRef.current = window.setTimeout(run, delay);
     } else {
-      void fetchPlan(sheet, next, { keepSheet: true });
+      run();
     }
   };
 
@@ -137,7 +232,7 @@ export const ColumnMappingPanel: React.FC<{
   if (!plan || !draft) {
     return (
       <div className="mt-3 p-3 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[12px] text-[var(--cv-error)] space-y-2">
-        <div>{error ?? "Could not read the columns of this file."}</div>
+        <div role="alert">{error ?? "Could not read the columns of this file."}</div>
         <button
           type="button"
           onClick={onClose}
@@ -150,25 +245,27 @@ export const ColumnMappingPanel: React.FC<{
   }
 
   const setField = (index: number, value: string) => {
-    const fields = [...draft.fields];
+    const current = draftRef.current ?? draft;
+    const fields = [...current.fields];
     while (fields.length < plan.columns.length) fields.push("ignore");
     fields[index] = value;
-    refresh({ ...draft, fields });
+    refresh({ ...current, fields });
   };
 
   const setInstrumentIsin = (key: string, label: string, source: string, value: string) => {
+    const current = draftRef.current ?? draft;
+    const previous = current.instruments[key] ?? {};
     const instruments = {
-      ...draft.instruments,
+      ...current.instruments,
       [key]: {
-        ...(draft.instruments[key] ?? {}),
+        ...previous,
         isin: value.trim().toUpperCase(),
-        name: draft.instruments[key]?.name || label,
-        ticker:
-          draft.instruments[key]?.ticker ?? (source === "ticker" ? label : null),
-        kind: draft.kind,
+        name: previous.name || label,
+        ticker: previous.ticker ?? (source === "ticker" ? label : null),
+        kind: current.kind,
       },
     };
-    refresh({ ...draft, instruments }, 400);
+    refresh({ ...current, instruments }, 400);
   };
 
   const deleteSaved = async () => {
@@ -179,7 +276,8 @@ export const ColumnMappingPanel: React.FC<{
       await apiJson(`/api/imports/mapping/saved/${plan.saved_mapping.id}`, {
         method: "DELETE",
       });
-      await fetchPlan(sheet, draft, { keepSheet: true });
+      focusAfterLoadRef.current = true;
+      await fetchPlan(sheetRef.current, draftRef.current, { keepSheet: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete the saved mapping");
     } finally {
@@ -191,11 +289,12 @@ export const ColumnMappingPanel: React.FC<{
     setBusy(true);
     setError(null);
     try {
+      const current = draftRef.current ?? draft;
       await onContinue({
-        ...draft,
+        ...current,
         file_kind: plan.file_kind,
         columns: plan.columns.map((c) => c.name),
-        sheet: plan.selected_sheet ?? (sheet || null),
+        sheet: plan.selected_sheet ?? (sheetRef.current || null),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not read this file with these columns");
@@ -204,14 +303,34 @@ export const ColumnMappingPanel: React.FC<{
     }
   };
 
-  const hasAmount = draft.fields.includes("amount");
+  const amountQuestion = plan.questions.amount_basis ?? {
+    needed: false,
+    value: null,
+    reason: null,
+  };
+  const creditQuestion = plan.questions.charges_are_credits ?? {
+    needed: false,
+    value: false,
+    reason: null,
+  };
+  const statusColumns = plan.questions.status_columns ?? [];
   const dateQuestion = plan.questions.date_order;
   const typeQuestion = plan.questions.type_source;
+  const setStatusMeaning = (column: string, word: string, value: string) => {
+    const current = draftRef.current ?? draft;
+    const statusWords = {
+      ...current.status_words,
+      [column]: { ...(current.status_words[column] ?? {}), [word]: value },
+    };
+    refresh({ ...current, status_words: statusWords });
+  };
 
   return (
     <section
+      ref={sectionRef}
+      tabIndex={-1}
       aria-label="Match the columns yourself"
-      className="mt-3 p-3.5 sm:p-4 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] space-y-4"
+      className="mt-3 p-3.5 sm:p-4 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] space-y-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
@@ -240,9 +359,10 @@ export const ColumnMappingPanel: React.FC<{
             onChange={(e) => {
               const next = e.target.value;
               setSheet(next);
+              sheetRef.current = next;
               void fetchPlan(next, null);
             }}
-            className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[13px]"
+            className="mt-2 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[13px]"
           >
             <option value="">Choose a sheet…</option>
             {plan.sheets.map((s) => (
@@ -288,9 +408,9 @@ export const ColumnMappingPanel: React.FC<{
         </div>
       ) : (
         <>
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <h4 className="text-[13px] font-semibold">Columns</h4>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {plan.columns.map((c) => (
                 <label
                   key={c.index}
@@ -306,7 +426,7 @@ export const ColumnMappingPanel: React.FC<{
                     aria-label={`Meaning for ${c.name}`}
                     value={draft.fields[c.index] ?? "ignore"}
                     onChange={(e) => setField(c.index, e.target.value)}
-                    className="mt-1 w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                    className="mt-2 w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
                   >
                     {FIELD_OPTIONS.map(([value, label]) => (
                       <option key={value} value={value}>
@@ -329,13 +449,14 @@ export const ColumnMappingPanel: React.FC<{
                 value={draft.kind ?? ""}
                 onChange={(e) => {
                   const next = e.target.value || null;
+                  const current = draftRef.current ?? draft;
                   const instruments: Record<string, InstrumentChoice> = {};
-                  for (const [key, value] of Object.entries(draft.instruments)) {
+                  for (const [key, value] of Object.entries(current.instruments)) {
                     instruments[key] = { ...value, kind: next };
                   }
-                  refresh({ ...draft, kind: next, instruments });
+                  refresh({ ...current, kind: next, instruments });
                 }}
-                className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
+                className="mt-2 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
               >
                 <option value="">Choose…</option>
                 <option value="shares_etf">Shares or ETFs</option>
@@ -350,32 +471,69 @@ export const ColumnMappingPanel: React.FC<{
                 type="text"
                 aria-label="Account name"
                 value={draft.account_name}
-                onChange={(e) => refresh({ ...draft, account_name: e.target.value }, 350)}
+                onChange={(e) =>
+                  refresh({ ...(draftRef.current ?? draft), account_name: e.target.value }, 350)
+                }
                 placeholder="For example Groww, or my folio"
-                className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
+                className="mt-2 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
               />
             </label>
           </div>
 
-          {hasAmount && (
+          {amountQuestion.needed && (
+            <label className="block max-w-[460px]">
+              <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
+                The amount is:
+              </span>
+              <select
+                aria-label="The amount is"
+                value={draft.amount_basis ?? ""}
+                onChange={(e) =>
+                  refresh({
+                    ...(draftRef.current ?? draft),
+                    amount_basis: e.target.value || null,
+                  })
+                }
+                className="mt-2 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
+              >
+                <option value="">Choose…</option>
+                <option value="before_charges">Before charges</option>
+                <option value="after_charges">After charges</option>
+              </select>
+              {amountQuestion.reason && (
+                <span className="block mt-1 text-[11px] text-[var(--cv-warning)]">
+                  {amountQuestion.reason}
+                </span>
+              )}
+            </label>
+          )}
+
+          {creditQuestion.needed && (
             <label className="flex items-start gap-2 text-[12px]">
               <input
                 type="checkbox"
-                aria-label="The Amount column already includes fees"
-                checked={draft.amount_includes_fees}
+                aria-label="Negative charges are credits"
+                checked={draft.charges_are_credits}
                 onChange={(e) =>
-                  refresh({ ...draft, amount_includes_fees: e.target.checked })
+                  refresh({
+                    ...(draftRef.current ?? draft),
+                    charges_are_credits: e.target.checked,
+                  })
                 }
                 className="mt-0.5"
               />
               <span>
-                The Amount column already includes fees; subtract the fees columns before
-                checking it against Quantity × Price.
+                Negative charges are credits
+                {creditQuestion.reason ? (
+                  <span className="block text-[11px] text-[var(--cv-warning)]">
+                    {creditQuestion.reason}
+                  </span>
+                ) : null}
               </span>
             </label>
           )}
 
-          {dateQuestion.needed && (
+          {(dateQuestion.needed || dateQuestion.value) && (
             <label className="block max-w-[460px]">
               <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
                 How are dates written in this file?
@@ -384,9 +542,12 @@ export const ColumnMappingPanel: React.FC<{
                 aria-label="Date order"
                 value={draft.date_order ?? ""}
                 onChange={(e) =>
-                  refresh({ ...draft, date_order: e.target.value || null })
+                  refresh({
+                    ...(draftRef.current ?? draft),
+                    date_order: e.target.value || null,
+                  })
                 }
-                className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
+                className="mt-2 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
               >
                 <option value="">Choose the date order…</option>
                 <option value="dmy">Day / Month / Year (10/04/2026 is 10 Apr 2026)</option>
@@ -409,9 +570,12 @@ export const ColumnMappingPanel: React.FC<{
                 aria-label="How do we tell a buy from a sell?"
                 value={draft.type_source ?? ""}
                 onChange={(e) =>
-                  refresh({ ...draft, type_source: e.target.value || null })
+                  refresh({
+                    ...(draftRef.current ?? draft),
+                    type_source: e.target.value || null,
+                  })
                 }
-                className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
+                className="mt-2 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px]"
               >
                 <option value="">Choose…</option>
                 <option value="quantity_sign">
@@ -426,13 +590,13 @@ export const ColumnMappingPanel: React.FC<{
           )}
 
           {plan.questions.words.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <h4 className="text-[13px] font-semibold">Words in the type column</h4>
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {plan.questions.words.map((w) => (
                   <div
                     key={w.word}
-                    className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] space-y-1"
+                    className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] space-y-1.5"
                   >
                     <label className="block">
                       <span className="text-[12px] font-semibold">
@@ -441,15 +605,16 @@ export const ColumnMappingPanel: React.FC<{
                       </span>
                       <select
                         aria-label={`Meaning of ${w.word}`}
-                        value={draft.words[w.word] ?? w.value ?? ""}
+                        value={draft.words[w.word] ?? ""}
                         onChange={(e) => {
                           const value = e.target.value;
-                          const words = { ...draft.words };
+                          const current = draftRef.current ?? draft;
+                          const words = { ...current.words };
                           if (value) words[w.word] = value;
                           else delete words[w.word];
-                          refresh({ ...draft, words });
+                          refresh({ ...current, words });
                         }}
-                        className="mt-1 w-full max-w-[420px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                        className="mt-2 w-full max-w-[420px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
                       >
                         {!w.restricted && <option value="">Choose a meaning…</option>}
                         {w.allowed.includes("buy") && <option value="buy">Buy</option>}
@@ -466,15 +631,52 @@ export const ColumnMappingPanel: React.FC<{
             </div>
           )}
 
+          {statusColumns.length > 0 && (
+            <div className="space-y-2.5">
+              <h4 className="text-[13px] font-semibold">Order status columns</h4>
+              {statusColumns.map((col) => (
+                <div
+                  key={col.column_index}
+                  className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] space-y-2.5"
+                >
+                  <div className="text-[12px] font-semibold">{col.column}</div>
+                  {col.words.map((w) => (
+                    <label key={w.word} className="block">
+                      <span className="text-[12px]">
+                        What does “{w.word}” mean in {col.column}? ({w.count} row
+                        {w.count === 1 ? "" : "s"})
+                      </span>
+                      <select
+                        aria-label={`Meaning of status ${w.word} in ${col.column}`}
+                        value={draft.status_words[col.column]?.[w.word] ?? ""}
+                        onChange={(e) =>
+                          setStatusMeaning(col.column, w.word, e.target.value)
+                        }
+                        className="mt-2 w-full max-w-[420px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                      >
+                        <option value="">Choose a meaning…</option>
+                        <option value="use">Use these rows</option>
+                        <option value="leave_out">Leave these rows out</option>
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+
           {plan.questions.instruments.length > 0 && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <h4 className="text-[13px] font-semibold">Instruments</h4>
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {plan.questions.instruments.map((q) => {
                   const current = draft.instruments[q.key];
                   const chosenIsin = current?.isin ?? "";
-                  const candidateValue = (c: { isin?: string | null; ticker?: string | null; name: string }) =>
-                    c.isin ?? `__existing__:${c.ticker ?? c.name}`;
+                  const candidateValue = (c: {
+                    isin?: string | null;
+                    ticker?: string | null;
+                    name: string;
+                  }) => c.isin ?? `__existing__:${c.ticker ?? c.name}`;
                   const chosenExistingValue =
                     !chosenIsin && current?.existing
                       ? `__existing__:${current.ticker ?? current.name}`
@@ -490,7 +692,7 @@ export const ColumnMappingPanel: React.FC<{
                   return (
                     <div
                       key={q.key}
-                      className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] space-y-2"
+                      className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] space-y-2.5"
                     >
                       <div className="text-[12px] font-semibold">
                         Which instrument is “{q.label}”? ({q.count} row
@@ -506,7 +708,8 @@ export const ColumnMappingPanel: React.FC<{
                             value={selectedValue}
                             onChange={(e) => {
                               const value = e.target.value;
-                              const instruments = { ...draft.instruments };
+                              const currentDraft = draftRef.current ?? draft;
+                              const instruments = { ...currentDraft.instruments };
                               if (!value) {
                                 delete instruments[q.key];
                               } else if (value === "__new__") {
@@ -514,7 +717,7 @@ export const ColumnMappingPanel: React.FC<{
                                   isin: "",
                                   name: q.label,
                                   ticker: q.source === "ticker" ? q.label : null,
-                                  kind: draft.kind,
+                                  kind: currentDraft.kind,
                                 };
                               } else if (value.startsWith("__existing__:")) {
                                 const candidate = q.candidates.find(
@@ -524,7 +727,7 @@ export const ColumnMappingPanel: React.FC<{
                                   isin: candidate?.isin ?? null,
                                   name: candidate?.name ?? q.label,
                                   ticker: candidate?.ticker ?? null,
-                                  kind: candidate?.kind ?? draft.kind,
+                                  kind: candidate?.kind ?? currentDraft.kind,
                                   existing: true,
                                 };
                               } else {
@@ -537,12 +740,12 @@ export const ColumnMappingPanel: React.FC<{
                                   ticker:
                                     candidate?.ticker ??
                                     (q.source === "ticker" ? q.label : null),
-                                  kind: candidate?.kind ?? draft.kind,
+                                  kind: candidate?.kind ?? currentDraft.kind,
                                 };
                               }
-                              refresh({ ...draft, instruments });
+                              refresh({ ...currentDraft, instruments });
                             }}
-                            className="mt-1 w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                            className="mt-2 w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
                           >
                             <option value="">Choose an instrument…</option>
                             {q.candidates.map((c) => (
@@ -570,7 +773,7 @@ export const ColumnMappingPanel: React.FC<{
                             setInstrumentIsin(q.key, q.label, q.source, e.target.value)
                           }
                           placeholder="For example INF123A01010"
-                          className="mt-1 w-full max-w-[260px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] font-mono-code text-[12px]"
+                          className="mt-2 w-full max-w-[260px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] font-mono-code text-[12px]"
                         />
                       </label>
                     </div>
@@ -587,8 +790,7 @@ export const ColumnMappingPanel: React.FC<{
           <span className="font-semibold text-[var(--cv-ink)]">Left out: </span>
           {plan.left_out
             .map(
-              (r) =>
-                `${r.reason} (${r.count} row${r.count === 1 ? "" : "s"})`
+              (r) => `${r.reason} (${r.count} row${r.count === 1 ? "" : "s"})`
             )
             .join(", ")}
           .
@@ -596,9 +798,14 @@ export const ColumnMappingPanel: React.FC<{
       )}
 
       {plan.sample_rows.length > 0 && (
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <h4 className="text-[13px] font-semibold">First rows as Chavanni reads them</h4>
-          <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="First rows as Chavanni reads them (scrollable table)"
+            className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto"
+          >
             <table className="cv-ledger-table">
               <thead>
                 <tr>
@@ -650,7 +857,12 @@ export const ColumnMappingPanel: React.FC<{
       )}
 
       {plan.missing.length > 0 && (
-        <div className="p-2.5 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-warning)] space-y-1">
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="p-2.5 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-warning)] space-y-1"
+        >
           <div className="font-semibold">Still needed</div>
           <ul className="list-disc pl-5 space-y-0.5">
             {plan.missing.map((m, idx) => (
@@ -662,6 +874,8 @@ export const ColumnMappingPanel: React.FC<{
 
       {error && (
         <div
+          ref={errorRef}
+          tabIndex={-1}
           role="alert"
           className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[12px] text-[var(--cv-error)]"
         >

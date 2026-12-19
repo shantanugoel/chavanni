@@ -8,28 +8,16 @@ instrument names are asked about when unclear.
 
 from __future__ import annotations
 
-import csv
-import difflib
-import hashlib
-import io
-import json
-import re
 import sqlite3
-import zipfile
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal, DecimalException, InvalidOperation, localcontext
-from functools import lru_cache
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 from typing import Any
-from xml.etree import ElementTree as ET
-
-import openpyxl
 
 from chavanni.core.clock import today_ist
 from chavanni.core.ingest.accounts import account_key, normalize_reported_account
-from chavanni.core.ingest.file_guidance import mask_column_name
+from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -39,109 +27,60 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
-from chavanni.core.ledger.models import is_etf_instrument
+from chavanni.core.ingest.parsers.mapped_columns import (
+    ALLOWED_MEANINGS,
+    FIELDS,
+    NAME,
+    PARSER_VERSION,
+    SINGLE_FIELDS,
+    SOURCE_KIND,
+    TYPE_SOURCES,
+    LoadedTable,
+    RawRow,
+    _as_bool,
+    _candidates_for,
+    _catalogue_index,
+    _CatalogueEntry,
+    _cell,
+    _classify_date,
+    _col_index,
+    _date_for_order,
+    _DateCell,
+    _default_mapping,
+    _entry_dict,
+    _Errors,
+    _format_date_sample,
+    _infer_date_cell_is_excel,
+    _is_footnote_row,
+    _is_total_row,
+    _looks_like_status_heading,
+    _merge_mapping,
+    _money_text,
+    _norm_key,
+    _nps_notice_for,
+    _number_error_message,
+    _number_lookup,
+    _plain_dec,
+    _quoted,
+    _resolve_date_order,
+    _saved_payload,
+    _status_word_known,
+    _status_word_suggestion,
+    _suggest_fields,
+    _suggest_word,
+    _type_word_restricted,
+    delete_saved_mapping,
+    find_saved_mapping,
+    list_saved_mappings,
+    load_table,
+    save_mapping,
+)
+from chavanni.core.ingest.parsers.mapped_columns import parse_mapped_number as parse_mapped_number
+from chavanni.core.ledger.disclosure_rows import valid_isin
 from chavanni.core.ledger.mutations import (
     check_event_decimal_bounds,
     validate_event_values,
 )
-from chavanni.core.log_redaction import redact_text
-
-PARSER_VERSION = "column-mapping-v1"
-NAME = "column_mapping"
-SOURCE_KIND = "column_mapping"
-MAX_REPORTED_ERRORS = 20
-
-FIELDS = (
-    "date",
-    "type",
-    "name",
-    "isin",
-    "ticker",
-    "quantity",
-    "buy_quantity",
-    "sell_quantity",
-    "price",
-    "amount",
-    "fees",
-    "stt",
-    "transaction_id",
-    "account",
-)
-SINGLE_FIELDS = frozenset(FIELDS) - {"fees"}
-ALLOWED_MEANINGS = frozenset({"buy", "sell", "leave_out"})
-TYPE_SOURCES = frozenset({"column", "quantity_sign", "buy_sell_columns", "all_purchases"})
-MONTHS = (
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-)
-
-COLUMN_HINTS: dict[str, tuple[str, ...]] = {
-    "date": ("date", "dt", "day"),
-    "type": ("type", "side", "action", "buysell", "transactiontype", "ordertype"),
-    "name": (
-        "name",
-        "stock",
-        "scheme",
-        "fund",
-        "scrip",
-        "security",
-        "instrument",
-        "company",
-        "description",
-    ),
-    "isin": ("isin", "isincode"),
-    "ticker": ("ticker", "symbol", "tradingsymbol", "scripcode", "script"),
-    "quantity": ("quantity", "qty", "units", "unit", "shares", "share"),
-    "price": ("price", "rate", "nav", "avgprice", "averageprice", "tradeprice", "cost"),
-    "amount": (
-        "amount",
-        "amt",
-        "value",
-        "total",
-        "consideration",
-        "proceeds",
-        "netamount",
-        "grossamount",
-    ),
-    "fees": (
-        "fee",
-        "fees",
-        "brokerage",
-        "commission",
-        "charges",
-        "charge",
-        "gst",
-        "stamp",
-        "stampduty",
-        "sebi",
-        "turnover",
-        "dp",
-        "cgst",
-        "sgst",
-        "igst",
-        "cess",
-        "expense",
-        "expenses",
-    ),
-    "stt": ("stt", "securitiestransactiontax"),
-    "account": ("folio", "account", "accountno", "demat", "clientid", "pan"),
-}
-_QTY_WORDS = frozenset({"qty", "quantity", "units", "unit", "shares", "share"})
-_ID_WORDS = frozenset({"id", "no", "number", "ref", "reference", "code"})
-
-BUY_WORDS = frozenset({"buy", "b", "purchase", "sip", "subscription", "allotment"})
-SELL_WORDS = frozenset({"sell", "s", "redemption", "redeem", "sale"})
-RESTRICTED_WORD_PARTS = ("switch", "dividend", "bonus", "split")
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,1356 +119,6 @@ class MappingQuestionsError(IngestionError):
         super().__init__("\n".join(parts) or "Column mapping needs answers.")
 
 
-@dataclass(slots=True)
-class RawRow:
-    row_number: int
-    cells: list[str]
-
-
-@dataclass(slots=True)
-class LoadedTable:
-    kind: str  # csv | excel
-    kind_label: str
-    columns: list[str] = field(default_factory=list)
-    rows: list[RawRow] = field(default_factory=list)
-    header_row: int | None = None
-    sheets: list[dict[str, Any]] = field(default_factory=list)
-    selected_sheet: str | None = None
-    sheet_question: bool = False
-    hidden_sheet: bool = False
-    formula_notice: str | None = None
-
-
-class _Errors:
-    """Keep the first 20 errors and count the rest (issue #40)."""
-
-    def __init__(self) -> None:
-        self.items: list[str] = []
-        self.total = 0
-
-    def add(self, message: str) -> None:
-        self.total += 1
-        if len(self.items) < MAX_REPORTED_ERRORS:
-            self.items.append(redact_text(message))
-
-    def extend(self, messages: list[str]) -> None:
-        for message in messages:
-            self.add(message)
-
-
-# --------------------------------------------------------------------------------------
-# Safe short values and formatting
-# --------------------------------------------------------------------------------------
-
-
-def _short(value: object, limit: int = 40) -> str:
-    text = " ".join(str(value if value is not None else "").split())
-    text = redact_text(text)
-    if len(text) > limit:
-        text = text[: limit - 3] + "..."
-    return text
-
-
-def _quoted(value: object) -> str:
-    return f"'{_short(value)}'"
-
-
-def _percent_like(value: str) -> bool:
-    return bool(re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)%", value.strip()))
-
-
-def _format_date_sample(d: date) -> str:
-    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
-
-
-def _plain_dec(value: Decimal) -> str:
-    if value == 0:
-        value = Decimal("0")
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
-
-
-def _money_text(value: Decimal) -> str:
-    return format(value.quantize(Decimal("0.01")), "f")
-
-
-# --------------------------------------------------------------------------------------
-# File reading (CSV encoding/delimiter and XLSX sheets/formulas)
-# --------------------------------------------------------------------------------------
-
-
-def _decode_csv(raw_bytes: bytes) -> str:
-    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
-        try:
-            return raw_bytes.decode("utf-16", errors="strict")
-        except UnicodeDecodeError:
-            pass
-    try:
-        return raw_bytes.decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError:
-        pass
-    head = raw_bytes[:400]
-    if b"\x00" in head:
-        even = head[0:400:2].count(0)
-        odd = head[1:400:2].count(0)
-        order = ("utf-16-le", "utf-16-be") if even >= odd else ("utf-16-be", "utf-16-le")
-        for encoding in order:
-            try:
-                return raw_bytes.decode(encoding, errors="strict")
-            except UnicodeDecodeError:
-                continue
-    return raw_bytes.decode("latin-1", errors="replace")
-
-
-def _detect_delimiter(text: str) -> str:
-    sample = "\n".join(text.splitlines()[:40])
-    best: tuple[tuple[int, int, int, int], str] | None = None
-    for index, delimiter in enumerate((",", ";", "\t", "|")):
-        try:
-            rows = list(csv.reader(io.StringIO(sample, newline=""), delimiter=delimiter))
-        except csv.Error:
-            continue
-        widths = [sum(1 for c in r if str(c).strip()) for r in rows if any(str(c).strip() for c in r)]
-        if not widths:
-            continue
-        wide = max(widths)
-        common = Counter(widths).most_common(1)[0][1]
-        score = (wide, common, sum(1 for w in widths if w >= 2), -index)
-        if best is None or score > best[0]:
-            best = (score, delimiter)
-    return best[1] if best else ","
-
-
-def _read_csv(raw_bytes: bytes) -> LoadedTable:
-    text = _decode_csv(raw_bytes).replace("\r\n", "\n").replace("\r", "\n")
-    delimiter = _detect_delimiter(text)
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-    raw_rows: list[RawRow] = []
-    previous_line = 0
-    try:
-        for cells in reader:
-            start_line = previous_line + 1
-            previous_line = reader.line_num
-            raw_rows.append(
-                RawRow(
-                    row_number=start_line,
-                    cells=[str(cell).strip() for cell in cells],
-                )
-            )
-    except csv.Error as exc:
-        raise IngestionError(f"Could not read the CSV file: {exc}") from exc
-    return _table_from_raw_rows("csv", "CSV file", raw_rows)
-
-
-def _local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
-
-
-def _xlsx_sheet_info(raw_bytes: bytes) -> list[dict[str, Any]]:
-    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-        names = set(zf.namelist())
-        rel_map: dict[str, str] = {}
-        rels_path = "xl/_rels/workbook.xml.rels"
-        if rels_path in names:
-            with zf.open(rels_path) as fh:
-                for _, elem in ET.iterparse(fh, events=("end",)):
-                    if _local(elem.tag) == "Relationship":
-                        rid = elem.attrib.get("Id")
-                        target = elem.attrib.get("Target")
-                        if rid and target:
-                            if target.startswith("/"):
-                                rel_map[rid] = target.lstrip("/")
-                            else:
-                                rel_map[rid] = "xl/" + target.lstrip("./")
-                    elem.clear()
-        sheets: list[dict[str, Any]] = []
-        if "xl/workbook.xml" in names:
-            with zf.open("xl/workbook.xml") as fh:
-                for _, elem in ET.iterparse(fh, events=("end",)):
-                    if _local(elem.tag) == "sheet":
-                        rid = next(
-                            (v for k, v in elem.attrib.items() if k.endswith("}id") or k == "r:id"),
-                            None,
-                        )
-                        name = elem.attrib.get("name", "")
-                        state = elem.attrib.get("state", "visible")
-                        path = rel_map.get(rid or "", "")
-                        if path and path not in names:
-                            path = ""
-                        sheets.append(
-                            {
-                                "name": name,
-                                "hidden": state in ("hidden", "veryHidden"),
-                                "path": path,
-                            }
-                        )
-                    elem.clear()
-        if not sheets:
-            paths = sorted(
-                n for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml")
-            )
-            sheets = [
-                {"name": f"Sheet {i + 1}", "hidden": False, "path": path}
-                for i, path in enumerate(paths)
-            ]
-        return sheets
-
-
-def _formula_without_value(raw_bytes: bytes, sheet_path: str) -> int:
-    if not sheet_path:
-        return 0
-    count = 0
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf, zf.open(sheet_path) as fh:
-            for _, elem in ET.iterparse(fh, events=("end",)):
-                if _local(elem.tag) != "c":
-                    continue
-                has_formula = any(_local(ch.tag) == "f" for ch in elem)
-                if has_formula:
-                    value_cells = [ch for ch in elem if _local(ch.tag) == "v"]
-                    has_value = any((ch.text or "").strip() for ch in value_cells)
-                    if not has_value:
-                        count += 1
-                elem.clear()
-    except (zipfile.BadZipFile, KeyError, OSError, ET.ParseError):
-        return 0
-    return count
-
-
-def _cell_text(value: object) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, datetime):
-        if value.time().isoformat() == "00:00:00":
-            return value.date().isoformat()
-        return value.isoformat(sep=" ")
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, float):
-        if value.is_integer():
-            return str(int(value))
-        return repr(value)
-    if isinstance(value, Decimal):
-        return format(value, "f")
-    return str(value).strip()
-
-
-def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
-    try:
-        sheet_info = _xlsx_sheet_info(raw_bytes)
-    except (zipfile.BadZipFile, KeyError, OSError, ET.ParseError) as exc:
-        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
-    public_sheets = [{"name": s["name"], "hidden": bool(s["hidden"])} for s in sheet_info]
-    if len(sheet_info) > 1 and not sheet:
-        return LoadedTable(
-            kind="excel",
-            kind_label="Excel workbook",
-            sheets=public_sheets,
-            sheet_question=True,
-        )
-    chosen = sheet or (sheet_info[0]["name"] if sheet_info else "")
-    found = next((s for s in sheet_info if s["name"] == chosen), None)
-    if found is None:
-        raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
-    except Exception as exc:  # noqa: BLE001 - damaged workbook gets a plain refusal
-        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
-    try:
-        if chosen not in wb.sheetnames:
-            raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
-        ws = wb[chosen]
-        if hasattr(ws, "reset_dimensions"):
-            ws.reset_dimensions()
-        raw_rows: list[RawRow] = []
-        last_nonempty = 0
-        for row_number, values in enumerate(ws.iter_rows(values_only=True), start=1):
-            cells = [_cell_text(v) for v in values]
-            if any(c.strip() for c in cells):
-                last_nonempty = row_number
-            raw_rows.append(RawRow(row_number=row_number, cells=cells))
-        # Keep trailing blank rows the sheet actually holds (they are shown as left out), but
-        # don't let styled empty rows beyond the used range grow forever.
-        trailing = len(raw_rows) - last_nonempty
-        raw_rows = raw_rows[: last_nonempty] if trailing > 100 else raw_rows
-    finally:
-        wb.close()
-    table = _table_from_raw_rows("excel", "Excel workbook", raw_rows)
-    table.sheets = public_sheets
-    table.selected_sheet = chosen
-    table.hidden_sheet = bool(found["hidden"])
-    formula_count = _formula_without_value(raw_bytes, str(found.get("path") or ""))
-    if formula_count:
-        table.formula_notice = (
-            f"This sheet has {formula_count} formula cell"
-            f"{'' if formula_count == 1 else 's'} without a saved value; "
-            "those cells were read as blank."
-        )
-    return table
-
-
-def _looks_like_date_cell(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped:
-        return False
-    if re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:$|[T ])", stripped):
-        return True
-    if re.match(r"^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$", stripped):
-        return True
-    return bool(
-        re.match(
-            r"^\d{1,2}[- /][A-Za-z]{3,9}[- /]\d{2,4}$|^[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}$",
-            stripped,
-        )
-    )
-
-
-def _looks_numeric_cell(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped:
-        return False
-    cleaned = re.sub(r"^[₹$]\s*", "", stripped).replace(",", "")
-    if re.fullmatch(r"\(?[+-]?\d+(?:\.\d+)?\)?", cleaned):
-        return True
-    return _percent_like(stripped)
-
-
-def _header_score(row: RawRow) -> int | None:
-    nonempty = [c.strip() for c in row.cells if c.strip()]
-    if len(nonempty) < 2:
-        return None
-    text_cells = 0
-    keyword_cells = 0
-    numeric = 0
-    for cell in nonempty:
-        if not any(ch.isalpha() for ch in cell):
-            numeric += 1
-            continue
-        if _looks_like_date_cell(cell) or _looks_numeric_cell(cell):
-            numeric += 1
-            continue
-        text_cells += 1
-        low = cell.casefold()
-        tokens = re.findall(r"[a-z0-9]+", low)
-        joined = "".join(tokens)
-        keywords = {
-            "date",
-            "type",
-            "name",
-            "isin",
-            "ticker",
-            "symbol",
-            "quantity",
-            "qty",
-            "units",
-            "price",
-            "rate",
-            "nav",
-            "amount",
-            "value",
-            "fees",
-            "fee",
-            "brokerage",
-            "charges",
-            "stt",
-            "folio",
-            "account",
-            "scheme",
-            "fund",
-            "stock",
-            "trade",
-            "transaction",
-            "order",
-            "id",
-            "total",
-            "gst",
-            "stamp",
-        }
-        if set(tokens) & keywords or joined in ("buysell", "transactiontype", "ordertype"):
-            keyword_cells += 1
-    if text_cells == 0:
-        return None
-    score = keyword_cells * 5 + text_cells * 2 - numeric * 3
-    return score if score > 0 else None
-
-
-def _unique_columns(header: RawRow, width: int) -> list[str]:
-    names: list[str] = []
-    seen: set[str] = set()
-    for index in range(width):
-        raw = header.cells[index] if index < len(header.cells) else ""
-        base = mask_column_name(raw) if raw.strip() else f"Column {index + 1}"
-        if len(base) > 120:
-            base = base[:117] + "..."
-        candidate = base or f"Column {index + 1}"
-        if candidate.casefold() in seen:
-            n = 2
-            while f"{candidate} ({n})".casefold() in seen:
-                n += 1
-            candidate = f"{candidate} ({n})"
-        seen.add(candidate.casefold())
-        names.append(candidate)
-    return names
-
-
-def _table_from_raw_rows(kind: str, label: str, raw_rows: list[RawRow]) -> LoadedTable:
-    best_index: int | None = None
-    best_score: int | None = None
-    for idx, row in enumerate(raw_rows[:100]):
-        score = _header_score(row)
-        if score is None:
-            continue
-        if best_score is None or score > best_score:
-            best_score = score
-            best_index = idx
-    if best_index is None:
-        return LoadedTable(kind=kind, kind_label=label)
-    header = raw_rows[best_index]
-    data_rows = raw_rows[best_index + 1 :]
-    width = max(
-        len(header.cells),
-        max((len(r.cells) for r in data_rows), default=0),
-    )
-    if width <= 0:
-        return LoadedTable(kind=kind, kind_label=label)
-    columns = _unique_columns(header, width)
-    padded_rows: list[RawRow] = []
-    for row in data_rows:
-        cells = list(row.cells) + [""] * max(0, width - len(row.cells))
-        if len(cells) > width:
-            cells = cells[:width]
-        padded_rows.append(RawRow(row_number=row.row_number, cells=cells))
-    return LoadedTable(
-        kind=kind,
-        kind_label=label,
-        columns=columns,
-        rows=padded_rows,
-        header_row=header.row_number,
-    )
-
-
-def load_table(raw_bytes: bytes, filename: str, sheet: str | None = None) -> LoadedTable:
-    lower = (filename or "").lower()
-    head = raw_bytes[:64].lstrip(b"\xef\xbb\xbf \t\r\n")
-    if head.startswith(b"%PDF-") or lower.endswith(".pdf"):
-        raise IngestionError("Only CSV and Excel files can be matched by columns.")
-    if head.startswith(b"\xd0\xcf\x11\xe0") or lower.endswith(".xls"):
-        raise IngestionError(
-            "Legacy .xls format is not supported directly. Please download/save as .xlsx or .csv."
-        )
-    if head.startswith(b"PK\x03\x04") or lower.endswith(".xlsx"):
-        return _read_xlsx(raw_bytes, sheet)
-    if lower.endswith((".csv", ".txt")) or any(
-        sep in raw_bytes[:4096] for sep in (b",", b"\t", b";")
-    ):
-        return _read_csv(raw_bytes)
-    raise IngestionError("Only CSV and Excel files can be matched by columns.")
-
-
-# --------------------------------------------------------------------------------------
-# Number and date parsing
-# --------------------------------------------------------------------------------------
-
-
-class InvalidNumber(ValueError):
-    pass
-
-
-class AmbiguousNumber(ValueError):
-    pass
-
-
-_GROUPING_WESTERN = re.compile(r"^[0-9]{1,3}(?:,[0-9]{3})+$")
-_GROUPING_INDIAN = re.compile(r"^[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3}$")
-
-
-def _valid_comma_grouping(text: str) -> bool:
-    return bool(_GROUPING_WESTERN.fullmatch(text) or _GROUPING_INDIAN.fullmatch(text))
-
-
-def parse_mapped_number(raw: object) -> Decimal:
-    """Parse one cell's number: Indian/western grouping, ₹, brackets or minus; refuse ambiguity."""
-    text = str(raw if raw is not None else "").strip()
-    text = text.replace("\u00a0", " ").replace("\u2212", "-")
-    if not text:
-        raise InvalidNumber("blank")
-    negative = False
-    if text.startswith("(") and text.endswith(")"):
-        negative = True
-        text = text[1:-1].strip()
-    # Rupee sign or Rs./INR before or after the number (also around a sign).
-    text = re.sub(r"^(?:₹|rs\.?|inr)\s*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*(?:₹|rs\.?|inr)$", "", text, flags=re.IGNORECASE)
-    text = text.strip()
-    if text.startswith("+"):
-        text = text[1:].strip()
-    elif text.startswith("-"):
-        if negative:
-            raise InvalidNumber("bad sign")
-        negative = True
-        text = text[1:].strip()
-    text = re.sub(r"^(?:₹|rs\.?|inr)\s*", "", text, flags=re.IGNORECASE)
-    text = text.strip()
-    if not text or " " in text or any(ch.isspace() for ch in text):
-        raise InvalidNumber("not a number")
-    if not re.fullmatch(r"[0-9.,]+", text):
-        raise InvalidNumber("not a number")
-    if not any(ch.isdigit() for ch in text):
-        raise InvalidNumber("not a number")
-    commas = text.count(",")
-    dots = text.count(".")
-    if dots > 1:
-        raise AmbiguousNumber("can be read in two ways")
-    if commas and dots:
-        comma_pos = [i for i, ch in enumerate(text) if ch == ","]
-        dot_pos = text.index(".")
-        if any(pos > dot_pos for pos in comma_pos):
-            # 1.234,56 is a European decimal/comma form, not Indian or western.
-            raise AmbiguousNumber("can be read in two ways")
-        int_part, frac_part = text.split(".", 1)
-        if not frac_part.isdigit() or not int_part:
-            raise InvalidNumber("not a number")
-        if not _valid_comma_grouping(int_part):
-            raise AmbiguousNumber("can be read in two ways")
-        digits = int_part.replace(",", "") + "." + frac_part
-    elif commas:
-        if not _valid_comma_grouping(text):
-            # 1,23 looks like a decimal comma or malformed grouping: cannot be read safely.
-            raise AmbiguousNumber("can be read in two ways")
-        digits = text.replace(",", "")
-    elif dots:
-        if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", text):
-            raise InvalidNumber("not a number")
-        digits = text
-    else:
-        if not text.isdigit():
-            raise InvalidNumber("not a number")
-        digits = text
-    try:
-        value = Decimal(digits)
-    except InvalidOperation as exc:
-        raise InvalidNumber("not a number") from exc
-    if not value.is_finite():
-        raise InvalidNumber("not a number")
-    if negative and value != 0:
-        value = -value
-    return value
-
-
-@dataclass(frozen=True, slots=True)
-class _DateCell:
-    raw: str
-    kind: str  # fixed | numeric | invalid
-    dmy: date | None = None
-    mdy: date | None = None
-    error: str | None = None
-
-
-def _expand_two_digit_year(year_text: str) -> int:
-    year = int(year_text)
-    if len(year_text) == 2:
-        return 1900 + year if year >= 70 else 2000 + year
-    return year
-
-
-@lru_cache(maxsize=8192)
-def _classify_date_text(text: str) -> _DateCell:
-    if not text:
-        return _DateCell("", "empty")
-    # Strip a time part from a timestamp but keep date evidence.
-    candidate = text
-    if re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}[T ]", candidate):
-        candidate = candidate[:10] if candidate[4] in "-/" else candidate.split("T", 1)[0]
-    elif re.match(r"^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s+\d{1,2}:\d{2}", candidate):
-        candidate = candidate.split()[0]
-    iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$", candidate)
-    if iso:
-        try:
-            day = date(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)))
-        except ValueError:
-            return _DateCell(text, "invalid", error="isn't a date we can read")
-        return _DateCell(text, "fixed", dmy=day, mdy=day)
-    numeric = re.match(r"^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$", candidate)
-    if numeric:
-        a, b = int(numeric.group(1)), int(numeric.group(2))
-        year = _expand_two_digit_year(numeric.group(3))
-        dmy_date: date | None = None
-        mdy_date: date | None = None
-        try:
-            dmy_date = date(year, b, a)
-        except ValueError:
-            pass
-        try:
-            mdy_date = date(year, a, b)
-        except ValueError:
-            pass
-        if dmy_date is None and mdy_date is None:
-            return _DateCell(text, "invalid", error="isn't a date we can read")
-        return _DateCell(text, "numeric", dmy=dmy_date, mdy=mdy_date)
-    # Month names: 10 Apr 2026, 10-Apr-26, Apr 10, 2026, 10 April 2026.
-    cleaned = re.sub(r"\s+", " ", text.replace(",", " ")).strip()
-    formats = (
-        "%d %b %Y",
-        "%d %b %y",
-        "%d %B %Y",
-        "%d %B %y",
-        "%d-%b-%Y",
-        "%d-%b-%y",
-        "%d-%B-%Y",
-        "%d-%B-%y",
-        "%d/%b/%Y",
-        "%d/%b/%y",
-        "%b %d %Y",
-        "%b %d %y",
-        "%B %d %Y",
-        "%B %d %y",
-        "%d %b",
-        "%d %B",
-    )
-    for fmt in formats:
-        try:
-            parsed = datetime.strptime(cleaned, fmt)
-        except ValueError:
-            continue
-        if "%Y" not in fmt and "%y" not in fmt:
-            # A date with no year is ambiguous: ask/refuse rather than invent one.
-            return _DateCell(text, "invalid", error="has no year")
-        d = parsed.date()
-        return _DateCell(text, "fixed", dmy=d, mdy=d)
-    return _DateCell(text, "invalid", error="isn't a date we can read")
-
-
-@lru_cache(maxsize=8192)
-def _cached_number(raw: str) -> tuple[Decimal | None, str | None]:
-    try:
-        return parse_mapped_number(raw), None
-    except AmbiguousNumber:
-        return None, "ambiguous"
-    except InvalidNumber:
-        return None, "invalid"
-
-
-def _number_lookup(
-    raw: object, cache: dict[str, tuple[Decimal | None, str | None]]
-) -> tuple[Decimal | None, str | None]:
-    key = str(raw)
-    found = cache.get(key)
-    if found is not None:
-        return found
-    found = _cached_number(key)
-    cache[key] = found
-    return found
-
-
-def _number_error_message(err: str | None) -> str:
-    return "can be read in two ways" if err == "ambiguous" else "isn't a number"
-
-
-def _classify_date(raw: object) -> _DateCell:
-    return _classify_date_text(str(raw if raw is not None else "").strip())
-
-
-def _date_for_order(cell: _DateCell, order: str | None) -> date | None:
-    if cell.kind == "fixed":
-        return cell.dmy
-    if cell.kind != "numeric":
-        return None
-    if order == "dmy":
-        return cell.dmy
-    if order == "mdy":
-        return cell.mdy
-    return None
-
-
-# --------------------------------------------------------------------------------------
-# Field suggestions and mapping normalization
-# --------------------------------------------------------------------------------------
-
-
-def _suggest_field(name: str) -> str:
-    words = re.findall(r"[a-z0-9]+", name.casefold())
-    tokens = [w for w in words if w]
-    joined = "".join(tokens)
-    token_set = set(tokens)
-    if not tokens:
-        return "ignore"
-    if (
-        "pran" in token_set
-        or "nps" in token_set
-        or any(t in token_set for t in ("pension", "asset_class", "nps_tier", "voluntary_amount", "nps_charge", "nps_scheme_change"))
-        or joined in ("schemecode", "changeid", "npschangeid", "npscharge", "npsschemechange", "voluntaryamount")
-    ):
-        return "ignore"
-    if "isin" in tokens or joined.startswith("isin"):
-        return "isin"
-    if (
-        "stt" in tokens or "securitiestransactiontax" in joined
-    ):
-        return "stt"
-    if any(t in _ID_WORDS for t in tokens) and any(
-        t in ("trade", "txn", "transaction", "order", "ref", "reference") for t in tokens
-    ):
-        return "transaction_id"
-    if ("buy" in token_set or "purchase" in token_set) and token_set & _QTY_WORDS:
-        return "buy_quantity"
-    if ("sell" in token_set or "sale" in token_set or "redemption" in token_set) and (
-        token_set & _QTY_WORDS
-    ):
-        return "sell_quantity"
-    if token_set & _QTY_WORDS:
-        return "quantity"
-    if any(t in token_set for t in COLUMN_HINTS["fees"]):
-        return "fees"
-    if any(t in token_set for t in ("amount", "amt", "value", "total", "consideration", "proceeds")):
-        return "amount"
-    if any(t in token_set for t in ("price", "rate", "nav", "avgprice", "averageprice", "tradeprice")):
-        return "price"
-    if any(t in token_set for t in ("date", "dt", "day")):
-        return "date"
-    if any(t in token_set for t in COLUMN_HINTS["type"]) or joined in (
-        "buysell",
-        "transactiontype",
-        "ordertype",
-    ):
-        return "type"
-    if any(t in token_set for t in COLUMN_HINTS["ticker"]):
-        return "ticker"
-    if any(t in token_set for t in COLUMN_HINTS["account"]):
-        return "account"
-    if any(t in token_set for t in COLUMN_HINTS["name"]):
-        return "name"
-    if any(t in token_set for t in ("cost", "average")):
-        return "price"
-    return "ignore"
-
-
-def _suggest_fields(columns: list[str]) -> list[str]:
-    fields: list[str] = []
-    used: set[str] = set()
-    for name in columns:
-        field_name = _suggest_field(name)
-        if field_name == "fees":
-            fields.append(field_name)
-            continue
-        if field_name in SINGLE_FIELDS and field_name in used:
-            fields.append("ignore")
-            continue
-        if field_name != "ignore":
-            used.add(field_name)
-        fields.append(field_name)
-    return fields
-
-
-def _mapping_signature(file_kind: str, columns: list[str]) -> str:
-    normalized = [" ".join(str(c).split()).casefold() for c in columns]
-    payload = file_kind + "\n" + "\x1f".join(normalized)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _saved_payload(row: sqlite3.Row | None) -> dict[str, Any] | None:
-    if row is None:
-        return None
-    try:
-        payload = json.loads(str(row["mapping_json"]))
-    except (json.JSONDecodeError, TypeError, KeyError):
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
-def find_saved_mapping(
-    conn: sqlite3.Connection, file_kind: str, columns: list[str]
-) -> sqlite3.Row | None:
-    signature = _mapping_signature(file_kind, columns)
-    try:
-        return conn.execute(
-            """
-            SELECT cm.*, f.filename
-            FROM column_mappings cm
-            JOIN import_files f ON f.id = cm.import_file_id
-            WHERE cm.signature = ? AND f.status = 'committed'
-            ORDER BY cm.id DESC LIMIT 1
-            """,
-            (signature,),
-        ).fetchone()
-    except sqlite3.Error:
-        return None
-
-
-def list_saved_mappings(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    try:
-        rows = conn.execute(
-            """
-            SELECT cm.id, cm.import_file_id, cm.file_kind, cm.signature, cm.mapping_json,
-                   cm.created_at
-            FROM column_mappings cm
-            JOIN import_files f ON f.id = cm.import_file_id
-            WHERE f.status = 'committed'
-            ORDER BY cm.id DESC
-            """
-        ).fetchall()
-    except sqlite3.Error:
-        return []
-    seen: set[str] = set()
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        sig = str(row["signature"])
-        if sig in seen:
-            continue
-        seen.add(sig)
-        payload = _saved_payload(row) or {}
-        out.append(
-            {
-                "id": int(row["id"]),
-                "file_kind": str(row["file_kind"]),
-                "columns": list(payload.get("columns") or []),
-                "kind": payload.get("kind"),
-                "created_at": str(row["created_at"]),
-            }
-        )
-    return out
-
-
-def save_mapping(
-    conn: sqlite3.Connection,
-    import_file_id: int,
-    column_mapping: Mapping[str, Any],
-) -> int:
-    columns = [str(c) for c in column_mapping.get("columns") or []]
-    file_kind = str(column_mapping.get("file_kind") or "csv")
-    payload = {
-        key: value
-        for key, value in column_mapping.items()
-        if not str(key).startswith("_") and key != "used_saved_mapping"
-    }
-    payload["file_kind"] = file_kind
-    payload["columns"] = columns
-    signature = _mapping_signature(file_kind, columns)
-    cur = conn.execute(
-        """
-        INSERT INTO column_mappings (import_file_id, file_kind, signature, mapping_json, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (
-            int(import_file_id),
-            file_kind,
-            signature,
-            json.dumps(payload, sort_keys=True),
-            datetime.now().astimezone().isoformat(),
-        ),
-    )
-    return int(cur.lastrowid)
-
-
-def delete_saved_mapping(conn: sqlite3.Connection, mapping_id: int) -> int:
-    row = conn.execute(
-        "SELECT signature FROM column_mappings WHERE id = ?", (int(mapping_id),)
-    ).fetchone()
-    if row is None:
-        return 0
-    cur = conn.execute(
-        "DELETE FROM column_mappings WHERE signature = ?", (str(row["signature"]),)
-    )
-    return int(cur.rowcount or 0)
-
-
-def _default_mapping(table: LoadedTable) -> dict[str, Any]:
-    fields = _suggest_fields(table.columns)
-    return {
-        "file_kind": table.kind,
-        "columns": list(table.columns),
-        "fields": fields,
-        "sheet": table.selected_sheet,
-        "kind": None,
-        "account_name": "",
-        "date_order": None,
-        "type_source": None,
-        "words": {},
-        "instruments": {},
-        "amount_includes_fees": False,
-    }
-
-
-def _merge_mapping(
-    table: LoadedTable,
-    saved: dict[str, Any] | None,
-    supplied: Mapping[str, Any] | None,
-    *,
-    from_saved: bool = False,
-) -> dict[str, Any]:
-    base = _default_mapping(table)
-    if saved is not None:
-        saved_fields = saved.get("fields")
-        if (
-            isinstance(saved_fields, list)
-            and len(saved_fields) == len(table.columns)
-            and all(isinstance(f, str) for f in saved_fields)
-        ):
-            base["fields"] = list(saved_fields)
-        for key in (
-            "kind",
-            "account_name",
-            "date_order",
-            "type_source",
-            "words",
-            "instruments",
-            "amount_includes_fees",
-        ):
-            if key in saved:
-                value = saved.get(key)
-                if isinstance(value, dict):
-                    base[key] = dict(value)
-                else:
-                    base[key] = value
-        base["_date_order_from_saved"] = bool(saved.get("date_order")) and from_saved
-    else:
-        base["_date_order_from_saved"] = False
-    if supplied is not None:
-        if "fields" in supplied and isinstance(supplied["fields"], list):
-            base["fields"] = list(supplied["fields"])
-        for key in (
-            "kind",
-            "account_name",
-            "date_order",
-            "type_source",
-            "words",
-            "instruments",
-            "amount_includes_fees",
-        ):
-            if key in supplied:
-                value = supplied.get(key)
-                if key in ("words", "instruments"):
-                    base[key] = dict(value) if isinstance(value, Mapping) else {}
-                else:
-                    base[key] = value
-        base["_date_order_from_saved"] = False
-    base["_saved_payload"] = saved
-    return base
-
-
-def _as_bool(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
-
-
-def _norm_key(text: object) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(text if text is not None else "").casefold())
-
-
-def _type_word_restricted(word: str) -> bool:
-    low = word.casefold().strip()
-    return any(part in low for part in RESTRICTED_WORD_PARTS)
-
-
-def _suggest_word(word: str) -> str | None:
-    low = " ".join(word.casefold().split())
-    compact = re.sub(r"[^a-z0-9]+", "", low)
-    if _type_word_restricted(word):
-        return "leave_out"
-    if low in BUY_WORDS or compact in BUY_WORDS:
-        return "buy"
-    if low in SELL_WORDS or compact in SELL_WORDS:
-        return "sell"
-    return None
-
-
-# --------------------------------------------------------------------------------------
-# Catalogue and instrument choices
-# --------------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class _CatalogueEntry:
-    kind: str
-    isin: str | None
-    amfi_code: str | None
-    ticker: str | None
-    exchange: str | None
-    name: str
-    amc: str | None = None
-    category: str | None = None
-    sub_category: str | None = None
-    plan_type: str | None = None
-    option_type: str | None = None
-    currency: str = "INR"
-
-
-def _catalogue(conn: sqlite3.Connection | None, file_kind: str | None) -> list[_CatalogueEntry]:
-    if conn is None:
-        return []
-    if file_kind == "mutual_fund":
-        kinds = ("mutual_fund",)
-    elif file_kind == "shares_etf":
-        kinds = ("equity", "etf")
-    else:
-        kinds = ("equity", "etf", "mutual_fund")
-    marks = ",".join("?" for _ in kinds)
-    try:
-        rows = conn.execute(
-            f"""
-            SELECT kind, isin, amfi_code, ticker, exchange, name, amc, category,
-                   sub_category, plan_type, option_type, currency
-            FROM instruments WHERE kind IN ({marks}) ORDER BY id
-            """,
-            kinds,
-        ).fetchall()
-    except sqlite3.Error:
-        return []
-    return [
-        _CatalogueEntry(
-            kind=str(r["kind"]),
-            isin=(str(r["isin"]).upper() if r["isin"] else None),
-            amfi_code=(str(r["amfi_code"]) if r["amfi_code"] else None),
-            ticker=(str(r["ticker"]).upper() if r["ticker"] else None),
-            exchange=(str(r["exchange"]) if r["exchange"] else None),
-            name=str(r["name"]),
-            amc=(str(r["amc"]) if r["amc"] else None),
-            category=(str(r["category"]) if r["category"] else None),
-            sub_category=(str(r["sub_category"]) if r["sub_category"] else None),
-            plan_type=(str(r["plan_type"]) if r["plan_type"] else None),
-            option_type=(str(r["option_type"]) if r["option_type"] else None),
-            currency=str(r["currency"] or "INR"),
-        )
-        for r in rows
-    ]
-
-
-def _entry_dict(entry: _CatalogueEntry) -> dict[str, Any]:
-    return {
-        "isin": entry.isin,
-        "ticker": entry.ticker,
-        "name": entry.name,
-        "kind": entry.kind,
-        "existing": True,
-    }
-
-
-def _candidates_for(
-    key_text: str, catalogue: list[_CatalogueEntry], exact: list[_CatalogueEntry]
-) -> list[dict[str, Any]]:
-    if exact:
-        return [_entry_dict(e) for e in exact[:20]]
-    key_norm = _norm_key(key_text)
-    key_tokens = set(re.findall(r"[a-z0-9]+", key_text.casefold()))
-    if not key_norm:
-        return []
-    scored: list[tuple[float, _CatalogueEntry]] = []
-    for entry in catalogue:
-        name_norm = _norm_key(entry.name)
-        ticker_norm = _norm_key(entry.ticker or "")
-        score = 0.0
-        if key_norm and (key_norm in name_norm or name_norm in key_norm):
-            score += 0.8
-        if key_norm and ticker_norm and (key_norm in ticker_norm or ticker_norm in key_norm):
-            score += 0.9
-        entry_tokens = set(re.findall(r"[a-z0-9]+", entry.name.casefold()))
-        if key_tokens and entry_tokens:
-            overlap = len(key_tokens & entry_tokens) / max(len(key_tokens), 1)
-            score += overlap * 0.7
-        ratio = difflib.SequenceMatcher(None, key_norm, name_norm).ratio()
-        score += ratio * 0.4
-        if score >= 0.45:
-            scored.append((score, entry))
-    scored.sort(key=lambda item: (-item[0], item[1].name, item[1].isin or ""))
-    return [_entry_dict(e) for _, e in scored[:10]]
-
-
-def _isin_valid(isin: str) -> bool:
-    return bool(re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin))
-
-
-def _isin_kind_error(isin: str, file_kind: str) -> str | None:
-    if not _isin_valid(isin):
-        return "isn't a valid ISIN"
-    is_fund_isin = isin.startswith("INF")
-    if file_kind == "mutual_fund" and not is_fund_isin:
-        return "is not a mutual fund ISIN, but this file is marked as mutual funds"
-    if file_kind == "shares_etf" and is_fund_isin:
-        return "is a mutual fund ISIN, but this file is marked as shares or ETFs"
-    return None
-
-
-# --------------------------------------------------------------------------------------
-# Evaluation (plan + parse)
-# --------------------------------------------------------------------------------------
-
-
-def _nps_notice_for(columns: list[str]) -> str | None:
-    hits: list[str] = []
-    for name in columns:
-        tokens = re.findall(r"[a-z0-9]+", name.casefold())
-        joined = "".join(tokens)
-        if (
-            {"pran", "nps", "pension"} & set(tokens)
-            or joined
-            in (
-                "schemecode",
-                "nps_tier",
-                "npstier",
-                "assetclass",
-                "voluntaryamount",
-                "npscharge",
-                "npsschemechange",
-                "changeid",
-                "npschangeid",
-            )
-        ):
-            hits.append(name)
-    if not hits:
-        return None
-    return (
-        "This file has NPS columns ("
-        + ", ".join(hits[:5])
-        + (" and others" if len(hits) > 5 else "")
-        + "). Column mapping imports shares/ETFs and mutual funds only; it does not offer NPS "
-        "contributions or scheme changes. Add those from Holdings → NPS, or use the Chavanni "
-        "CSV NPS columns."
-    )
-
-
-def _col_index(fields: list[str], field_name: str) -> list[int]:
-    return [i for i, f in enumerate(fields) if f == field_name]
-
-
-def _cell(row: RawRow, index: int | None) -> str:
-    if index is None or index < 0 or index >= len(row.cells):
-        return ""
-    return row.cells[index].strip()
-
-
-def _is_total_row(row: RawRow, date_col: int | None) -> str | None:
-    nonempty = [c.strip() for c in row.cells if c.strip()]
-    if not nonempty:
-        return None
-    date_text = _cell(row, date_col)
-    date_looks_real = bool(date_text) and _classify_date(date_text).kind != "invalid"
-    first = nonempty[0].casefold()
-    joined = " ".join(nonempty).casefold()
-    if date_looks_real:
-        return None
-    if re.match(r"^(grand\s+)?sub\s*[- ]?total\b", first) or re.match(
-        r"^(grand\s+)?sub\s*[- ]?total\b", joined
-    ):
-        return "Subtotal row"
-    if re.match(r"^(grand\s+)?total\b", first) or re.match(r"^(grand\s+)?total\b", joined):
-        return "Total row"
-    return None
-
-
-def _resolve_date_order(
-    table: LoadedTable,
-    rows: list[RawRow],
-    date_col: int | None,
-    date_heading: str,
-    requested: str | None,
-    from_saved: bool,
-    errors: _Errors,
-    date_cache: Mapping[int, _DateCell] | None = None,
-) -> tuple[str | None, dict[str, Any], list[str]]:
-    missing: list[str] = []
-    question: dict[str, Any] = {
-        "needed": False,
-        "value": None,
-        "reason": None,
-    }
-    if date_col is None:
-        return None, question, missing
-    evidence: dict[str, list[tuple[RawRow, _DateCell]]] = {"dmy": [], "mdy": []}
-    ambiguous_rows: list[tuple[RawRow, _DateCell]] = []
-    fixed_rows: list[tuple[RawRow, _DateCell]] = []
-    for row in rows:
-        raw = _cell(row, date_col)
-        if not raw:
-            continue
-        cell = (
-            date_cache.get(row.row_number)
-            if date_cache is not None
-            else None
-        ) or _classify_date(raw)
-        if cell.kind == "empty":
-            continue
-        if cell.kind == "invalid":
-            errors.add(
-                f"Row {row.row_number}, {date_heading}: {_quoted(raw)} {cell.error or 'isn\'t a date we can read'}."
-            )
-            continue
-        if cell.kind == "fixed":
-            fixed_rows.append((row, cell))
-        elif cell.dmy is not None and cell.mdy is None:
-            evidence["dmy"].append((row, cell))
-        elif cell.mdy is not None and cell.dmy is None:
-            evidence["mdy"].append((row, cell))
-        else:
-            ambiguous_rows.append((row, cell))
-    if evidence["dmy"] and evidence["mdy"]:
-        d_row, d_cell = evidence["dmy"][0]
-        m_row, m_cell = evidence["mdy"][0]
-        errors.add(
-            f"Row {d_row.row_number}, {date_heading}: {_quoted(d_cell.raw)} is day/month/year, "
-            f"but Row {m_row.row_number}, {date_heading}: {_quoted(m_cell.raw)} is "
-            "month/day/year. Check the date order."
-        )
-        return None, question, missing
-    evidence_order: str | None = None
-    evidence_row: tuple[RawRow, _DateCell] | None = None
-    if evidence["dmy"]:
-        evidence_order = "dmy"
-        evidence_row = evidence["dmy"][0]
-    elif evidence["mdy"]:
-        evidence_order = "mdy"
-        evidence_row = evidence["mdy"][0]
-    requested_order = requested if requested in ("dmy", "mdy") else None
-    if evidence_order is not None:
-        if requested_order is not None and requested_order != evidence_order:
-            if from_saved:
-                question = {
-                    "needed": True,
-                    "value": None,
-                    "reason": (
-                        "The saved date order is contradicted by this file; choose the order again."
-                    ),
-                }
-                missing.append(
-                    f"Choose the date order for the {date_heading} column: day/month/year or "
-                    "month/day/year (the saved order contradicts this file)."
-                )
-                return None, question, missing
-            row0, cell0 = evidence_row or (ambiguous_rows[0] if ambiguous_rows else fixed_rows[0])
-            errors.add(
-                f"Row {row0.row_number}, {date_heading}: {_quoted(cell0.raw)} doesn't fit the "
-                f"chosen {'month/day/year' if requested_order == 'mdy' else 'day/month/year'} "
-                "date order."
-            )
-            return requested_order, question, missing
-        # An unambiguous date settles the column, even if the saved order was empty.
-        return evidence_order, question, missing
-    if requested_order is not None:
-        # Validate every numeric date under the chosen order. Keep the question on screen while
-        # the file has dates that can be read both ways, so the choice stays changeable.
-        if ambiguous_rows:
-            question = {"needed": True, "value": requested_order, "reason": None}
-        for row, cell in ambiguous_rows:
-            if cell.dmy is None and requested_order == "dmy":
-                errors.add(
-                    f"Row {row.row_number}, {date_heading}: {_quoted(cell.raw)} isn't a valid "
-                    "date in day/month/year order."
-                )
-            elif cell.mdy is None and requested_order == "mdy":
-                errors.add(
-                    f"Row {row.row_number}, {date_heading}: {_quoted(cell.raw)} isn't a valid "
-                    "date in month/day/year order."
-                )
-        return requested_order, question, missing
-    if ambiguous_rows:
-        reason = None
-        if from_saved:
-            reason = "The saved date order is contradicted by this file; choose the order again."
-        question = {"needed": True, "value": None, "reason": reason}
-        missing.append(
-            f"Choose the date order for the {date_heading} column: day/month/year or month/day/year."
-        )
-        if reason:
-            missing[-1] = (
-                f"Choose the date order for the {date_heading} column: day/month/year or "
-                "month/day/year (the saved order contradicts this file)."
-            )
-        return None, question, missing
-    return None, question, missing
-
-
-def _instrument_parsed(
-    spec: Mapping[str, Any],
-    *,
-    file_kind: str,
-    catalogue_by_isin: Mapping[str, _CatalogueEntry],
-    fallback_name: str,
-    fallback_ticker: str,
-) -> tuple[ParsedInstrument | None, str | None]:
-    isin = str(spec.get("isin") or "").strip().upper()
-    if not isin:
-        # An instrument already in the catalogue may have no ISIN (for example a ticker-only
-        # Chavanni CSV row). A new instrument entered by hand still needs its ISIN.
-        if not spec.get("existing"):
-            return None, "has no ISIN"
-        ticker = str(spec.get("ticker") or fallback_ticker or "").strip().upper() or None
-        name = str(spec.get("name") or fallback_name or ticker or "").strip()
-        if not name and not ticker:
-            return None, "has no ISIN"
-        if file_kind == "mutual_fund":
-            kind = "mutual_fund"
-            exchange = None
-        else:
-            kind = (
-                "etf"
-                if is_etf_instrument(kind="equity", name=name, ticker=ticker, isin=None)
-                else "equity"
-            )
-            exchange = "NSE"
-        return (
-            ParsedInstrument(
-                instrument_key=f"{kind.upper()}:{ticker or name.upper()}",
-                kind=kind,
-                isin=None,
-                amfi_code=None,
-                ticker=ticker,
-                exchange=exchange,
-                name=name or ticker or "Instrument",
-            ),
-            None,
-        )
-    kind_error = _isin_kind_error(isin, file_kind)
-    if kind_error:
-        return None, f"{isin!r} {kind_error}"
-    existing = catalogue_by_isin.get(isin)
-    if existing is not None:
-        return (
-            ParsedInstrument(
-                instrument_key=isin,
-                kind=existing.kind,
-                isin=existing.isin,
-                amfi_code=existing.amfi_code,
-                ticker=existing.ticker,
-                exchange=existing.exchange,
-                name=existing.name,
-                amc=existing.amc,
-                category=existing.category,
-                sub_category=existing.sub_category,
-                plan_type=existing.plan_type,
-                option_type=existing.option_type,
-                currency=existing.currency,
-            ),
-            None,
-        )
-    ticker = str(spec.get("ticker") or fallback_ticker or "").strip().upper() or None
-    name = str(spec.get("name") or fallback_name or ticker or isin).strip()
-    if file_kind == "mutual_fund":
-        kind = "mutual_fund"
-        exchange = None
-    else:
-        kind = (
-            "etf"
-            if is_etf_instrument(kind="equity", name=name, ticker=ticker, isin=isin)
-            else "equity"
-        )
-        exchange = "NSE"
-    return (
-        ParsedInstrument(
-            instrument_key=isin,
-            kind=kind,
-            isin=isin,
-            amfi_code=None,
-            ticker=ticker,
-            exchange=exchange,
-            name=name,
-        ),
-        None,
-    )
-
-
 def _evaluate(
     conn: sqlite3.Connection | None,
     table: LoadedTable,
@@ -1537,19 +126,17 @@ def _evaluate(
     *,
     from_saved: bool = False,
     saved_fit: bool = False,
-    for_preview: bool = False,
 ) -> tuple[dict[str, Any], ParsedStatement | None]:
     """Work out questions, errors, sample rows, and (when complete) the ParsedStatement."""
     errors = _Errors()
     missing: list[str] = []
+    warnings: list[str] = []
     columns = list(table.columns)
     declared_columns = mapping.get("columns")
     if isinstance(declared_columns, list) and declared_columns and [
         str(c) for c in declared_columns
     ] != columns:
-        errors.add(
-            "This column mapping was made for different columns. Match the columns again."
-        )
+        errors.add("This column mapping was made for different columns. Match the columns again.")
     fields_raw = mapping.get("fields")
     fields: list[str] = []
     if not isinstance(fields_raw, list) or len(fields_raw) != len(columns):
@@ -1570,7 +157,10 @@ def _evaluate(
             errors.add(
                 f"The {field_name.replace('_', ' ').title()} meaning is given to more than one column."
             )
-    col = {name: _col_index(fields, name)[0] if _col_index(fields, name) else None for name in FIELDS}
+    col = {
+        name: _col_index(fields, name)[0] if _col_index(fields, name) else None
+        for name in FIELDS
+    }
     fee_cols = _col_index(fields, "fees")
     date_col = col["date"]
     date_heading = columns[date_col] if date_col is not None else "Date"
@@ -1586,21 +176,6 @@ def _evaluate(
     stt_col = col["stt"]
     txn_col = col["transaction_id"]
     account_col = col["account"]
-    today = today_ist()
-    row_total_cache: dict[int, str | None] = {}
-    date_cell_cache: dict[int, _DateCell] = {}
-    date_text_cache: dict[str, _DateCell] = {}
-    number_cache: dict[str, tuple[Decimal | None, str | None]] = {}
-    for row in table.rows:
-        if not any(str(c).strip() for c in row.cells):
-            continue
-        row_total_cache[row.row_number] = _is_total_row(row, date_col)
-        if date_col is not None:
-            raw_date_cache = _cell(row, date_col)
-            if raw_date_cache:
-                date_cell_cache[row.row_number] = date_text_cache.setdefault(
-                    raw_date_cache, _classify_date(raw_date_cache)
-                )
 
     # Required mappings.
     if date_col is None:
@@ -1616,7 +191,6 @@ def _evaluate(
         missing.append("Choose the kind of holdings in this file: shares or ETFs, or mutual funds.")
         requested_kind = None
 
-    # Type source and quantity columns.
     requested_type_source = str(mapping.get("type_source") or "").strip().lower() or None
     type_source: str | None
     if type_col is not None:
@@ -1635,22 +209,151 @@ def _evaluate(
     elif quantity_col is None:
         missing.append("Choose the Quantity column.")
 
-    # Word questions from the type column (before totals/empty rows).
-    word_rows: list[tuple[RawRow, str]] = []
+    today = today_ist()
+    row_left_cache: dict[int, str | None] = {}
+    date_cell_cache: dict[int, _DateCell] = {}
+    date_cell_is_excel: dict[int, bool] = {}
+    date_text_cache: dict[str, _DateCell] = {}
+    number_cache: dict[str, tuple[Decimal | None, str | None]] = {}
+    seen_data = False
+    for row in table.rows:
+        n = row.row_number
+        nonempty = [c.strip() for c in row.cells if c.strip()]
+        if not nonempty:
+            row_left_cache[n] = "Empty row"
+            continue
+        total_kind = _is_total_row(row, date_col)
+        if total_kind is not None:
+            row_left_cache[n] = total_kind
+            continue
+        if _is_footnote_row(row, date_col, seen_data):
+            row_left_cache[n] = "Footnote"
+            continue
+        row_left_cache[n] = None
+        seen_data = True
+        if date_col is not None:
+            raw_date_cache = _cell(row, date_col)
+            if raw_date_cache:
+                date_cell_cache[n] = date_text_cache.setdefault(
+                    raw_date_cache, _classify_date(raw_date_cache)
+                )
+            date_cell_is_excel[n] = _infer_date_cell_is_excel(row, date_col)
+
+    # Order-status columns that would otherwise be silently ignored.
+    supplied_status_raw = (
+        mapping.get("status_words")
+        if isinstance(mapping.get("status_words"), Mapping)
+        else {}
+    )
+    status_columns: list[int] = []
+    for idx, heading in enumerate(columns):
+        if fields[idx] != "ignore":
+            continue
+        words_seen: list[str] = []
+        for row in table.rows:
+            if row_left_cache.get(row.row_number) is not None:
+                continue
+            val = _cell(row, idx)
+            if val:
+                words_seen.append(val)
+        if not words_seen:
+            continue
+        if _looks_like_status_heading(heading) or any(
+            _status_word_known(w) for w in words_seen
+        ):
+            status_columns.append(idx)
+    status_questions: list[dict[str, Any]] = []
+    status_meaning: dict[tuple[int, str], str | None] = {}
+    status_word_display: dict[tuple[int, str], str] = {}
+    output_status_words: dict[str, dict[str, str]] = {}
+    for idx in status_columns:
+        heading = columns[idx]
+        counts_words: Counter[str] = Counter()
+        display_words: dict[str, str] = {}
+        for row in table.rows:
+            if row_left_cache.get(row.row_number) is not None:
+                continue
+            raw_word = _cell(row, idx)
+            if not raw_word:
+                continue
+            key = " ".join(raw_word.split()).casefold()
+            counts_words[key] += 1
+            display_words.setdefault(key, " ".join(raw_word.split()))
+        supplied_col_raw = supplied_status_raw.get(heading)
+        supplied_col: dict[str, Any] = {}
+        if isinstance(supplied_col_raw, Mapping):
+            for k, v in supplied_col_raw.items():
+                supplied_col[" ".join(str(k).split()).casefold()] = v
+        word_list: list[dict[str, Any]] = []
+        out_words: dict[str, str] = {}
+        for key, count in counts_words.items():
+            display = display_words[key]
+            status_word_display[(idx, key)] = display
+            suggested = _status_word_suggestion(display)
+            if key in supplied_col:
+                value = str(supplied_col[key]).strip().lower()
+                if value not in ("use", "leave_out"):
+                    value = None
+            else:
+                value = suggested
+            if value is None:
+                missing.append(
+                    f"Choose whether {_quoted(display)} in column {_quoted(heading)} means "
+                    "use these rows or leave these rows out."
+                )
+            else:
+                out_words[display] = value
+            status_meaning[(idx, key)] = value
+            word_list.append(
+                {
+                    "word": display,
+                    "count": count,
+                    "value": value,
+                    "suggested": suggested,
+                    "allowed": ["use", "leave_out"],
+                }
+            )
+        if out_words:
+            output_status_words[heading] = out_words
+        status_questions.append(
+            {"column_index": idx, "column": heading, "words": word_list}
+        )
+    row_status_action: dict[int, str | None] = {}
+    row_status_reason: dict[int, str] = {}
+    for row in table.rows:
+        n = row.row_number
+        if row_left_cache.get(n) is not None:
+            continue
+        pending = False
+        skip_reasons: list[str] = []
+        for idx in status_columns:
+            raw_word = _cell(row, idx)
+            if not raw_word:
+                continue
+            key = " ".join(raw_word.split()).casefold()
+            meaning = status_meaning.get((idx, key))
+            if meaning is None:
+                pending = True
+            elif meaning == "leave_out":
+                display = status_word_display.get((idx, key), raw_word)
+                skip_reasons.append(f"Order status: {display}")
+        row_status_action[n] = "pending" if pending else ("skip" if skip_reasons else None)
+        if skip_reasons:
+            row_status_reason[n] = skip_reasons[0]
+
+    # Word questions from the type column.
     word_counts: Counter[str] = Counter()
     word_display: dict[str, str] = {}
-    for row in table.rows:
-        if row.row_number not in row_total_cache:
-            continue
-        if row_total_cache.get(row.row_number) is not None:
-            continue
-        if type_col is not None:
+    if type_col is not None:
+        for row in table.rows:
+            n = row.row_number
+            if row_left_cache.get(n) is not None or row_status_action.get(n) is not None:
+                continue
             raw_word = _cell(row, type_col)
             if raw_word:
                 key = " ".join(raw_word.split()).casefold()
                 word_counts[key] += 1
                 word_display.setdefault(key, " ".join(raw_word.split()))
-                word_rows.append((row, key))
     supplied_words_raw = mapping.get("words") if isinstance(mapping.get("words"), Mapping) else {}
     supplied_words: dict[str, tuple[str, Any]] = {}
     for k, v in supplied_words_raw.items():
@@ -1679,8 +382,6 @@ def _evaluate(
                         "Holdings → Add transaction or as a corporate action."
                     )
                     value = None
-                elif value is None and key not in supplied_words and suggested == "leave_out":
-                    value = "leave_out"
             if value is None:
                 missing.append(
                     f"Choose what the type word {_quoted(display)} means: Buy, Sell, or leave "
@@ -1706,17 +407,11 @@ def _evaluate(
                     "note": note,
                 }
             )
-    # Preserve explicit saved assignments for words not present anymore? Only keep present words
-    # in the effective mapping that gets saved.
     word_meaning_by_key = {
-        key: effective_words.get(word_display.get(key, key))
-        for key in word_counts
+        key: effective_words.get(word_display.get(key, key)) for key in word_counts
     }
-    # If type column mapped, check effective words for all supplied keys that are present.
-    # (Already done above.)
 
     # Row categories and early left-out counts.
-    data_rows = list(table.rows)
     total_counts: dict[str, int] = {}
 
     def _bump(reason: str, count: int = 1) -> None:
@@ -1724,44 +419,43 @@ def _evaluate(
             total_counts[reason] = total_counts.get(reason, 0) + count
 
     active_rows: list[tuple[RawRow, str | None, int | None, int | None]] = []
-    # (row, forced_type, quantity_override, buy/sell side quantity)
-    for row in data_rows:
-        if row.row_number not in row_total_cache:
-            _bump("Empty row")
+    for row in table.rows:
+        n = row.row_number
+        left_reason = row_left_cache.get(n, "Empty row")
+        if left_reason is not None:
+            _bump(left_reason)
             continue
-        total_kind = row_total_cache.get(row.row_number)
-        if total_kind is not None:
-            _bump(total_kind)
+        status_action = row_status_action.get(n)
+        if status_action == "skip":
+            _bump(row_status_reason.get(n, "Order status left out"))
+            continue
+        if status_action == "pending":
             continue
         if type_col is not None:
             raw_word = _cell(row, type_col)
             if not raw_word:
-                errors.add(
-                    f"Row {row.row_number}, {columns[type_col]}: the type is blank."
-                )
+                errors.add(f"Row {n}, {columns[type_col]}: the type is blank.")
                 continue
             key = " ".join(raw_word.split()).casefold()
             meaning = word_meaning_by_key.get(key)
             if meaning is None:
-                # Row waits for its word's meaning; no number errors until then.
                 continue
             if meaning == "leave_out":
-                display = word_display.get(key, raw_word)
-                _bump(display)
+                _bump(word_display.get(key, raw_word))
                 continue
             active_rows.append((row, "BUY" if meaning == "buy" else "SELL", None, None))
         else:
-            # No type column: type source needed before rows can be read as transactions.
             if type_source is None:
                 continue
             active_rows.append((row, None, None, None))
 
     # Date order resolution uses rows that are not already left out.
     date_rows: list[RawRow] = []
-    for row in data_rows:
-        if row.row_number not in row_total_cache:
+    for row in table.rows:
+        n = row.row_number
+        if row_left_cache.get(n) is not None:
             continue
-        if row_total_cache.get(row.row_number) is not None:
+        if row_status_action.get(n) is not None:
             continue
         if type_col is not None:
             raw_word = _cell(row, type_col)
@@ -1784,56 +478,333 @@ def _evaluate(
     missing.extend(date_missing)
     if not date_question.get("needed"):
         date_question["value"] = date_order
+    if table.kind == "excel" and date_col is not None:
+        real_dates = [
+            row
+            for row in date_rows
+            if date_cell_is_excel.get(row.row_number)
+            and date_cell_cache.get(row.row_number)
+            and date_cell_cache[row.row_number].kind != "invalid"
+        ]
+        text_dates = [
+            row
+            for row in date_rows
+            if not date_cell_is_excel.get(row.row_number)
+            and date_cell_cache.get(row.row_number)
+            and date_cell_cache[row.row_number].kind != "invalid"
+        ]
+        if real_dates and text_dates:
+            r1, r2 = real_dates[0], text_dates[0]
+            warnings.append(
+                f"The {date_heading} column has both Excel dates (row {r1.row_number}: "
+                f"{_quoted(_cell(r1, date_col))}) and dates stored as text (row "
+                f"{r2.row_number}: {_quoted(_cell(r2, date_col))}); check the day and month order."
+            )
 
-    # Catalogue for instruments.
-    catalogue = _catalogue(conn, requested_kind)
-    catalogue_by_isin = {e.isin: e for e in catalogue if e.isin}
-    by_ticker: dict[str, list[_CatalogueEntry]] = defaultdict(list)
-    by_name: dict[str, list[_CatalogueEntry]] = defaultdict(list)
-    for entry in catalogue:
-        if entry.ticker:
-            by_ticker[_norm_key(entry.ticker)].append(entry)
-        by_name[_norm_key(entry.name)].append(entry)
-
+    # One catalogue index per request.
+    index = _catalogue_index(conn, requested_kind)
+    effective_instruments: dict[str, dict[str, Any]] = {}
     supplied_instruments_raw = (
         mapping.get("instruments") if isinstance(mapping.get("instruments"), Mapping) else {}
     )
-    effective_instruments: dict[str, dict[str, Any]] = {}
     for k, v in supplied_instruments_raw.items():
         if isinstance(v, Mapping):
             effective_instruments[str(k)] = dict(v)
 
+    # Register every non-ISIN instrument question, even when it already has an answer.
     instrument_questions: dict[str, dict[str, Any]] = {}
-    parsed_rows: list[dict[str, Any]] = []
-    events: list[ParsedEvent] = []
-    instruments: dict[str, ParsedInstrument] = {}
+    row_instrument_key: dict[int, str] = {}
+    if name_col is not None or ticker_col is not None:
+        for row, _ft, _q, _b in active_rows:
+            n = row.row_number
+            row_isin = _cell(row, isin_col).upper() if isin_col is not None else ""
+            if row_isin:
+                continue
+            row_ticker = _cell(row, ticker_col).upper() if ticker_col is not None else ""
+            row_name = _cell(row, name_col) if name_col is not None else ""
+            if not row_ticker and not row_name:
+                continue
+            if row_ticker:
+                source, label = "ticker", row_ticker
+                key_core = _norm_key(row_ticker)
+            else:
+                source, label = "name", row_name
+                key_core = _norm_key(row_name)
+            key = f"{source}:{key_core}" if key_core else f"{source}:raw:{label.casefold()}"
+            row_instrument_key[n] = key
+            q = instrument_questions.get(key)
+            if q is None:
+                q = {
+                    "key": key,
+                    "label": label,
+                    "source": source,
+                    "count": 0,
+                    "candidates": [],
+                    "value": None,
+                }
+                instrument_questions[key] = q
+            q["count"] += 1
+    for key, q in instrument_questions.items():
+        label = q["label"]
+        source = q["source"]
+        supplied = effective_instruments.get(key)
+        value: dict[str, Any] | None = None
+        exact_matches: list[_CatalogueEntry] = []
+        if isinstance(supplied, Mapping) and (
+            supplied.get("isin") or supplied.get("existing")
+        ):
+            value = dict(supplied)
+            effective_instruments[key] = value
+        elif not saved_fit and requested_kind is not None:
+            norm = _norm_key(label)
+            if source == "ticker":
+                exact_matches = index.by_ticker.get(norm, [])
+            else:
+                exact_matches = index.by_name.get(norm, [])
+            if len(exact_matches) == 1:
+                value = _entry_dict(exact_matches[0])
+                effective_instruments[key] = value
+        q["value"] = value
+        q["candidates"] = _candidates_for(label, index, exact_matches)
+        raw_isin = str((value or {}).get("isin") or "").strip().upper()
+        if value is None:
+            missing.append(f"Choose the instrument for {_quoted(label)} or enter its ISIN.")
+        elif raw_isin and len(raw_isin) < 12:
+            # A half-typed ISIN is not an error; keep the partial value and ask for the rest.
+            value = {**value, "isin": raw_isin}
+            q["value"] = value
+            effective_instruments[key] = value
+            missing.append(
+                f"Enter the full 12-character ISIN for {_quoted(label)} or choose a candidate."
+            )
+        elif raw_isin:
+            clean_isin = valid_isin(raw_isin)
+            if clean_isin is None:
+                errors.add(
+                    f"ISIN for {_quoted(label)}: {_quoted(raw_isin)} isn't a valid ISIN."
+                )
+            else:
+                value = {**value, "isin": clean_isin}
+                q["value"] = value
+                effective_instruments[key] = value
+        elif not value.get("existing"):
+            missing.append(f"Choose the instrument for {_quoted(label)} or enter its ISIN.")
+    instrument_questions_list = list(instrument_questions.values())
+
+    # Amount basis is inferred from the raw table before instrument/account resolution so the
+    # panel can preselect it on the first request, even while other questions are still open.
+    has_charge_columns = bool(fee_cols) or stt_col is not None
+    amount_basis = (
+        mapping.get("amount_basis")
+        if mapping.get("amount_basis") in ("before_charges", "after_charges")
+        else None
+    )
+    basis_supplied = bool(mapping.get("_amount_basis_supplied")) and amount_basis is not None
+    basis_needed = amount_col is not None and has_charge_columns
+    basis_error = False
+    charges_are_credits = _as_bool(mapping.get("charges_are_credits"))
+
+    def _tolerance(qty_v: Decimal, price_v: Decimal) -> Decimal:
+        return qty_v * Decimal("0.00005") + price_v * Decimal("0.0005") + Decimal("0.01")
+
+    def _fits_values(
+        event_type: str,
+        qty_v: Decimal,
+        price_v: Decimal,
+        amount_v: Decimal,
+        charges_v: Decimal,
+        basis: str,
+    ) -> bool:
+        trade = (
+            amount_v - charges_v
+            if basis == "after_charges" and event_type == "BUY"
+            else amount_v + charges_v
+            if basis == "after_charges"
+            else amount_v
+        )
+        expected = qty_v * price_v
+        tol = _tolerance(qty_v, price_v)
+        if abs(trade - expected) <= tol:
+            return True
+        return bool(
+            requested_kind == "mutual_fund"
+            and event_type == "BUY"
+            and expected <= trade <= expected + (expected * Decimal("0.00005")) + tol
+        )
+
+    qty_heading_for_col = columns[quantity_col] if quantity_col is not None else "Quantity"
+    price_heading_for_col = columns[price_col] if price_col is not None else "Price"
+    amount_heading_for_col = columns[amount_col] if amount_col is not None else "Amount"
+    if basis_needed and amount_basis is None and not basis_supplied:
+        fit_rows: list[dict[str, Any]] = []
+        for row, forced_type, _q, _b in active_rows:
+            event_type = forced_type
+            qty_v: Decimal | None = None
+            if event_type is None:
+                if type_source == "quantity_sign":
+                    raw_q = _cell(row, quantity_col)
+                    parsed_q, err = _number_lookup(raw_q, number_cache) if raw_q else (None, "invalid")
+                    if parsed_q is None or parsed_q == 0:
+                        continue
+                    event_type = "SELL" if parsed_q < 0 else "BUY"
+                    qty_v = abs(parsed_q)
+                elif type_source == "buy_sell_columns":
+                    buy_raw = _cell(row, buy_qty_col)
+                    sell_raw = _cell(row, sell_qty_col)
+                    if bool(buy_raw) == bool(sell_raw):
+                        continue
+                    raw_q = buy_raw or sell_raw
+                    parsed_q, err = _number_lookup(raw_q, number_cache)
+                    if parsed_q is None or parsed_q == 0:
+                        continue
+                    event_type = "BUY" if buy_raw else "SELL"
+                    if buy_raw and parsed_q < 0:
+                        continue
+                    qty_v = abs(parsed_q)
+                elif type_source == "all_purchases":
+                    event_type = "BUY"
+                else:
+                    continue
+            if qty_v is None:
+                raw_q = _cell(row, quantity_col)
+                if not raw_q:
+                    continue
+                parsed_q, _err = _number_lookup(raw_q, number_cache)
+                if parsed_q is None or parsed_q <= 0:
+                    continue
+                qty_v = parsed_q
+            charges_v = Decimal("0")
+            bad = False
+            for fee_col in fee_cols:
+                raw_fee = _cell(row, fee_col)
+                if not raw_fee:
+                    continue
+                val, _err = _number_lookup(raw_fee, number_cache)
+                if val is None or (val < 0 and not charges_are_credits):
+                    bad = True
+                    break
+                charges_v += val
+            if bad:
+                continue
+            if stt_col is not None:
+                raw_stt = _cell(row, stt_col)
+                if raw_stt:
+                    val, _err = _number_lookup(raw_stt, number_cache)
+                    if val is None or (val < 0 and not charges_are_credits):
+                        continue
+                    charges_v += val
+            amount_v: Decimal | None = None
+            price_v: Decimal | None = None
+            if price_col is not None:
+                raw_price = _cell(row, price_col)
+                if raw_price:
+                    val, _err = _number_lookup(raw_price, number_cache)
+                    if val is not None:
+                        price_v = abs(val)
+            if amount_col is not None:
+                raw_amount = _cell(row, amount_col)
+                if raw_amount:
+                    val, _err = _number_lookup(raw_amount, number_cache)
+                    if val is not None:
+                        amount_v = abs(val)
+            if amount_v is None or price_v is None:
+                continue
+            fit_rows.append(
+                {
+                    "row": row,
+                    "row_number": row.row_number,
+                    "event_type": event_type or "BUY",
+                    "qty": qty_v,
+                    "price": price_v,
+                    "amount": amount_v,
+                    "charges": charges_v,
+                    "qty_heading": qty_heading_for_col,
+                    "price_heading": price_heading_for_col,
+                    "amount_heading": amount_heading_for_col,
+                    "amount_col": amount_col,
+                }
+            )
+        if fit_rows:
+            all_before = all(
+                _fits_values(
+                    r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "before_charges"
+                )
+                for r in fit_rows
+            )
+            all_after = all(
+                _fits_values(
+                    r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "after_charges"
+                )
+                for r in fit_rows
+            )
+            if all_before and not all_after:
+                amount_basis = "before_charges"
+            elif all_after and not all_before:
+                amount_basis = "after_charges"
+            elif all_before and all_after:
+                amount_basis = "before_charges"
+            else:
+                bad_row = next(
+                    (
+                        r
+                        for r in fit_rows
+                        if not _fits_values(
+                            r["event_type"],
+                            r["qty"],
+                            r["price"],
+                            r["amount"],
+                            r["charges"],
+                            "before_charges",
+                        )
+                        and not _fits_values(
+                            r["event_type"],
+                            r["qty"],
+                            r["price"],
+                            r["amount"],
+                            r["charges"],
+                            "after_charges",
+                        )
+                    ),
+                    fit_rows[0],
+                )
+                before_v = bad_row["amount"]
+                after_v = (
+                    bad_row["amount"] - bad_row["charges"]
+                    if bad_row["event_type"] == "BUY"
+                    else bad_row["amount"] + bad_row["charges"]
+                )
+                expected = bad_row["qty"] * bad_row["price"]
+                raw_amount = _cell(bad_row["row"], bad_row["amount_col"])
+                errors.add(
+                    f"Row {bad_row['row_number']}, {bad_row['amount_heading']}: "
+                    f"{_quoted(raw_amount)} doesn't match {bad_row['qty_heading']} × "
+                    f"{bad_row['price_heading']} ({_plain_dec(bad_row['qty'])} × "
+                    f"{_plain_dec(bad_row['price'])} = {_money_text(expected)}). Before charges "
+                    f"it reads {_money_text(before_v)}; after charges it reads "
+                    f"{_money_text(after_v)}. Check which column is Quantity, Price and Amount, "
+                    "or choose the amount basis. For a fund purchase, a little more than Units × "
+                    "NAV by stamp duty (0.005%) is allowed."
+                )
+                basis_error = True
+                amount_basis = None
+    if basis_needed:
+        if amount_basis is None and not basis_error:
+            missing.append(
+                "Choose whether the Amount column is before charges or after charges."
+            )
+        amount_question = {"needed": True, "value": amount_basis, "reason": None}
+    else:
+        amount_question = {"needed": False, "value": amount_basis, "reason": None}
+
+    # Process rows into records first so the amount basis can be checked across every row.
+    records: list[dict[str, Any]] = []
+    events_instruments: dict[str, ParsedInstrument] = {}
     accounts: dict[str, ParsedAccount] = {}
-    seen_occ: dict[tuple[str, str], int] = defaultdict(int)
     account_name = str(mapping.get("account_name") or "").strip()
-    amount_includes_fees = _as_bool(mapping.get("amount_includes_fees"))
-
-    def _add_instrument_question(
-        key: str, source: str, label: str, catalogue_exact: list[_CatalogueEntry]
-    ) -> None:
-        q = instrument_questions.get(key)
-        if q is None:
-            q = {
-                "key": key,
-                "label": label,
-                "source": source,
-                "count": 0,
-                "candidates": _candidates_for(label, catalogue, catalogue_exact),
-                "value": None,
-            }
-            instrument_questions[key] = q
-        q["count"] += 1
-        value = effective_instruments.get(key)
-        if isinstance(value, Mapping) and (value.get("isin") or value.get("existing")):
-            q["value"] = dict(value)
-
+    charges_are_credits = _as_bool(mapping.get("charges_are_credits"))
+    negative_charges_seen = False
     for row, forced_type, _q, _b in active_rows:
         row_number = row.row_number
-        # Type from quantity sign or separate columns.
         event_type = forced_type
         qty: Decimal | None = None
         qty_heading = columns[quantity_col] if quantity_col is not None else "Quantity"
@@ -1851,9 +822,7 @@ def _evaluate(
                     )
                     continue
                 if signed_qty == 0:
-                    errors.add(
-                        f"Row {row_number}, {qty_heading}: the quantity must not be zero."
-                    )
+                    errors.add(f"Row {row_number}, {qty_heading}: the quantity must not be zero.")
                     continue
                 event_type = "SELL" if signed_qty < 0 else "BUY"
                 qty = abs(signed_qty)
@@ -1862,45 +831,54 @@ def _evaluate(
                 sell_heading = columns[sell_qty_col] if sell_qty_col is not None else "Sell quantity"
                 buy_raw = _cell(row, buy_qty_col)
                 sell_raw = _cell(row, sell_qty_col)
-                buy_val = Decimal("0")
-                sell_val = Decimal("0")
-                bad = False
-                for raw_val, heading in ((buy_raw, buy_heading), (sell_raw, sell_heading)):
-                    if not raw_val:
-                        continue
-                    raw_parsed, num_err = _number_lookup(raw_val, number_cache)
-                    if raw_parsed is None:
-                        errors.add(
-                            f"Row {row_number}, {heading}: {_quoted(raw_val)} "
-                            f"{_number_error_message(num_err)}."
-                        )
-                        bad = True
-                        continue
-                    parsed_val = abs(raw_parsed)
-                    if heading == buy_heading:
-                        buy_val = parsed_val
-                    else:
-                        sell_val = parsed_val
-                if bad:
-                    continue
-                if buy_val > 0 and sell_val > 0:
+                if buy_raw and sell_raw:
                     errors.add(
                         f"Row {row_number}, {buy_heading} and {sell_heading}: fill in the buy "
                         "quantity or the sell quantity, not both."
                     )
                     continue
-                if buy_val <= 0 and sell_val <= 0:
+                if not buy_raw and not sell_raw:
                     errors.add(
                         f"Row {row_number}, {buy_heading} and {sell_heading}: both quantities "
                         "are blank."
                     )
                     continue
-                if buy_val > 0:
-                    event_type = "BUY"
-                    qty = buy_val
+                if buy_raw:
+                    buy_val, num_err = _number_lookup(buy_raw, number_cache)
+                    if buy_val is None:
+                        errors.add(
+                            f"Row {row_number}, {buy_heading}: {_quoted(buy_raw)} "
+                            f"{_number_error_message(num_err)}."
+                        )
+                        continue
+                    if buy_val < 0:
+                        errors.add(
+                            f"Row {row_number}, {buy_heading}: {_quoted(buy_raw)} is negative; "
+                            "a buy quantity can't be negative."
+                        )
+                        continue
+                    if buy_val == 0:
+                        errors.add(
+                            f"Row {row_number}, {buy_heading}: the quantity must be greater than zero."
+                        )
+                        continue
+                    event_type, qty = "BUY", buy_val
                 else:
-                    event_type = "SELL"
-                    qty = sell_val
+                    sell_val, num_err = _number_lookup(sell_raw, number_cache)
+                    if sell_val is None:
+                        errors.add(
+                            f"Row {row_number}, {sell_heading}: {_quoted(sell_raw)} "
+                            f"{_number_error_message(num_err)}."
+                        )
+                        continue
+                    # A minus in the sell column is the ordinary sign for a sale.
+                    qty_val = abs(sell_val)
+                    if qty_val == 0:
+                        errors.add(
+                            f"Row {row_number}, {sell_heading}: the quantity must be greater than zero."
+                        )
+                        continue
+                    event_type, qty = "SELL", qty_val
             elif type_source == "all_purchases":
                 event_type = "BUY"
             else:
@@ -1929,18 +907,14 @@ def _evaluate(
                 continue
             qty = qty_val
 
-        # Date for this row.
         raw_date = _cell(row, date_col)
         if not raw_date:
             errors.add(f"Row {row_number}, {date_heading}: the date is blank.")
             continue
         date_cell = date_cell_cache.get(row_number) or _classify_date(raw_date)
-        trade_date: date | None = None
         if date_cell.kind == "invalid":
-            # Already reported when the date column was checked; don't count it twice.
             continue
         if date_cell.kind == "numeric" and date_order is None:
-            # Date order still being asked about; don't invent a date.
             continue
         trade_date = _date_for_order(date_cell, date_order)
         if trade_date is None:
@@ -1954,8 +928,8 @@ def _evaluate(
             )
             continue
 
-
-        # Fees and STT (sum several fee columns).
+        # Fees and STT (several fee columns are added together; a negative is an error unless
+        # the person says the column's negative values are credits).
         fees_total = Decimal("0")
         row_bad = False
         for fee_col in fee_cols:
@@ -1970,7 +944,16 @@ def _evaluate(
                 )
                 row_bad = True
                 continue
-            fees_total += abs(raw_fee_value)
+            if raw_fee_value < 0:
+                negative_charges_seen = True
+                if not charges_are_credits:
+                    errors.add(
+                        f"Row {row_number}, {columns[fee_col]}: {_quoted(raw_fee)} is a negative "
+                        'charge. Tick "Negative charges are credits" if it is a credit.'
+                    )
+                    row_bad = True
+                    continue
+            fees_total += raw_fee_value
         stt_value = Decimal("0")
         if stt_col is not None:
             raw_stt = _cell(row, stt_col)
@@ -1982,12 +965,21 @@ def _evaluate(
                         f"{_number_error_message(num_err)}."
                     )
                     row_bad = True
+                elif raw_stt_value < 0:
+                    negative_charges_seen = True
+                    if not charges_are_credits:
+                        errors.add(
+                            f"Row {row_number}, {columns[stt_col]}: {_quoted(raw_stt)} is a negative "
+                            'charge. Tick "Negative charges are credits" if it is a credit.'
+                        )
+                        row_bad = True
+                    else:
+                        stt_value = raw_stt_value
                 else:
-                    stt_value = abs(raw_stt_value)
+                    stt_value = raw_stt_value
         if row_bad:
             continue
 
-        # Price and amount.
         price_heading = columns[price_col] if price_col is not None else "Price"
         amount_heading = columns[amount_col] if amount_col is not None else "Amount"
         price: Decimal | None = None
@@ -2015,95 +1007,42 @@ def _evaluate(
                     continue
                 amount_value = abs(raw_amount_value)
         if price is None and amount_value is None:
-            errors.add(
-                f"Row {row_number}, {amount_heading}: enter a price or an amount."
-            )
-            continue
-        net_amount: Decimal | None = None
-        if amount_value is not None:
-            net_amount = amount_value
-            if amount_includes_fees and amount_col is not None:
-                net_amount = amount_value - fees_total
-                if net_amount < 0:
-                    errors.add(
-                        f"Row {row_number}, {amount_heading}: {_quoted(row.cells[amount_col])} "
-                        "is less than the Fees columns."
-                    )
-                    continue
-                net_amount = net_amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if price is not None and net_amount is not None:
-            expected = qty * price
-            tolerance = qty * Decimal("0.00005") + price * Decimal("0.0005") + Decimal("0.01")
-            if abs(expected - net_amount) > tolerance:
-                comparison_amount = amount_value if amount_value is not None else net_amount
-                fee_note = " after fees" if amount_includes_fees else ""
-                errors.add(
-                    f"Row {row_number}, {amount_heading}: {_quoted(row.cells[amount_col] if amount_col is not None else comparison_amount)} "
-                    f"doesn't match the {qty_heading} column times the {price_heading} column "
-                    f"({_plain_dec(qty)} × {_plain_dec(price)} = {_money_text(expected)}){fee_note}."
-                )
-                continue
-            amount_final = net_amount
-            price_final = price
-        elif price is not None:
-            try:
-                with localcontext() as ctx:
-                    ctx.prec = 60
-                    amount_final = check_event_decimal_bounds(
-                        "amount", (qty * price).quantize(Decimal("0.01"))
-                    )
-            except (DecimalException, ValueError) as exc:
-                errors.add(f"Row {row_number}, {price_heading}: {exc}")
-                continue
-            price_final = price
-        else:
-            assert net_amount is not None
-            if qty == 0:
-                errors.add(f"Row {row_number}, {qty_heading}: the quantity must be greater than zero.")
-                continue
-            try:
-                with localcontext() as ctx:
-                    ctx.prec = 60
-                    price_final = check_event_decimal_bounds(
-                        "price",
-                        (net_amount / qty).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_UP),
-                    )
-            except (DecimalException, ValueError) as exc:
-                errors.add(f"Row {row_number}, {amount_heading}: {exc}")
-                continue
-            if price_final == 0 and net_amount > 0:
-                errors.add(
-                    f"Row {row_number}, {amount_heading}: the price would round to zero; check "
-                    "the quantity and amount."
-                )
-                continue
-            amount_final = net_amount
-        try:
-            validate_event_values(
-                event_type or "BUY", qty, price_final, amount_final
-            )
-        except ValueError as exc:
-            errors.add(f"Row {row_number}, {qty_heading}: {exc}")
+            errors.add(f"Row {row_number}, {amount_heading}: enter a price or an amount.")
             continue
 
         # Instrument resolution.
-        instrument: ParsedInstrument | None = None
         row_isin = _cell(row, isin_col).upper() if isin_col is not None else ""
         row_name = _cell(row, name_col) if name_col is not None else ""
         row_ticker = _cell(row, ticker_col).upper() if ticker_col is not None else ""
+        instrument: ParsedInstrument | None = None
+        provisional = False
         if row_isin:
             isin_heading = columns[isin_col] if isin_col is not None else "ISIN"
-            kind_error = _isin_kind_error(row_isin, requested_kind or "shares_etf")
-            if kind_error:
+            clean_isin = valid_isin(row_isin)
+            if clean_isin is None:
                 errors.add(
-                    f"Row {row_number}, {isin_heading}: {_quoted(row_isin)} {kind_error}."
+                    f"Row {row_number}, {isin_heading}: {_quoted(row_isin)} isn't a valid ISIN."
                 )
                 continue
-            existing = catalogue_by_isin.get(row_isin)
+            existing = index.by_isin.get(clean_isin)
+            kind, kind_err = instrument_kind_for_row(
+                isin=clean_isin,
+                name=row_name or (existing.name if existing else None),
+                ticker=row_ticker or (existing.ticker if existing else None),
+                file_kind=requested_kind,
+                existing_kind=existing.kind if existing else None,
+                category=existing.category if existing else None,
+                sub_category=existing.sub_category if existing else None,
+            )
+            if kind_err:
+                errors.add(
+                    f"Row {row_number}, {isin_heading}: {_quoted(clean_isin)} {kind_err}."
+                )
+                continue
             if existing is not None:
                 instrument = ParsedInstrument(
-                    instrument_key=row_isin,
-                    kind=existing.kind,
+                    instrument_key=clean_isin,
+                    kind=kind,
                     isin=existing.isin,
                     amfi_code=existing.amfi_code,
                     ticker=row_ticker or existing.ticker,
@@ -2117,112 +1056,131 @@ def _evaluate(
                     currency=existing.currency,
                 )
             else:
-                instrument, err = _instrument_parsed(
-                    {"isin": row_isin, "name": row_name, "ticker": row_ticker},
-                    file_kind=requested_kind or "shares_etf",
-                    catalogue_by_isin=catalogue_by_isin,
-                    fallback_name=row_name or row_ticker or row_isin,
-                    fallback_ticker=row_ticker,
+                instrument = ParsedInstrument(
+                    instrument_key=clean_isin,
+                    kind=kind,
+                    isin=clean_isin,
+                    amfi_code=None,
+                    ticker=row_ticker or None,
+                    exchange="NSE" if kind in ("equity", "etf", "sgb") else None,
+                    name=row_name or row_ticker or clean_isin,
                 )
-                if err:
+        else:
+            key = row_instrument_key.get(row_number)
+            if key is None:
+                heading = (
+                    columns[ticker_col]
+                    if ticker_col is not None
+                    else (columns[name_col] if name_col is not None else "Name")
+                )
+                errors.add(f"Row {row_number}, {heading}: enter a ticker, name or ISIN.")
+                continue
+            spec = effective_instruments.get(key)
+            provisional = False
+            spec_isin = (
+                str(spec.get("isin") or "").strip().upper()
+                if isinstance(spec, Mapping)
+                else ""
+            )
+            if not isinstance(spec, Mapping) or (spec_isin and len(spec_isin) < 12):
+                # Still show the sample row while the instrument question is open or a partial
+                # ISIN is being typed; the missing/answer list blocks preview and commit.
+                q_label = (
+                    instrument_questions.get(key, {}).get("label")
+                    or row_name
+                    or row_ticker
+                )
+                instrument = ParsedInstrument(
+                    instrument_key=f"pending:{key}",
+                    kind="mutual_fund" if requested_kind == "mutual_fund" else "equity",
+                    isin=None,
+                    amfi_code=None,
+                    ticker=row_ticker or None,
+                    exchange=None,
+                    name=q_label,
+                )
+                provisional = True
+                spec = None
+            if provisional:
+                pass
+            else:
+                assert isinstance(spec, Mapping)
+                if spec_isin:
+                    clean_isin = valid_isin(spec_isin)
+                    if clean_isin is None:
+                        continue  # Question validation already reported it.
+                else:
+                    clean_isin = None
+                existing = index.by_isin.get(clean_isin) if clean_isin else None
+                existing_by_ticker: _CatalogueEntry | None = None
+                existing_by_name: _CatalogueEntry | None = None
+                if existing is None and spec.get("existing"):
+                    if row_ticker:
+                        opts = index.by_ticker.get(_norm_key(row_ticker), [])
+                        if len(opts) == 1:
+                            existing_by_ticker = opts[0]
+                    if existing_by_ticker is None and row_name:
+                        opts = index.by_name.get(_norm_key(row_name), [])
+                        if len(opts) == 1:
+                            existing_by_name = opts[0]
+                base_existing = existing or existing_by_ticker or existing_by_name
+                kind, kind_err = instrument_kind_for_row(
+                    isin=clean_isin,
+                    name=str(spec.get("name") or row_name or (base_existing.name if base_existing else "")),
+                    ticker=str(spec.get("ticker") or row_ticker or (base_existing.ticker if base_existing else "")),
+                    file_kind=requested_kind,
+                    existing_kind=(
+                        base_existing.kind
+                        if base_existing is not None
+                        else (str(spec.get("kind")) if spec.get("existing") and spec.get("kind") else None)
+                    ),
+                    category=base_existing.category if base_existing else spec.get("category"),
+                    sub_category=(
+                        base_existing.sub_category if base_existing else spec.get("sub_category")
+                    ),
+                )
+                if kind_err:
+                    heading = "ISIN" if clean_isin else (
+                        columns[ticker_col] if ticker_col is not None else "Name"
+                    )
                     errors.add(
-                        f"Row {row_number}, {isin_heading}: {_quoted(row_isin)} {err}."
+                        f"Row {row_number}, {heading}: {_quoted(clean_isin or spec.get('name') or key)} "
+                        f"{kind_err}."
                     )
                     continue
-        else:
-            # No ISIN in this row: use saved/chosen instruments or exact catalogue matches.
-            ticker_key = f"ticker:{_norm_key(row_ticker)}" if row_ticker else None
-            name_key = f"name:{_norm_key(row_name)}" if row_name else None
-            spec: Mapping[str, Any] | None = None
-            matched_key: str | None = None
-            for candidate_key in (ticker_key, name_key):
-                if candidate_key and candidate_key in effective_instruments:
-                    cand_spec = effective_instruments[candidate_key]
-                    if isinstance(cand_spec, Mapping) and (
-                        cand_spec.get("isin") or cand_spec.get("existing")
-                    ):
-                        spec = cand_spec
-                        matched_key = candidate_key
-                        break
-            used_key: str | None = None
-            if spec is None:
-                # Try exact catalogue matches: ticker first, then name. Before the user picks
-                # the file's kind, only offer candidates; never guess the kind from a name.
-                if requested_kind is None or saved_fit:
-                    # Before a kind is chosen, or for a name the saved mapping does not hold yet,
-                    # only offer candidates. A new name is asked, never taken silently.
-                    ticker_matches = []
-                    name_matches = []
+                if base_existing is not None:
+                    instrument = ParsedInstrument(
+                        instrument_key=(
+                            clean_isin
+                            or base_existing.isin
+                            or f"{kind.upper()}:{(base_existing.ticker or base_existing.name).upper()}"
+                        ),
+                        kind=kind,
+                        isin=base_existing.isin,
+                        amfi_code=base_existing.amfi_code,
+                        ticker=str(spec.get("ticker") or base_existing.ticker or row_ticker or "") or None,
+                        exchange=base_existing.exchange,
+                        name=base_existing.name,
+                        amc=base_existing.amc,
+                        category=base_existing.category,
+                        sub_category=base_existing.sub_category,
+                        plan_type=base_existing.plan_type,
+                        option_type=base_existing.option_type,
+                        currency=base_existing.currency,
+                    )
                 else:
-                    ticker_matches = by_ticker.get(_norm_key(row_ticker), []) if row_ticker else []
-                    name_matches = by_name.get(_norm_key(row_name), []) if row_name else []
-                chosen_exact: list[_CatalogueEntry] = []
-                if len(ticker_matches) >= 1:
-                    chosen_exact = ticker_matches
-                    used_key = ticker_key
-                elif len(name_matches) >= 1:
-                    chosen_exact = name_matches
-                    used_key = name_key
-                if len(chosen_exact) == 1:
-                    entry = chosen_exact[0]
-                    spec = _entry_dict(entry)
-                    matched_key = used_key or (ticker_key or name_key)
-                else:
-                    # Ask with candidates (or all exact matches when more than one).
-                    if not row_ticker and not row_name:
-                        heading = (
-                            columns[ticker_col]
-                            if ticker_col is not None
-                            else (columns[name_col] if name_col is not None else "Name")
-                        )
-                        errors.add(
-                            f"Row {row_number}, {heading}: enter a ticker, name or ISIN."
-                        )
-                        continue
-                    if row_ticker:
-                        source, key, label = "ticker", ticker_key or "", row_ticker
-                        exact = by_ticker.get(_norm_key(row_ticker), [])
-                    else:
-                        source, key, label = "name", name_key or "", row_name
-                        exact = by_name.get(_norm_key(row_name), [])
-                    _add_instrument_question(key, source, label, exact)
-                    question = instrument_questions.get(key)
-                    if question is not None:
-                        qval = question.get("value")
-                        if not isinstance(qval, Mapping) or not (
-                            qval.get("isin") or qval.get("existing")
-                        ):
-                            continue
-                        spec = qval
-                        matched_key = key
-                    else:
-                        continue
-            if spec is None:
-                continue
-            if matched_key is None:
-                matched_key = ticker_key or name_key
-            heading = columns[name_col] if name_col is not None else "Name"
-            if not row_name and not row_ticker and not spec.get("name"):
-                errors.add(
-                    f"Row {row_number}, {heading}: enter a name, ticker or ISIN."
-                )
-                continue
-            # Validate chosen spec once per row, with its row number.
-            instrument, err = _instrument_parsed(
-                spec,
-                file_kind=requested_kind or "shares_etf",
-                catalogue_by_isin=catalogue_by_isin,
-                fallback_name=row_name or str(spec.get("name") or ""),
-                fallback_ticker=row_ticker or str(spec.get("ticker") or ""),
-            )
-            if err:
-                errors.add(
-                    f"Row {row_number}, {'ISIN' if row_isin or spec.get('isin') else heading}: "
-                    f"{err}."
-                )
-                continue
-            if matched_key is not None:
-                effective_instruments[matched_key] = {
+                    inst_ticker = str(spec.get("ticker") or row_ticker or "").strip().upper() or None
+                    inst_name = str(spec.get("name") or row_name or inst_ticker or clean_isin or "").strip()
+                    instrument = ParsedInstrument(
+                        instrument_key=clean_isin or f"{kind.upper()}:{inst_ticker or inst_name.upper()}",
+                        kind=kind,
+                        isin=clean_isin,
+                        amfi_code=None,
+                        ticker=inst_ticker,
+                        exchange="NSE" if kind in ("equity", "etf", "sgb") else None,
+                        name=inst_name or inst_ticker or clean_isin or "Instrument",
+                    )
+                effective_instruments[key] = {
                     "isin": instrument.isin,
                     "ticker": instrument.ticker,
                     "name": instrument.name,
@@ -2230,7 +1188,7 @@ def _evaluate(
                     **({"existing": True} if instrument.isin is None else {}),
                 }
         assert instrument is not None
-        # Account for this row.
+
         row_account = _cell(row, account_col) if account_col is not None else ""
         if requested_kind == "mutual_fund":
             acc_kind = "mf_folio"
@@ -2250,80 +1208,232 @@ def _evaluate(
                 external_id=ext_id,
                 detected_pan=None,
             )
-        if instrument.instrument_key not in instruments:
-            instruments[instrument.instrument_key] = instrument
+        if not provisional and instrument.instrument_key not in events_instruments:
+            events_instruments[instrument.instrument_key] = instrument
         txn_id = _cell(row, txn_col) if txn_col is not None else ""
-        detail: dict[str, Any] = {}
-        if stt_value > 0:
-            detail["stt"] = str(stt_value)
-        if txn_id:
-            detail["transaction_id"] = txn_id
-        dedup = compute_dedup_key(
-            event_type=event_type or "BUY",
-            instrument_key=instrument.instrument_key,
-            trade_date=trade_date,
-            quantity=qty,
-            amount=amount_final,
-            external_ref=txn_id or None,
-        )
-        occ = seen_occ[(acc_key, dedup)]
-        seen_occ[(acc_key, dedup)] += 1
-        event = ParsedEvent(
-            account_key=acc_key,
-            instrument_key=instrument.instrument_key,
-            event_type=event_type or "BUY",
-            trade_date=trade_date,
-            settle_date=None,
-            quantity=qty,
-            price=price_final,
-            amount=amount_final,
-            fees=fees_total,
-            dedup_key=dedup,
-            occurrence_index=occ,
-            detail=detail,
-            description=f"Mapped {event_type or 'BUY'} {instrument.name}",
-        )
-        events.append(event)
-        parsed_rows.append(
+        records.append(
             {
-                "date": _format_date_sample(trade_date),
-                "event_type": "Buy" if event.event_type == "BUY" else "Sell",
-                "name": instrument.name,
-                "quantity": _plain_dec(qty),
-                "price": _plain_dec(price_final),
-                "amount": _money_text(amount_final),
-                "fees": _money_text(fees_total),
-                "stt": _money_text(stt_value) if stt_value > 0 else None,
+                "row": row,
+                "row_number": row_number,
+                "event_type": event_type or "BUY",
+                "qty": qty,
+                "trade_date": trade_date,
+                "fees_total": fees_total,
+                "stt_value": stt_value,
+                "price": price,
+                "amount_value": amount_value,
+                "instrument": instrument,
+                "provisional": provisional,
+                "account_key": acc_key,
+                "txn_id": txn_id,
+                "qty_heading": qty_heading,
+                "price_heading": price_heading,
+                "amount_heading": amount_heading,
+                "amount_heading_idx": amount_col,
+                "price_heading_idx": price_col,
             }
         )
 
-    # Any instrument questions still open (including rows we skipped above with unresolved key).
-    # Rows with unresolved keys were counted in _add_instrument_question; add any maps keys not
-    # present in current rows? No, only active file rows matter.
-    instrument_questions_list: list[dict[str, Any]] = []
-    for key, q in instrument_questions.items():
-        value = effective_instruments.get(key)
-        if isinstance(value, Mapping) and (value.get("isin") or value.get("existing")):
-            q["value"] = dict(value)
-        else:
-            q["value"] = None
-            missing.append(
-                f"Choose the instrument for {_quoted(q['label'])} or enter its ISIN."
+    # Add events from the records once the amount basis is known.
+    events: list[ParsedEvent] = []
+    sample_rows: list[dict[str, Any]] = []
+    seen_occ: dict[tuple[str, str], int] = defaultdict(int)
+    can_finalize = not basis_error and (not basis_needed or amount_basis is not None)
+    if can_finalize:
+        for rec in records:
+            row = rec["row"]
+            row_number = rec["row_number"]
+            event_type = rec["event_type"]
+            qty = rec["qty"]
+            price = rec["price"]
+            amount_value = rec["amount_value"]
+            fees_total = rec["fees_total"]
+            stt_value = rec["stt_value"]
+            charges = fees_total + stt_value
+            price_heading = rec["price_heading"]
+            amount_heading = rec["amount_heading"]
+            qty_heading = rec["qty_heading"]
+            price_final: Decimal
+            amount_final: Decimal
+            stamp_accepted = False
+            if amount_value is not None:
+                if basis_needed and amount_basis == "after_charges":
+                    trade_amount = (
+                        amount_value - charges
+                        if event_type == "BUY"
+                        else amount_value + charges
+                    )
+                else:
+                    trade_amount = amount_value
+                if trade_amount < 0:
+                    errors.add(
+                        f"Row {row_number}, {amount_heading}: "
+                        f"{_quoted(_cell(row, rec['amount_heading_idx']))} gives a negative trade "
+                        f"value of {_money_text(trade_amount)} after charges."
+                    )
+                    continue
+                if price is not None:
+                    expected = qty * price
+                    tol = _tolerance(qty, price)
+                    stamp_ok = (
+                        requested_kind == "mutual_fund"
+                        and event_type == "BUY"
+                        and trade_amount >= expected
+                        and trade_amount <= expected + (expected * Decimal("0.00005")) + tol
+                    )
+                    if not stamp_ok and abs(trade_amount - expected) > tol:
+                        before_v = (
+                            amount_value
+                            if not (basis_needed and amount_basis == "after_charges")
+                            else (
+                                amount_value
+                            )
+                        )
+                        after_v = (
+                            amount_value - charges
+                            if event_type == "BUY"
+                            else amount_value + charges
+                        )
+                        raw_amount = _cell(row, rec["amount_heading_idx"])
+                        extra = (
+                            " For a fund purchase, a little more than Units × NAV by stamp duty "
+                            "(0.005%) is allowed; check the Units, NAV and Amount columns."
+                            if requested_kind in ("mutual_fund", None) and event_type == "BUY"
+                            else " Change the Quantity, Price or Amount column so they agree."
+                        )
+                        results = (
+                            f" Before charges it reads {_money_text(before_v if basis_needed else amount_value)};"
+                            f" after charges it reads {_money_text(after_v)}."
+                            if basis_needed
+                            else ""
+                        )
+                        errors.add(
+                            f"Row {row_number}, {amount_heading}: "
+                            f"{_quoted(raw_amount)} doesn't match {qty_heading} × {price_heading} "
+                            f"({_plain_dec(qty)} × {_plain_dec(price)} = {_money_text(expected)})."
+                            f"{results}{extra}"
+                        )
+                        continue
+                    price_final = price
+                    amount_final = trade_amount
+                    stamp_accepted = stamp_ok
+                else:
+                    if qty == 0:
+                        errors.add(
+                            f"Row {row_number}, {qty_heading}: the quantity must be greater than zero."
+                        )
+                        continue
+                    try:
+                        with localcontext() as ctx:
+                            ctx.prec = 60
+                            price_final = check_event_decimal_bounds(
+                                "price",
+                                (trade_amount / qty).quantize(
+                                    Decimal("0.00000001"), rounding=ROUND_HALF_UP
+                                ),
+                            )
+                    except (DecimalException, ValueError) as exc:
+                        errors.add(f"Row {row_number}, {amount_heading}: {exc}")
+                        continue
+                    if price_final == 0 and trade_amount > 0:
+                        errors.add(
+                            f"Row {row_number}, {amount_heading}: the price would round to zero; "
+                            "check the quantity and amount."
+                        )
+                        continue
+                    amount_final = trade_amount
+            else:
+                assert price is not None
+                try:
+                    with localcontext() as ctx:
+                        ctx.prec = 60
+                        amount_final = check_event_decimal_bounds(
+                            "amount", (qty * price).quantize(Decimal("0.01"))
+                        )
+                except (DecimalException, ValueError) as exc:
+                    errors.add(f"Row {row_number}, {price_heading}: {exc}")
+                    continue
+                price_final = price
+            if not stamp_accepted:
+                try:
+                    validate_event_values(event_type, qty, price_final, amount_final)
+                except ValueError as exc:
+                    errors.add(f"Row {row_number}, {qty_heading}: {exc}")
+                    continue
+            else:
+                if amount_final > 0 and price_final <= 0:
+                    errors.add(
+                        f"Row {row_number}, {price_heading}: the price must be greater than zero."
+                    )
+                    continue
+            instrument = rec["instrument"]
+            if rec.get("provisional"):
+                if len(sample_rows) < 5:
+                    sample_rows.append(
+                        {
+                            "date": _format_date_sample(rec["trade_date"]),
+                            "event_type": "Buy" if event_type == "BUY" else "Sell",
+                            "name": instrument.name,
+                            "quantity": _plain_dec(qty),
+                            "price": _plain_dec(price_final),
+                            "amount": _money_text(amount_final),
+                            "fees": _money_text(fees_total),
+                            "stt": _money_text(stt_value) if stt_value != 0 else None,
+                        }
+                    )
+                continue
+            detail: dict[str, Any] = {}
+            if stt_value != 0:
+                detail["stt"] = format(stt_value, "f")
+            if rec["txn_id"]:
+                detail["transaction_id"] = rec["txn_id"]
+            dedup = compute_dedup_key(
+                event_type=event_type,
+                instrument_key=instrument.instrument_key,
+                trade_date=rec["trade_date"],
+                quantity=qty,
+                amount=amount_final,
+                external_ref=rec["txn_id"] or None,
             )
-        instrument_questions_list.append(q)
-    # Also validate user-supplied instrument answers that were not asked because catalogue matched?
-    # They may have overridden an exact match: effective_instruments keys were checked in row loop.
-    # Ensure instruments dict includes only those actually used plus those answered? Effective
-    # mapping output keeps keys resolved; keep only keys that are relevant to this file's rows or
-    # were already there; avoid storing old row-specific junk from a changed column layout.
-    # Build left_out summaries in insertion order.
+            occ = seen_occ[(rec["account_key"], dedup)]
+            seen_occ[(rec["account_key"], dedup)] += 1
+            event = ParsedEvent(
+                account_key=rec["account_key"],
+                instrument_key=instrument.instrument_key,
+                event_type=event_type,
+                trade_date=rec["trade_date"],
+                settle_date=None,
+                quantity=qty,
+                price=price_final,
+                amount=amount_final,
+                fees=fees_total,
+                dedup_key=dedup,
+                occurrence_index=occ,
+                detail=detail,
+                description=f"Mapped {event_type} {instrument.name}",
+            )
+            events.append(event)
+            if len(sample_rows) < 5:
+                sample_rows.append(
+                    {
+                        "date": _format_date_sample(rec["trade_date"]),
+                        "event_type": "Buy" if event_type == "BUY" else "Sell",
+                        "name": instrument.name,
+                        "quantity": _plain_dec(qty),
+                        "price": _plain_dec(price_final),
+                        "amount": _money_text(amount_final),
+                        "fees": _money_text(fees_total),
+                        "stt": _money_text(stt_value) if stt_value != 0 else None,
+                    }
+                )
+
+    # Left-out summaries and warnings.
     left_out: list[dict[str, Any]] = [
         {"reason": reason, "count": count}
         for reason, count in total_counts.items()
         if count
     ]
     total_left = sum(total_counts.values())
-    warnings: list[str] = []
     if total_left:
         bits = []
         for reason, count in total_counts.items():
@@ -2352,14 +1462,12 @@ def _evaluate(
     if from_saved:
         warnings.append("Used the saved column mapping for these columns.")
 
-    # Contract effective mapping output.
     output_words: dict[str, str] = {}
     for key in word_counts:
         display = word_display.get(key, key)
         meaning = word_meaning_by_key.get(key)
         if meaning:
             output_words[display] = meaning
-    # Keep words for questions only (current file). Remove internal keys.
     output_mapping: dict[str, Any] = {
         "file_kind": table.kind,
         "columns": columns,
@@ -2370,22 +1478,22 @@ def _evaluate(
         "date_order": date_order,
         "type_source": type_source,
         "words": output_words,
+        "status_words": output_status_words,
         "instruments": dict(effective_instruments),
-        "amount_includes_fees": amount_includes_fees,
+        "amount_basis": amount_basis,
+        "charges_are_credits": charges_are_credits,
     }
-
-    # Add sheet/formula notices and missing kind/other questions.
     plan: dict[str, Any] = {
         "file_kind": table.kind,
         "file_kind_label": table.kind_label,
         "columns": [
             {
-                "index": index,
+                "index": index_i,
                 "name": name,
-                "field": fields[index],
-                "suggested_field": _suggest_fields(columns)[index],
+                "field": fields[index_i],
+                "suggested_field": _suggest_fields(columns)[index_i],
             }
-            for index, name in enumerate(columns)
+            for index_i, name in enumerate(columns)
         ],
         "sheets": table.sheets,
         "selected_sheet": table.selected_sheet,
@@ -2400,38 +1508,43 @@ def _evaluate(
         "nps_notice": nps_notice,
         "mapping": output_mapping,
         "questions": {
-            "kind": {
-                "needed": requested_kind is None,
-                "value": requested_kind,
-            },
+            "kind": {"needed": requested_kind is None, "value": requested_kind},
             "date_order": date_question,
             "type_source": {
                 "needed": type_source is None,
                 "value": type_source if type_source in TYPE_SOURCES else None,
                 "options": ["quantity_sign", "buy_sell_columns", "all_purchases"],
             },
+            "amount_basis": amount_question,
+            "charges_are_credits": {
+                "needed": has_charge_columns,
+                "value": charges_are_credits,
+                "reason": (
+                    "Negative Fees or STT values are an error unless they are credits."
+                    if negative_charges_seen and not charges_are_credits
+                    else None
+                ),
+            },
             "words": word_questions,
+            "status_columns": status_questions,
             "instruments": instrument_questions_list,
         },
-        "sample_rows": parsed_rows[:5],
+        "sample_rows": sample_rows,
         "left_out": left_out,
         "errors": list(errors.items),
         "error_count": errors.total,
         "missing": list(dict.fromkeys(missing)),
     }
     plan["can_preview"] = (
-        not plan["errors"]
-        and not plan["missing"]
-        and not table.sheet_question
+        not plan["errors"] and not plan["missing"] and not table.sheet_question
     )
-
     statement: ParsedStatement | None = None
     if plan["can_preview"]:
         statement = ParsedStatement(
             source_kind=SOURCE_KIND,
             parser_version=PARSER_VERSION,
             accounts=list(accounts.values()),
-            instruments=instruments,
+            instruments=events_instruments,
             events=events,
             snapshots=[],
             warnings=warnings,
@@ -2480,7 +1593,10 @@ def analyze_mapping(
                     "value": None,
                     "options": ["quantity_sign", "buy_sell_columns", "all_purchases"],
                 },
+                "amount_basis": {"needed": False, "value": None, "reason": None},
+                "charges_are_credits": {"needed": False, "value": False, "reason": None},
                 "words": [],
+                "status_columns": [],
                 "instruments": [],
             },
             "sample_rows": [],
@@ -2553,7 +1669,6 @@ def parse_mapped(
         effective,
         from_saved=from_saved,
         saved_fit=False,
-        for_preview=True,
     )
     if plan["errors"] or plan["missing"] or not plan["can_preview"] or statement is None:
         raise MappingQuestionsError(
@@ -2590,7 +1705,6 @@ def parse_with_saved_mapping(
         effective,
         from_saved=True,
         saved_fit=True,
-        for_preview=True,
     )
     if plan["errors"] or plan["missing"] or not plan["can_preview"] or statement is None:
         raise MappingQuestionsError(

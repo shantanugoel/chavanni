@@ -675,7 +675,7 @@ def test_error_message_names_row_column_cuts_value_and_limits_to_20(tmp_path: Pa
     conn.close()
 
 
-def test_mismatching_amount_and_amount_includes_fees(tmp_path: Path) -> None:
+def test_mismatching_amount_and_amount_after_charges(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
@@ -699,7 +699,7 @@ def test_mismatching_amount_and_amount_includes_fees(tmp_path: Path) -> None:
         plan2,
         kind="shares_etf",
         account_name="Made Up Broker",
-        amount_includes_fees=True,
+        amount_basis="after_charges",
     )
     good["instruments"] = dict(plan2["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, with_fees, "fees.csv", good)
@@ -1262,3 +1262,1082 @@ def test_empty_rows_and_subtotal_rows_are_shown_as_left_out(tmp_path: Path) -> N
     assert "Left out 3 rows" in warning
     assert "Empty row" in warning and "Subtotal row" in warning and "Total row" in warning
     conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Review fixes for PR #155
+# --------------------------------------------------------------------------------------
+
+
+def test_amount_after_charges_buy_and_sale_include_stt(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="RELIANCE", name="Reliance Industries Ltd")
+    raw = (
+        b"Date,Type,Ticker,Qty,Price,Amount,Brokerage,GST,STT\n"
+        b"2026-04-10,Buy,RELIANCE,10,2500.00,25123.60,20.00,3.60,100.00\n"
+        b"2026-04-11,Sell,RELIANCE,10,2600.00,25872.40,20.00,3.60,104.00\n"
+    )
+    plan = plan_file(conn, raw, "charges.csv")
+    amount_q = plan["questions"]["amount_basis"]
+    assert amount_q["needed"] is True
+    assert amount_q["value"] == "after_charges"
+    assert plan["can_preview"] is False  # account/kind still to answer
+    mapping = unique_mapping(
+        plan,
+        kind="shares_etf",
+        account_name="Made Up Broker",
+        amount_basis=amount_q["value"],
+    )
+    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+    prev = preview_mapped(conn, raw, "charges.csv", mapping)
+    buy = next(d for d in prev.diff_events if d.event_type == "BUY")
+    sell = next(d for d in prev.diff_events if d.event_type == "SELL")
+    assert buy.amount == Decimal("25000.00")
+    assert buy.price == Decimal("2500.00")
+    assert buy.fees == Decimal("23.60")
+    assert buy.event.detail["stt"] == "100.00"
+    assert sell.amount == Decimal("26000.00")
+    assert sell.price == Decimal("2600.00")
+    assert sell.fees == Decimal("23.60")
+    assert sell.event.detail["stt"] == "104.00"
+    assert [r["amount"] for r in plan["sample_rows"]] == ["25000.00", "26000.00"]
+    conn.close()
+
+
+def test_amount_basis_neither_fits_names_row_with_both_results(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="RELIANCE", name="Reliance Industries Ltd")
+    raw = (
+        b"Date,Type,Ticker,Qty,Price,Amount,Fees,STT\n"
+        b"2026-04-10,Buy,RELIANCE,10,2500.00,26000.00,20.00,100.00\n"
+    )
+    plan = plan_file(conn, raw, "bad-charges.csv")
+    assert plan["questions"]["amount_basis"]["needed"] is True
+    text = " ".join(plan["errors"])
+    assert "Row 2" in text
+    assert "26000.00" in text and "25880.00" in text
+    conn.close()
+
+
+def test_amount_basis_question_asked_without_price_and_blocks(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="RELIANCE", name="Reliance Industries Ltd")
+    raw = (
+        b"Date,Type,Ticker,Qty,Amount,Fees,STT\n"
+        b"2026-04-10,Buy,RELIANCE,10,25123.60,23.60,100.00\n"
+        b"2026-04-11,Sell,RELIANCE,10,25872.40,23.60,104.00\n"
+    )
+    plan = plan_file(conn, raw, "no-price.csv")
+    q = plan["questions"]["amount_basis"]
+    assert q["needed"] is True and q["value"] is None
+    assert any("amount" in m.lower() and "charges" in m.lower() for m in plan["missing"])
+    mapping = unique_mapping(
+        plan, kind="shares_etf", account_name="Made Up Broker", amount_basis="after_charges"
+    )
+    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+    events = preview_mapped(conn, raw, "no-price.csv", mapping).diff_events
+    buy = next(e for e in events if e.event_type == "BUY")
+    sell = next(e for e in events if e.event_type == "SELL")
+    assert buy.amount == Decimal("25000.00")
+    assert buy.price == Decimal("2500")
+    assert sell.amount == Decimal("26000.00")
+    assert sell.price == Decimal("2600")
+    conn.close()
+
+
+def _commit_parsed(conn, cfg, parsed, filename: str):
+    import hashlib
+
+    from chavanni.core.ingest.pipeline import commit_import, preview_statement
+
+    prev = preview_statement(
+        conn, parsed, hashlib.sha256(filename.encode()).hexdigest(), filename
+    )
+    return commit_import(
+        conn,
+        cfg,
+        prev,
+        filename.encode(),
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+    )
+
+
+def test_same_trade_from_another_source_is_a_conflict_not_new(tmp_path: Path) -> None:
+    from chavanni.core.ingest.models import (
+        ParsedAccount,
+        ParsedEvent,
+        ParsedInstrument,
+        ParsedStatement,
+        compute_dedup_key,
+    )
+
+    cfg, conn = setup(tmp_path)
+    # CAS-like mutual fund purchase of 100 units, then the same purchase from a mapped table.
+    fund_isin = "INF179K01UT0"
+    dedup = compute_dedup_key(
+        event_type="BUY",
+        instrument_key=fund_isin,
+        trade_date=date(2026, 4, 10),
+        quantity=Decimal("100"),
+        amount=Decimal("10000"),
+    )
+    parsed = ParsedStatement(
+        source_kind="cas_cams",
+        parser_version="test-cas-v1",
+        accounts=[
+            ParsedAccount(
+                account_key="mf_folio:HDFC Mutual Fund:12345/67",
+                kind="mf_folio",
+                institution="HDFC Mutual Fund",
+                external_id="12345/67",
+                detected_pan=PAN,
+            )
+        ],
+        instruments={
+            fund_isin: ParsedInstrument(
+                instrument_key=fund_isin,
+                kind="mutual_fund",
+                isin=fund_isin,
+                amfi_code=None,
+                ticker=None,
+                exchange=None,
+                name="HDFC Flexi Cap Fund",
+            )
+        },
+        events=[
+            ParsedEvent(
+                account_key="mf_folio:HDFC Mutual Fund:12345/67",
+                instrument_key=fund_isin,
+                event_type="BUY",
+                trade_date=date(2026, 4, 10),
+                settle_date=None,
+                quantity=Decimal("100"),
+                price=Decimal("1000"),
+                amount=Decimal("10000"),
+                fees=Decimal("0"),
+                dedup_key=dedup,
+                occurrence_index=0,
+            )
+        ],
+        snapshots=[],
+    )
+    _commit_parsed(conn, cfg, parsed, "cas-hdfc.csv")
+    raw = (
+        b"Date,Scheme Name,ISIN,Folio,Type,Units,Amount\n"
+        b"10-Apr-2026,HDFC Flexi Cap Fund,INF179K01UT0,12345/67,Purchase,100,10000\n"
+    )
+    plan = plan_file(conn, raw, "mapped-hdfc.csv")
+    mapping = unique_mapping(plan, kind="mutual_fund", account_name="HDFC Mutual Fund")
+    prev = preview_mapped(conn, raw, "mapped-hdfc.csv", mapping)
+    row = prev.diff_events[0]
+    assert row.status == "conflict", row.reason
+    assert row.reason and "cas-hdfc.csv" in row.reason
+    assert prev.new_count == 0
+    # Two identical trades in the new file against one in the ledger: one conflict, one new.
+    two = raw + b"10-Apr-2026,HDFC Flexi Cap Fund,INF179K01UT0,12345/67,Purchase,100,10000\n"
+    plan2 = plan_file(conn, two, "mapped-hdfc-two.csv")
+    mapping2 = unique_mapping(plan2, kind="mutual_fund", account_name="HDFC Mutual Fund")
+    prev2 = preview_mapped(conn, two, "mapped-hdfc-two.csv", mapping2)
+    assert [d.status for d in prev2.diff_events] == ["conflict", "new"]
+    commit_import(
+        conn,
+        cfg,
+        prev2,
+        two,
+        pan_confirmations={u.account_key: PAN for u in prev2.unconfirmed_accounts},
+    )
+    assert holdings_units(conn, fund_isin) == Decimal("200")  # conflict skipped, new added
+    conn.close()
+
+
+def test_same_zerodha_trade_with_trade_id_is_a_conflict(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="RELIANCE", name="Reliance Industries Ltd")
+    tb = (
+        b"symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
+        b"RELIANCE,INE002A01018,2026-04-10,NSE,EQ,sell,10,2600.00,ZD-7\n"
+    )
+    p = preview_import(conn, tb, "zerodha.csv")
+    commit_import(
+        conn, cfg, p, tb, pan_confirmations={u.account_key: PAN for u in p.unconfirmed_accounts}
+    )
+    # Find the Zerodha account external id for the mapped file.
+    ext = conn.execute("SELECT external_id FROM accounts WHERE institution = 'Zerodha'").fetchone()[0]
+    raw = (
+        b"Date,Type,Name,ISIN,Folio,Qty,Price,Trade ID\n"
+        + f"2026-04-10,Sell,Reliance Industries Ltd,INE002A01018,{ext},10,2600.00,ZD-7\n".encode()
+    )
+    plan = plan_file(conn, raw, "mapped-zerodha.csv")
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Zerodha")
+    prev = preview_mapped(conn, raw, "mapped-zerodha.csv", mapping)
+    row = prev.diff_events[0]
+    assert row.status == "conflict", row.reason
+    assert "zerodha.csv" in row.reason
+    assert prev.conflict_count == 1 and prev.new_count == 0
+    conn.close()
+
+
+def test_same_chavanni_csv_trade_from_mapped_file_is_a_conflict(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="RELIANCE", name="Reliance Industries Ltd")
+    csv = (
+        b"account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+        b"ACC1,ABCDE1234F,equity,INE002A01018,RELIANCE,Reliance Industries Ltd,BUY,2026-04-10,10,2500,25000,0\n"
+    )
+    p = preview_import(conn, csv, "chavanni.csv")
+    commit_import(
+        conn, cfg, p, csv, pan_confirmations={u.account_key: PAN for u in p.unconfirmed_accounts}
+    )
+    raw = (
+        b"Date,Type,Name,ISIN,Folio,Qty,Price\n"
+        b"2026-04-10,Buy,Reliance Industries Ltd,INE002A01018,ACC1,10,2500\n"
+    )
+    plan = plan_file(conn, raw, "mapped-csv.csv")
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Broker")
+    prev = preview_mapped(conn, raw, "mapped-csv.csv", mapping)
+    row = prev.diff_events[0]
+    assert row.status == "conflict", row.reason
+    assert "chavanni.csv" in row.reason
+    assert holdings_units(conn, REL) == Decimal("10")
+    conn.close()
+
+
+def test_instrument_answer_stays_on_screen_and_can_be_changed(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="mutual_fund", isin=MF_REGULAR, ticker=None, name="Made Up Flexi Cap Regular Growth")
+    add_instrument(conn, kind="mutual_fund", isin=MF_DIRECT, ticker=None, name="Made Up Flexi Cap Direct Growth")
+    raw = (
+        b"Date,Scheme Name,Type,Units,Amount\n"
+        b"10-Apr-2026,Made Up Flexi Cap Growth,Purchase,10,1000\n"
+    )
+    plan = plan_file(conn, raw, "fund.csv")
+    q = plan["questions"]["instruments"][0]
+    mapping = unique_mapping(plan, kind="mutual_fund", account_name="Made Up MF")
+    mapping["instruments"][q["key"]] = {
+        "isin": MF_DIRECT, "name": "Made Up Flexi Cap Direct Growth", "kind": "mutual_fund"
+    }
+    plan2 = plan_file(conn, raw, "fund.csv", mapping=mapping)
+    q2 = [x for x in plan2["questions"]["instruments"] if x["key"] == q["key"]]
+    assert q2 and q2[0]["value"] and q2[0]["value"]["isin"] == MF_DIRECT
+    # Change the answer to the other fund; it is imported as that fund.
+    mapping["instruments"][q["key"]] = {
+        "isin": MF_REGULAR, "name": "Made Up Flexi Cap Regular Growth", "kind": "mutual_fund"
+    }
+    prev = preview_mapped(conn, raw, "fund.csv", mapping)
+    assert prev.diff_events[0].isin == MF_REGULAR
+    # Answering through the panel keeps the question listed and saved mapping offers it.
+    commit_import(
+        conn, cfg, prev, raw, pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts}
+    )
+    saved_plan = plan_file(conn, raw, "fund-again.csv")
+    sq = saved_plan["questions"]["instruments"]
+    assert sq and sq[0]["value"] and sq[0]["value"]["isin"] == MF_REGULAR
+    mapping2 = unique_mapping(saved_plan)
+    mapping2["instruments"][sq[0]["key"]] = {
+        "isin": MF_DIRECT, "name": "Made Up Flexi Cap Direct Growth", "kind": "mutual_fund"
+    }
+    # Duplicate/conflict preview still shows the changed instrument on the row.
+    prev2 = preview_mapped(conn, raw, "fund-again.csv", mapping2)
+    assert prev2.diff_events[0].isin == MF_DIRECT
+    conn.close()
+
+
+def test_partial_isin_is_not_an_error_and_field_stays(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="mutual_fund", isin=MF_REGULAR, ticker=None, name="Made Up Flexi Cap Regular Growth")
+    raw = (
+        b"Date,Scheme Name,Type,Units,Amount\n"
+        b"10-Apr-2026,Made Up Brand New Fund,Purchase,10,1000\n"
+    )
+    plan = plan_file(conn, raw, "new-fund.csv")
+    key = plan["questions"]["instruments"][0]["key"]
+    mapping = unique_mapping(plan, kind="mutual_fund", account_name="Made Up MF")
+    mapping["instruments"][key] = {
+        "isin": "INE111", "name": "Made Up Brand New Fund", "kind": "mutual_fund"
+    }
+    plan2 = plan_file(conn, raw, "new-fund.csv", mapping=mapping)
+    assert not any("ISIN" in e or "ISIN" in e for e in plan2["errors"])
+    q = [x for x in plan2["questions"]["instruments"] if x["key"] == key]
+    assert q and q[0]["value"] and q[0]["value"]["isin"] == "INE111"
+    assert not plan2["can_preview"]
+    conn.close()
+
+
+def test_kinds_etf_sgb_and_ordinary_mutual_fund(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    # ETF with INF ISIN is accepted in a shares/ETF file (ISIN and ticker-only paths).
+    add_instrument(conn, kind="etf", isin="INF204KB14I2", ticker="NIFTYBEES", name="Nippon India ETF Nifty BeES")
+    raw_etf = (
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,NIFTYBEES,Buy,10,100\n"
+    )
+    plan = plan_file(conn, raw_etf, "etf.csv")
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
+    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+    prev = preview_mapped(conn, raw_etf, "etf.csv", mapping)
+    inst = prev.instruments[prev.diff_events[0].instrument_key]
+    assert inst.kind == "etf"
+    raw_etf_isin = (
+        b"Date,Name,ISIN,Type,Qty,Price\n"
+        b"2026-04-10,Nippon India ETF Nifty BeES,INF204KB14I2,Buy,10,100\n"
+    )
+    plan_isin = plan_file(conn, raw_etf_isin, "etf-isin.csv")
+    mapping_isin = unique_mapping(plan_isin, kind="shares_etf", account_name="Made Up Broker")
+    prev_isin = preview_mapped(conn, raw_etf_isin, "etf-isin.csv", mapping_isin)
+    assert prev_isin.instruments[prev_isin.diff_events[0].instrument_key].kind == "etf"
+
+    # Ordinary mutual fund in a shares file is an error.
+    add_instrument(conn, kind="mutual_fund", isin="INF879O01027", ticker=None, name="Parag Parikh Flexi Cap Fund - Direct Growth")
+    raw_mf = (
+        b"Date,Name,ISIN,Type,Qty,Price\n"
+        b"2026-04-10,Parag Parikh Flexi Cap Fund - Direct Growth,INF879O01027,Buy,10,100\n"
+    )
+    plan_mf0 = plan_file(conn, raw_mf, "fund-in-shares.csv")
+    mapping_mf = unique_mapping(plan_mf0, kind="shares_etf", account_name="Made Up Broker")
+    plan_mf = plan_file(conn, raw_mf, "fund-in-shares.csv", mapping=mapping_mf)
+    assert any("Row 2" in e and "ISIN" in e for e in plan_mf["errors"])
+    with pytest.raises(IngestionError):
+        preview_mapped(conn, raw_mf, "fund-in-shares.csv", mapping_mf)
+
+    # A sovereign gold bond becomes sgb.
+    raw_sgb = (
+        b"Date,Name,ISIN,Type,Qty,Price\n"
+        b"2026-04-10,Sovereign Gold Bond 2.50% Sep 2028,IN0020200195,Buy,2,10000\n"
+    )
+    plan_sgb = plan_file(conn, raw_sgb, "sgb.csv")
+    mapping_sgb = unique_mapping(plan_sgb, kind="shares_etf", account_name="Made Up Broker")
+    prev_sgb = preview_mapped(conn, raw_sgb, "sgb.csv", mapping_sgb)
+    inst_sgb = prev_sgb.instruments[prev_sgb.diff_events[0].instrument_key]
+    assert inst_sgb.kind == "sgb"
+    conn.close()
+
+
+def test_names_in_indic_scripts_are_distinct_keys(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    isin_a, isin_b = "INF123A02020", "INF123A02021"
+    add_instrument(conn, kind="mutual_fund", isin=isin_a, ticker=None, name="एचडीएफसी फंड")
+    add_instrument(conn, kind="mutual_fund", isin=isin_b, ticker=None, name="एसबीआई फंड")
+    raw = (
+        "Date,Scheme Name,Type,Units,Amount\n"
+        "10-Apr-2026,एचडीएफसी फंड,Purchase,10,1000\n"
+        "11-Apr-2026,एसबीआई फंड,Purchase,5,500\n"
+    ).encode()
+    plan = plan_file(conn, raw, "hindi.csv")
+    qs = plan["questions"]["instruments"]
+    assert len(qs) == 2
+    assert len({q["key"] for q in qs}) == 2
+    mapping = unique_mapping(plan, kind="mutual_fund", account_name="Made Up MF")
+    by_label = {q["label"]: q["key"] for q in qs}
+    mapping["instruments"][by_label["एचडीएफसी फंड"]] = {
+        "isin": isin_a, "name": "एचडीएफसी फंड", "kind": "mutual_fund"
+    }
+    mapping["instruments"][by_label["एसबीआई फंड"]] = {
+        "isin": isin_b, "name": "एसबीआई फंड", "kind": "mutual_fund"
+    }
+    prev = preview_mapped(conn, raw, "hindi.csv", mapping)
+    assert {d.isin for d in prev.diff_events} == {isin_a, isin_b}
+    conn.close()
+
+
+def test_negative_buy_quantity_and_both_quantity_columns_are_errors(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    raw = (
+        b"Date,Ticker,Buy Qty,Sell Qty,Price\n"
+        b"2026-04-10,MADEUP,10,,100\n"
+        b"2026-04-11,MADEUP,-10,,100\n"
+    )
+    plan = plan_file(conn, raw, "neg-buy.csv")
+    mapping = unique_mapping(
+        plan, kind="shares_etf", account_name="Made Up Broker", type_source="buy_sell_columns"
+    )
+    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+    with pytest.raises(IngestionError) as exc:
+        preview_mapped(conn, raw, "neg-buy.csv", mapping)
+    msg = str(exc.value)
+    assert "Row 3" in msg and "Buy Qty" in msg and "negative" in msg.lower()
+    # A negative in the Sell column is normal.
+    raw_sell = (
+        b"Date,Ticker,Buy Qty,Sell Qty,Price\n"
+        b"2026-04-10,MADEUP,, -4,100\n"
+    )
+    plan_sell = plan_file(conn, raw_sell, "neg-sell.csv")
+    mapping_sell = unique_mapping(
+        plan_sell, kind="shares_etf", account_name="Made Up Broker", type_source="buy_sell_columns"
+    )
+    mapping_sell["instruments"] = dict(plan_sell["mapping"].get("instruments") or {})
+    prev = preview_mapped(conn, raw_sell, "neg-sell.csv", mapping_sell)
+    assert prev.diff_events[0].event_type == "SELL"
+    assert prev.diff_events[0].quantity == Decimal("4")
+    # Values in both quantity columns error.
+    raw_both = (
+        b"Date,Ticker,Buy Qty,Sell Qty,Price\n"
+        b"2026-04-10,MADEUP,10,5,100\n"
+    )
+    plan_both = plan_file(conn, raw_both, "both-qty.csv")
+    mapping_both = unique_mapping(
+        plan_both, kind="shares_etf", account_name="Made Up Broker", type_source="buy_sell_columns"
+    )
+    mapping_both["instruments"] = dict(plan_both["mapping"].get("instruments") or {})
+    with pytest.raises(IngestionError) as exc2:
+        preview_mapped(conn, raw_both, "both-qty.csv", mapping_both)
+    assert "Row 2" in str(exc2.value) and "both" in str(exc2.value).lower()
+    conn.close()
+
+
+def test_order_status_column_words_can_be_left_out_or_used(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    raw = (
+        b"Date,Ticker,Type,Qty,Price,Order Status\n"
+        b"2026-04-10,MADEUP,Buy,10,100,Completed\n"
+        b"2026-04-11,MADEUP,Buy,5,100,Rejected\n"
+    )
+    plan = plan_file(conn, raw, "status.csv")
+    status_q = plan["questions"]["status_columns"]
+    assert len(status_q) == 1
+    words = {w["word"]: w for w in status_q[0]["words"]}
+    assert words["Completed"]["value"] == "use"
+    assert words["Rejected"]["value"] == "leave_out"
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
+    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+    prev = preview_mapped(conn, raw, "status.csv", mapping)
+    assert prev.new_count == 1
+    warning = " ".join(prev.warnings)
+    assert "Order status: Rejected" in warning
+    assert any(r["reason"] == "Order status: Rejected" for r in plan["left_out"])
+    # An unknown status word is asked and blocks.
+    raw_unknown = raw.replace(b"Completed", b"Mystery")
+    plan_u = plan_file(conn, raw_unknown, "status2.csv")
+    mapping_u = unique_mapping(plan_u, kind="shares_etf", account_name="Made Up Broker")
+    mapping_u["instruments"] = dict(plan_u["mapping"].get("instruments") or {})
+    assert any("Mystery" in m for m in plan_u["missing"])
+    with pytest.raises(IngestionError) as exc:
+        preview_mapped(conn, raw_unknown, "status2.csv", mapping_u)
+    assert "Mystery" in str(exc.value)
+    conn.close()
+
+
+def test_fund_purchase_stamp_duty_is_accepted_and_other_mismatch_explains(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    raw = (
+        b"Date,Scheme Name,ISIN,Type,Units,NAV,Amount\n"
+        b"10-Apr-2026,Made Up Fund,INF123A03030,Purchase,99.995,50,5000.00\n"
+    )
+    plan = plan_file(conn, raw, "stamp.csv")
+    mapping = unique_mapping(plan, kind="mutual_fund", account_name="Made Up MF")
+    prev = preview_mapped(conn, raw, "stamp.csv", mapping)
+    event = prev.diff_events[0].event
+    assert event.quantity == Decimal("99.995")
+    assert event.price == Decimal("50")
+    assert event.amount == Decimal("5000.00")
+    raw_bad = (
+        b"Date,Scheme Name,ISIN,Type,Units,NAV,Amount\n"
+        b"10-Apr-2026,Made Up Fund,INF123A03030,Purchase,99.995,50,5002.00\n"
+    )
+    plan_bad = plan_file(conn, raw_bad, "stamp-bad.csv")
+    text = " ".join(plan_bad["errors"])
+    assert "Row 2" in text and "stamp duty" in text.lower()
+    assert "Units" in text or "NAV" in text
+    conn.close()
+
+
+def test_mixed_excel_real_and_text_dates_are_warned_with_rows(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    raw = _workbook(
+        (
+            "Trades",
+            [
+                ["Date", "Ticker", "Type", "Qty", "Price"],
+                [date(2026, 4, 4), "MADEUP", "Buy", 10, 100],
+                ["13/04/2026", "MADEUP", "Buy", 5, 100],
+            ],
+            None,
+        ),
+    )
+    plan = plan_file(conn, raw, "mixed-dates.xlsx")
+    warning = " ".join(plan["warnings"])
+    assert "Excel dates" in warning and "text" in warning
+    assert "row 2" in warning.lower() and "row 3" in warning.lower()
+
+
+def test_footnote_and_net_total_are_left_out_and_listed(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    raw = (
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+        b"Net Total,,,,100\n"
+        b"* Charges and taxes are not included in this made-up footnote\n"
+    )
+    plan = plan_file(conn, raw, "footnote.csv")
+    reasons = {r["reason"] for r in plan["left_out"]}
+    assert "Net Total row" in reasons
+    assert "Footnote" in reasons
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
+    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+    prev = preview_mapped(conn, raw, "footnote.csv", mapping)
+    assert prev.new_count == 1
+    warning = " ".join(prev.warnings)
+    assert "Net Total row" in warning and "Footnote" in warning
+    conn.close()
+
+
+def test_utf16_without_bom_scientific_numbers_times_and_utc_dates(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    text = (
+        "Date,Ticker,Type,Qty,Price\n"
+        "10-Apr-2025 09:15:00,MADEUP,Buy,1000,1e-05\n"
+        "2025-04-10T20:00:00Z,MADEUP,Buy,1,100\n"
+        "2025-04-10T20:00:00+05:30,MADEUP,Buy,1,100\n"
+    )
+    raw = text.encode("utf-16-le")
+    plan = plan_file(conn, raw, "utf16.csv")
+    assert not plan["errors"]
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
+    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+    prev = preview_mapped(conn, raw, "utf16.csv", mapping)
+    dates = [d.trade_date for d in prev.diff_events]
+    assert dates == [date(2025, 4, 10), date(2025, 4, 11), date(2025, 4, 10)]
+    assert prev.diff_events[0].price == Decimal("0.00001")
+    assert prev.diff_events[0].amount == Decimal("0.01")
+    conn.close()
+
+
+def test_negative_charge_is_an_error_unless_marked_as_credit(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    raw = (
+        b"Date,Ticker,Type,Qty,Price,Amount,Fees\n"
+        b"2026-04-10,MADEUP,Buy,10,100,1000,-20\n"
+    )
+    plan = plan_file(conn, raw, "credit.csv")
+    assert any("Row 2" in e and "Fees" in e and "negative charge" in e for e in plan["errors"])
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
+    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+    with pytest.raises(IngestionError):
+        preview_mapped(conn, raw, "credit.csv", mapping)
+    mapping_credit = dict(mapping)
+    mapping_credit["charges_are_credits"] = True
+    plan2 = plan_file(conn, raw, "credit.csv", mapping=mapping_credit)
+    assert not plan2["errors"]
+    prev = preview_mapped(conn, raw, "credit.csv", mapping_credit)
+    assert prev.diff_events[0].fees == Decimal("-20")
+    conn.close()
+
+
+def test_xlsx_unpacked_size_and_row_limits_are_refused_before_reading(tmp_path: Path) -> None:
+    import zipfile
+
+    cfg, conn = setup(tmp_path)
+    # Valid workbook plus a 101 MB uncompressed padding entry (compresses to a few KB).
+    base = io.BytesIO()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.append(["Date", "Ticker", "Type", "Qty", "Price"])
+    ws.append(["2026-04-10", "MADEUP", "Buy", 1, 100])
+    wb.save(base)
+    wb.close()
+    big = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(base.getvalue())) as src_zip, zipfile.ZipFile(
+        big, "w", compression=zipfile.ZIP_DEFLATED
+    ) as dst_zip:
+        for item in src_zip.infolist():
+            dst_zip.writestr(item, src_zip.read(item.filename))
+        dst_zip.writestr("xl/pad.bin", b"\0" * (101 * 1024 * 1024))
+    with pytest.raises(IngestionError, match="100 MB"):
+        plan_file(conn, big.getvalue(), "big-unpacked.xlsx")
+
+    # A sheet XML with 200,001 rows is refused before openpyxl reads it.
+    xml_rows = "".join(f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 200_002))
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"<sheetData>{xml_rows}</sheetData></worksheet>"
+    )
+    many = io.BytesIO()
+    with zipfile.ZipFile(many, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            'Target="worksheets/sheet1.xml"/></Relationships>',
+        )
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    with pytest.raises(IngestionError, match="200,000 rows"):
+        plan_file(conn, many.getvalue(), "many-rows.xlsx")
+    conn.close()
+
+
+def test_name_lookup_uses_one_index_for_many_names(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with write_tx(conn):
+        conn.executemany(
+            "INSERT INTO instruments (kind, isin, ticker, name, currency, metadata) "
+            "VALUES ('mutual_fund', ?, ?, ?, 'INR', '{}')",
+            [
+                (f"INF000A{i:05d}", None, f"Made Up Scheme Number {i} Direct Growth")
+                for i in range(14000)
+            ],
+        )
+    lines = ["Date,Scheme Name,Type,Units,Amount"]
+    for i in range(20):
+        lines.append(f"2026-04-10,Unknown Very Long Fund Name {i},Purchase,1,10")
+    raw = ("\n".join(lines) + "\n").encode()
+    start = time.monotonic()
+    plan = plan_file(conn, raw, "many-names.csv")
+    elapsed = time.monotonic() - start
+    assert len(plan["questions"]["instruments"]) == 20
+    assert elapsed < 1.2, f"name lookup took {elapsed:.2f}s"
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Random made-up layouts checked against the trades they were built from
+# --------------------------------------------------------------------------------------
+
+RANDOM_MONTHS = ("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")
+RANDOM_EQUITY = {
+    "name": "Reliance Industries Ltd",
+    "ticker": "RELIANCE",
+    "isin": REL,
+    "kind": "equity",
+}
+RANDOM_ETF = {
+    "name": "Nippon India ETF Nifty BeES",
+    "ticker": "NIFTYBEES",
+    "isin": "INF204KB14I2",
+    "kind": "etf",
+}
+RANDOM_SGB = {
+    "name": "Sovereign Gold Bond 2.50% Sep 2028",
+    "ticker": "SGBSEP28VI",
+    "isin": "IN0020200195",
+    "kind": "sgb",
+}
+RANDOM_FUND_A = {
+    "name": "एचडीएफसी फंड",
+    "ticker": None,
+    "isin": "INF123A04040",
+    "kind": "mutual_fund",
+}
+RANDOM_FUND_B = {
+    "name": "एसबीआई फंड",
+    "ticker": None,
+    "isin": "INF123A04041",
+    "kind": "mutual_fund",
+}
+
+
+def ensure_random_instruments(conn) -> None:
+    for inst in (RANDOM_EQUITY, RANDOM_ETF, RANDOM_SGB, RANDOM_FUND_A, RANDOM_FUND_B):
+        exists = conn.execute(
+            "SELECT 1 FROM instruments WHERE isin = ?", (inst["isin"],)
+        ).fetchone()
+        if exists is None:
+            add_instrument(
+                conn,
+                kind=inst["kind"],
+                isin=inst["isin"],
+                ticker=inst["ticker"],
+                name=inst["name"],
+            )
+
+
+def _fmt_plain(value: Decimal) -> str:
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _group_indian(int_text: str) -> str:
+    if len(int_text) <= 3:
+        return int_text
+    last3 = int_text[-3:]
+    rest = int_text[:-3]
+    groups = []
+    while len(rest) > 2:
+        groups.insert(0, rest[-2:])
+        rest = rest[:-2]
+    if rest:
+        groups.insert(0, rest)
+    return ",".join(groups + [last3])
+
+
+def _fmt_random_number(value: Decimal, style: str) -> str:
+    negative = value < 0
+    value = abs(value)
+    text = format(value, "f")
+    if "." in text:
+        int_part, frac_part = text.split(".", 1)
+    else:
+        int_part, frac_part = text, ""
+    if style == "western":
+        grouped = f"{int(int_part):,}"
+        body = grouped + (f".{frac_part}" if frac_part else "")
+    elif style == "indian":
+        body = _group_indian(int_part) + (f".{frac_part}" if frac_part else "")
+    elif style == "rupee":
+        body = "₹" + f"{int(int_part):,}" + (f".{frac_part}" if frac_part else "")
+    else:
+        body = text
+    if negative:
+        return f"({body})" if style == "brackets" else f"-{body}"
+    return body
+
+
+def _fmt_random_date(d: date, style: str) -> str:
+    if style == "iso":
+        return d.isoformat()
+    if style == "dmy":
+        return f"{d.day:02d}/{d.month:02d}/{d.year}"
+    if style == "mdy":
+        return f"{d.month:02d}/{d.day:02d}/{d.year}"
+    if style == "two_digit":
+        return f"{d.day:02d}/{d.month:02d}/{str(d.year)[-2:]}"
+    if style == "month_name":
+        return f"{d.day:02d}-{RANDOM_MONTHS[d.month - 1]}-{d.year}"
+    if style == "month_name_time":
+        return f"{d.day:02d}-{RANDOM_MONTHS[d.month - 1]}-{d.year} 09:15:00"
+    return d.isoformat()
+
+
+def random_layout_case(seed: int, conn) -> dict:
+    """Build one made-up file, its mapping and the trades it must produce."""
+    rng = __import__("random").Random(seed)
+    layout = rng.choice(["type", "split", "signed", "purchases"])
+    file_kind = rng.choice(["shares_etf", "mutual_fund"])
+    if file_kind == "mutual_fund":
+        instruments = [RANDOM_FUND_A, RANDOM_FUND_B]
+    else:
+        instruments = [RANDOM_EQUITY, RANDOM_ETF, RANDOM_SGB]
+    date_style = rng.choice(
+        ["iso", "dmy", "mdy", "two_digit", "month_name", "month_name_time"]
+    )
+    # Ambiguous day/month choices ask the question; make sure the answer stays changeable.
+    numeric = date_style in ("dmy", "mdy", "two_digit")
+    date_pool: list[date] = []
+    for _i in range(12):
+        if date_style in ("dmy", "two_digit"):
+            day = rng.randint(1, 12)
+            month = rng.randint(1, 12)
+        elif date_style == "mdy":
+            day = rng.randint(1, 12)
+            month = rng.randint(1, 12)
+        else:
+            day = rng.randint(1, 28)
+            month = rng.randint(1, 9)
+        date_pool.append(date(2025, month, day))
+    date_truth = "dmy" if date_style in ("dmy", "two_digit") else "mdy" if numeric else None
+
+    has_charges = rng.random() < 0.8
+    credit_charges = has_charges and rng.random() < 0.15
+    amount_mode = rng.choice(["both", "both", "both", "price_only", "amount_only"])
+    has_price = amount_mode in ("both", "price_only")
+    has_amount = amount_mode in ("both", "amount_only")
+    amount_basis_truth = rng.choice(["before_charges", "after_charges"]) if has_amount and has_charges else None
+    fee_count = rng.choice([1, 1, 2]) if has_charges else 0
+    has_stt = has_charges and rng.random() < 0.6
+    has_txn = rng.random() < 0.5
+    has_status = rng.random() < 0.2
+    has_total = rng.random() < 0.3
+    has_title = rng.random() < 0.3
+    number_style = rng.choice(["plain", "western", "indian", "rupee"])
+    trade_count = rng.randint(2, 4)
+    trades = []
+    for i in range(trade_count):
+        inst = rng.choice(instruments)
+        event_type = "BUY" if layout == "purchases" else rng.choice(["BUY", "SELL"])
+        qty = Decimal(rng.choice([1, 2, 5, 10, 25, 100]))
+        price = Decimal(rng.choice(["500", "1000.25", "1250.50", "2000", "2500.75"]))
+        trade_amount = (qty * price).quantize(Decimal("0.01"))
+        fees = Decimal("0")
+        stt = Decimal("0")
+        if has_charges:
+            for _ in range(fee_count):
+                fee = Decimal(rng.choice(["5", "12.50", "20", "49.99"]))
+                if credit_charges and rng.random() < 0.5:
+                    fee = -fee
+                fees += fee
+            if has_stt:
+                stt = Decimal(rng.choice(["0", "0.10", "1.25", "10"]))
+        charges = fees + stt
+        if has_amount:
+            if amount_basis_truth == "after_charges":
+                amount = trade_amount + charges if event_type == "BUY" else trade_amount - charges
+            else:
+                amount = trade_amount
+        else:
+            amount = trade_amount
+        trades.append(
+            {
+                "instrument": inst,
+                "event_type": event_type,
+                "date": date_pool[i % len(date_pool)],
+                "qty": qty,
+                "price": price,
+                "trade_amount": trade_amount,
+                "amount": amount,
+                "fees": fees,
+                "stt": stt,
+                "txn": f"RND-{seed}-{i}" if has_txn else "",
+            }
+        )
+
+    type_words = {"BUY": rng.choice(["Buy", "Purchase", "B", "SIP"]), "SELL": rng.choice(["Sell", "Redemption", "S"])}
+    rejected_trade = None
+    if has_status:
+        rejected_trade = {
+            "instrument": rng.choice(instruments),
+            "event_type": "BUY",
+            "date": date_pool[trade_count % len(date_pool)],
+            "qty": Decimal("1"),
+            "price": Decimal("100"),
+            "trade_amount": Decimal("100"),
+            "amount": Decimal("100"),
+            "fees": Decimal("0"),
+            "stt": Decimal("0"),
+            "txn": "",
+        }
+
+    # Headers and columns in a random order.
+    cols: list[dict[str, object]] = []
+    cols.append({"field": "date", "heading": rng.choice(["Date", "Trade Date", "Transaction Date"])})
+    cols.append({"field": "name", "heading": rng.choice(["Name", "Stock Name", "Scheme Name"])})
+    if file_kind == "shares_etf" and rng.random() < 0.8:
+        cols.append({"field": "ticker", "heading": rng.choice(["Ticker", "Symbol"])})
+    if file_kind == "shares_etf" and rng.random() < 0.8:
+        cols.append({"field": "isin", "heading": "ISIN"})
+    if layout == "split":
+        cols.append({"field": "buy_quantity", "heading": rng.choice(["Buy Qty", "Buy Quantity"])})
+        cols.append({"field": "sell_quantity", "heading": rng.choice(["Sell Qty", "Sell Quantity"])})
+    else:
+        cols.append({"field": "quantity", "heading": rng.choice(["Qty", "Quantity", "Units"])})
+        if layout == "type":
+            cols.append({"field": "type", "heading": rng.choice(["Type", "Transaction Type", "Buy/Sell"])})
+    if has_price:
+        cols.append({"field": "price", "heading": rng.choice(["Price", "Rate", "NAV"])})
+    if has_amount:
+        cols.append({"field": "amount", "heading": rng.choice(["Amount", "Value"])})
+    fee_headings = ["Brokerage", "GST", "Charges", "Stamp Duty"]
+    for i in range(fee_count):
+        cols.append({"field": "fees", "heading": fee_headings[(seed + i) % len(fee_headings)]})
+    if has_stt:
+        cols.append({"field": "stt", "heading": "STT"})
+    if has_txn:
+        cols.append({"field": "transaction_id", "heading": rng.choice(["Trade ID", "Transaction ID", "Order ID"])})
+    if rng.random() < 0.6:
+        cols.append({"field": "account", "heading": rng.choice(["Folio", "Account"])})
+    if has_status:
+        cols.append({"field": "status", "heading": rng.choice(["Order Status", "Status"])})
+    rng.shuffle(cols)
+
+    rows_values: list[list[str]] = []
+    all_trades = trades + ([rejected_trade] if rejected_trade else [])
+    for _index, trade in enumerate(all_trades):
+        row = []
+        for col_index, col in enumerate(cols):
+            field = col["field"]
+            inst = trade["instrument"]
+            if field == "date":
+                row.append(_fmt_random_date(trade["date"], date_style))
+            elif field == "name":
+                row.append(inst["name"])
+            elif field == "ticker":
+                row.append(inst["ticker"] or "")
+            elif field == "isin":
+                # Fill the ISIN for gold bonds (and sometimes for other instruments).
+                row.append(
+                    inst["isin"]
+                    if inst["isin"] == RANDOM_SGB["isin"] or rng.random() < 0.65
+                    else ""
+                )
+            elif field == "type":
+                row.append(type_words[trade["event_type"]])
+            elif field == "quantity":
+                q = trade["qty"]
+                if layout == "signed" and trade["event_type"] == "SELL":
+                    q = -q
+                row.append(_fmt_random_number(q, number_style))
+            elif field == "buy_quantity":
+                row.append(
+                    _fmt_random_number(trade["qty"], number_style)
+                    if trade["event_type"] == "BUY"
+                    else ""
+                )
+            elif field == "sell_quantity":
+                row.append(
+                    _fmt_random_number(-trade["qty"], number_style)
+                    if trade["event_type"] == "SELL"
+                    else ""
+                )
+            elif field == "price":
+                row.append(_fmt_random_number(trade["price"], number_style))
+            elif field == "amount":
+                row.append(_fmt_random_number(trade["amount"], number_style))
+            elif field == "fees":
+                # Split total fees over the fee columns deterministically.
+                idxs = [i for i, c in enumerate(cols) if c["field"] == "fees"]
+                pos = idxs.index(col_index)
+                if fee_count == 1:
+                    value = trade["fees"]
+                else:
+                    value = (trade["fees"] / 2).quantize(Decimal("0.01")) if pos == 0 else trade["fees"] - (trade["fees"] / 2).quantize(Decimal("0.01"))
+                row.append(_fmt_random_number(value, number_style) if value != 0 else "")
+            elif field == "stt":
+                row.append(_fmt_random_number(trade["stt"], number_style) if trade["stt"] != 0 else "0")
+            elif field == "transaction_id":
+                row.append(trade["txn"])
+            elif field == "account":
+                row.append(f"RND-ACC-{seed}")
+            elif field == "status":
+                row.append("Rejected" if trade is rejected_trade else "Completed")
+        rows_values.append(row)
+
+    header = [str(c["heading"]) for c in cols]
+    raw_lines = ["Made Up Random Export"] if has_title else []
+    if has_title:
+        raw_lines.append("")
+    raw_lines.append(",".join(f'"{h}"' if "," in h else h for h in header))
+    for row in rows_values:
+        raw_lines.append(",".join(f'"{v}"' if any(ch in v for ch in ',"\n') else v for v in row))
+    if has_total:
+        total_row = [""] * len(cols)
+        total_row[0] = "Net Total"
+        raw_lines.append(",".join(total_row))
+    if rng.random() < 0.3:
+        foot = [""] * len(cols)
+        foot[0] = "* Made-up footnote below the table"
+        raw_lines.append(",".join(foot))
+    raw = ("\n".join(raw_lines) + "\n").encode("utf-8")
+
+    # Ask the planner with no mapping first so its column suggestions are exercised.
+    plan0 = plan_file(conn, raw, f"random-{seed}.csv")
+    mapping = unique_mapping(plan0)
+    mapping["kind"] = file_kind
+    mapping["account_name"] = f"Random Broker {seed}"
+    mapping["type_source"] = (
+        "buy_sell_columns"
+        if layout == "split"
+        else "quantity_sign"
+        if layout == "signed"
+        else "all_purchases"
+        if layout == "purchases"
+        else "column"
+    )
+    mapping["date_order"] = date_truth
+    mapping["amount_basis"] = amount_basis_truth
+    mapping["charges_are_credits"] = credit_charges
+    mapping["words"] = dict(plan0["mapping"].get("words") or {})
+    mapping["status_words"] = dict(plan0["mapping"].get("status_words") or {})
+    mapping["instruments"] = dict(plan0["mapping"].get("instruments") or {})
+
+    expected = []
+    for trade in trades:
+        expected.append(
+            {
+                "event_type": trade["event_type"],
+                "trade_date": trade["date"].isoformat(),
+                "quantity": trade["qty"],
+                "price": trade["price"],
+                "amount": trade["trade_amount"],
+                "fees": trade["fees"],
+                "stt": trade["stt"],
+                "instrument": trade["instrument"],
+            }
+        )
+    return {
+        "raw": raw,
+        "filename": f"random-{seed}.csv",
+        "mapping": mapping,
+        "expected": expected,
+        "has_status": has_status,
+        "has_total": has_total,
+    }
+
+
+def _check_random_case(seed: int, conn, cfg) -> None:
+    case = random_layout_case(seed, conn)
+    raw = case["raw"]
+    mapping = case["mapping"]
+    plan = plan_file(conn, raw, case["filename"], mapping=mapping)
+    assert plan["errors"] == [], (seed, plan["errors"][:3])
+    assert plan["missing"] == [], (seed, plan["missing"][:3])
+    assert plan["can_preview"], seed
+    prev = preview_mapped(conn, raw, case["filename"], mapping)
+    assert all(d.status == "new" for d in prev.diff_events), (seed, [d.status for d in prev.diff_events])
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+    )
+    rows = conn.execute(
+        """
+        SELECT le.*, i.name AS inst_name, i.kind AS inst_kind, i.isin AS inst_isin
+        FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id
+        WHERE le.event_type != 'REVERSAL'
+          AND NOT EXISTS (SELECT 1 FROM ledger_events r
+                          WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+        ORDER BY le.id
+        """
+    ).fetchall()
+    assert len(rows) == len(case["expected"]), (seed, len(rows), len(case["expected"]))
+    actual = []
+    for r in rows:
+        detail = json.loads(r["detail"] or "{}")
+        actual.append(
+            {
+                "event_type": r["event_type"],
+                "trade_date": r["trade_date"],
+                "quantity": Decimal(r["quantity"]),
+                "price": Decimal(r["price"]),
+                "amount": Decimal(r["amount"]),
+                "fees": Decimal(r["fees"]),
+                "stt": Decimal(str(detail.get("stt") or "0")),
+                "instrument": {
+                    "name": r["inst_name"],
+                    "kind": r["inst_kind"],
+                    "isin": r["inst_isin"],
+                },
+            }
+        )
+    assert len(actual) == len(case["expected"]), seed
+    def key(item: dict) -> tuple:
+        return (
+            item["trade_date"],
+            item["event_type"],
+            item["quantity"],
+            item["amount"],
+            item["instrument"]["name"],
+        )
+    for got, want in zip(sorted(actual, key=key), sorted(case["expected"], key=key), strict=True):
+        assert got["event_type"] == want["event_type"], (seed, got, want)
+        assert got["trade_date"] == want["trade_date"], (seed, got, want)
+        assert got["quantity"] == want["quantity"], (seed, got, want)
+        assert got["price"] == want["price"], (seed, got, want)
+        assert got["amount"] == want["amount"], (seed, got, want)
+        assert got["fees"] == want["fees"], (seed, got, want)
+        assert got["stt"] == want["stt"], (seed, got, want)
+        assert got["instrument"]["name"] == want["instrument"]["name"], (seed, got, want)
+        assert got["instrument"]["kind"] == want["instrument"]["kind"], (seed, got, want)
+
+
+def test_random_layouts_match_their_trades(tmp_path: Path) -> None:
+    for seed in range(8):
+        case_dir = tmp_path / f"seed{seed}"
+        cfg, conn = setup(case_dir)
+        ensure_random_instruments(conn)
+        _check_random_case(seed, conn, cfg)
+        conn.close()

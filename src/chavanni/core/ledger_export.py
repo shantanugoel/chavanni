@@ -1010,7 +1010,7 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
         qty = _need_nonnegative_decimal(file, index, "quantity", row["quantity"])
         price = _need_nonnegative_decimal(file, index, "price", row["price"])
         amount = _need_nonnegative_decimal(file, index, "amount", row["amount"])
-        fees = _need_nonnegative_decimal(file, index, "fees", row["fees"])
+        fees = _need_decimal(file, index, "fees", row["fees"])
         rec = {
             "id": _need_int(file, index, "id", row["id"]),
             "event_type": event_type,

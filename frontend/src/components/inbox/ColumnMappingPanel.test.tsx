@@ -152,3 +152,144 @@ describe("ColumnMappingPanel", () => {
     await waitFor(() => expect(onContinue).toHaveBeenCalled());
   });
 });
+
+describe("ColumnMappingPanel review fixes", () => {
+  beforeEach(() => {
+    apiJson.mockReset();
+  });
+
+  it("keeps a partial ISIN visible and editable", async () => {
+    const partial = plan({
+      mapping: {
+        ...plan().mapping,
+        instruments: {
+          "name:new fund": { isin: "INE111", name: "New Fund", ticker: null, kind: "mutual_fund" },
+        },
+      },
+      questions: {
+        ...plan().questions,
+        instruments: [
+          {
+            key: "name:new fund",
+            label: "New Fund",
+            source: "name",
+            count: 1,
+            candidates: [],
+            value: { isin: "INE111", name: "New Fund", ticker: null, kind: "mutual_fund" },
+          },
+        ],
+      },
+      missing: ["Enter the full 12-character ISIN for 'New Fund' or choose a candidate."],
+    });
+    apiJson.mockResolvedValue(partial);
+    render(
+      <ColumnMappingPanel
+        file={new File(["a"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        onContinue={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const input = await screen.findByLabelText("ISIN for New Fund");
+    expect((input as HTMLInputElement).value).toBe("INE111");
+    fireEvent.change(input, { target: { value: "INE11122233" } });
+    await waitFor(() => expect((input as HTMLInputElement).value).toBe("INE11122233"));
+  });
+
+  it("does not overwrite typing when an older answer arrives late", async () => {
+    const deferred: { resolve?: (value: unknown) => void } = {};
+    const late = new Promise((resolve) => {
+      deferred.resolve = resolve;
+    });
+    apiJson.mockResolvedValueOnce(plan());
+    apiJson.mockImplementationOnce(() => late);
+    apiJson.mockResolvedValueOnce(
+      plan({
+        mapping: { ...plan().mapping, account_name: "Second name" },
+        questions: {
+          ...plan().questions,
+          date_order: { needed: false, value: "dmy", reason: null },
+        },
+        missing: [],
+        can_preview: true,
+      })
+    );
+    render(
+      <ColumnMappingPanel
+        file={new File(["a"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        onContinue={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const input = await screen.findByLabelText("Account name");
+    fireEvent.change(input, { target: { value: "First name" } });
+    await new Promise((resolve) => setTimeout(resolve, 380));
+    fireEvent.change(input, { target: { value: "Second name" } });
+    deferred.resolve?.(plan({ mapping: { ...plan().mapping, account_name: "First name" } }));
+    await waitFor(() => expect(apiJson.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect((input as HTMLInputElement).value).toBe("Second name");
+    await waitFor(() => expect(apiJson).toHaveBeenCalledTimes(3));
+    expect((input as HTMLInputElement).value).toBe("Second name");
+  });
+
+  it("sends the answers it was opened with and lists amount, status and credit questions", async () => {
+    apiJson.mockResolvedValue(
+      plan({
+        questions: {
+          ...plan().questions,
+          amount_basis: { needed: true, value: "after_charges", reason: null },
+          charges_are_credits: {
+            needed: true,
+            value: false,
+            reason: "Negative Fees or STT values are an error unless they are credits.",
+          },
+          status_columns: [
+            {
+              column_index: 5,
+              column: "Order Status",
+              words: [
+                {
+                  word: "Rejected",
+                  count: 1,
+                  value: "leave_out",
+                  suggested: "leave_out",
+                  allowed: ["use", "leave_out"],
+                },
+              ],
+            },
+          ],
+        },
+        mapping: {
+          ...plan().mapping,
+          amount_basis: "after_charges",
+          charges_are_credits: false,
+          status_words: { "Order Status": { Rejected: "leave_out" } },
+        },
+      })
+    );
+    render(
+      <ColumnMappingPanel
+        file={new File(["a"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        initialMapping={{
+          ...plan().mapping,
+          account_name: "Kept Account",
+          amount_basis: "after_charges",
+        }}
+        onContinue={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    await waitFor(() => expect(screen.getByLabelText("The amount is")).toBeTruthy());
+    expect((screen.getByLabelText("The amount is") as HTMLSelectElement).value).toBe(
+      "after_charges"
+    );
+    expect(screen.getByLabelText("Negative charges are credits")).toBeTruthy();
+    expect(screen.getByLabelText("Meaning of status Rejected in Order Status")).toBeTruthy();
+    const firstBody = (apiJson.mock.calls[0][1] as RequestInit).body as FormData;
+    const sent = JSON.parse(String(firstBody.get("mapping")));
+    expect(sent.account_name).toBe("Kept Account");
+    expect(sent.amount_basis).toBe("after_charges");
+  });
+});

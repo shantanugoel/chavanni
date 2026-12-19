@@ -1843,6 +1843,10 @@ class ImportPreviewResponse(BaseModel):
         default=False,
         description="True when a saved column mapping was used automatically for this file.",
     )
+    column_mapping: dict[str, Any] | None = Field(
+        default=None,
+        description="The column mapping used for this file (never row contents).",
+    )
     reread: RereadPreviewDto | None = Field(
         default=None,
         description="Set by Read this file again: what undo+import shows and the saved starting choices.",
@@ -1935,11 +1939,44 @@ class ColumnMappingTypeSourceQuestionDto(BaseModel):
     options: list[str] = Field(default_factory=list)
 
 
+class ColumnMappingAmountBasisQuestionDto(BaseModel):
+    needed: bool
+    value: str | None = None
+    reason: str | None = None
+
+
+class ColumnMappingChargesCreditQuestionDto(BaseModel):
+    needed: bool
+    value: bool = False
+    reason: str | None = None
+
+
+class ColumnMappingStatusWordQuestionDto(BaseModel):
+    word: str
+    count: int
+    value: str | None = None
+    suggested: str | None = None
+    allowed: list[str]
+
+
+class ColumnMappingStatusColumnQuestionDto(BaseModel):
+    column_index: int
+    column: str
+    words: list[ColumnMappingStatusWordQuestionDto]
+
+
 class ColumnMappingQuestionsDto(BaseModel):
     kind: ColumnMappingKindQuestionDto
     date_order: ColumnMappingDateOrderQuestionDto
     type_source: ColumnMappingTypeSourceQuestionDto
+    amount_basis: ColumnMappingAmountBasisQuestionDto = Field(
+        default_factory=lambda: ColumnMappingAmountBasisQuestionDto(needed=False)
+    )
+    charges_are_credits: ColumnMappingChargesCreditQuestionDto = Field(
+        default_factory=lambda: ColumnMappingChargesCreditQuestionDto(needed=False)
+    )
     words: list[ColumnMappingWordQuestionDto]
+    status_columns: list[ColumnMappingStatusColumnQuestionDto] = Field(default_factory=list)
     instruments: list[ColumnMappingInstrumentQuestionDto]
 
 

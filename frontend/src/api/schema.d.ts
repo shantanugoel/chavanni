@@ -1787,6 +1787,27 @@ export interface components {
              */
             other_changed_sales: number;
         };
+        /** ColumnMappingAmountBasisQuestionDto */
+        ColumnMappingAmountBasisQuestionDto: {
+            /** Needed */
+            needed: boolean;
+            /** Value */
+            value?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** ColumnMappingChargesCreditQuestionDto */
+        ColumnMappingChargesCreditQuestionDto: {
+            /** Needed */
+            needed: boolean;
+            /**
+             * Value
+             * @default false
+             */
+            value: boolean;
+            /** Reason */
+            reason?: string | null;
+        };
         /** ColumnMappingColumnDto */
         ColumnMappingColumnDto: {
             /** Index */
@@ -1898,8 +1919,12 @@ export interface components {
             kind: components["schemas"]["ColumnMappingKindQuestionDto"];
             date_order: components["schemas"]["ColumnMappingDateOrderQuestionDto"];
             type_source: components["schemas"]["ColumnMappingTypeSourceQuestionDto"];
+            amount_basis?: components["schemas"]["ColumnMappingAmountBasisQuestionDto"];
+            charges_are_credits?: components["schemas"]["ColumnMappingChargesCreditQuestionDto"];
             /** Words */
             words: components["schemas"]["ColumnMappingWordQuestionDto"][];
+            /** Status Columns */
+            status_columns?: components["schemas"]["ColumnMappingStatusColumnQuestionDto"][];
             /** Instruments */
             instruments: components["schemas"]["ColumnMappingInstrumentQuestionDto"][];
         };
@@ -1944,6 +1969,28 @@ export interface components {
              * @default false
              */
             hidden: boolean;
+        };
+        /** ColumnMappingStatusColumnQuestionDto */
+        ColumnMappingStatusColumnQuestionDto: {
+            /** Column Index */
+            column_index: number;
+            /** Column */
+            column: string;
+            /** Words */
+            words: components["schemas"]["ColumnMappingStatusWordQuestionDto"][];
+        };
+        /** ColumnMappingStatusWordQuestionDto */
+        ColumnMappingStatusWordQuestionDto: {
+            /** Word */
+            word: string;
+            /** Count */
+            count: number;
+            /** Value */
+            value?: string | null;
+            /** Suggested */
+            suggested?: string | null;
+            /** Allowed */
+            allowed: string[];
         };
         /** ColumnMappingTypeSourceQuestionDto */
         ColumnMappingTypeSourceQuestionDto: {
@@ -3573,6 +3620,13 @@ export interface components {
              * @default false
              */
             used_saved_mapping: boolean;
+            /**
+             * Column Mapping
+             * @description The column mapping used for this file (never row contents).
+             */
+            column_mapping?: {
+                [key: string]: unknown;
+            } | null;
             /** @description Set by Read this file again: what undo+import shows and the saved starting choices. */
             reread?: components["schemas"]["RereadPreviewDto"] | null;
         };

@@ -323,6 +323,18 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: `Diff preview: ${name}` })).toBeVisible();
   await expect(page.getByText("+2 new").first()).toBeVisible();
+  // Reopening the matching panel keeps the answers just given, and can be changed.
+  await page.getByRole("button", { name: "Change the column matching" }).focus();
+  await page.keyboard.press("Enter");
+  const reopened = page.getByRole("region", { name: "Match the columns yourself" });
+  await expect(reopened).toBeVisible();
+  await expect(page.getByLabel("Account name")).toHaveValue("Made Up Broker");
+  await expect(page.getByLabel("What kind of holdings are in this file?")).toHaveValue(
+    "shares_etf"
+  );
+  await reopened.getByRole("button", { name: "Close" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(reopened).toHaveCount(0);
   // Choose a PAN by keyboard; the mapping is kept when the preview refreshes.
   const panSelect = page.getByLabel(/PAN for Made Up Broker/);
   await panSelect.focus();

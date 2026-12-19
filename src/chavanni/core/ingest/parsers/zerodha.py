@@ -15,6 +15,7 @@ import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
 
 from chavanni.core.ingest.accounts import account_key, broker_external_id
+from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -24,7 +25,6 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
-from chavanni.core.ledger.models import is_etf_instrument
 
 PARSER_VERSION = "zerodha-v2"
 
@@ -419,24 +419,13 @@ def parse_zerodha_tradebook(
         max_d = t_date if max_d is None or t_date > max_d else max_d
 
         if inst_key not in instruments:
-            if segment == "MF":
-                kind = (
-                    "etf"
-                    if is_etf_instrument(kind="mutual_fund", name=symbol, ticker=symbol)
-                    else "mutual_fund"
-                )
-                inst_exch = "AMFI"
-            else:
-                kind = (
-                    "sgb"
-                    if symbol.startswith("SGB")
-                    else (
-                        "etf"
-                        if is_etf_instrument(kind="equity", name=symbol, ticker=symbol, isin=isin)
-                        else "equity"
-                    )
-                )
-                inst_exch = exchange
+            kind, _reason = instrument_kind_for_row(
+                isin=isin,
+                name=symbol,
+                ticker=symbol,
+                segment=segment,
+            )
+            inst_exch = "AMFI" if segment == "MF" else exchange
             instruments[inst_key] = ParsedInstrument(
                 instrument_key=inst_key,
                 kind=kind,

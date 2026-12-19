@@ -395,6 +395,7 @@ def _cache_preview_response(
         ],
         warnings=[redact_text(w) for w in prev.warnings],
         used_saved_mapping=prev.used_saved_mapping,
+        column_mapping=prev.column_mapping,
         reread=(
             _reread_dto(prev, context, public_by_internal, public_accounts)
             if context is not None

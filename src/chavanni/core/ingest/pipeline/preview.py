@@ -58,13 +58,14 @@ from chavanni.core.ingest.pipeline.commit import (
 from chavanni.core.ingest.pipeline.common import (
     MAX_UPLOAD_BYTES,
     ZERO_DEC,
-    _active_events_for_dedup,
+    _active_events_for_dedup_all_sources,
     _covering_folio_duplicates,
     _cross_source_conflicts,
     _find_existing_instrument,
     _is_depository_event,
     _RunOutcome,
     _same_day_conflicts,
+    _same_dedup_conflict_from_other_source,
     _user_suppressed_count_for_dedup,
 )
 from chavanni.core.ledger.mutations import (
@@ -383,7 +384,7 @@ def preview_statement(
     incoming_rows: list[IncomingRow] = []
     # With one PAN in the database a file whose owner is not yet confirmed is matched as that PAN's;
     # the commit repeats the matching with the PAN the user confirms.
-    dedup_cache: dict[tuple[str, int, str], list[sqlite3.Row]] = {}
+    dedup_cache: dict[tuple[int, str], list[sqlite3.Row]] = {}
     suppressed_cache: dict[tuple[str, int, str], int] = {}
     ignored_list = list_ignored_instruments(conn)
     ignored_ev_counts: dict[str, int] = {}
@@ -478,18 +479,22 @@ def preview_statement(
 
         covering_duplicate = False
         if acc_id is not None:
-            ckey = (parsed.source_kind, acc_id, ev.dedup_key)
-            if ckey not in dedup_cache:
-                dedup_cache[ckey] = _active_events_for_dedup(
-                    conn, parsed.source_kind, acc_id, ev.dedup_key
+            all_key = (acc_id, ev.dedup_key)
+            if all_key not in dedup_cache:
+                dedup_cache[all_key] = _active_events_for_dedup_all_sources(
+                    conn, acc_id, ev.dedup_key
                 )
-            active_matches = dedup_cache[ckey]
+            all_matches = dedup_cache[all_key]
+            active_matches = [
+                r for r in all_matches if r["source_kind"] == parsed.source_kind
+            ]
             if ev.occurrence_index < len(active_matches):
                 status = "duplicate"
                 held_id = int(active_matches[ev.occurrence_index]["id"])
                 reason = f"Matches existing ledger event #{held_id}."
                 reason = _epf_duplicate_reason(conn, ev, held_id, reason)
             else:
+                ckey = (parsed.source_kind, acc_id, ev.dedup_key)
                 if ckey not in suppressed_cache:
                     suppressed_cache[ckey] = _user_suppressed_count_for_dedup(
                         conn, parsed.source_kind, acc_id, ev.dedup_key
@@ -497,6 +502,26 @@ def preview_statement(
                 if ev.occurrence_index < len(active_matches) + suppressed_cache[ckey]:
                     status = "duplicate"
                     reason = "Previously deleted or edited by user"
+                else:
+                    matched_other = _same_dedup_conflict_from_other_source(
+                        parsed.source_kind, ev, all_matches
+                    )
+                    if matched_other is not None and not ev.detail.get(
+                        "cdsl_depository_txn"
+                    ) and not (
+                        ev.detail.get("opening_balance_only")
+                        or ev.detail.get("demat_opening_balance")
+                    ):
+                        status = "conflict"
+                        conflicting_id = int(matched_other["id"])
+                        clashing = [conflicting_id]
+                        other_file = redact_text(
+                            str(matched_other["filename"] or matched_other["source_kind"])
+                        )
+                        reason = (
+                            f"Same trade is already in {other_file} "
+                            f"(#{conflicting_id})."
+                        )
 
         is_opening_only = bool(
             ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")

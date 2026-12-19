@@ -13,3 +13,7 @@ CREATE TABLE column_mappings (
 
 CREATE INDEX idx_column_mappings_lookup ON column_mappings(signature);
 CREATE INDEX idx_column_mappings_file ON column_mappings(import_file_id);
+
+-- Cross-source duplicate/conflict lookup in the preview (same account and dedup key, any source).
+CREATE INDEX idx_ledger_events_account_dedup
+    ON ledger_events(account_id, dedup_key, occurrence_index);

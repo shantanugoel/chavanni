@@ -18,6 +18,8 @@ from chavanni.core.ingest.models import IngestionError
 from chavanni.core.log_redaction import redact_text
 
 MAX_GUIDANCE_ROWS = 50
+XLSX_MAX_UNPACKED_BYTES = 100 * 1024 * 1024
+XLSX_MAX_ROWS = 200_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,26 +207,225 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     return FileInspection(kind=kind, kind_label=label, brand=_brand_in([filename]))
 
 
-def _decode_csv_head(raw_bytes: bytes) -> str:
-    head = raw_bytes[:2 * 1024 * 1024]
-    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+def decode_csv_text(raw_bytes: bytes, max_bytes: int | None = None) -> str:
+    """Decode CSV bytes safely: UTF-8, UTF-16 with or without a byte-order mark, or Latin-1."""
+    data = raw_bytes if max_bytes is None else raw_bytes[:max_bytes]
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
-            return head.decode("utf-16", errors="strict")
+            return data.decode("utf-16", errors="strict")
         except UnicodeDecodeError:
             pass
-    try:
-        return head.decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError:
-        pass
-    if b"\x00" in head[:400]:
-        even = head[0:400:2].count(0)
-        odd = head[1:400:2].count(0)
-        for encoding in ("utf-16-le", "utf-16-be") if even >= odd else ("utf-16-be", "utf-16-le"):
+    if b"\x00" in data[:400]:
+        probe = data[:400]
+        even = probe[0:400:2].count(0)
+        odd = probe[1:400:2].count(0)
+        # UTF-16-LE puts the zero high byte at odd offsets for ASCII; BE at even offsets.
+        order = ("utf-16-le", "utf-16-be") if odd >= even else ("utf-16-be", "utf-16-le")
+        for encoding in order:
+            chunk = data[: len(data) - (len(data) % 2)]
             try:
-                return head.decode(encoding, errors="strict")
+                return chunk.decode(encoding, errors="strict")
             except UnicodeDecodeError:
                 continue
-    return head.decode("latin-1", errors="replace")
+    try:
+        return data.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        pass
+    return data.decode("latin-1", errors="replace")
+
+
+def _decode_csv_head(raw_bytes: bytes) -> str:
+    return decode_csv_text(raw_bytes, max_bytes=2 * 1024 * 1024)
+
+
+def detect_csv_delimiter(text: str) -> str:
+    """Pick the delimiter that gives the widest, most consistent set of rows."""
+    sample = "\n".join(text.splitlines()[:40])
+    best: tuple[tuple[int, int, int, int], str] | None = None
+    for index, delimiter in enumerate((",", ";", "\t", "|")):
+        try:
+            rows = list(csv.reader(io.StringIO(sample, newline=""), delimiter=delimiter))
+        except csv.Error:
+            continue
+        widths = [
+            sum(1 for c in r if str(c).strip())
+            for r in rows
+            if any(str(c).strip() for c in r)
+        ]
+        if not widths:
+            continue
+        wide = max(widths)
+        counts = sorted(((widths.count(w), w) for w in set(widths)), reverse=True)
+        common = counts[0][0]
+        score = (wide, common, sum(1 for w in widths if w >= 2), -index)
+        if best is None or score > best[0]:
+            best = (score, delimiter)
+    return best[1] if best else ","
+
+
+def _looks_like_date_cell(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:$|[T ])", stripped):
+        return True
+    if re.match(r"^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$", stripped):
+        return True
+    return bool(
+        re.match(
+            r"^\d{1,2}[- /][A-Za-z]{3,9}[- /]\d{2,4}$|^[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}$",
+            stripped,
+        )
+    )
+
+
+def _looks_numeric_cell(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return False
+    cleaned = re.sub(r"^[₹$]\s*", "", stripped).replace(",", "")
+    if re.fullmatch(r"\(?[+-]?\d+(?:\.\d+)?\)?", cleaned):
+        return True
+    return bool(re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)%", stripped))
+
+
+_HEADING_KEYWORDS = frozenset(
+    """
+    date type name isin ticker symbol quantity qty units price rate nav amount value fees fee
+    brokerage charges stt folio account scheme fund stock trade transaction order id total gst
+    stamp
+    """.split()
+)
+
+
+def header_row_score(cells: list[str]) -> int | None:
+    """Score one row as a possible heading row; None when it cannot be a heading."""
+    nonempty = [c.strip() for c in cells if c.strip()]
+    if len(nonempty) < 2:
+        return None
+    text_cells = 0
+    keyword_cells = 0
+    numeric = 0
+    for cell in nonempty:
+        if not any(ch.isalpha() for ch in cell):
+            numeric += 1
+            continue
+        if _looks_like_date_cell(cell) or _looks_numeric_cell(cell):
+            numeric += 1
+            continue
+        text_cells += 1
+        low = cell.casefold()
+        tokens = re.findall(r"[^\W_]+", low)
+        joined = "".join(tokens)
+        if set(tokens) & _HEADING_KEYWORDS or joined in ("buysell", "transactiontype", "ordertype"):
+            keyword_cells += 1
+    if text_cells == 0:
+        return None
+    score = keyword_cells * 5 + text_cells * 2 - numeric * 3
+    return score if score > 0 else None
+
+
+def find_heading_row(rows: list[list[str]]) -> int | None:
+    """Index (0-based) of the best heading row among the first 100 rows."""
+    best_index: int | None = None
+    best_score: int | None = None
+    for idx, row in enumerate(rows[:100]):
+        score = header_row_score(row)
+        if score is None:
+            continue
+        if best_score is None or score > best_score:
+            best_score = score
+            best_index = idx
+    return best_index
+
+
+def xlsx_unpacked_size(raw_bytes: bytes) -> int:
+    """Total uncompressed size declared by the zip entries (checked before reading)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            return sum(max(0, int(info.file_size)) for info in zf.infolist())
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return 0
+
+
+def xlsx_sheet_info(raw_bytes: bytes) -> list[dict[str, Any]]:
+    """Sheet names, hidden state and XML paths in workbook order."""
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+        names = set(zf.namelist())
+        rel_map: dict[str, str] = {}
+        rels_path = "xl/_rels/workbook.xml.rels"
+        if rels_path in names:
+            with zf.open(rels_path) as fh:
+                for _, elem in ET.iterparse(fh, events=("end",)):
+                    if _local(elem.tag) == "Relationship":
+                        rid = elem.attrib.get("Id")
+                        target = elem.attrib.get("Target")
+                        if rid and target:
+                            rel_map[rid] = (
+                                target.lstrip("/")
+                                if target.startswith("/")
+                                else "xl/" + target.lstrip("./")
+                            )
+                    elem.clear()
+        sheets: list[dict[str, Any]] = []
+        if "xl/workbook.xml" in names:
+            with zf.open("xl/workbook.xml") as fh:
+                for _, elem in ET.iterparse(fh, events=("end",)):
+                    if _local(elem.tag) == "sheet":
+                        rid = next(
+                            (
+                                v
+                                for k, v in elem.attrib.items()
+                                if k.endswith("}id") or k == "r:id"
+                            ),
+                            None,
+                        )
+                        path = rel_map.get(rid or "", "")
+                        if path and path not in names:
+                            path = ""
+                        sheets.append(
+                            {
+                                "name": elem.attrib.get("name", ""),
+                                "hidden": elem.attrib.get("state", "visible")
+                                in ("hidden", "veryHidden"),
+                                "path": path,
+                            }
+                        )
+                    elem.clear()
+        if not sheets:
+            paths = sorted(
+                n for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml")
+            )
+            sheets = [
+                {"name": f"Sheet {i + 1}", "hidden": False, "path": path}
+                for i, path in enumerate(paths)
+            ]
+        return sheets
+
+
+def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int]:
+    """Return (row count, formula cells without a saved value) for one sheet XML."""
+    if not sheet_path:
+        return 0, 0
+    rows = 0
+    formulas = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf, zf.open(sheet_path) as fh:
+            for _, elem in ET.iterparse(fh, events=("end",)):
+                name = _local(elem.tag)
+                if name == "c":
+                    has_formula = any(_local(ch.tag) == "f" for ch in elem)
+                    if has_formula:
+                        values = [ch for ch in elem if _local(ch.tag) == "v"]
+                        if not any((ch.text or "").strip() for ch in values):
+                            formulas += 1
+                    elem.clear()
+                elif name == "row":
+                    rows += 1
+                    elem.clear()
+    except (zipfile.BadZipFile, KeyError, OSError, ET.ParseError):
+        return 0, 0
+    return rows, formulas
 
 
 def _csv_rows_for(text: str, delimiter: str) -> list[list[str]]:
@@ -245,30 +446,17 @@ def _csv_rows_for(text: str, delimiter: str) -> list[list[str]]:
 def _csv_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     text = _decode_csv_head(raw_bytes)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    best: tuple[int, int, int, str, tuple[str, ...], int] | None = None
-    # (header_row, qualifying_count, -max_cells, delimiter, columns, other)
-    fallback: tuple[int, str] | None = None
-    for delimiter in (",", "\t", ";", "|"):
-        rows = _csv_rows_for(text, delimiter)
-        columns, other, header_row = _header_from_rows(rows)
-        max_cells = max((sum(1 for c in row if c.strip()) for row in rows), default=0)
-        if header_row is not None:
-            score = (header_row, -len(columns), -max_cells, delimiter, columns, other)
-            if best is None or (len(columns), -header_row, max_cells) > (
-                len(best[4]), -best[0], -best[2]
-            ):
-                best = score
-        elif fallback is None or max_cells > fallback[0]:
-            fallback = (max_cells, delimiter)
-    if best is not None:
-        _, _, _, delimiter, columns, other = best
+    delimiter = detect_csv_delimiter(text)
+    rows = _csv_rows_for(text, delimiter)
+    columns, other, header_row = _header_from_rows(rows)
+    if header_row is not None:
         return FileInspection(
             kind="csv",
             kind_label="CSV file",
             columns=columns,
             other_columns=other,
             brand=_brand_in([filename]),
-            header_row_index=best[0],
+            header_row_index=header_row,
             delimiter=delimiter,
             raw_columns=columns,
         )
@@ -276,7 +464,7 @@ def _csv_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
         kind="csv",
         kind_label="CSV file",
         brand=_brand_in([filename]),
-        delimiter=(fallback[1] if fallback else ","),
+        delimiter=delimiter,
     )
 
 
@@ -288,35 +476,12 @@ def _xlsx_rows(raw_bytes: bytes, limit: int = MAX_GUIDANCE_ROWS) -> list[list[st
     """Read at most `limit` non-empty rows from the first sheet(s) without openpyxl's full parse."""
     rows: list[list[tuple[str, object]]] = []
     needed_shared: set[int] = set()
+    try:
+        sheet_paths = [str(s["path"]) for s in xlsx_sheet_info(raw_bytes) if s.get("path")]
+    except Exception:  # noqa: BLE001 - damaged workbook still gets guidance
+        return []
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
         names = set(zf.namelist())
-        sheet_paths: list[str] = []
-        rels_path = "xl/_rels/workbook.xml.rels"
-        if "xl/workbook.xml" in names and rels_path in names:
-            rel_map: dict[str, str] = {}
-            with zf.open(rels_path) as f:
-                for _, elem in ET.iterparse(f, events=("end",)):
-                    if _local(elem.tag) == "Relationship":
-                        rid = elem.attrib.get("Id")
-                        target = elem.attrib.get("Target")
-                        if rid and target:
-                            if target.startswith("/"):
-                                rel_map[rid] = target.lstrip("/")
-                            else:
-                                rel_map[rid] = "xl/" + target.lstrip("./")
-                    elem.clear()
-            with zf.open("xl/workbook.xml") as f:
-                for _, elem in ET.iterparse(f, events=("end",)):
-                    if _local(elem.tag) == "sheet":
-                        rid = next((v for k, v in elem.attrib.items() if k.endswith("}id") or k == "r:id"), None)
-                        target = rel_map.get(rid or "")
-                        if target in names and target not in sheet_paths:
-                            sheet_paths.append(target)
-                    elem.clear()
-        if not sheet_paths:
-            sheet_paths = sorted(
-                n for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml")
-            )
         for path in sheet_paths:
             if len(rows) >= limit:
                 break
@@ -550,9 +715,18 @@ __all__ = [
     "SupportedFormat",
     "UnknownFileError",
     "UnknownFileInfo",
+    "XLSX_MAX_ROWS",
+    "XLSX_MAX_UNPACKED_BYTES",
     "build_unknown_file_info",
+    "decode_csv_text",
+    "detect_csv_delimiter",
+    "find_heading_row",
+    "header_row_score",
     "inspect_file",
     "is_unknown_file_error",
     "mask_column_name",
     "unknown_file_error",
+    "xlsx_sheet_info",
+    "xlsx_sheet_scan",
+    "xlsx_unpacked_size",
 ]

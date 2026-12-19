@@ -68,10 +68,22 @@ export const InboxPreviewItem: React.FC<{
                             <ColumnMappingPanel
                               file={item.file}
                               fileName={item.fileName ?? item.file.name}
+                              initialMapping={
+                                item.mapping ??
+                                (prev?.column_mapping as Record<string, unknown> | null | undefined) ??
+                                null
+                              }
                               onClose={() => setMappingOpen(false)}
                               onContinue={async (mapping) => {
                                 await previewWithMapping(item.id, mapping);
                                 setMappingOpen(false);
+                                window.requestAnimationFrame(() => {
+                                  window.requestAnimationFrame(() => {
+                                    document
+                                      .getElementById("inbox-preview-heading")
+                                      ?.focus();
+                                  });
+                                });
                               }}
                             />
                           )}
