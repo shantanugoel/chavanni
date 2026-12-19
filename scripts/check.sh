@@ -11,7 +11,7 @@ echo "==> Scanning tracked files for PANs, home-folder paths and private hostnam
 uv run python scripts/check_private_data.py
 
 echo "==> Running pytest..."
-uv run pytest -n auto --dist loadfile
+./scripts/pytest.sh
 
 echo "==> Checking OpenAPI TypeScript schema drift..."
 TMP_OPENAPI="$(mktemp)"
