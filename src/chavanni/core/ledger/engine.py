@@ -4904,6 +4904,11 @@ def _replay_core(
                         gkey_a = ("demat", demat)
                         known_group_of[aid] = gkey_a
                         group_members.setdefault(gkey_a, []).append(aid)
+                    elif links.info(aid).outside:
+                        # Its demat isn't in Chavanni: a queue of its own.
+                        gkey_a = ("broker", aid)
+                        known_group_of[aid] = gkey_a
+                        group_members[gkey_a] = [aid]
                     elif links.info(aid).unknown:
                         unknown_brokers_here.append(aid)
         split_credit_units: dict[tuple[int, int], Decimal] = {}
@@ -5488,7 +5493,7 @@ def _replay_core(
                             # units, moves and same-day tie order.
                             legacy_today = True
                         elif known_key is None:
-                            # A broker whose link is unknown or outside Chavanni: today's order.
+                            # A broker whose link is unknown: today's order.
                             legacy_today = True
                         elif aid_role == "demat" and unknown_brokers_here:
                             # A demat when a broker of this share has an unknown link: today's order.
@@ -5507,7 +5512,7 @@ def _replay_core(
                             oid
                             for oid in pool_account_ids
                             if oid == aid
-                            or oid in held_so_far
+                            or (oid in held_so_far and not links.info(oid).outside)
                             or _account_role(ledger.accounts[oid]) == "demat"
                         ]
                         if len(live) == 2 and {
@@ -6210,7 +6215,12 @@ def _sale_signatures(rep: ReplayResult) -> dict[int, tuple[object, ...]]:
             m.bonus_action_id,
             m.fmv_2018_per_unit,
             m.fmv_2018_carried,
-            m.fmv_2018_source_instrument_id,
+            # The share's own id says the same as no id.
+            (
+                m.fmv_2018_source_instrument_id
+                if m.fmv_2018_source_instrument_id != m.instrument_id
+                else None
+            ),
             m.is_sgb_primary,
             m.sale_price_known,
             tuple(m.transfer_rule_ids),

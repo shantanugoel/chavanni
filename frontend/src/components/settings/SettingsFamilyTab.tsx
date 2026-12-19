@@ -197,7 +197,8 @@ export const SettingsFamilyTab: React.FC<{
                         {isBrokerAccount(a) ? (
                           <div className="space-y-1">
                             <div>
-                              {a.settles_into_account_id !== null && a.settles_into_label ? (
+                              {a.settles_into_source === "outside" ||
+                              (a.settles_into_account_id !== null && a.settles_into_label) ? (
                                 <>
                                   Settles into:{" "}
                                   <span className="font-semibold">

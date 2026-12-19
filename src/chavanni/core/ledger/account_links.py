@@ -280,8 +280,13 @@ class AccountLinks:
         return info
 
     def only_queue(self, pan: str | None) -> bool:
-        """True when the person has exactly one demat and exactly one broker in the records."""
-        return len(self._demats_for(pan)) == 1 and len(self._brokers_for(pan)) == 1
+        """True when one demat and one broker are all the person has, and settle together."""
+        brokers = self._brokers_for(pan)
+        return (
+            len(self._demats_for(pan)) == 1
+            and len(brokers) == 1
+            and not self.info(brokers[0]).outside
+        )
 
     def demat_of(self, account_id: int) -> int | None:
         acc = self.ledger.accounts.get(account_id)
