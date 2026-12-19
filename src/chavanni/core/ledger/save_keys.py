@@ -27,7 +27,7 @@ SAVE_CONFLICT_MESSAGE = (
     "Open the form again to add a new one."
 )
 SAVE_GONE_MESSAGE = (
-    "That entry was already deleted, so nothing was added again. "
+    "That entry was already changed or deleted, so nothing was added again. "
     "Close this form and add it again if you still need it."
 )
 

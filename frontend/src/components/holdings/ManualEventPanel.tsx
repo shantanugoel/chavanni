@@ -62,7 +62,10 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const [customPanMode, setCustomPanMode] = useState(false);
   const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const formSignatureRef = useRef<string | null>(null);
+  // The key stays the same until a save is answered, also when fields change: after a lost answer
+  // the first version may be saved already, and only the server can tell. Once the server says this
+  // key is used up, the next opening of the form gets a new one.
+  const keyUsedUpRef = useRef(false);
 
   const [mForm, setMForm] = useState({
     pan: pans[0]?.pan || "",
@@ -91,6 +94,10 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
 
   useEffect(() => {
     if (open) {
+      if (keyUsedUpRef.current) {
+        keyUsedUpRef.current = false;
+        setSaveKey(makeSaveKey());
+      }
       setFormErr(null);
       setManualShortfall(null);
       setSearchResults([]);
@@ -122,19 +129,6 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     setManualShortfall(null);
     setSharedFolio(null);
   }, [mForm]);
-
-  // A new key only when this entry really changed (person cleared/changed, fields edited) or
-  // after an answered save clears the form; prop/list reloads leave mForm and the key untouched.
-  const formSignature = JSON.stringify(mForm);
-  useEffect(() => {
-    if (formSignatureRef.current === null) {
-      formSignatureRef.current = formSignature;
-      return;
-    }
-    if (formSignatureRef.current === formSignature) return;
-    formSignatureRef.current = formSignature;
-    setSaveKey(makeSaveKey());
-  }, [formSignature]);
 
   useEffect(() => {
     if (!open) return;
@@ -233,6 +227,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           message: err.message,
         });
       } else {
+        if (err instanceof ApiError && err.status === 409) keyUsedUpRef.current = true;
         setFormErr(err instanceof Error ? err.message : "Failed to save event");
       }
     } finally {
