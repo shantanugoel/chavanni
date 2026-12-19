@@ -873,6 +873,12 @@ export const App: React.FC = () => {
                   body: fd,
                 })
               }
+              onRereadImport={async (id, fd) =>
+                apiJson<ImportPreviewResponse>(`/api/imports/${id}/reread`, {
+                  method: "POST",
+                  body: fd,
+                })
+              }
               onCommit={async (
                 token,
                 panConfirmations,
@@ -913,7 +919,7 @@ export const App: React.FC = () => {
                   method: "POST",
                 });
                 await refreshAfterWrite();
-                return res.decisions;
+                return res;
               }}
               onRunJob={async (jobName) => {
                 await apiJson(`/api/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST" });

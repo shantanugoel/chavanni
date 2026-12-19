@@ -1659,6 +1659,14 @@ class UnconfirmedAccountDto(BaseModel):
     holding_pattern: str
     needs_confirmation: bool
     is_secondary_joint_copy: bool
+    pan_required: bool = Field(
+        default=False,
+        description="True when commit still needs a PAN confirmation for this account.",
+    )
+    pan_required_message: str | None = Field(
+        default=None,
+        description="The exact missing-point sentence shown next to Commit and returned by the API.",
+    )
 
 
 class DiffEventDto(BaseModel):
@@ -1698,6 +1706,17 @@ class DiffEventDto(BaseModel):
         default=None,
         description="Units of a statement balance already in the records at its date.",
     )
+    previous_event_id: int | None = Field(
+        default=None,
+        description=(
+            "Re-reading an imported file: the earlier ledger event this changed or removed row "
+            "replaces."
+        ),
+    )
+    skipped_before: bool = Field(
+        default=False,
+        description="A conflict remembered as skipped before with unchanged row fingerprints.",
+    )
 
 
 class DepositoryGroupDto(BaseModel):
@@ -1720,6 +1739,10 @@ class DepositoryGroupDto(BaseModel):
     has_broker_trades: bool = Field(
         default=False,
         description="Whether stored or incoming broker trades exist for this (PAN, instrument) group.",
+    )
+    question_prompt: str | None = Field(
+        default=None,
+        description="The exact missing-point sentence when this group still needs an answer.",
     )
 
 
@@ -1747,6 +1770,18 @@ class ImportPreviewResponse(BaseModel):
     new_count: int
     duplicate_count: int
     conflict_count: int
+    skipped_before_count: int = Field(
+        default=0,
+        description="Conflict rows remembered as skipped before, with unchanged fingerprints.",
+    )
+    changed_count: int = Field(
+        default=0,
+        description="Rows re-read from an imported file that changed and will replace their old row.",
+    )
+    removed_count: int = Field(
+        default=0,
+        description="Rows re-read from an imported file that are no longer in it and will be removed.",
+    )
     settles_count: int = Field(
         default=0, description="Depository rows that existing broker trades settle: no units are added."
     )
@@ -1766,6 +1801,41 @@ class ImportPreviewResponse(BaseModel):
         description="Stored depository rows that this file's broker trades settle when it is committed.",
     )
     warnings: list[str]
+    reread_import_id: int | None = Field(
+        default=None,
+        description="Set by Read this file again: the imported file whose stored bytes were previewed.",
+    )
+
+
+class SupportedFormatDto(BaseModel):
+    name: str
+    format: str
+    download: str
+
+
+class UnknownFileDto(BaseModel):
+    """Structured answer when no parser fits a file (issue #37)."""
+
+    code: str = "unknown_file"
+    message: str
+    file_kind: str = Field(description="csv | excel | pdf | locked_pdf | other")
+    file_kind_label: str
+    brand: str | None = Field(description="Broker named in the file itself, or null when it does not say.")
+    columns: list[str] = Field(description="Column names found, with personal numbers masked; never row values.")
+    sheet_names: list[str] = Field(default_factory=list)
+    supported_formats: list[SupportedFormatDto]
+    recommended_downloads: list[SupportedFormatDto]
+
+
+class CommitBlockedDto(BaseModel):
+    """Commit refused because required PANs or answers are missing (issue #37)."""
+
+    message: str
+    missing: list[str]
+
+
+class ImportPreviewErrorResponse(BaseModel):
+    detail: str | UnknownFileDto | CommitBlockedDto
 
 
 class CommitImportRequest(BaseModel):

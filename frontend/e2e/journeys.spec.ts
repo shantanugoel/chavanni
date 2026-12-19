@@ -169,6 +169,48 @@ test("undo removes the trade from Ledger events and restores Holdings units", as
   await expect(page.getByRole("row", { name: new RegExp(HOLDING.addDate) })).toHaveCount(0);
 });
 
+test("a skipped conflict is remembered and shown as skipped before", async ({
+  page,
+  appServer,
+}) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await selectPan(page, panLabel(HOLDING.pan));
+  await primaryNav(page).getByRole("button", { name: "Inbox & Sync" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
+
+  const header = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees";
+  const conflictRow = `${HOLDING.account},${HOLDING.pan},equity,,${HOLDING.ticker},${HOLDING.name},BUY,${HOLDING.buyDate},${HOLDING.initialUnits},105.00,${(
+    HOLDING.initialUnits * 105
+  ).toFixed(2)},0`;
+  const newRow = `${HOLDING.account},${HOLDING.pan},equity,,${HOLDING.ticker},${HOLDING.name},BUY,2025-08-01,1,100.00,100.00,0`;
+
+  const uploadConflict = async (name: string, csv: string) => {
+    await page.locator('input[type="file"]').setInputFiles({
+      name,
+      mimeType: "text/csv",
+      buffer: Buffer.from(csv),
+    });
+    await expect(page.getByText(name)).toBeVisible();
+    await page.getByRole("button", { name: "Preview diff" }).click();
+    await expect(page.getByRole("heading", { name: `Diff preview: ${name}` })).toBeVisible();
+  };
+
+  await uploadConflict("overlap.csv", [header, conflictRow, ""].join("\n"));
+  await expect(page.getByText("! 1 conflict").first()).toBeVisible();
+  await expect(page.getByText("(skip preselected)").first()).toBeVisible();
+  await page.getByRole("button", { name: /Commit 0 transactions/ }).click();
+  await expect(page.getByText(/Committed 1 file: 0 transactions inserted/)).toBeVisible();
+
+  // A different overlapping file with the same row shows it as skipped before.
+  await uploadConflict("overlap-again.csv", [header, conflictRow, newRow, ""].join("\n"));
+  await expect(page.getByText("Skipped before").first()).toBeVisible();
+  await expect(page.getByText("! 0 conflict").first()).toBeVisible();
+  await expect(page.getByText("Before you can commit:")).toHaveCount(0);
+  await page.getByRole("button", { name: /Commit 1 transaction/ }).click();
+  await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();
+});
+
 test("shows the tax worksheet for one PAN and switches to another", async ({
   page,
   appServer,

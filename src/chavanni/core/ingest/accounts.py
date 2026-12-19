@@ -208,6 +208,24 @@ def find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlit
     return None
 
 
+def clean_account_overrides(
+    conn: sqlite3.Connection, account_overrides: Mapping[str, int] | None
+) -> dict[str, int]:
+    """Validate the account-link overrides once for preview and commit."""
+    cleaned: dict[str, int] = {}
+    for acc_k, target_id in (account_overrides or {}).items():
+        if target_id is None:
+            continue
+        tid = int(target_id)
+        row = conn.execute(
+            "SELECT id FROM accounts WHERE id = ? AND status = 'active'", (tid,)
+        ).fetchone()
+        if row is None:
+            raise IngestionError(f"Invalid account override id {tid} for {acc_k}.")
+        cleaned[str(acc_k)] = tid
+    return cleaned
+
+
 def resolve_account(
     conn: sqlite3.Connection, acc: ParsedAccount, confirmed_pan: str | None
 ) -> tuple[ParsedAccount, sqlite3.Row | None]:
@@ -251,6 +269,7 @@ class AccountMatching:
     existing_acc_ids: dict[str, int]
     account_identities: dict[str, tuple[str, str, str]]
     effective_pan_by_key: dict[str, str | None]
+    account_pans: dict[str, str | None]
     secondary_joint_keys: set[str]
 
 
@@ -258,17 +277,49 @@ def match_accounts(
     conn: sqlite3.Connection,
     parsed: ParsedStatement,
     confirmations: dict[str, str],
+    account_overrides: Mapping[str, int] | None = None,
 ) -> AccountMatching:
     """Match a parsed statement's accounts to existing accounts and confirmed PANs."""
+    overrides = clean_account_overrides(conn, account_overrides)
     known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
     assumed_pan = known_pans[0] if len(known_pans) == 1 else None
     unconfirmed: list[UnconfirmedAccount] = []
     existing_acc_ids: dict[str, int] = {}
     account_identities: dict[str, tuple[str, str, str]] = {}
     effective_pan_by_key: dict[str, str | None] = {}
+    account_pans: dict[str, str | None] = {}
     secondary_joint_keys: set[str] = set()
 
     for acc in parsed.accounts:
+        override_id = overrides.get(acc.account_key)
+        if override_id is not None:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (override_id,)).fetchone()
+            existing_pan = row["owner_pan"]
+            existing_acc_ids[acc.account_key] = override_id
+            account_identities[acc.account_key] = (
+                row["kind"],
+                row["institution"],
+                row["external_id"],
+            )
+            is_secondary = False
+            needs_conf = False
+            effective_pan = existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
+            account_pans[acc.account_key] = effective_pan
+            effective_pan_by_key[acc.account_key] = effective_pan
+            unconfirmed.append(
+                UnconfirmedAccount(
+                    account_key=acc.account_key,
+                    institution=acc.institution,
+                    external_id=acc.external_id,
+                    kind=acc.kind,
+                    detected_pan=acc.detected_pan,
+                    existing_pan=existing_pan,
+                    holding_pattern=acc.holding_pattern,
+                    needs_confirmation=needs_conf,
+                    is_secondary_joint_copy=is_secondary,
+                )
+            )
+            continue
         row = resolve_account(
             conn, acc, confirmations.get(acc.account_key) or acc.detected_pan
         )[1]
@@ -303,9 +354,9 @@ def match_accounts(
         if acc.external_id == "ZERODHA-PRIMARY" and row is not None and acc.detected_pan is None:
             needs_conf = True
 
-        effective_pan_by_key[acc.account_key] = (
-            existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
-        )
+        effective_pan = existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
+        effective_pan_by_key[acc.account_key] = effective_pan
+        account_pans[acc.account_key] = effective_pan
         unconfirmed.append(
             UnconfirmedAccount(
                 account_key=acc.account_key,
@@ -326,5 +377,6 @@ def match_accounts(
         existing_acc_ids=existing_acc_ids,
         account_identities=account_identities,
         effective_pan_by_key=effective_pan_by_key,
+        account_pans=account_pans,
         secondary_joint_keys=secondary_joint_keys,
     )

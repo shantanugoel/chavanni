@@ -11,14 +11,14 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountOverrides, batchItems, committableItems, committing, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, mergedAccounts, panIdFor, panMap, previewing, repreviewWithPanMap, revealedPanInputs, setAccountOverrides, setBatchItems, setCustomPanAccounts, setDiffFilter, setExpandedIds, setPanMap, setRevealedPanInputs, totalCommitCount, totalConflicts, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps, unansweredTotal } = s;
+  const { accountOverrides, batchItems, committableItems, committing, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, mergedAccounts, missingPoints, panIdFor, panMap, previewing, repreviewWithPanMap, revealedPanInputs, setAccountOverrides, setBatchItems, setCustomPanAccounts, setDiffFilter, setExpandedIds, setPanMap, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalChanged, totalRemoved, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
   return (
             <div className="cv-card p-4 sm:p-5 space-y-4 border-[var(--cv-rule-strong)]">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--cv-rule)]">
                 <div>
                   <h2 className="text-[16px] font-semibold">
                     {batchItems.length === 1
-                      ? `Diff preview: ${batchItems[0].file.name}`
+                      ? `Diff preview: ${batchItems[0].fileName ?? batchItems[0].file.name}`
                       : `Batch diff preview: ${batchItems.length} files`}
                   </h2>
                   <p className="text-[12px] text-[var(--cv-ink-muted)]">
@@ -43,16 +43,47 @@ export const InboxPreview: React.FC<{
                     <span className={totalConflicts > 0 ? "text-[var(--cv-warning)] font-semibold" : ""}>
                       ! {totalConflicts} conflict
                     </span>
+                    {totalConflicts > 0 ? " (skip preselected)" : ""}
+                    {totalSkippedBefore > 0 ? (
+                      <>
+                        , <span className="font-semibold">↺ {totalSkippedBefore} skipped before</span>
+                      </>
+                    ) : null}
+                    {totalChanged > 0 ? (
+                      <>
+                        , <span className="text-[var(--cv-accent)] font-semibold">~ {totalChanged} changed</span>
+                      </>
+                    ) : null}
+                    {totalRemoved > 0 ? (
+                      <>
+                        , <span className="text-[var(--cv-loss)] font-semibold">− {totalRemoved} removed</span>
+                      </>
+                    ) : null}
                     , {totalSnaps} closing snapshots
                     {failedPreviewCount > 0 ? ` · ${failedPreviewCount} failed to parse` : ""}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-start justify-end gap-3">
+                  {missingPoints.length > 0 && (
+                    <div
+                      role="alert"
+                      className="max-w-[360px] p-2.5 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12px] space-y-1"
+                    >
+                      <div className="font-semibold text-[var(--cv-warning)]">
+                        Before you can commit:
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {missingPoints.map((point, idx) => (
+                          <li key={idx}>{point}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   <button
                     type="button"
                     disabled={
-                      committableItems.length === 0 || committing || previewing || unansweredTotal > 0
+                      committableItems.length === 0 || committing || previewing || missingPoints.length > 0
                     }
                     onClick={handleCommit}
                     className="px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold disabled:opacity-50 transition-colors"
@@ -61,8 +92,8 @@ export const InboxPreview: React.FC<{
                       ? batchItems.some((it) => it.preview?.already_imported)
                         ? "Already imported (idempotent)"
                         : "Nothing to commit"
-                      : unansweredTotal > 0
-                      ? `Answer ${unansweredTotal} question${unansweredTotal === 1 ? "" : "s"} first`
+                      : missingPoints.length > 0
+                      ? `Fix ${missingPoints.length} missing point${missingPoints.length === 1 ? "" : "s"} first`
                       : committing
                       ? "Committing…"
                       : committableItems.length > 1
@@ -213,13 +244,15 @@ export const InboxPreview: React.FC<{
                                     const next = { ...accountOverrides };
                                     delete next[acc.account_key];
                                     setAccountOverrides(next);
+                                    void repreviewWithPanMap(panMap, next);
                                     return;
                                   }
                                   const id = Number(val);
-                                  setAccountOverrides({
+                                  const nextOverrides = {
                                     ...accountOverrides,
                                     [acc.account_key]: id,
-                                  });
+                                  };
+                                  setAccountOverrides(nextOverrides);
                                   const matched = accounts.find((a) => a.id === id);
                                   if (matched?.owner_pan) {
                                     const nextMap = {
@@ -227,7 +260,9 @@ export const InboxPreview: React.FC<{
                                       [acc.account_key]: matched.owner_pan,
                                     };
                                     setPanMap(nextMap);
-                                    void repreviewWithPanMap(nextMap);
+                                    void repreviewWithPanMap(nextMap, nextOverrides);
+                                  } else {
+                                    void repreviewWithPanMap(panMap, nextOverrides);
                                   }
                                 }}
                                 className="max-w-[210px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
@@ -272,13 +307,18 @@ export const InboxPreview: React.FC<{
                             <ChevronRight className="w-4 h-4 shrink-0 text-[var(--cv-ink-muted)]" />
                           )}
                           <span className="font-semibold text-[13px] truncate">
-                            {item.file.name}
+                            {item.fileName ?? item.file.name}
                           </span>
                           {prev && (
                             <span className="text-[11px] text-[var(--cv-ink-muted)]">
                               {prev.source_kind} · +{prev.new_count} new
                               {prev.settles_count > 0 ? `, ≈ ${prev.settles_count} settle trades` : ""}
-                              {prev.question_count > 0 ? `, ? ${prev.question_count} to answer` : ""}, ={" "}
+                              {prev.question_count > 0 ? `, ? ${prev.question_count} to answer` : ""}
+                              {(prev.skipped_before_count ?? 0) > 0
+                                ? `, ↺ ${prev.skipped_before_count} skipped before`
+                                : ""}
+                              {(prev.changed_count ?? 0) > 0 ? `, ~ ${prev.changed_count} changed` : ""}
+                              {(prev.removed_count ?? 0) > 0 ? `, − ${prev.removed_count} removed` : ""}, ={" "}
                               {prev.duplicate_count} dup, ! {prev.conflict_count} conflict
                             </span>
                           )}

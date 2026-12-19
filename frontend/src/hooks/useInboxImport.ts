@@ -1,19 +1,46 @@
 import React, { useRef, useState } from "react";
+import { ApiError } from "../lib/api";
 import {
+  batchMissingPoints,
   fileId,
   type BatchItem,
   type DiffFilter,
   type ImportPreviewResponse,
   type InboxPageProps,
-  type UndoDecisionDto,
+  type UndoResult,
+  type UnknownFileDetail,
 } from "../lib/inbox";
+
+function unknownFileFromError(err: unknown): UnknownFileDetail | null {
+  if (!(err instanceof ApiError)) return null;
+  const detail = err.detail;
+  if (
+    detail &&
+    typeof detail === "object" &&
+    (detail as { code?: string }).code === "unknown_file"
+  ) {
+    return detail as UnknownFileDetail;
+  }
+  return null;
+}
+
+function initialConflictResolutions(res: ImportPreviewResponse): Record<number, string> {
+  const out: Record<number, string> = {};
+  for (const d of res.diff_events) {
+    if (d.status === "conflict") {
+      out[d.row_index ?? 0] = "skip";
+    }
+  }
+  return out;
+}
 
 export function useInboxImport({
   onPreview,
   onCommit,
   onBatchComplete,
+  onRereadImport,
   pans,
-}: Pick<InboxPageProps, "onPreview" | "onCommit" | "onBatchComplete" | "pans">) {
+}: Pick<InboxPageProps, "onPreview" | "onCommit" | "onBatchComplete" | "onRereadImport" | "pans">) {
   const [files, setFiles] = useState<File[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -35,11 +62,15 @@ export function useInboxImport({
   const [runningJob, setRunningJob] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [confirmReverseId, setConfirmReverseId] = useState<number | null>(null);
-  // What the last undo decided that nobody was asked about, said in words.
-  const [undoDecisions, setUndoDecisions] = useState<UndoDecisionDto[]>([]);
+  // What the last undo did: counts, what it decided where nobody was asked, and the note that
+  // people/accounts/instruments it created stay.
+  const [undoResult, setUndoResult] = useState<UndoResult | null>(null);
   const previewSeqRef = useRef(0);
 
-  const repreviewWithPanMap = async (nextPanMap: Record<string, string>) => {
+  const repreviewWithPanMap = async (
+    nextPanMap: Record<string, string>,
+    nextOverrides: Record<string, number> = accountOverrides
+  ) => {
     const targets = batchItems.filter(
       (item) => item.preview && !item.preview.already_imported && !item.commitResult
     );
@@ -51,20 +82,29 @@ export function useInboxImport({
       for (const item of targets) {
         const current = item.preview;
         if (!current) continue;
+        const fd = new FormData();
+        if (item.rereadImportId == null) {
+          fd.append("file", item.file);
+        }
+        const pw = item.rereadImportId != null ? item.rereadPassword ?? password : password;
+        if (pw) fd.append("password", pw);
+        if (sourceKind) fd.append("source_kind", sourceKind);
         const confs: Record<string, string> = {};
         for (const acc of current.unconfirmed_accounts) {
           const val = (nextPanMap[acc.account_key] || "").trim().toUpperCase();
           if (val) confs[acc.account_key] = val;
         }
-        const fd = new FormData();
-        fd.append("file", item.file);
-        if (password) fd.append("password", password);
-        if (sourceKind) fd.append("source_kind", sourceKind);
         if (Object.keys(confs).length > 0) {
           fd.append("pan_confirmations", JSON.stringify(confs));
         }
+        if (Object.keys(nextOverrides).length > 0) {
+          fd.append("account_overrides", JSON.stringify(nextOverrides));
+        }
         try {
-          patched[item.id] = await onPreview(fd);
+          patched[item.id] =
+            item.rereadImportId != null
+              ? await onRereadImport(item.rereadImportId, fd)
+              : await onPreview(fd);
         } catch (err) {
           setBatchItems((cur) =>
             cur.map((it) =>
@@ -72,6 +112,7 @@ export function useInboxImport({
                 ? {
                     ...it,
                     error: err instanceof Error ? err.message : "Failed to parse file",
+                    unknownFile: unknownFileFromError(err),
                   }
                 : it
             )
@@ -105,6 +146,7 @@ export function useInboxImport({
             ...it,
             preview: res,
             error: null,
+            unknownFile: null,
             commitError: null,
             conflictResolutions: nextResolutions,
             depositoryAnswers: nextDepositoryAnswers,
@@ -202,18 +244,14 @@ export function useInboxImport({
               }
             }
           }
-          const initConflicts: Record<number, string> = {};
-          for (const d of res.diff_events) {
-            if (d.status === "conflict") {
-              initConflicts[d.row_index ?? 0] = "skip";
-            }
-          }
           results.push({
             id,
             file: f,
+            fileName: f.name,
             preview: res,
             error: null,
-            conflictResolutions: initConflicts,
+            unknownFile: null,
+            conflictResolutions: initialConflictResolutions(res),
             depositoryAnswers: {},
             commitResult: null,
             commitError: null,
@@ -230,8 +268,10 @@ export function useInboxImport({
           results.push({
             id,
             file: f,
+            fileName: f.name,
             preview: null,
             error: err instanceof Error ? err.message : "Failed to parse file",
+            unknownFile: unknownFileFromError(err),
             conflictResolutions: {},
             depositoryAnswers: {},
             commitResult: null,
@@ -257,11 +297,58 @@ export function useInboxImport({
     }
   };
 
+  const startReread = async (importId: number, rereadPassword?: string) => {
+    setError(null);
+    setCommitResult(null);
+    setPreviewing(true);
+    try {
+      const fd = new FormData();
+      if (rereadPassword) fd.append("password", rereadPassword);
+      const res = await onRereadImport(importId, fd);
+      const id = `reread-${importId}-${Date.now()}`;
+      const nextPanMap: Record<string, string> = {};
+      const nextCustomPan: Record<string, boolean> = {};
+      for (const acc of res.unconfirmed_accounts) {
+        const candidate =
+          acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : "");
+        nextPanMap[acc.account_key] = candidate;
+        if (candidate && !pans.some((p) => p.pan === candidate)) {
+          nextCustomPan[acc.account_key] = true;
+        }
+      }
+      const item: BatchItem = {
+        id,
+        file: new File([], res.filename),
+        fileName: res.filename,
+        preview: res,
+        error: null,
+        unknownFile: null,
+        conflictResolutions: initialConflictResolutions(res),
+        depositoryAnswers: {},
+        commitResult: null,
+        commitError: null,
+        rereadImportId: importId,
+        rereadPassword: rereadPassword || undefined,
+      };
+      setBatchItems([item]);
+      setExpandedIds({ [id]: true });
+      setPanMap(nextPanMap);
+      setCustomPanAccounts(nextCustomPan);
+      setAccountOverrides({});
+      setDiffFilter({});
+      setStepText("Ready to review (1 file)");
+      return res;
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
   const handleCommit = async () => {
     const commitTargets = batchItems.filter(
       (item) => item.preview && !item.preview.already_imported && !item.commitResult
     );
     if (commitTargets.length === 0 || committing || previewing) return;
+    if (batchMissingPoints(batchItems, panMap, accountOverrides).length > 0) return;
 
     setError(null);
     setCommitting(true);
@@ -281,8 +368,8 @@ export function useInboxImport({
         }
         setStepText(
           commitTargets.length === 1
-            ? `Committing ${item.file.name}…`
-            : `Committing file ${committedFiles + failedCommits + 1} of ${commitTargets.length}: ${item.file.name}…`
+            ? `Committing ${item.fileName ?? item.file.name}…`
+            : `Committing file ${committedFiles + failedCommits + 1} of ${commitTargets.length}: ${item.fileName ?? item.file.name}…`
         );
         try {
           const res = await onCommit(
@@ -375,17 +462,16 @@ export function useInboxImport({
   const totalNew = batchItems.reduce((s, it) => s + (it.preview?.new_count || 0), 0);
   const totalDups = batchItems.reduce((s, it) => s + (it.preview?.duplicate_count || 0), 0);
   const totalConflicts = batchItems.reduce((s, it) => s + (it.preview?.conflict_count || 0), 0);
+  const totalSkippedBefore = batchItems.reduce(
+    (s, it) => s + (it.preview?.skipped_before_count || 0),
+    0
+  );
+  const totalChanged = batchItems.reduce((s, it) => s + (it.preview?.changed_count || 0), 0);
+  const totalRemoved = batchItems.reduce((s, it) => s + (it.preview?.removed_count || 0), 0);
   const totalSettles = batchItems.reduce((s, it) => s + (it.preview?.settles_count || 0), 0);
   const totalQuestions = batchItems.reduce((s, it) => s + (it.preview?.question_count || 0), 0);
   const totalSnaps = batchItems.reduce((s, it) => s + (it.preview?.snapshot_count || 0), 0);
-  // Each depository question group needs one add/skip answer before its file can be committed.
-  const unansweredFor = (item: BatchItem): number =>
-    item.preview
-      ? (item.preview.depository_groups ?? []).filter(
-          (g) => g.needs_answer && !item.depositoryAnswers[g.group_key]
-        ).length
-      : 0;
-  const unansweredTotal = committableItems.reduce((n, it) => n + unansweredFor(it), 0);
+  const missingPoints = batchMissingPoints(batchItems, panMap, accountOverrides);
   const failedPreviewCount = batchItems.filter((it) => it.error !== null).length;
   const totalCommitCount = committableItems.reduce((sum, item) => {
     if (!item.preview) return sum;
@@ -440,13 +526,14 @@ export function useInboxImport({
     setGuideOpen,
     confirmReverseId,
     setConfirmReverseId,
-    undoDecisions,
-    setUndoDecisions,
+    undoResult,
+    setUndoResult,
     repreviewWithPanMap,
     addFiles,
     removeFile,
     clearAllFiles,
     handlePreview,
+    startReread,
     handleCommit,
     downloadCsvTemplate,
     mergedAccounts,
@@ -454,11 +541,13 @@ export function useInboxImport({
     totalNew,
     totalDups,
     totalConflicts,
+    totalSkippedBefore,
+    totalChanged,
+    totalRemoved,
     totalSettles,
     totalQuestions,
     totalSnaps,
-    unansweredFor,
-    unansweredTotal,
+    missingPoints,
     failedPreviewCount,
     totalCommitCount,
     currentStep,

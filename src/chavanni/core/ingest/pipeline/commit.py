@@ -16,8 +16,13 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.accounts import (
     PAN_RE,
+    clean_account_overrides,
     preferred_institution,
     resolve_account,
+)
+from chavanni.core.ingest.conflicts import (
+    active_ledger_fingerprint,
+    incoming_fingerprint,
 )
 from chavanni.core.ingest.depository import (
     BROKER_EVENT_TYPES,
@@ -31,6 +36,7 @@ from chavanni.core.ingest.depository import (
     stored_settlements_from_states,
 )
 from chavanni.core.ingest.models import (
+    CommitBlockedError,
     DepositoryGroupPreview,
     DiffEvent,
     GroupSnapshot,
@@ -54,6 +60,7 @@ from chavanni.core.ingest.pipeline.common import (
     _RunOutcome,
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
+    commit_blockers,
 )
 from chavanni.core.ledger.models import Account
 from chavanni.core.ledger.mutations import (
@@ -78,6 +85,7 @@ from chavanni.core.ledger.user_actions import (
 from chavanni.core.ledger_export import (
     commit_ledger_export,
 )
+from chavanni.core.log_redaction import redact_pans
 from chavanni.core.secrets import mask_pan
 
 
@@ -339,51 +347,26 @@ def commit_import(
                 group_answers.setdefault(pg.group_key, act)
                 break
 
-    missing_answers = [
-        pg.group_key
-        for pg in preview.depository_groups
-        if pg.question_kind is not None and pg.group_key not in group_answers
-    ]
-    if missing_answers:
-        raise IngestionError(
-            f"{len(missing_answers)} depository group(s) need an answer: unmatched rows are not "
-            "settled by broker trades, so choose to add or skip each group. "
-            "Preview the file again to see them."
-        )
+    overrides = clean_account_overrides(conn, account_overrides)
+    blockers = commit_blockers(
+        preview,
+        pan_confirmations=pan_confirmations,
+        account_overrides=overrides,
+        depository_answers=group_answers,
+        conflict_resolutions=resolutions,
+    )
+    if blockers:
+        raise CommitBlockedError([redact_pans(m) for m in blockers])
 
-    overrides: dict[str, int] = {}
-    for acc_k, target_id in (account_overrides or {}).items():
-        if target_id is None:
-            continue
-        tid = int(target_id)
-        row = conn.execute(
-            "SELECT id FROM accounts WHERE id = ? AND status = 'active'", (tid,)
-        ).fetchone()
-        if row is None:
-            raise IngestionError(f"Invalid account override id {tid} for {acc_k}.")
-        overrides[acc_k] = tid
-
-    confirmations = {k: v.strip().upper() for k, v in (pan_confirmations or {}).items() if v.strip()}
+    confirmations = {
+        k: v.strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
     for acc_k, pan_val in confirmations.items():
         if not PAN_RE.match(pan_val):
             raise IngestionError(
                 f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
-            )
-
-    for u in preview.unconfirmed_accounts:
-        if u.account_key in overrides or u.is_secondary_joint_copy:
-            continue
-        if not u.needs_confirmation:
-            continue
-        if confirmations.get(u.account_key):
-            continue
-        if u.external_id == "ZERODHA-PRIMARY" and u.detected_pan is None:
-            raise IngestionError(
-                f"PAN confirmation required for {u.institution} · {u.external_id}."
-            )
-        if not u.detected_pan and not u.existing_pan:
-            raise IngestionError(
-                f"PAN confirmation required for {u.institution} · {u.external_id}."
             )
 
     now = datetime.now(UTC).isoformat()
@@ -451,11 +434,29 @@ def _import_transaction(
     confirmations = pan_confirmations
     overrides = account_overrides
 
-    existing_imp = conn.execute(
-        "SELECT id, status, summary FROM import_files WHERE sha256 = ? AND parser_version = ?",
-        (preview.file_sha256, preview.parser_version),
-    ).fetchone()
-    if existing_imp is not None and existing_imp["status"] == "committed" and not force_reparse:
+    if preview.reread_import_id is not None:
+        existing_imp = conn.execute(
+            "SELECT id, status, summary, sha256 FROM import_files WHERE id = ?",
+            (preview.reread_import_id,),
+        ).fetchone()
+        if existing_imp is None:
+            raise IngestionError(f"Import #{preview.reread_import_id} was not found.")
+        if existing_imp["sha256"] != preview.file_sha256:
+            raise IngestionError(
+                f"The saved file for import #{preview.reread_import_id} does not match its "
+                "recorded hash. Nothing was changed."
+            )
+    else:
+        existing_imp = conn.execute(
+            "SELECT id, status, summary, sha256 FROM import_files WHERE sha256 = ? AND parser_version = ?",
+            (preview.file_sha256, preview.parser_version),
+        ).fetchone()
+    if (
+        existing_imp is not None
+        and existing_imp["status"] == "committed"
+        and not force_reparse
+        and preview.reread_import_id is None
+    ):
         return _RunOutcome(
             result=ImportResult(
                 import_file_id=int(existing_imp["id"]),
@@ -484,9 +485,26 @@ def _import_transaction(
 
     if existing_imp is not None:
         import_file_id = int(existing_imp["id"])
+        clash = conn.execute(
+            "SELECT id FROM import_files WHERE sha256 = ? AND parser_version = ? AND id != ?",
+            (preview.file_sha256, preview.parser_version, import_file_id),
+        ).fetchone()
+        if clash is not None:
+            raise IngestionError(
+                f"Import #{clash['id']} already holds this file with the current parser version. "
+                "Undo or reverse it before reading this import again."
+            )
         conn.execute(
-            "UPDATE import_files SET filename = ?, status = 'committed', imported_at = ?, summary = ? WHERE id = ?",
-            (preview.filename, now, json.dumps(summary), import_file_id),
+            "UPDATE import_files SET filename = ?, parser_version = ?, source_kind = ?, "
+            "status = 'committed', imported_at = ?, summary = ? WHERE id = ?",
+            (
+                preview.filename,
+                preview.parser_version,
+                preview.source_kind,
+                now,
+                json.dumps(summary),
+                import_file_id,
+            ),
         )
         conn.execute(
             "DELETE FROM statement_snapshots WHERE import_file_id = ?",
@@ -494,6 +512,10 @@ def _import_transaction(
         )
         conn.execute(
             "DELETE FROM statement_account_lists WHERE import_file_id = ?",
+            (import_file_id,),
+        )
+        conn.execute(
+            "DELETE FROM import_file_coverage WHERE import_file_id = ?",
             (import_file_id,),
         )
     else:
@@ -611,11 +633,23 @@ def _import_transaction(
                     diff, account_ids[ev.account_key], instrument_ids[ev.instrument_key]
                 )
 
+    for diff in preview.diff_events:
+        if diff.status in ("changed", "removed") and diff.previous_event_id is not None:
+            reason = "reread_changed" if diff.status == "changed" else "reread_removed"
+            if _append_reversal_for_event(
+                conn,
+                int(diff.previous_event_id),
+                import_file_id,
+                now,
+                {"reason": reason},
+            ):
+                active_count_cache.clear()
+
     incoming_rows: list[IncomingRow] = []
     conflict_actions = {
         diff.row_index: resolutions.get(diff.row_index, "keep_both" if include_conflicts else "skip")
         for diff in preview.diff_events
-        if diff.status == "conflict"
+        if diff.status in ("conflict", "skipped_before")
     }
     replaced_ids = frozenset(
         diff.conflicting_event_id
@@ -625,10 +659,10 @@ def _import_transaction(
     )
     for diff in preview.diff_events:
         ev = diff.event
-        if diff.status == "duplicate":
+        if diff.status in ("duplicate", "removed"):
             continue
         is_dep_candidate = _is_depository_event(ev)
-        if diff.status == "conflict":
+        if diff.status in ("conflict", "skipped_before"):
             action = conflict_actions.get(diff.row_index, resolutions.get(diff.row_index))
             if action == "skip":
                 continue
@@ -637,7 +671,7 @@ def _import_transaction(
         if ev.event_type not in BROKER_EVENT_TYPES and not is_dep_candidate:
             continue
         acc_id = account_ids[ev.account_key]
-        if action != "keep_both":
+        if diff.status != "changed" and action != "keep_both":
             held = _occurrences_held(acc_id, ev)
             if replaced_ids and ev.occurrence_index < held:
                 held -= sum(
@@ -835,10 +869,10 @@ def _import_transaction(
 
     inserted_event_ids: dict[int, int] = {}
     for diff in preview.diff_events:
-        if diff.status == "duplicate":
+        if diff.status in ("duplicate", "removed"):
             continue
         action = "insert"
-        if diff.status == "conflict":
+        if diff.status in ("conflict", "skipped_before"):
             action = conflict_actions[diff.row_index]
             if action == "add":
                 raise IngestionError(
@@ -887,7 +921,7 @@ def _import_transaction(
         inst_id = instrument_ids[ev.instrument_key]
         ckey = (preview.source_kind, acc_id, ev.dedup_key)
         held = _occurrences_held(acc_id, ev)
-        if action != "keep_both" and ev.occurrence_index < held:
+        if diff.status != "changed" and action != "keep_both" and ev.occurrence_index < held:
             skipped_dups += 1
             continue
 
@@ -1011,6 +1045,15 @@ def _import_transaction(
             settled_events += 1
 
     if record and not dry_run:
+        _store_skipped_conflict_decisions(
+            conn,
+            preview,
+            conflict_actions=conflict_actions,
+            import_file_id=import_file_id,
+            account_identities=account_identities,
+            account_pans=account_pans,
+            now=now,
+        )
         _store_commit(
             conn,
             preview,
@@ -1048,6 +1091,94 @@ def _import_transaction(
         stored_settlements=stored_settlements,
     )
 
+def _store_skipped_conflict_decisions(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    *,
+    conflict_actions: Mapping[int, str],
+    import_file_id: int,
+    account_identities: Mapping[str, tuple[str, str, str]],
+    account_pans: Mapping[str, str | None],
+    now: str,
+) -> None:
+    """Remember skipped conflicts and forget choices that were changed (issue #37)."""
+    for diff in preview.diff_events:
+        if diff.status != "conflict":
+            continue
+        ev = diff.event
+        kind, institution, external_id = account_identities[ev.account_key]
+        pan = account_pans.get(ev.account_key) or ""
+        incoming_fp = incoming_fingerprint(ev)
+        action = conflict_actions.get(diff.row_index, "skip")
+        if action == "skip":
+            ids = list(
+                dict.fromkeys(
+                    [
+                        *(int(i) for i in diff.clashing_event_ids),
+                        *(
+                            [int(diff.conflicting_event_id)]
+                            if diff.conflicting_event_id is not None
+                            else []
+                        ),
+                    ]
+                )
+            )
+            for event_id in ids:
+                found = active_ledger_fingerprint(conn, event_id)
+                if found is None:
+                    continue
+                ledger_fp, origin = found
+                already = conn.execute(
+                    """
+                    SELECT 1 FROM skipped_conflicts
+                    WHERE import_file_id = ? AND pan = ? AND account_kind = ?
+                      AND account_institution = ? AND account_external_id = ?
+                      AND incoming_fingerprint = ? AND ledger_fingerprint = ?
+                    LIMIT 1
+                    """,
+                    (
+                        import_file_id,
+                        pan,
+                        kind,
+                        institution,
+                        external_id,
+                        incoming_fp,
+                        ledger_fp,
+                    ),
+                ).fetchone()
+                if already is not None:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO skipped_conflicts (
+                        import_file_id, pan, account_kind, account_institution,
+                        account_external_id, incoming_fingerprint, ledger_fingerprint,
+                        ledger_origin, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        import_file_id,
+                        pan,
+                        kind,
+                        institution,
+                        external_id,
+                        incoming_fp,
+                        ledger_fp,
+                        origin,
+                        now,
+                    ),
+                )
+        else:
+            conn.execute(
+                """
+                DELETE FROM skipped_conflicts
+                WHERE pan = ? AND account_kind = ? AND account_institution = ?
+                  AND account_external_id = ? AND incoming_fingerprint = ?
+                """,
+                (pan, kind, institution, external_id, incoming_fp),
+            )
+
+
 def _store_commit(
     conn: sqlite3.Connection,
     preview: ImportPreview,
@@ -1074,7 +1205,11 @@ def _store_commit(
     the row that held it: that row is the same row, so a change made on it is a change to this
     file's row once the file that made it is gone.
     """
-    events = [d.event for d in sorted(preview.diff_events, key=lambda d: d.row_index)]
+    events = [
+        d.event
+        for d in sorted(preview.diff_events, key=lambda d: d.row_index)
+        if d.status != "removed"
+    ]
     held: dict[str, str] = {}
     for d in preview.diff_events:
         if d.held_event_id is None:
@@ -1087,7 +1222,7 @@ def _store_commit(
     # For each conflict row, the origin of the row its answer was about.
     partners: dict[str, str] = {}
     for d in preview.diff_events:
-        if d.status == "conflict" and d.conflicting_event_id is not None:
+        if d.status in ("conflict", "skipped_before") and d.conflicting_event_id is not None:
             origin = conn.execute(
                 "SELECT origin FROM ledger_events WHERE id = ?", (d.conflicting_event_id,)
             ).fetchone()[0]
@@ -1097,8 +1232,14 @@ def _store_commit(
     for d in preview.diff_events:
         ev = d.event
         # A row that was answered replace or keep both is in the ledger, beside the rows it left.
-        kept = d.status == "conflict" and conflict_actions.get(d.row_index) in ("keep_both", "replace_existing")
-        if not (d.held_duplicate or d.status == "new" or kept) or ev.detail.get("cdsl_depository_txn"):
+        kept = d.status in ("conflict", "skipped_before") and conflict_actions.get(d.row_index) in (
+            "keep_both",
+            "replace_existing",
+        )
+        if (
+            not (d.held_duplicate or d.status in ("new", "changed") or kept)
+            or ev.detail.get("cdsl_depository_txn")
+        ):
             continue
         acc_id, inst_id = account_ids[ev.account_key], instrument_ids[ev.instrument_key]
         pan = account_pans[ev.account_key]

@@ -4,6 +4,7 @@ import { maskPan } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
 import { Money } from "../money/Money";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
+import { UnknownFileGuidance } from "./UnknownFileGuidance";
 
 export const InboxPreviewItem: React.FC<{
   item: BatchItem;
@@ -23,15 +24,21 @@ export const InboxPreviewItem: React.FC<{
                         if (activeDiffFilter === "all") return true;
                         if (activeDiffFilter === "already_counted") return alreadyCounted;
                         if (activeDiffFilter === "new") return d.status === "new" && !alreadyCounted;
+                        if (activeDiffFilter === "conflict") return d.status === "conflict" && !d.skipped_before;
+                        if (activeDiffFilter === "skipped_before") return d.status === "conflict" && !!d.skipped_before;
                         return d.status === activeDiffFilter;
                       })
                     : [];
   return (
                         <div className="p-3.5 pt-3 border-t border-[var(--cv-rule)] space-y-3 bg-[var(--cv-surface-raised)]">
-                          {item.error && (
-                            <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
-                              {item.error}
-                            </div>
+                          {item.unknownFile ? (
+                            <UnknownFileGuidance info={item.unknownFile} />
+                          ) : (
+                            item.error && (
+                              <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
+                                {item.error}
+                              </div>
+                            )
                           )}
                           {item.commitError && (
                             <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
@@ -66,6 +73,20 @@ export const InboxPreviewItem: React.FC<{
                                       : []),
                                     ...(prev.question_count > 0
                                       ? ([["question", `? Questions (${prev.question_count})`]] as const)
+                                      : []),
+                                    ...((prev.skipped_before_count ?? 0) > 0
+                                      ? ([
+                                          [
+                                            "skipped_before",
+                                            `↺ Skipped before (${prev.skipped_before_count ?? 0})`,
+                                          ],
+                                        ] as const)
+                                      : []),
+                                    ...((prev.changed_count ?? 0) > 0
+                                      ? ([["changed", `~ Changed (${prev.changed_count ?? 0})`]] as const)
+                                      : []),
+                                    ...((prev.removed_count ?? 0) > 0
+                                      ? ([["removed", `− Removed (${prev.removed_count ?? 0})`]] as const)
                                       : []),
                                     ["conflict", `! Conflicts (${prev.conflict_count})`],
                                     ["duplicate", `= Duplicates (${prev.duplicate_count})`],
@@ -219,10 +240,16 @@ export const InboxPreviewItem: React.FC<{
                                                   ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
                                                   : d.status === "new"
                                                   ? "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
+                                                  : d.status === "changed"
+                                                  ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
+                                                  : d.status === "removed"
+                                                  ? "border-[var(--cv-loss)] bg-[var(--cv-surface-sunken)] text-[var(--cv-loss)]"
                                                   : d.status === "settles"
                                                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
                                                   : d.status === "conflict" || d.status === "question"
-                                                  ? "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
+                                                  ? d.skipped_before
+                                                    ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink)]"
+                                                    : "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
                                                   : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
                                               }`}
                                             >
@@ -230,12 +257,18 @@ export const InboxPreviewItem: React.FC<{
                                                 ? "Already counted"
                                                 : d.status === "new"
                                                 ? "+ New"
+                                                : d.status === "changed"
+                                                ? "~ Changed"
+                                                : d.status === "removed"
+                                                ? "− Removed"
                                                 : d.status === "settles"
                                                 ? "≈ Settles trades"
                                                 : d.status === "question"
                                                 ? "? Needs answer"
                                                 : d.status === "conflict"
-                                                ? "! Conflict"
+                                                ? d.skipped_before
+                                                  ? "Skipped before"
+                                                  : "! Conflict"
                                                 : "= Duplicate"}
                                             </span>
                                           </td>
@@ -279,7 +312,11 @@ export const InboxPreviewItem: React.FC<{
                                                 }}
                                                 className="mt-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface)] text-[11px] text-[var(--cv-ink)]"
                                               >
-                                                <option value="skip">Skip (keep existing)</option>
+                                                <option value="skip">
+                                                  {d.skipped_before
+                                                    ? "Skip again (keep existing)"
+                                                    : "Skip (keep existing)"}
+                                                </option>
                                                 <option value="keep_both">Keep both</option>
                                                 {d.conflicting_event_id !== null &&
                                                   d.conflicting_event_id !== undefined && (

@@ -7,6 +7,7 @@ from chavanni.core.ingest.pipeline.preview import (
     preview_import,
     preview_import_with_auto_unlock,
     preview_statement,
+    reread_import_preview,
 )
 from chavanni.core.ingest.pipeline.undo import reverse_import
 
@@ -15,5 +16,6 @@ __all__ = [
     "preview_import",
     "preview_import_with_auto_unlock",
     "preview_statement",
+    "reread_import_preview",
     "reverse_import",
 ]

@@ -1175,6 +1175,7 @@ def _reverse_import(
         finally:
             replay.db.close()
         conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
+        conn.execute("DELETE FROM skipped_conflicts WHERE import_file_id = ?", (import_file_id,))
         forget_saved(conn, commits_scope(import_file_id))
         conn.execute("UPDATE import_files SET status = 'reversed' WHERE id = ?", (import_file_id,))
     return ReverseImportResult(

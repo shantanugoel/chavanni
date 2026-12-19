@@ -25,6 +25,18 @@ class PasswordRequiredError(IngestionError):
     """Raised when an encrypted statement PDF needs a password or wrong password was given."""
 
 
+class CommitBlockedError(IngestionError):
+    """Commit is refused because required PANs or answers are still missing (issue #37)."""
+
+    def __init__(self, missing: list[str]) -> None:
+        self.missing = list(missing)
+        super().__init__(
+            "Cannot commit yet: " + "; ".join(self.missing)
+            if self.missing
+            else "Cannot commit yet."
+        )
+
+
 def _norm_dec(val: Decimal) -> str:
     # Normalize decimal representation so trailing zeros never alter dedup keys
     q = val.normalize()
@@ -176,6 +188,10 @@ class DiffEvent:
     # A statement opening balance: what the statement says and what was already in the records.
     statement_units: Decimal | None = None
     statement_explained: Decimal | None = None
+    # Re-reading an imported file: the earlier row of this file this row replaces or drops.
+    previous_event_id: int | None = None
+    # A conflict remembered from an earlier skip with unchanged fingerprints.
+    skipped_before: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +266,8 @@ class ImportPreview:
     depository_groups: list[DepositoryGroupPreview] = field(default_factory=list)
     # A parsed ledger export archive (`core/ledger_export.py`), when this preview is for one.
     export_archive: Any | None = None
+    # Set by "Read this file again": the import file whose stored bytes are being previewed.
+    reread_import_id: int | None = None
 
     @property
     def new_count(self) -> int:
@@ -271,7 +289,21 @@ class ImportPreview:
 
     @property
     def conflict_count(self) -> int:
-        return sum(1 for d in self.diff_events if d.status == "conflict")
+        return sum(
+            1 for d in self.diff_events if d.status == "conflict" and not d.skipped_before
+        )
+
+    @property
+    def skipped_before_count(self) -> int:
+        return sum(1 for d in self.diff_events if d.skipped_before)
+
+    @property
+    def changed_count(self) -> int:
+        return sum(1 for d in self.diff_events if d.status == "changed")
+
+    @property
+    def removed_count(self) -> int:
+        return sum(1 for d in self.diff_events if d.status == "removed")
 
     @property
     def settles_count(self) -> int:
