@@ -104,19 +104,39 @@ class Config:
             try:
                 with cfg_file.open("rb") as fh:
                     raw_cfg = tomllib.load(fh)
-            except (OSError, tomllib.TOMLDecodeError) as exc:
+            except (
+                OSError,
+                tomllib.TOMLDecodeError,
+                UnicodeDecodeError,
+                ValueError,
+                TypeError,
+            ) as exc:
                 raise ConfigError(
                     f"Could not read {cfg_file}: {exc}. Fix or remove that file, then try again."
                 ) from exc
 
-        web_cfg = raw_cfg.get("web", {})
-        hostname = os.environ.get("CHAVANNI_HOSTNAME") or web_cfg.get("hostname", "localhost")
-        rp_id = os.environ.get("CHAVANNI_RP_ID") or web_cfg.get("rp_id", hostname)
-        rp_name = web_cfg.get("rp_name", "Chavanni")
+        def _wrong(detail: str) -> ConfigError:
+            return ConfigError(
+                f"Could not read {cfg_file}: {detail}. Fix or remove that file, then try again."
+            )
 
-        env_origin = os.environ.get("CHAVANNI_ORIGIN")
-        origins_list = list(
-            web_cfg.get(
+        try:
+            if not isinstance(raw_cfg, dict):
+                raise _wrong("the file must hold a TOML table")
+            web_cfg = raw_cfg.get("web", {})
+            if not isinstance(web_cfg, dict):
+                raise _wrong("[web] must be a table")
+            raw_hostname = web_cfg.get("hostname", "localhost")
+            hostname = os.environ.get("CHAVANNI_HOSTNAME") or raw_hostname
+            # The passkey domain follows the final host name, wherever that was set.
+            raw_rp_id = web_cfg.get("rp_id", hostname)
+            raw_rp_name = web_cfg.get("rp_name", "Chavanni")
+            if not all(isinstance(v, str) for v in (raw_hostname, raw_rp_id, raw_rp_name)):
+                raise _wrong("hostname, rp_id and rp_name must be text")
+            rp_id = os.environ.get("CHAVANNI_RP_ID") or raw_rp_id
+            rp_name = raw_rp_name
+
+            raw_origins = web_cfg.get(
                 "allowed_origins",
                 [
                     f"https://{hostname}",
@@ -126,18 +146,42 @@ class Config:
                     "http://localhost:5173",
                 ],
             )
-        )
-        if env_origin and env_origin not in origins_list:
-            origins_list.append(env_origin)
+            if not isinstance(raw_origins, (list, tuple)) or not all(
+                isinstance(item, str) for item in raw_origins
+            ):
+                raise _wrong("allowed_origins must be a list of text values")
+            origins_list = list(raw_origins)
+            env_origin = os.environ.get("CHAVANNI_ORIGIN")
+            if env_origin and env_origin not in origins_list:
+                origins_list.append(env_origin)
 
-        env_cookie_secure = os.environ.get("CHAVANNI_COOKIE_SECURE")
-        if env_cookie_secure is not None:
-            cookie_secure = env_cookie_secure.lower() not in ("0", "false", "no")
-        else:
-            cookie_secure = bool(web_cfg.get("cookie_secure", True))
+            raw_cookie_secure = web_cfg.get("cookie_secure", True)
+            if not isinstance(raw_cookie_secure, bool):
+                raise _wrong("cookie_secure must be true or false")
+            env_cookie_secure = os.environ.get("CHAVANNI_COOKIE_SECURE")
+            if env_cookie_secure is not None:
+                cookie_secure = env_cookie_secure.lower() not in ("0", "false", "no")
+            else:
+                cookie_secure = raw_cookie_secure
 
-        staleness = dict(DEFAULT_STALENESS_DAYS)
-        staleness.update({str(k): int(v) for k, v in raw_cfg.get("staleness_days", {}).items()})
+            raw_staleness = raw_cfg.get("staleness_days", {})
+            if not isinstance(raw_staleness, dict):
+                raise _wrong("staleness_days must be a table of whole numbers")
+            staleness = dict(DEFAULT_STALENESS_DAYS)
+            for key, value in raw_staleness.items():
+                if isinstance(value, bool) or not isinstance(value, (int, str)):
+                    raise _wrong(f"staleness_days.{key} must be a whole number")
+                try:
+                    days = int(value)
+                except (TypeError, ValueError) as exc:
+                    raise _wrong(f"staleness_days.{key} must be a whole number") from exc
+                if days < 1:
+                    raise _wrong(f"staleness_days.{key} must be greater than zero")
+                staleness[str(key)] = days
+        except ConfigError:
+            raise
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise _wrong(str(exc)) from exc
 
         return replace(
             base,

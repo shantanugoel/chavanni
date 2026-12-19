@@ -976,6 +976,7 @@ def build_data_health(
         ]
         if unknown_lots and all(
             getattr(lot, "origin_event_id", None) in in_ids
+            or getattr(lot, "cost_unknown_from_charge", False)
             or "own_account_transfer" in getattr(lot, "transfer_rule_ids", ())
             for lot in unknown_lots
         ):

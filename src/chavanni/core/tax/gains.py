@@ -45,6 +45,7 @@ from chavanni.core.ledger.quality import (
     effective_fmv_2018_per_unit,
     is_bonus_credit,
 )
+from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.bonus_stripping import (
     bonus_stripping_applies,
@@ -594,10 +595,6 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
     return " ".join(parts) if parts else None
 
 
-def _q2(val: Decimal) -> Decimal:
-    return val.quantize(Decimal("0.01"))
-
-
 def _join_notes(*notes: str | None) -> str | None:
     kept = [n for n in notes if n]
     return " ".join(kept) if kept else None
@@ -773,7 +770,7 @@ def estimate_capital_gains_tax(
 ) -> tuple[Decimal, Decimal, Decimal]:
     """Estimated tax `(111A, 112A, 112)` after loss set-off and the 112A exemption `limit`."""
     so = set_off_losses(rows, limit)
-    return _q2(so.tax_111a), _q2(so.tax_112a), _q2(so.tax_112)
+    return to_paisa(so.tax_111a), to_paisa(so.tax_112a), to_paisa(so.tax_112)
 
 
 def ltcg_112a_headroom(rows: list[RealizedGainRow], limit: Decimal, rate_pct: Decimal) -> Decimal:
@@ -879,9 +876,7 @@ def _cost_source_for_match(m, *, grandfathered: bool = False, event=None) -> str
             return "user-entered"
         if event.source_kind == "manual" and event.event_type in ("OPENING_LOT", "TRANSFER_IN"):
             return "user-entered"
-        if is_bonus_credit(detail) and (
-            m.cost_amount + m.allocated_acq_fees
-        ).quantize(Decimal("0.01")) == ZERO:
+        if is_bonus_credit(detail) and to_paisa(m.cost_amount + m.allocated_acq_fees) == ZERO:
             return "nil"
     return "actual"
 
@@ -995,13 +990,13 @@ def realized_gains(
                 buy_date=sm.trade_date,
                 sell_date=sm.trade_date,
                 units=sm.units,
-                buy_amount=_q2(sm.buy_amount),
-                buy_fees=_q2(sm.buy_fees),
-                buy_stt=_q2(sm.buy_stt),
-                sale_amount=_q2(sm.sale_amount),
-                sale_fees=_q2(sm.sale_fees),
-                sale_stt=_q2(sm.sale_stt),
-                gain=_q2(sm.sale_amount - sm.sale_fees - sm.buy_amount - sm.buy_fees),
+                buy_amount=to_paisa(sm.buy_amount),
+                buy_fees=to_paisa(sm.buy_fees),
+                buy_stt=to_paisa(sm.buy_stt),
+                sale_amount=to_paisa(sm.sale_amount),
+                sale_fees=to_paisa(sm.sale_fees),
+                sale_stt=to_paisa(sm.sale_stt),
+                gain=to_paisa(sm.sale_amount - sm.sale_fees - sm.buy_amount - sm.buy_fees),
                 assumptions=_assumptions_for(("speculative_same_day",), "actual"),
             )
         )
@@ -1119,10 +1114,10 @@ def realized_gains(
                     sell_date=m.sell_date,
                     holding_days=None,
                     units=m.units,
-                    actual_cost=_q2(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None,
+                    actual_cost=to_paisa(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None,
                     sale_consideration=None,
-                    transfer_expenses=_q2(m.allocated_sell_fees),
-                    stt=_q2(m.stt),
+                    transfer_expenses=to_paisa(m.allocated_sell_fees),
+                    stt=to_paisa(m.stt),
                     term=None,
                     section=None,
                     possibly_112a=basis == "equity_oriented",
@@ -1221,10 +1216,10 @@ def realized_gains(
                     sell_date=m.sell_date,
                     holding_days=decision_terminal.holding_days if decision_terminal else None,
                     units=m.units,
-                    actual_cost=_q2(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None,
-                    sale_consideration=_q2(m.sale_amount),
-                    transfer_expenses=_q2(m.allocated_sell_fees),
-                    stt=_q2(m.stt),
+                    actual_cost=to_paisa(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None,
+                    sale_consideration=to_paisa(m.sale_amount),
+                    transfer_expenses=to_paisa(m.allocated_sell_fees),
+                    stt=to_paisa(m.stt),
                     term=decision_terminal.term if decision_terminal else None,
                     section=decision_terminal.section if decision_terminal else None,
                     possibly_112a=(
@@ -1327,10 +1322,10 @@ def realized_gains(
                     sell_date=m.sell_date,
                     holding_days=None,
                     units=m.units,
-                    actual_cost=_q2(actual_cost),
-                    sale_consideration=_q2(m.sale_amount),
-                    transfer_expenses=_q2(m.allocated_sell_fees),
-                    stt=_q2(m.stt),
+                    actual_cost=to_paisa(actual_cost),
+                    sale_consideration=to_paisa(m.sale_amount),
+                    transfer_expenses=to_paisa(m.allocated_sell_fees),
+                    stt=to_paisa(m.stt),
                     term=None,
                     section=None,
                     possibly_112a=False,
@@ -1374,9 +1369,9 @@ def realized_gains(
             if fmv_source == FMV_USER_SOURCE:
                 user_value_note = USER_VALUE_NOTE
 
-        sale_q = _q2(m.sale_amount)
-        sell_fee_q = _q2(m.allocated_sell_fees)
-        cost_q = _q2(cost_of_acq)
+        sale_q = to_paisa(m.sale_amount)
+        sell_fee_q = to_paisa(m.allocated_sell_fees)
+        cost_q = to_paisa(cost_of_acq)
         gain_q = sale_q - sell_fee_q - cost_q
         if m.bonus_stripping_loss_ignored > ZERO:
             gain_q = ZERO
@@ -1429,13 +1424,13 @@ def realized_gains(
                 holding_days=decision.holding_days,
                 holding_from=decision.holding_from,
                 units=m.units,
-                actual_cost=_q2(actual_cost),
-                fmv_2018_total=_q2(fmv_total) if fmv_total is not None else None,
+                actual_cost=to_paisa(actual_cost),
+                fmv_2018_total=to_paisa(fmv_total) if fmv_total is not None else None,
                 grandfathered=grandfathered,
                 cost_of_acquisition=cost_q,
                 sale_consideration=sale_q,
                 transfer_expenses=sell_fee_q,
-                stt=_q2(m.stt),
+                stt=to_paisa(m.stt),
                 gain=gain_q,
                 term=decision.term,
                 section=decision.section,
@@ -1458,9 +1453,9 @@ def realized_gains(
                     m.bonus_stripping_note,
                     user_value_note,
                 ),
-                bonus_stripping_loss_ignored=_q2(m.bonus_stripping_loss_ignored),
-                bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),
-                bonus_stripping_unallocated_loss=_q2(m.bonus_stripping_unallocated_loss),
+                bonus_stripping_loss_ignored=to_paisa(m.bonus_stripping_loss_ignored),
+                bonus_stripping_cost_adjustment=to_paisa(m.bonus_stripping_adjustment),
+                bonus_stripping_unallocated_loss=to_paisa(m.bonus_stripping_unallocated_loss),
                 bonus_stripping_note=m.bonus_stripping_note,
                 bonus_stripping_pending=m.bonus_stripping_pending,
                 bonus_stripping_credit_date=m.bonus_stripping_credit_date,
@@ -1494,9 +1489,9 @@ def realized_gains(
         if ud.sale_price_known:
             # Use the conserved remainders recorded by the replay; never recompute from the source
             # event or the earlier slices lose their paise rounding difference (issue #16).
-            sale_consideration = _q2(ud.sale_amount)
-            transfer_expenses = _q2(ud.sell_fees)
-            stt = _q2(ud.stt)
+            sale_consideration = to_paisa(ud.sale_amount)
+            transfer_expenses = to_paisa(ud.sell_fees)
+            stt = to_paisa(ud.stt)
         reasons = [UNMATCHED_DISPOSAL]
         if not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
@@ -1573,7 +1568,7 @@ def realized_gains(
     exemption_used = min(so.ltcg_112a_after_losses, limit)
     taxable_112a = so.ltcg_112a_after_losses - exemption_used
     headroom = ltcg_112a_headroom(rows, limit, ltcg_112a_rate(fy))
-    est_stcg_111a, est_ltcg_112a, est_ltcg_112 = (_q2(so.tax_111a), _q2(so.tax_112a), _q2(so.tax_112))
+    est_stcg_111a, est_ltcg_112a, est_ltcg_112 = (to_paisa(so.tax_111a), to_paisa(so.tax_112a), to_paisa(so.tax_112))
     omission_ids = _omission_ids_for(
         rows,
         speculative_all,
@@ -1598,15 +1593,15 @@ def realized_gains(
         fy=fy,
         pan=pan,
         rows=listed,
-        stcg_111a_gain=_q2(stcg_111a),
-        stcg_slab_gain=_q2(stcg_slab),
-        ltcg_112a_gain=_q2(ltcg_112a),
-        ltcg_112_gain=_q2(ltcg_112),
-        exempt_gain=_q2(exempt),
+        stcg_111a_gain=to_paisa(stcg_111a),
+        stcg_slab_gain=to_paisa(stcg_slab),
+        ltcg_112a_gain=to_paisa(ltcg_112a),
+        ltcg_112_gain=to_paisa(ltcg_112),
+        exempt_gain=to_paisa(exempt),
         ltcg_112a_exemption_limit=limit,
-        ltcg_112a_exemption_used=_q2(exemption_used),
-        ltcg_112a_taxable=_q2(taxable_112a),
-        ltcg_112a_headroom=_q2(headroom),
+        ltcg_112a_exemption_used=to_paisa(exemption_used),
+        ltcg_112a_taxable=to_paisa(taxable_112a),
+        ltcg_112a_headroom=to_paisa(headroom),
         estimated_stcg_111a_tax=est_stcg_111a,
         estimated_ltcg_112a_tax=est_ltcg_112a,
         estimated_ltcg_112_tax=est_ltcg_112,
@@ -1616,7 +1611,7 @@ def realized_gains(
             {r.sell_event_id for r in incomplete if NPS_TAX_UNSUPPORTED not in r.reasons}
         ),
         speculative_rows=listed_speculative,
-        speculative_gain=_q2(speculative_gain),
+        speculative_gain=to_paisa(speculative_gain),
         speculative_rows_count=len(speculative_all),
         guessed_class_count=sum(1 for r in rows if r.basis_source == SOURCE_GUESS),
         estimate_note=_estimate_note(rows, fy),
@@ -1881,7 +1876,7 @@ def _metrics_from_raw(
 ) -> tuple[Decimal, Decimal]:
     """The app's own estimated tax and slab-rate gains left after set-off for grouped rows."""
     so = _set_off(_net_same_rate_ltcg(raw), limit)
-    total = _q2(so.tax_111a) + _q2(so.tax_112a) + _q2(so.tax_112)
+    total = to_paisa(so.tax_111a) + to_paisa(so.tax_112a) + to_paisa(so.tax_112)
     return total, so.slab_left
 
 
@@ -2038,9 +2033,9 @@ def _trial_metrics_from_rows(
     state_raw: Mapping[_Group, Decimal],
     limit: Decimal,
 ) -> _TrialMetrics:
-    short_gain = _q2(sum((r.gain for r in rows if r.term == "STCG"), ZERO))
-    long_gain = _q2(sum((r.gain for r in rows if r.term == "LTCG"), ZERO))
-    lt112a_gain = _q2(
+    short_gain = to_paisa(sum((r.gain for r in rows if r.term == "STCG"), ZERO))
+    long_gain = to_paisa(sum((r.gain for r in rows if r.term == "LTCG"), ZERO))
+    lt112a_gain = to_paisa(
         sum(
             (r.gain for r in rows if r.term == "LTCG" and r.section == "112A"),
             ZERO,
@@ -2151,7 +2146,7 @@ def _trial_sale_event(
         settle_date=None,
         quantity=qty,
         price=price,
-        amount=_q2(qty * price),
+        amount=to_paisa(qty * price),
         fees=ZERO,
         currency="INR",
         related_event_id=None,
@@ -2331,9 +2326,9 @@ class _TrialEvaluator:
             )
             self.result_cache[qty] = result
             return result
-        short_gain = _q2(sum((r.gain for r in rows if r.term == "STCG"), ZERO))
-        long_gain = _q2(sum((r.gain for r in rows if r.term == "LTCG"), ZERO))
-        lt112a_gain = _q2(
+        short_gain = to_paisa(sum((r.gain for r in rows if r.term == "STCG"), ZERO))
+        long_gain = to_paisa(sum((r.gain for r in rows if r.term == "LTCG"), ZERO))
+        lt112a_gain = to_paisa(
             sum(
                 (r.gain for r in rows if r.term == "LTCG" and r.section == "112A"),
                 ZERO,
@@ -2481,7 +2476,7 @@ class _SliceData:
         row = sl.row
         if self.price is None or lot is None:
             frac = take / sl.units if sl.units > ZERO else ZERO
-            return _q2(sl.gain * frac)
+            return to_paisa(sl.gain * frac)
         lot_units = getattr(lot, "remaining_units", sl.units)
         if lot_units <= ZERO:
             return ZERO
@@ -2492,7 +2487,7 @@ class _SliceData:
             frac_lot = take / lot_units
             cost_amt = getattr(lot, "remaining_cost", ZERO) * frac_lot
             acq_fee = getattr(lot, "remaining_fees", ZERO) * frac_lot
-        total_sale = _q2(q * self.price)
+        total_sale = to_paisa(q * self.price)
         slice_sale = total_sale * take / q if q > ZERO else ZERO
         actual_cost = cost_amt + acq_fee
         cost_of_acq = actual_cost
@@ -2505,7 +2500,7 @@ class _SliceData:
         ):
             fmv_total = nav * take
             cost_of_acq = max(actual_cost, min(fmv_total, slice_sale))
-        return _q2(slice_sale) - _q2(cost_of_acq)
+        return to_paisa(slice_sale) - to_paisa(cost_of_acq)
 
     def metrics_at(
         self, n: int, state_raw: Mapping[_Group, Decimal], limit: Decimal
@@ -2901,8 +2896,8 @@ class _ChosenOption:
 
 
 def _sum_sale_gains(rows: tuple[RealizedGainRow, ...]) -> tuple[Decimal, Decimal, Decimal]:
-    short = _q2(sum((r.gain for r in rows if r.term == "STCG"), ZERO))
-    long = _q2(sum((r.gain for r in rows if r.term == "LTCG"), ZERO))
+    short = to_paisa(sum((r.gain for r in rows if r.term == "STCG"), ZERO))
+    long = to_paisa(sum((r.gain for r in rows if r.term == "LTCG"), ZERO))
     return short, long, short + long
 
 
@@ -3613,7 +3608,7 @@ def tax_harvesting(
                 base_rule_notes.append(rule_note)
             if bonus_note:
                 bonus_notes.append(bonus_note)
-        bonus_adjustment = _q2(
+        bonus_adjustment = to_paisa(
             sum((r.bonus_stripping_cost_adjustment for r in rows), ZERO)
         )
         rule_ids: list[str] = []
@@ -3644,7 +3639,7 @@ def tax_harvesting(
             sale_date=eval_date,
             price=pos.price.price,
             price_date=pos.price.as_of,
-            sale_amount=_q2(opt.qty * pos.price.price),
+            sale_amount=to_paisa(opt.qty * pos.price.price),
             units=opt.qty,
             short_term_gain=metrics.sale_short_gain,
             long_term_gain=metrics.sale_long_gain,
@@ -3814,8 +3809,8 @@ def tax_harvesting(
                         and per_unit is not None
                         and per_unit * pos.step > room
                     ):
-                        smallest = _q2(per_unit * pos.step)
-                        per_unit_text = _q2(per_unit)
+                        smallest = to_paisa(per_unit * pos.step)
+                        per_unit_text = to_paisa(per_unit)
                         unit_text = "one unit" if pos.step == 1 else f"{pos.step} units"
                         add_reason(
                             key,

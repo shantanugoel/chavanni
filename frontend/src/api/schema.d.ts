@@ -3778,6 +3778,12 @@ export interface components {
              */
             event_id?: number | null;
             /**
+             * Cost Unknown From Charge
+             * @description True when a charge carried unknown cost onto this lot; its own event has cost and date.
+             * @default false
+             */
+            cost_unknown_from_charge: boolean;
+            /**
              * Cost Known
              * @default true
              */

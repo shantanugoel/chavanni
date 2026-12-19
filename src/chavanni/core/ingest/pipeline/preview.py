@@ -24,6 +24,7 @@ from chavanni.core.ingest.accounts import clean_account_overrides, clean_confirm
 from chavanni.core.ingest.conflicts import (
     active_ledger_fingerprint,
     incoming_fingerprint,
+    parsed_event_partners,
 )
 from chavanni.core.ingest.depository import (
     QUESTION_CREDIT,
@@ -365,6 +366,7 @@ def preview_statement(
     ignored_list = list_ignored_instruments(conn)
     ignored_ev_counts: dict[str, int] = {}
     ignored_inst_keys: set[str] = set()
+    event_partners = parsed_event_partners(parsed.events)
 
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
@@ -539,7 +541,7 @@ def preview_statement(
                 conn,
                 pan=decision_pan,
                 account_identity=decision_identity,
-                incoming_fp=incoming_fingerprint(ev),
+                incoming_fp=incoming_fingerprint(ev, partner=event_partners.get(id(ev))),
                 clashing_ids=clashing,
             ):
                 skipped_before_flag = True
