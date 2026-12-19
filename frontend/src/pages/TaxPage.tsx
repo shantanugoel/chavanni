@@ -98,6 +98,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   }, [pans, selectedPan, onSelectPan]);
   const scopedPan = panById(pans, selectedPan);
   const scopeName = scopedPan ? maskPanText(scopedPan.label) : "this PAN";
+  const packComplete = gains ? gains.tax_pack_complete ?? gains.totals_complete : true;
+  const packMissingCount = gains
+    ? gains.tax_pack_missing_count ?? gains.incomplete_rows?.length ?? 0
+    : 0;
+  const packStatusText = packComplete
+    ? "Complete"
+    : `Incomplete: ${packMissingCount} ${packMissingCount === 1 ? "thing" : "things"} missing`;
 
   const taxUnknown = gains?.tax_quality.state === "unknown";
   const gainsUnknown = gains?.gains_quality.state === "unknown";
@@ -161,29 +168,52 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           </select>
         </div>
 
-        {tab === "income" ? (
-          <a
-            href={`/api/income.csv?fy=${encodeURIComponent(selectedFy)}${
-              selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : ""
-            }`}
-            download={`chavanni_${sampleMode ? "sample_" : ""}income_${selectedFy}.csv`}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export Income CSV</span>
-          </a>
-        ) : (
-          selectedPan && (
+        <div className="flex flex-wrap items-start gap-2">
+          {selectedPan && (
+            <div className="flex flex-col items-start gap-0.5">
+              <a
+                href={`/api/tax-pack.zip?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download tax pack</span>
+              </a>
+              {gains && (
+                <span
+                  data-testid="tax-pack-status"
+                  className={`text-[11px] leading-tight ${
+                    packComplete ? "text-[var(--cv-gain)]" : "text-[var(--cv-warning)]"
+                  }`}
+                >
+                  {packStatusText}
+                </span>
+              )}
+            </div>
+          )}
+          {tab === "income" ? (
             <a
-              href={`/api/gains/schedule-112a.csv?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
-              download={`chavanni_${sampleMode ? "sample_" : ""}schedule_112a_${selectedFy}.csv`}
+              href={`/api/income.csv?fy=${encodeURIComponent(selectedFy)}${
+                selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : ""
+              }`}
+              download={`chavanni_${sampleMode ? "sample_" : ""}income_${selectedFy}.csv`}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export Schedule 112A CSV</span>
+              <span>Export Income CSV</span>
             </a>
-          )
-        )}
+          ) : (
+            selectedPan && (
+              <a
+                href={`/api/gains/schedule-112a.csv?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
+                download={`chavanni_${sampleMode ? "sample_" : ""}schedule_112a_${selectedFy}.csv`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Schedule 112A CSV</span>
+              </a>
+            )
+          )}
+        </div>
       </div>
 
       {taxLabels && taxLabels.status === "not_verified" && (
@@ -300,6 +330,17 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     ? "New 112A gains would add to the estimated tax"
                     : `Yearly exemption: ${limitLabel}`}
                 </div>
+                <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                  Exemption left:{" "}
+                  <Money
+                    value={
+                      gains.ltcg_112a_exemption_left ??
+                      Number(gains.ltcg_112a_exemption_limit) -
+                        Number(gains.ltcg_112a_exemption_used)
+                    }
+                    privacy={privacy}
+                  />
+                </div>
               </>
             )}
             <ExemptionOrderStatus
@@ -369,9 +410,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 value={
                   taxUnknown
                     ? null
-                    : Number(gains.estimated_ltcg_112a_tax) +
-                      Number(gains.estimated_stcg_111a_tax) +
-                      Number(gains.estimated_ltcg_112_tax)
+                    : Number(
+                        gains.estimated_total_tax ??
+                          Number(gains.estimated_ltcg_112a_tax) +
+                            Number(gains.estimated_stcg_111a_tax) +
+                            Number(gains.estimated_ltcg_112_tax)
+                      )
                 }
                 privacy={privacy}
               />

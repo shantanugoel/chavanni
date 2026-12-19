@@ -12,7 +12,7 @@ from fastapi import (
     Query,
     Request,
 )
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.clock import current_fy_label
@@ -21,6 +21,7 @@ from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
     automatic_fund_class,
     load_ledger,
+    replay_lots,
 )
 from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
 from chavanni.core.ledger.fmv_2018 import (
@@ -65,6 +66,7 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
+from chavanni.core.tax.pack import build_tax_pack, missing_items
 from chavanni.core.tax.rules import (
     RULES_DISCLAIMER,
     fy_tax_labels,
@@ -93,6 +95,7 @@ from chavanni.web.schemas import (
     ChangedSaleDto,
     ChangedYearDto,
     ClassPreviewResponse,
+    DividendQuarterDto,
     Fmv2018Request,
     Fmv2018Response,
     GainsResponse,
@@ -425,8 +428,11 @@ def get_gains(
     pan = _scope_pan(conn, pan_id, required=True)
     clean_fy = _validate_fy_param(fy)
     ledger = ledger_cache.get()
-    rep = realized_gains(ledger, clean_fy, pan, bucket=bucket)
-    full_rep = rep if rep.rows_filter == "all" else realized_gains(ledger, clean_fy, pan)
+    replay = replay_lots(ledger)
+    rep = realized_gains(ledger, clean_fy, pan, replay=replay, bucket=bucket)
+    full_rep = rep if rep.rows_filter == "all" else realized_gains(ledger, clean_fy, pan, replay=replay)
+    pack_income = compute_income(ledger, clean_fy, pan=pan, replay=replay)
+    pack_missing = missing_items(full_rep, pack_income)
     g_pan_id = _pan_id_for(ledger, pan)
     incomplete_edit_ids = {
         r.order_source_event_id or r.lot_id
@@ -604,6 +610,7 @@ def get_gains(
         exempt_gain=_s(rep.exempt_gain) or "0.00",
         ltcg_112a_exemption_limit=_s(rep.ltcg_112a_exemption_limit) or "125000.00",
         ltcg_112a_exemption_used=_s(rep.ltcg_112a_exemption_used) or "0.00",
+        ltcg_112a_exemption_left=_s(rep.ltcg_112a_exemption_left) or "0.00",
         ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
         ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
         estimate_note=rep.estimate_note,
@@ -618,6 +625,9 @@ def get_gains(
         estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
         estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
         estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
+        estimated_total_tax=_s(rep.estimated_total_tax) or "0.00",
+        tax_pack_complete=not pack_missing,
+        tax_pack_missing_count=len(pack_missing),
         rows_filter=rep.rows_filter,
         gains_quality=_quality_dto(
             gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=False),
@@ -655,6 +665,35 @@ def get_schedule_112a_csv(
             "Content-Disposition": f'attachment; filename="schedule_112a_{sample_part}{safe_pan}_{safe_fy}.csv"',
             # Sales left out of the totals because a cost or purchase date is unknown.
             "X-Chavanni-Excluded-Sales": str(rep.excluded_sales_count),
+        },
+    )
+
+
+@router.get("/api/tax-pack.zip", tags=["tax"])
+def get_tax_pack(
+    request: Request,
+    conn: DbDep,
+    fy: str = Query(default_factory=current_fy_label),
+    pan_id: str | None = Query(default=None),
+) -> Response:
+    """One year-end tax pack zip for a PAN and FY; one ledger load and one replay for every file."""
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    pan = _scope_pan(conn, pan_id, required=True)
+    clean_fy = _validate_fy_param(fy)
+    ledger = ledger_cache.get()
+    replay = replay_lots(ledger)
+    gains = realized_gains(ledger, clean_fy, pan, replay=replay)
+    income = compute_income(ledger, clean_fy, pan=pan, replay=replay)
+    result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+    return Response(
+        content=result.zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{result.filename}"',
+            "Cache-Control": "no-store",
+            "X-Chavanni-Pack-Status": "complete" if result.complete else f"incomplete:{result.missing_count}",
         },
     )
 
@@ -856,12 +895,35 @@ def get_income(
                 rule_evidence=e.rule_evidence,
                 rules=[TaxRuleDto(**item) for item in rules_payload(e.rule_ids, rep.fy)],
                 assumptions=list(e.assumptions),
+                rule_version=e.rule_version,
                 quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
             )
             for e in rep.events
         ],
         quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
         unknown_interest=_s(rep.unknown_interest) or "0.00",
+        rule_version=rep.rule_version,
+        total_dividend=_s(rep.total_dividend) or "0.00",
+        gross_interest=_s(rep.gross_interest) or "0.00",
+        epf_taxable_interest=_s(rep.epf_taxable_interest),
+        epf_exempt_interest=_s(rep.epf_exempt_interest),
+        epf_unknown_interest=_s(rep.epf_unknown_interest) or "0.00",
+        sgb_interest=_s(rep.sgb_interest) or "0.00",
+        ppf_interest=_s(rep.ppf_interest) or "0.00",
+        other_interest=_s(rep.other_interest) or "0.00",
+        dividend_quarters=[
+            DividendQuarterDto(
+                quarter=q.quarter,
+                label=q.label,
+                start_date=q.start_date.isoformat(),
+                end_date=q.end_date.isoformat(),
+                taxable_dividend=_s(q.taxable_dividend) or "0.00",
+                exempt_dividend=_s(q.exempt_dividend) or "0.00",
+                total_dividend=_s(q.total_dividend) or "0.00",
+            )
+            for q in rep.dividend_quarters
+        ],
+        dividend_quarter_basis=rep.dividend_quarter_basis,
         rules_disclaimer=RULES_DISCLAIMER,
     )
 

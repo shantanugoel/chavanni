@@ -1330,6 +1330,7 @@ class GainsResponse(BaseModel):
     exempt_gain: str
     ltcg_112a_exemption_limit: str
     ltcg_112a_exemption_used: str
+    ltcg_112a_exemption_left: str = "0.00"
     ltcg_112a_taxable: str
     ltcg_112a_headroom: str | None = Field(
         default=None,
@@ -1377,6 +1378,18 @@ class GainsResponse(BaseModel):
     estimated_stcg_111a_tax: str
     estimated_ltcg_112a_tax: str
     estimated_ltcg_112_tax: str
+    estimated_total_tax: str = Field(
+        default="0.00",
+        description="The three estimated capital-gains tax figures added once, shared with the tax pack.",
+    )
+    tax_pack_complete: bool = Field(
+        default=True,
+        description="True when the year-end tax pack has nothing missing for this PAN and FY.",
+    )
+    tax_pack_missing_count: int = Field(
+        default=0,
+        description="Number of things missing from the year-end tax pack (incomplete sales and unknown EPF splits).",
+    )
     rows_filter: str = Field(
         default="all",
         description=(
@@ -2426,6 +2439,7 @@ class IncomeEventDto(BaseModel):
     rule_evidence: str | None = None
     rules: list[TaxRuleDto] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
+    rule_version: str = ""
     quality: QualityDto
 
 
@@ -2450,6 +2464,16 @@ class InstrumentIncomeDto(BaseModel):
     unknown_interest: str = Field(
         default="0.00", description="Interest left out of the taxable/exempt totals because the split is unknown."
     )
+
+
+class DividendQuarterDto(BaseModel):
+    quarter: str
+    label: str
+    start_date: str
+    end_date: str
+    taxable_dividend: str
+    exempt_dividend: str
+    total_dividend: str
 
 
 class MonthlyIncomePointDto(BaseModel):
@@ -2489,6 +2513,17 @@ class IncomeResponse(BaseModel):
     unknown_interest: str = Field(
         default="0.00", description="EPF interest left out of taxable_interest/exempt_interest because its split is unknown."
     )
+    rule_version: str = ""
+    total_dividend: str = "0.00"
+    gross_interest: str = "0.00"
+    epf_taxable_interest: str | None = None
+    epf_exempt_interest: str | None = None
+    epf_unknown_interest: str = "0.00"
+    sgb_interest: str = "0.00"
+    ppf_interest: str = "0.00"
+    other_interest: str = "0.00"
+    dividend_quarters: list[DividendQuarterDto] = Field(default_factory=list)
+    dividend_quarter_basis: str = ""
     rules_disclaimer: str = ""
 
 

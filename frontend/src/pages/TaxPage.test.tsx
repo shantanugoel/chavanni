@@ -49,7 +49,12 @@ function gainsWithExemptionOrder(shown: boolean): GainsResponse {
   } as unknown as GainsResponse;
 }
 
-function renderPage(shown: boolean) {
+function renderPage(shown: boolean, pack?: { complete: boolean; count: number }) {
+  const gains = gainsWithExemptionOrder(shown);
+  if (pack) {
+    gains.tax_pack_complete = pack.complete;
+    gains.tax_pack_missing_count = pack.count;
+  }
   return render(
     <TaxPage
       pans={[
@@ -60,7 +65,7 @@ function renderPage(shown: boolean) {
       availableFys={[FY]}
       selectedFy={FY}
       onSelectFy={vi.fn()}
-      gains={gainsWithExemptionOrder(shown)}
+      gains={gains}
       harvest={null}
       income={null}
       taxLabels={null}
@@ -90,5 +95,24 @@ describe("TaxPage split-year exemption-order note", () => {
     renderPage(false);
     expect(screen.queryByTestId("exemption-order-exemption")).toBeNull();
     expect(screen.queryByTestId("exemption-order-estimated-tax")).toBeNull();
+  });
+});
+
+describe("TaxPage tax pack download", () => {
+  it("shows Download tax pack with a Complete line and a safe PAN-id link", () => {
+    renderPage(false, { complete: true, count: 0 });
+    const link = screen.getByRole("link", { name: /Download tax pack/ });
+    expect(link.getAttribute("href")).toBe("/api/tax-pack.zip?fy=2024-25&pan_id=p1");
+    expect(screen.getByTestId("tax-pack-status").textContent).toBe("Complete");
+    expect(link.getAttribute("href")).not.toContain("ABCDE1234F");
+  });
+
+  it("still allows download and shows Incomplete with the count", () => {
+    renderPage(false, { complete: false, count: 2 });
+    const link = screen.getByRole("link", { name: /Download tax pack/ });
+    expect(link.getAttribute("href")).toBe("/api/tax-pack.zip?fy=2024-25&pan_id=p1");
+    expect(screen.getByTestId("tax-pack-status").textContent).toBe(
+      "Incomplete: 2 things missing"
+    );
   });
 });

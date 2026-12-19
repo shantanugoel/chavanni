@@ -368,6 +368,7 @@ def _format_gains_report(
         "estimate_leaves_out": list(rep.estimate_leaves_out),
         **_exemption_order_fields([rep], rep.fy),
         "rules_disclaimer": RULES_DISCLAIMER,
+        "ltcg_112a_exemption_left": f"{rep.ltcg_112a_exemption_left:.2f}",
         "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
         "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
         "stcg_slab_gain": f"{rep.stcg_slab_gain:.2f}",
@@ -376,6 +377,7 @@ def _format_gains_report(
         "estimated_stcg_111a_tax": f"{rep.estimated_stcg_111a_tax:.2f}",
         "estimated_ltcg_112a_tax": f"{rep.estimated_ltcg_112a_tax:.2f}",
         "estimated_ltcg_112_tax": f"{rep.estimated_ltcg_112_tax:.2f}",
+        "estimated_total_tax": f"{rep.estimated_total_tax:.2f}",
         "rows_count": len(rep.rows),
         # Sales whose tax class is a guess: their section, rate and every total above are not verified.
         "guessed_class_count": rep.guessed_class_count,
@@ -1460,6 +1462,7 @@ def create_mcp_server(
             "estimate_leaves_out": list(merge_estimate_leaves_out(reps)),
             **_exemption_order_fields(reps, target_fy),
             "rules_disclaimer": RULES_DISCLAIMER,
+            "ltcg_112a_exemption_left": f"{sum((r.ltcg_112a_exemption_left for r in reps), ZERO):.2f}",
             "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
             "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
             "stcg_slab_gain": f"{sum((r.stcg_slab_gain for r in reps), ZERO):.2f}",
@@ -1468,6 +1471,7 @@ def create_mcp_server(
             "estimated_stcg_111a_tax": f"{sum((r.estimated_stcg_111a_tax for r in reps), ZERO):.2f}",
             "estimated_ltcg_112a_tax": f"{sum((r.estimated_ltcg_112a_tax for r in reps), ZERO):.2f}",
             "estimated_ltcg_112_tax": f"{sum((r.estimated_ltcg_112_tax for r in reps), ZERO):.2f}",
+            "estimated_total_tax": f"{sum((r.estimated_total_tax for r in reps), ZERO):.2f}",
             "rows_count": sum(len(r.rows) for r in reps),
             "guessed_class_count": sum(r.guessed_class_count for r in reps),
             "guessed_class_note": GUESSED_NOTE if any(r.guessed_class_count for r in reps) else None,
@@ -1779,6 +1783,32 @@ def create_mcp_server(
                 None if rep.exempt_interest is None else f"{rep.exempt_interest:.2f}"
             ),
             "unknown_interest": f"{rep.unknown_interest:.2f}",
+            "rule_version": rep.rule_version,
+            "total_dividend": f"{rep.total_dividend:.2f}",
+            "gross_interest": f"{rep.gross_interest:.2f}",
+            "epf_taxable_interest": (
+                None if rep.epf_taxable_interest is None else f"{rep.epf_taxable_interest:.2f}"
+            ),
+            "epf_exempt_interest": (
+                None if rep.epf_exempt_interest is None else f"{rep.epf_exempt_interest:.2f}"
+            ),
+            "epf_unknown_interest": f"{rep.epf_unknown_interest:.2f}",
+            "sgb_interest": f"{rep.sgb_interest:.2f}",
+            "ppf_interest": f"{rep.ppf_interest:.2f}",
+            "other_interest": f"{rep.other_interest:.2f}",
+            "dividend_quarters": [
+                {
+                    "quarter": q.quarter,
+                    "label": q.label,
+                    "start_date": q.start_date.isoformat(),
+                    "end_date": q.end_date.isoformat(),
+                    "taxable_dividend": f"{q.taxable_dividend:.2f}",
+                    "exempt_dividend": f"{q.exempt_dividend:.2f}",
+                    "total_dividend": f"{q.total_dividend:.2f}",
+                }
+                for q in rep.dividend_quarters
+            ],
+            "dividend_quarter_basis": rep.dividend_quarter_basis,
             "not_verified": rep.not_verified,
             "dividend_115bbda_taxable": f"{rep.dividend_115bbda_taxable:.2f}",
             "rule_notes": [
@@ -1828,6 +1858,7 @@ def create_mcp_server(
                     "rule_evidence": e.rule_evidence,
                     "rules": rules_payload(e.rule_ids, rep.fy),
                     "assumptions": list(e.assumptions),
+                    "rule_version": e.rule_version,
                     "quality": quality_payload(e.quality, pan_id=rep_pan_id),
                 }
                 for e in rep.events[:50]

@@ -67,6 +67,7 @@ from chavanni.core.tax.rules import (
     EXEMPTION_ORDER_NOTE,
     EXEMPTION_ORDER_RULE_ID,
     GRANDFATHERING_DATE,
+    RULE_VERSION,
     RULES_DISCLAIMER,
     SGB_MATURITY_UNKNOWN_NOTE,
     SGB_REDEMPTION_FROM_2026,
@@ -355,6 +356,20 @@ class GainsReport:
     exemption_order_rule_ids: tuple[str, ...] = ()
     exemption_order_rule_evidence: str | None = None
     exemption_order_note: str | None = None
+
+    @property
+    def ltcg_112a_exemption_left(self) -> Decimal:
+        """Unused part of the annual Section 112A exemption, as the Tax page and pack show it."""
+        return self.ltcg_112a_exemption_limit - self.ltcg_112a_exemption_used
+
+    @property
+    def estimated_total_tax(self) -> Decimal:
+        """All three estimated capital-gains tax figures added once, for the Tax page and pack."""
+        return (
+            self.estimated_stcg_111a_tax
+            + self.estimated_ltcg_112a_tax
+            + self.estimated_ltcg_112_tax
+        )
 
     @property
     def totals_complete(self) -> bool:
@@ -1796,12 +1811,13 @@ def _row_status(r: RealizedGainRow) -> str:
     return "Complete, unsupported" if r.unsupported else "Complete"
 
 
-def export_schedule_112a_csv(report: GainsReport) -> str:
+def export_schedule_112a_csv(report: GainsReport, *, for_pack: bool = False) -> str:
     """Export Section 112A rows into ITR Schedule 112A compatible CSV.
 
     Sales that may belong in Schedule 112A but whose cost or purchase date is unknown are listed
     after the complete rows with empty cost and gain cells, and the Status column says what is
-    missing. They are not part of any total.
+    missing. They are not part of any total. The tax pack asks for `for_pack=True`, which writes
+    "unknown" instead of a blank figure cell and includes the rule version on every row.
     """
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -1844,6 +1860,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
     def _rule_explanation(rule_ids: tuple[str, ...]) -> str:
         return " ".join(item["sentence"] for item in rules_payload(rule_ids, report.fy))
 
+    unknown_cell = "unknown" if for_pack else ""
     for r in report.rows:
         if r.section != "112A":
             continue
@@ -1865,7 +1882,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 f"{r.sale_consideration:.2f}",
                 f"{r.cost_of_acquisition:.2f}",
                 f"{r.actual_cost:.2f}",
-                f"{r.fmv_2018_total:.2f}" if r.fmv_2018_total is not None else "",
+                f"{r.fmv_2018_total:.2f}" if r.fmv_2018_total is not None else unknown_cell,
                 "YES" if r.grandfathered else "NO",
                 r.holding_from.isoformat(),
                 r.sell_date.isoformat(),
@@ -1903,6 +1920,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
             if ir.units and ir.sale_consideration is not None
             else None
         )
+        unknown = "unknown" if for_pack else ""
         writer.writerow(
             [
                 _csv_safe(report.pan),
@@ -1911,30 +1929,30 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 _csv_safe(ir.isin or ""),
                 _csv_safe(ir.instrument_name),
                 f"{ir.units:.4f}",
-                f"{sale_per_unit:.4f}" if sale_per_unit is not None else "",
-                f"{ir.sale_consideration:.2f}" if ir.sale_consideration is not None else "",
-                "",
-                f"{ir.actual_cost:.2f}" if ir.actual_cost is not None else "",
-                "",
-                "",
-                ir.acq_date.isoformat() if ir.acq_date else "",
+                f"{sale_per_unit:.4f}" if sale_per_unit is not None else unknown,
+                f"{ir.sale_consideration:.2f}" if ir.sale_consideration is not None else unknown,
+                unknown,
+                f"{ir.actual_cost:.2f}" if ir.actual_cost is not None else unknown,
+                unknown,
+                unknown,
+                ir.acq_date.isoformat() if ir.acq_date else ("unknown" if for_pack else ""),
                 ir.sell_date.isoformat(),
                 f"{ir.transfer_expenses:.2f}",
-                "",
-                "",
-                "",
-                "",
-                "",
-                ir.lot_id if ir.lot_id is not None else "",
+                unknown,
+                unknown,
+                unknown,
+                unknown,
+                unknown,
+                ir.lot_id if ir.lot_id is not None else unknown,
                 ir.sell_event_id,
                 _csv_safe("; ".join(ir.rule_ids)),
                 _csv_safe(ir.section_label or ""),
-                _csv_safe(ir.rule_evidence or ""),
+                _csv_safe(ir.rule_evidence or ("unverified" if for_pack else "")),
                 _csv_safe(ir.cost_source),
                 _csv_safe(" | ".join(ir.assumptions)),
                 _csv_safe(_rule_explanation(ir.rule_ids)),
                 "NO",
-                "",
+                _csv_safe(RULE_VERSION if for_pack else ""),
                 _STATUS_LABELS[ir.status] + (_GUESSED_STATUS if ir.basis_source == SOURCE_GUESS else ""),
             ]
         )
