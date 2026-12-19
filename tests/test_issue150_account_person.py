@@ -1783,3 +1783,50 @@ def test_reread_of_a_joint_statement_after_an_owner_change_keeps_its_units(tmp_p
         assert units(conn, HDFC, OTHER_PAN) == 10
         assert len(active_accounts(conn)) == 1
     conn.close()
+
+
+@pytest.mark.parametrize("case", ["undo_csv", "reread_both", "undo_april", "second_holder"])
+def test_joint_units_survive_the_undo_or_reread_after_an_owner_change(tmp_path: Path, case: str) -> None:
+    """After a re-read of the May file, other files are undone or read again: 12 shares stay."""
+    cfg, conn = setup(tmp_path)
+    owners = [DematOwner(name="Aarav Sharma", PAN=PAN), DematOwner(name="Meera Sharma", PAN=OTHER_PAN)]
+    may = _demat_cas("2026-05-31", owners=owners, shares=12)
+    april = _demat_cas(
+        "2026-04-30", owners=owners[::-1] if case == "second_holder" else owners, shares=10
+    )
+
+    def load(model: NSDLCASData, name: str) -> int:
+        with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
+            raw = f"%PDF-1.4 {name}".encode()
+            return commit_import(conn, cfg, preview_import(conn, raw, name), raw).import_file_id
+
+    def reread(model: NSDLCASData, file_id: int) -> None:
+        with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
+            preview, raw, context = reread_import_preview(conn, cfg, file_id)
+            commit_reread_import(conn, cfg, preview, raw, context)
+
+    if case == "undo_csv":
+        _, csv = import_file(
+            conn, cfg, chavanni(equity_row("HOME-9", OTHER_PAN, "3", "2026-04-02")), "b.csv"
+        )
+        may_id = load(may, "may.pdf")
+    elif case == "second_holder":
+        may_id = load(may, "may.pdf")
+        april_id = load(april, "april.pdf")
+    else:
+        april_id = load(april, "april.pdf")
+        may_id = load(may, "may.pdf")
+    joint = next(a[0] for a in active_accounts(conn) if a[2] == "CDSL")
+    _reassign_account(conn, joint, OTHER_PAN)
+    reread(may, may_id)
+    if case == "undo_csv":
+        reverse_import(conn, csv.import_file_id)
+    elif case == "undo_april":
+        reverse_import(conn, april_id)
+    else:
+        reread(april, april_id)
+    assert units(conn, HDFC, OTHER_PAN) == 12
+    # Nothing is left out either when everything is undone and read again in another order.
+    reread(may, may_id)
+    assert units(conn, HDFC, OTHER_PAN) == 12
+    conn.close()
