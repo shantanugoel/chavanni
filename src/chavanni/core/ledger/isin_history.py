@@ -97,7 +97,79 @@ def link_resolution(conn: sqlite3.Connection) -> LinkResolution:
     return LinkResolution(canonical=canonical, groups=groups, edges=edges)
 
 
+def link_closes_share_action_circle(
+    conn: sqlite3.Connection, old_id: int, new_id: int
+) -> bool:
+    """Whether linking old to new would make a merger/demerger circle through any links."""
+    resolution = link_resolution(conn)
+    old_node = resolution.survivor(int(old_id))
+    new_node = resolution.survivor(int(new_id))
+    if old_node == new_node:
+        return True
+    edges: dict[int, set[int]] = defaultdict(set)
+    for r in conn.execute(
+        "SELECT instrument_id, new_instrument_id FROM corporate_actions "
+        "WHERE action_kind IN ('MERGER', 'DEMERGER') "
+        "AND new_instrument_id IS NOT NULL AND retired_at IS NULL"
+    ):
+        src = resolution.survivor(int(r["instrument_id"]))
+        dst = resolution.survivor(int(r["new_instrument_id"]))
+        if src != dst:
+            edges[src].add(dst)
+
+    def reaches(start: int, target: int) -> bool:
+        seen: set[int] = set()
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            if cur == target:
+                return True
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(edges.get(cur, ()))
+        return False
+
+    return reaches(old_node, new_node) or reaches(new_node, old_node)
+
+
+def stored_instrument_on_date(
+    conn: sqlite3.Connection, instrument_id: int, on_date: object
+) -> int:
+    """The stored instrument whose ISIN the share had on `on_date` (31-Jan-2018 value, B3)."""
+    from datetime import date
+
+    ref = on_date if isinstance(on_date, date) else date.fromisoformat(str(on_date))
+    links: list[tuple[int, int, date]] = []
+    for r in active_link_rows(conn):
+        try:
+            changed = date.fromisoformat(str(r["changed_on"])[:10])
+        except ValueError:
+            continue
+        links.append((int(r["old_instrument_id"]), int(r["new_instrument_id"]), changed))
+    current = int(instrument_id)
+    for _ in range(len(links) + 2):
+        moved = False
+        for old_id, new_id, changed in links:
+            if new_id == current and changed > ref:
+                current = old_id
+                moved = True
+                break
+        if moved:
+            continue
+        for old_id, new_id, changed in links:
+            if old_id == current and changed <= ref:
+                current = new_id
+                moved = True
+                break
+        if not moved:
+            break
+    return current
+
+
 def canonical_instrument_id(conn: sqlite3.Connection, instrument_id: int) -> int:
+
+
     """Follow active ISIN links from `instrument_id` to the surviving instrument."""
     current = int(instrument_id)
     seen: set[int] = set()
@@ -123,14 +195,12 @@ def instrument_group_ids(conn: sqlite3.Connection, instrument_id: int) -> tuple[
     survivor = canonical_instrument_id(conn, int(instrument_id))
     rows = conn.execute(
         """
-        SELECT id FROM instruments
-        WHERE id = ?
+        SELECT old_instrument_id AS iid FROM instrument_links WHERE undone_at IS NULL
         UNION
-        SELECT id FROM instrument_links WHERE undone_at IS NULL
-        """,
-        (survivor,),
+        SELECT new_instrument_id AS iid FROM instrument_links WHERE undone_at IS NULL
+        """
     ).fetchall()
-    # Resolve each candidate through the same helper (small local table, one query).
+    # Resolve each candidate through the same helper (small local table).
     ids = {int(r[0]) for r in rows}
     members = {
         iid for iid in ids | {survivor}

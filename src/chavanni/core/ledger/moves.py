@@ -192,7 +192,7 @@ def _corporate_action_between(
     for iid in set(instrument_ids):
         for ca in ledger.corporate_actions.get(iid, ()):
             if (
-                ca.action_kind in ("SPLIT", "BONUS", "DEMERGER")
+                ca.action_kind in ("SPLIT", "BONUS", "MERGER", "DEMERGER")
                 and out_date < ca.ex_date <= in_date
             ):
                 return True
@@ -512,6 +512,7 @@ class CarriedSlice:
     origin_event_id: int
     transfer_rule_ids: tuple[str, ...]
     statement_bonus_credit_id: int | None
+    fifo_key: tuple[object, ...] = ()
 
     @classmethod
     def from_match(
@@ -546,6 +547,7 @@ class CarriedSlice:
             origin_event_id=m.origin_event_id if m.origin_event_id is not None else m.lot_id,
             transfer_rule_ids=m.transfer_rule_ids,
             statement_bonus_credit_id=m.statement_bonus_credit_id,
+            fifo_key=getattr(m, "fifo_key", ()),
         )
 
 
@@ -798,6 +800,7 @@ def carried_incoming_lots(
                 statement_bonus_credit_id=(
                     sl.statement_bonus_credit_id if sl is not None else None
                 ),
+                fifo_key=(sl.fifo_key if sl is not None else ()),
                 queue_date=ev.trade_date,
             )
         )

@@ -44,6 +44,7 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_SALE_NOTE,
     USER_ENTERED_COST_KEY,
     effective_fmv_2018_per_unit,
+    fmv_2018_value_for_instrument,
     is_bonus_credit,
 )
 from chavanni.core.sgb import effective_sgb_details
@@ -162,6 +163,11 @@ SALE_PRICE_NOTE = (
     "Your depository statement shows this as a sale on the exchange but lists no price. Import the "
     "broker's tradebook to record the sale with its real price."
 )
+MERGER_FRACTION_NOTE = (
+    "The merger gave less than one new share, so no new share was credited. Enter the cash "
+    "received for the fraction (if any) to work out the gain; until then the cost and gain stay "
+    "unknown and are not lost."
+)
 
 
 # See docs/tax-rules.md#intraday-speculative
@@ -258,6 +264,7 @@ class IncompleteGainRow:
     unsupported: bool = False
     upper_limit: bool = False
     unsupported_note: str | None = None
+    sale_price_note: str | None = None
 
     @property
     def status(self) -> str:
@@ -1130,9 +1137,18 @@ def realized_gains(
                     possibly_112a=basis == "equity_oriented",
                     reasons=sp_reasons,
                     note=_join_notes(
-                        SALE_PRICE_NOTE,
+                        (
+                            MERGER_FRACTION_NOTE
+                            if m.sell_event_type == "MERGER"
+                            else SALE_PRICE_NOTE
+                        ),
                         SGB_MATURITY_UNKNOWN_NOTE if sgb_missing else None,
                         m.bonus_stripping_note,
+                    ),
+                    sale_price_note=(
+                        MERGER_FRACTION_NOTE
+                        if m.sell_event_type == "MERGER"
+                        else SALE_PRICE_NOTE
                     ),
                     bonus_stripping_note=m.bonus_stripping_note,
                     bonus_stripping_pending=m.bonus_stripping_pending,
@@ -1274,7 +1290,9 @@ def realized_gains(
         cost_of_acq = actual_cost
         fmv_total: Decimal | None = None
         grandfathered = False
-        fmv_source = ledger.nav_2018_source.get(m.instrument_id)
+        fmv_source_id = getattr(m, "fmv_2018_source_instrument_id", None) or m.instrument_id
+        fmv_value = fmv_2018_value_for_instrument(ledger, fmv_source_id)
+        fmv_source = fmv_value[1] if fmv_value is not None else None
         dual_listing_note: str | None = None
         user_value_note: str | None = None
         fmv_unit = effective_fmv_2018_per_unit(
@@ -1282,6 +1300,9 @@ def realized_gains(
             m.instrument_id,
             fmv_2018_per_unit=getattr(m, "fmv_2018_per_unit", None),
             fmv_2018_carried=getattr(m, "fmv_2018_carried", False),
+            fmv_2018_source_instrument_id=getattr(
+                m, "fmv_2018_source_instrument_id", None
+            ),
         )
 
         # Split shares: is this row a gain? (docs/tax-rules.md#corporate-actions-and-transfers,
@@ -2896,6 +2917,9 @@ def _harvest_ignored_loss_note(
         lot.instrument_id,
         fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            lot, "fmv_2018_source_instrument_id", None
+        ),
     )
     if grandfathering_applies(lot.acq_date, lot.split_date) and fmv_unit is not None:
         cost = max(cost, min(fmv_unit * lot.remaining_units, market_value))

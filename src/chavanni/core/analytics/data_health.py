@@ -45,6 +45,7 @@ from chavanni.core.ledger.engine import (
     indian_fy,
     replay_lots,
 )
+from chavanni.core.ledger.isin_history import canonical_instrument_id, instrument_group_ids
 from chavanni.core.ledger.models import ZERO, ImportCoverage, Ledger
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
@@ -948,20 +949,25 @@ def _name_tokens(value: str | None) -> set[str]:
 
 
 def _similar_names(old_name: str | None, old_ticker: str | None, new_name: str | None, new_ticker: str | None) -> bool:
+    """Whole-name or exact-ticker match only (never a shared word such as STEEL)."""
     def norm_ticker(value: str | None) -> str:
         text = (value or "").strip().upper()
         return re.sub(r"(?:-EQ|-BE|\.NS|\.BO)$", "", text)
 
+    def norm_full(value: str | None) -> str:
+        return re.sub(r"[^a-z0-9]+", "", (value or "").lower())
+
     ot, nt = norm_ticker(old_ticker), norm_ticker(new_ticker)
     if ot and nt and ot == nt:
         return True
-    a, b = _name_tokens(old_name), _name_tokens(new_name)
-    if not a or not b:
-        return False
-    if a == b:
-        return True
-    common = a & b
-    return bool(common) and (a <= b or b <= a or len(common) / len(a | b) >= 0.5)
+    for old in (old_name, old_ticker):
+        old_full = norm_full(old)
+        if not old_full:
+            continue
+        for new in (new_name, new_ticker):
+            if old_full == norm_full(new):
+                return True
+    return False
 
 
 def _isin_link_suggestion_items(
@@ -985,6 +991,8 @@ def _isin_link_suggestion_items(
     stale_holdings = []
     for h in holdings:
         if not h.isin or h.kind not in ("equity", "etf"):
+            continue
+        if len(instrument_group_ids(conn, int(h.instrument_id))) > 1:
             continue
         limit = int(limits.get("nse_bhavcopy", 4))
         old_date = h.price_date
@@ -1092,6 +1100,10 @@ def _isin_link_suggestion_items(
             if code == old_isin or c["kind"] != h.kind:
                 continue
             if int(c["id"]) == int(h.instrument_id) or int(c["id"]) in in_use_ids:
+                continue
+            if canonical_instrument_id(conn, int(c["id"])) == canonical_instrument_id(
+                conn, int(h.instrument_id)
+            ):
                 continue
             if not c["dates"]:
                 continue

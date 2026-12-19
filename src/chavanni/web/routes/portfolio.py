@@ -42,6 +42,8 @@ from chavanni.core.ledger.fmv_2018 import (
     format_fmv_value,
 )
 from chavanni.core.ledger.isin_history import (
+    canonical_instrument_id,
+    clean_isin,
     isin_map,
     resolve_isin_row,
 )
@@ -1266,8 +1268,21 @@ def update_corporate_action(
         raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
     old_detail = json.loads(row["detail"] or "{}")
     merged_body = body.model_dump()
+    old_target_isin = None
+    if row["new_instrument_id"] is not None:
+        trow = conn.execute(
+            "SELECT isin FROM instruments WHERE id = ?", (row["new_instrument_id"],)
+        ).fetchone()
+        old_target_isin = trow["isin"] if trow is not None else None
+    if old_target_isin is None:
+        old_target_isin = old_detail.get("new_isin")
     if merged_body.get("new_instrument_id") is None:
-        merged_body["new_instrument_id"] = row["new_instrument_id"]
+        requested_isin = merged_body.get("new_isin")
+        if requested_isin in (None, "") or clean_isin(requested_isin) == clean_isin(old_target_isin):
+            merged_body["new_instrument_id"] = row["new_instrument_id"]
+        else:
+            moved_to_new = merged_body.pop("new_instrument_id", None)
+            merged_body["new_instrument_id"] = moved_to_new
     if merged_body.get("new_isin") is None:
         merged_body["new_isin"] = old_detail.get("new_isin")
     if merged_body.get("new_name") is None:
@@ -1320,58 +1335,73 @@ def preview_corporate_action(
     conn: DbDep,
     pan_id: str | None = Query(default=None),
 ) -> CorporateActionPreviewResponse:
-    """Units and average cost per account before and after, by the same replay that saving uses."""
+    """Units and average cost before and after, by the same replay that saving uses.
+
+    The save runs inside a transaction that is always rolled back, so every refusal and every
+    figure come from the real save/replay path (issue #26, B4).
+    """
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    if body.replaces_id is not None:
+    replacing_id = body.replaces_id
+    if replacing_id is not None:
         old = conn.execute(
             "SELECT * FROM corporate_actions WHERE id = ? AND retired_at IS NULL",
-            (body.replaces_id,),
+            (replacing_id,),
         ).fetchone()
         if old is None:
             raise HTTPException(
-                status_code=404, detail=f"Corporate action #{body.replaces_id} not found."
+                status_code=404, detail=f"Corporate action #{replacing_id} not found."
             )
-        if (
-            int(old["instrument_id"]) != int(body.instrument_id)
-            or str(old["action_kind"]).upper() != str(body.action_kind or "").strip().upper()
-        ):
+        same_inst = canonical_instrument_id(
+            conn, int(old["instrument_id"])
+        ) == canonical_instrument_id(conn, int(body.instrument_id))
+        if not same_inst or str(old["action_kind"]).upper() != str(body.action_kind or "").strip().upper():
             raise HTTPException(
                 status_code=400,
                 detail="An action's kind and instrument cannot be changed.",
             )
         payload = body.model_dump()
         old_detail = json.loads(old["detail"] or "{}")
+        old_target_isin = None
+        if old["new_instrument_id"] is not None:
+            trow = conn.execute(
+                "SELECT isin FROM instruments WHERE id = ?", (old["new_instrument_id"],)
+            ).fetchone()
+            old_target_isin = trow["isin"] if trow is not None else None
+        if old_target_isin is None:
+            old_target_isin = old_detail.get("new_isin")
         if payload.get("new_instrument_id") is None:
-            payload["new_instrument_id"] = old["new_instrument_id"]
+            requested_isin = payload.get("new_isin")
+            if requested_isin in (None, "") or clean_isin(requested_isin) == clean_isin(old_target_isin):
+                payload["new_instrument_id"] = old["new_instrument_id"]
         if payload.get("new_isin") is None:
             payload["new_isin"] = old_detail.get("new_isin")
         if payload.get("new_name") is None:
             payload["new_name"] = old_detail.get("new_name")
         body = CorporateActionPreviewRequest(**payload)
     draft = _draft_from(body)
+    as_of = ledger_cache.get().as_of
     try:
-        if draft.action_kind != "ISIN_CHANGE":
-            corp_actions.require_events(conn, draft.instrument_id)
-        draft = corp_actions.resolve_draft(conn, draft, replacing_id=body.replaces_id)
-        corp_actions.check_no_clash(conn, draft, ignoring_id=body.replaces_id)
-        if draft.new_instrument_id is not None:
-            ledger_for_preview = load_ledger(
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before_ledger = load_ledger(conn, as_of=as_of)
+            if replacing_id is not None:
+                saved_id = corp_actions.edit_action(conn, replacing_id, draft)
+            else:
+                saved_id = corp_actions.create_action(conn, draft)
+            after_ledger = load_ledger(conn, as_of=as_of)
+            result = corp_actions.preview_from_saved_change(
                 conn,
-                as_of=ledger_cache.get().as_of,
-                instrument_ids=[draft.instrument_id, draft.new_instrument_id],
+                before_ledger,
+                after_ledger,
+                action_id=saved_id,
+                replaced_action_id=replacing_id,
+                pan=pan or None,
             )
-        else:
-            ledger_for_preview = ledger_cache.get()
-        result = corp_actions.preview_action(
-            ledger_for_preview,
-            instrument_id=draft.instrument_id,
-            draft=draft,
-            replacing_id=body.replaces_id,
-            pan=pan or None,
-        )
+        finally:
+            conn.execute("ROLLBACK")
     except corp_actions.CorporateActionNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except corp_actions.CorporateActionConflict as exc:
@@ -1397,20 +1427,23 @@ def preview_corporate_action_delete(
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    row = conn.execute(
-        "SELECT instrument_id FROM corporate_actions WHERE id = ? AND retired_at IS NULL",
-        (action_id,),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
+    as_of = ledger_cache.get().as_of
     try:
-        result = corp_actions.preview_action(
-            ledger_cache.get(),
-            instrument_id=int(row["instrument_id"]),
-            draft=None,
-            replacing_id=action_id,
-            pan=pan or None,
-        )
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before_ledger = load_ledger(conn, as_of=as_of)
+            corp_actions.delete_action(conn, action_id)
+            after_ledger = load_ledger(conn, as_of=as_of)
+            result = corp_actions.preview_from_saved_change(
+                conn,
+                before_ledger,
+                after_ledger,
+                action_id=None,
+                replaced_action_id=action_id,
+                pan=pan or None,
+            )
+        finally:
+            conn.execute("ROLLBACK")
     except corp_actions.CorporateActionNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except corp_actions.CorporateActionError as exc:

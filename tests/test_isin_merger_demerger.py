@@ -737,9 +737,9 @@ def test_merger_is_return_neutral_when_both_sides_are_counted_and_unknown_when_o
 def test_switch_in_merger_with_entered_cost_counts_money_in_once(world: World) -> None:
     old = world.instrument("mutual_fund", "Old Fund", "INF000A01011")
     new = world.instrument("mutual_fund", "New Fund", "INF000A01012")
-    # Another fund's purchase means the old fund is not known by date: the merged holding is
-    # left out of XIRR with a reason and no other holding is left out.
-    world.event(world.acc_a, old, "BUY", "2019-05-01", "100", "800")
+    # An unmatched merged-out fund exists for the person, so the merged holding is left out of
+    # XIRR with a reason and no other holding is left out (docs/tax-rules.md).
+    world.event(world.acc_a, old, "SWITCH_OUT_MERGER", "2019-05-01", "100", "800")
     world.event(world.acc_a, new, "BUY", "2024-01-01", "100", "1000")
     world.event(
         world.acc_a,
@@ -763,6 +763,34 @@ def test_switch_in_merger_with_entered_cost_counts_money_in_once(world: World) -
     assert "corporate_action_side" in left.reasons.get(new, ())
     assert "corporate_action_side" not in left.reasons.get(old, ())
     assert totals.xirr.rate_pct is None
+
+
+def test_switch_in_merger_with_ordinary_other_fund_purchase_stays_known(world: World) -> None:
+    old = world.instrument("mutual_fund", "Old Fund", "INF000A01011")
+    new = world.instrument("mutual_fund", "New Fund", "INF000A01012")
+    world.event(world.acc_a, old, "BUY", "2019-05-01", "100", "800")
+    world.event(world.acc_a, new, "BUY", "2024-01-01", "100", "1000")
+    world.event(
+        world.acc_a,
+        new,
+        "SWITCH_IN_MERGER",
+        "2025-06-15",
+        "200",
+        "800",
+        detail={
+            "cost_known": True,
+            "acquired_known": True,
+            "original_acq_date": "2019-05-01",
+            "description": "Scheme merger allotment",
+        },
+    )
+    world.price(new, "1", on="2024-01-01")
+    world.price(new, "1.5", on="2025-06-15")
+    ledger = load_ledger(world.conn, as_of=date(2025, 6, 15))
+    left = returns_left_out(ledger, pan=PAN_A)
+    assert "corporate_action_side" not in left.reasons.get(new, ())
+    twr = twr_and_series(ledger, date(2024, 1, 1), date(2025, 6, 15), pan=PAN_A)
+    assert twr.twr_pct == D("0.0")
 
 
 def test_switch_in_merger_flow_is_not_free_growth_in_twr(world: World) -> None:

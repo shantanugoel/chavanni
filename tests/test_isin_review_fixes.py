@@ -421,7 +421,7 @@ def test_switch_in_merger_with_other_funds_leaves_only_the_merged_holding_unknow
     old = world.instrument("mutual_fund", "Old Fund", "INF000A01011")
     other = world.instrument("mutual_fund", "Other Fund", "INF000A01012")
     new = world.instrument("mutual_fund", "New Fund", "INF000A01013")
-    world.buy(world.acc_a, old, "2019-05-01", "100", "800")
+    world.event(world.acc_a, old, "SWITCH_OUT_MERGER", "2019-05-01", "100", "800")
     world.buy(world.acc_a, other, "2019-05-01", "10", "500")
     world.event(
         world.acc_a,

@@ -366,6 +366,7 @@ class ShareActionEffect:
     cost_after: Decimal
     new_cost_total: Decimal = ZERO
     dropped_units: Decimal = ZERO
+    fraction_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -579,6 +580,7 @@ class ClosedLotMatch:
     # but marking it not settled (#125); the credit date is used only for the warning.
     bonus_stripping_pending: bool = False
     bonus_stripping_credit_date: date | None = None
+    fifo_key: tuple[object, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,7 +19,7 @@ import threading
 import zipfile
 import zlib
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -53,6 +53,7 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES, ALLOWED_KINDS
 from chavanni.core.ledger.corporate_actions import SUPPORTED_KINDS as SUPPORTED_ACTION_KINDS
+from chavanni.core.ledger.isin_history import valid_isin_format
 from chavanni.core.ledger.user_actions import (
     ACTION_KINDS,
     action_checksum,
@@ -1201,6 +1202,13 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             )
     action_ids = {r["id"] for r in tables["corporate_actions"]}
     instrument_by_id = {r["id"]: r for r in tables["instruments"]}
+    today = today_ist()
+    for inst in tables["instruments"]:
+        raw_isin = str(inst.get("isin") or "").strip().upper()
+        if raw_isin and not valid_isin_format(raw_isin):
+            raise IngestionError(
+                "The ledger archive is damaged: an instrument has a malformed ISIN."
+            )
     for row in tables["corporate_actions"]:
         if row["instrument_id"] not in instruments:
             raise IngestionError(
@@ -1208,6 +1216,30 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             )
         a_kind = row["action_kind"]
         new_id = row["new_instrument_id"]
+        try:
+            ex_d = date.fromisoformat(str(row["ex_date"]))
+        except ValueError as exc:
+            raise IngestionError(
+                "The ledger archive is damaged: a corporate action has a bad ex-date."
+            ) from exc
+        if ex_d > today:
+            raise IngestionError(
+                "The ledger archive is damaged: a corporate action has a future ex-date."
+            )
+        for date_field in ("record_date", "allotment_date"):
+            raw_d = row.get(date_field)
+            if raw_d in (None, ""):
+                continue
+            try:
+                dd = date.fromisoformat(str(raw_d))
+            except ValueError as exc:
+                raise IngestionError(
+                    f"The ledger archive is damaged: a corporate action has a bad {date_field}."
+                ) from exc
+            if dd > today + timedelta(days=30):
+                raise IngestionError(
+                    f"The ledger archive is damaged: a corporate action's {date_field} is in the future."
+                )
         if a_kind in ("MERGER", "DEMERGER") and new_id is not None:
             if new_id not in instruments or new_id == row["instrument_id"]:
                 raise IngestionError(
@@ -1226,6 +1258,12 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                 "The ledger archive is damaged: an ISIN change cannot link an instrument to itself."
             )
         detail_obj = json.loads(row["detail"] or "{}")
+        detail_isin_raw = detail_obj.get("new_isin")
+        if detail_isin_raw not in (None, ""):
+            if not valid_isin_format(str(detail_isin_raw).strip().upper()):
+                raise IngestionError(
+                    "The ledger archive is damaged: a corporate action has a malformed new ISIN."
+                )
         if a_kind == "DEMERGER" and detail_obj.get("new_instrument_id") not in (None, "") and new_id is None:
             raise IngestionError(
                 "The ledger archive is damaged: a demerger names a new company in its detail only."
@@ -1261,6 +1299,7 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
     # Links must match the forms: known different instruments of the same kind, no circles, no
     # branching from one old instrument and no link whose action is not an ISIN change.
     active_edges: dict[int, int] = {}
+    active_link_actions: set[int] = set()
     for row in tables["instrument_links"]:
         old_id = row["old_instrument_id"]
         new_id = row["new_instrument_id"]
@@ -1268,9 +1307,29 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an instrument link names an unknown or the same instrument."
             )
+        for raw_code in (row["old_isin"], row["new_isin"]):
+            code = str(raw_code or "").strip().upper()
+            if not valid_isin_format(code):
+                raise IngestionError(
+                    "The ledger archive is damaged: an instrument link has a malformed ISIN."
+                )
+        try:
+            changed_on_d = date.fromisoformat(str(row["changed_on"]))
+        except ValueError as exc:
+            raise IngestionError(
+                "The ledger archive is damaged: an instrument link has a bad changed_on date."
+            ) from exc
+        if changed_on_d > today:
+            raise IngestionError(
+                "The ledger archive is damaged: an instrument link date is in the future."
+            )
         if instrument_by_id[old_id]["kind"] != instrument_by_id[new_id]["kind"]:
             raise IngestionError(
                 "The ledger archive is damaged: an instrument link joins different kinds of instrument."
+            )
+        if row["undone_at"] is None and row["action_id"] is None:
+            raise IngestionError(
+                "The ledger archive is damaged: an active instrument link must name its ISIN change action."
             )
         if row["action_id"] is not None:
             if row["action_id"] not in action_ids:
@@ -1291,6 +1350,12 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                 raise IngestionError(
                     "The ledger archive is damaged: an instrument link does not match its action."
                 )
+            if row["undone_at"] is None:
+                if action_row["retired_at"] is not None:
+                    raise IngestionError(
+                        "The ledger archive is damaged: an active instrument link names a deleted action."
+                    )
+                active_link_actions.add(int(row["action_id"]))
         old_row = instrument_by_id[old_id]
         new_row = instrument_by_id[new_id]
         if (
@@ -1317,13 +1382,52 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                 )
             seen.add(cur)
             cur = active_edges[cur]
-    # The forms also refuse a merger/demerger circle between companies.
+    for row in tables["corporate_actions"]:
+        if (
+            row["action_kind"] == "ISIN_CHANGE"
+            and row["retired_at"] is None
+            and int(row["id"]) not in active_link_actions
+        ):
+            raise IngestionError(
+                "The ledger archive is damaged: an ISIN change has no active link."
+            )
+
+    def _link_root(iid: int) -> int:
+        seen_local: set[int] = set()
+        current = int(iid)
+        while current in active_edges and current not in seen_local:
+            seen_local.add(current)
+            current = active_edges[current]
+        return current
+
+    # The forms also refuse a merger/demerger circle between companies, including through links.
     action_edges: dict[int, set[int]] = {}
+    demerger_shares: dict[tuple[int, str], Decimal] = {}
     for row in tables["corporate_actions"]:
         if row["retired_at"] is not None:
             continue
+        src_root = _link_root(int(row["instrument_id"]))
         if row["action_kind"] in ("MERGER", "DEMERGER") and row["new_instrument_id"] is not None:
-            action_edges.setdefault(row["instrument_id"], set()).add(row["new_instrument_id"])
+            dst_root = _link_root(int(row["new_instrument_id"]))
+            if src_root == dst_root:
+                raise IngestionError(
+                    "The ledger archive is damaged: the merger/demerger actions and links form a circle, and the app can't work this out yet. Nothing was saved."
+                )
+            action_edges.setdefault(src_root, set()).add(dst_root)
+        if row["action_kind"] == "DEMERGER" and row["new_instrument_id"] is not None:
+            try:
+                detail = json.loads(row["detail"] or "{}")
+                retained = Decimal(str(detail.get("retained_cost_pct")))
+            except (InvalidOperation, ValueError):
+                continue
+            if retained.is_finite():
+                key = (src_root, str(row["ex_date"]))
+                demerger_shares[key] = demerger_shares.get(key, Decimal(0)) + (Decimal(100) - retained)
+    for (_root_id, _ex_text), total_new in demerger_shares.items():
+        if total_new > Decimal(100):
+            raise IngestionError(
+                "The ledger archive is damaged: demergers of one share on one day give away more than 100% of the cost."
+            )
     for start in action_edges:
         stack = list(action_edges[start])
         seen2: set[int] = set()

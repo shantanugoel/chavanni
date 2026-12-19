@@ -1285,17 +1285,44 @@ def fmv_2018_applies(
     return _scheme_basis_for_quality(ledger, instrument_id, acq_date) == "equity_oriented"
 
 
+def fmv_2018_value_for_instrument(ledger, instrument_id: int) -> tuple[Decimal, str | None] | None:
+    """(value per unit, source) for one stored instrument id, or None when it has no value.
+
+    Linked shares keep the value of the ISIN the share had on 31 Jan 2018, so a lot recorded
+    under the old ISIN must not fall back to the survivor's own value.
+    """
+    by_stored = ledger.memo.get("_fmv_2018_by_stored")
+    if isinstance(by_stored, dict):
+        return by_stored.get(int(instrument_id))
+    value = ledger.nav_2018.get(int(instrument_id))
+    if value is None:
+        return None
+    return value, ledger.nav_2018_source.get(int(instrument_id))
+
+
 def effective_fmv_2018_per_unit(
     ledger,
     instrument_id: int,
     *,
     fmv_2018_per_unit: Decimal | None = None,
     fmv_2018_carried: bool = False,
+    fmv_2018_source_instrument_id: int | None = None,
 ) -> Decimal | None:
-    """The 31-Jan-2018 value per unit of a lot: carried across a merger, else the instrument's."""
+    """The 31-Jan-2018 value per unit of a lot.
+
+    A carried value uses the carried per-unit figure (None = missing, never zero). Otherwise the
+    value belongs to the stored ISIN the share had on 31 Jan 2018 (`source_instrument_id`), not
+    necessarily the survivor it is read under after an ISIN link.
+    """
     if fmv_2018_carried:
         return fmv_2018_per_unit
-    return ledger.nav_2018.get(instrument_id)
+    lookup_id = (
+        int(fmv_2018_source_instrument_id)
+        if fmv_2018_source_instrument_id is not None
+        else int(instrument_id)
+    )
+    value = fmv_2018_value_for_instrument(ledger, lookup_id)
+    return value[0] if value is not None else None
 
 
 def fmv_2018_missing(
@@ -1306,6 +1333,7 @@ def fmv_2018_missing(
     *,
     fmv_2018_per_unit: Decimal | None = None,
     fmv_2018_carried: bool = False,
+    fmv_2018_source_instrument_id: int | None = None,
 ) -> bool:
     return fmv_2018_applies(ledger, instrument_id, acq_date, split_date) and (
         effective_fmv_2018_per_unit(
@@ -1313,6 +1341,7 @@ def fmv_2018_missing(
             instrument_id,
             fmv_2018_per_unit=fmv_2018_per_unit,
             fmv_2018_carried=fmv_2018_carried,
+            fmv_2018_source_instrument_id=fmv_2018_source_instrument_id,
         )
         is None
     )
@@ -1627,6 +1656,9 @@ def lot_quality(
         getattr(lot, "split_date", None),
         fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            lot, "fmv_2018_source_instrument_id", None
+        ),
     ):
         reasons.append(
             make_reason(
@@ -1715,6 +1747,24 @@ def event_reason_breakdowns(
                 cost_ids.setdefault(ev.instrument_id, set()).add(ev.id)
             if not facts.acquired_known:
                 date_ids.setdefault(ev.instrument_id, set()).add(ev.id)
+    merger_fraction_notes: dict[int, str] = {}
+    for m in rep.closed_matches:
+        if m.sale_price_known or m.sell_event_type != "MERGER":
+            continue
+        acc = ledger.accounts.get(m.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments.get(m.instrument_id)
+        if inst is None or not inst.matches_bucket(bucket):
+            continue
+        sale_ids.setdefault(m.instrument_id, set()).add(m.sell_event_id)
+        merger_fraction_notes[m.instrument_id] = (
+            "The merger gave less than one new share, so no new share was credited. Enter the "
+            "cash received for the fraction (if any) to work out the gain; until then the cost "
+            "and gain stay unknown and are not lost."
+        )
     unmatched_ids: dict[int, set[int]] = {}
     for ud in rep.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
@@ -1732,7 +1782,10 @@ def event_reason_breakdowns(
         item: dict[str, QualityReason] = {}
         if SALE_PRICE_UNKNOWN in code_set:
             item[SALE_PRICE_UNKNOWN] = make_reason(
-                SALE_PRICE_UNKNOWN, count=max(1, len(sale_ids.get(inst_id, ()))), value=None
+                SALE_PRICE_UNKNOWN,
+                count=max(1, len(sale_ids.get(inst_id, ()))),
+                value=None,
+                detail=merger_fraction_notes.get(inst_id),
             )
         if DISPOSAL_VALUE_UNKNOWN in code_set:
             item[DISPOSAL_VALUE_UNKNOWN] = make_reason(
@@ -1876,6 +1929,9 @@ def holding_quality(
                 getattr(lot, "split_date", None),
                 fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
                 fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
+                fmv_2018_source_instrument_id=getattr(
+                    lot, "fmv_2018_source_instrument_id", None
+                ),
             )
         ]
         if fmv_lots:
@@ -2104,6 +2160,9 @@ def realized_row_quality(
         getattr(row, "split_date", None),
         fmv_2018_per_unit=getattr(row, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(row, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            row, "fmv_2018_source_instrument_id", None
+        ),
     ):
         reasons.append(
             make_reason(
@@ -2133,8 +2192,17 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     # The bonus-stripping note says why this sale matters to the bonus units; it goes with the
     # first reason, because a left-out sale has no figure for the rule to change.
     bonus_note = getattr(row, "bonus_stripping_note", None)
+    sale_price_note = getattr(row, "sale_price_note", None)
     reasons = [
-        make_reason(code, value=row.sale_consideration, detail=None if i else bonus_note)
+        make_reason(
+            code,
+            value=row.sale_consideration,
+            detail=(
+                sale_price_note
+                if i == 0 and sale_price_note
+                else (None if i else bonus_note)
+            ),
+        )
         for i, code in enumerate(row.reasons)
     ]
     if _is_guessed(row):
@@ -2351,6 +2419,9 @@ def harvest_candidate_quality(
         getattr(cand, "split_date", None),
         fmv_2018_per_unit=getattr(cand, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(cand, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            cand, "fmv_2018_source_instrument_id", None
+        ),
     ):
         reasons.append(
             make_reason(
@@ -2419,6 +2490,7 @@ def harvest_suggestion_quality(
             split_date,
             fmv_2018_per_unit=carried_fmv,
             fmv_2018_carried=carried_flag,
+            fmv_2018_source_instrument_id=source_inst,
         ):
             missing_fmv += 1
             if missing_source is None:

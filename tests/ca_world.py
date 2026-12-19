@@ -17,6 +17,49 @@ from chavanni.core.pans import pan_ids
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
+def bump_far_ids(world: World) -> World:
+    """Start all id sequences far apart so one table's id can never be read as another's.
+
+    Review B1: IDs of instruments, accounts, ledger_events, corporate_actions, instrument_links
+    and import_files start at 1000, 2000, 3000, 4000, 5000 and 6000.
+    """
+    with write_tx(world.conn):
+        world.conn.execute(
+            "INSERT INTO instruments (id, kind, isin, name) VALUES (1000, 'custom', 'INE000A01990', 'Seed One')"
+        )
+        world.conn.execute(
+            "INSERT INTO instruments (id, kind, isin, name) VALUES (1001, 'custom', 'INE000A01991', 'Seed Two')"
+        )
+        world.conn.execute(
+            "INSERT INTO accounts (id, kind, institution, external_id, status, created_at) "
+            "VALUES (2000, 'fixed_income', 'Seed', 'SEED', 'superseded', '2026-01-01')"
+        )
+        world.conn.execute(
+            "INSERT INTO ledger_events (id, event_type, account_id, instrument_id, trade_date, "
+            "quantity, price, amount, fees, source_kind, dedup_key, detail, created_at) "
+            "VALUES (3000, 'OPENING_LOT', 2000, 1000, '2000-01-01', '0', '0', '0', '0', "
+            "'manual', 'seed', '{}', '2026-01-01')"
+        )
+        world.conn.execute(
+            "INSERT INTO corporate_actions (id, instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, detail, source, created_at, retired_at, retired_reason) "
+            "VALUES (4000, 1000, 'SPLIT', '2000-01-01', '1', '1', '{}', 'manual', "
+            "'2026-01-01', '2026-01-01', 'deleted')"
+        )
+        world.conn.execute(
+            "INSERT INTO instrument_links (id, old_instrument_id, new_instrument_id, old_isin, "
+            "new_isin, changed_on, source, created_at, undone_at, moved_rows) "
+            "VALUES (5000, 1000, 1001, 'INE000A01990', 'INE000A01991', '2000-01-01', 'manual', "
+            "'2026-01-01', '2026-01-01', '{}')"
+        )
+        world.conn.execute(
+            "INSERT INTO import_files (id, sha256, filename, parser_version, source_kind, "
+            "imported_at, status) VALUES (6000, 'seed-sha', 'seed.csv', 'seed', 'manual', "
+            "'2026-01-01T00:00:00+00:00', 'reversed')"
+        )
+    return world
+
+
 PAN_A = "QQQQQ1111Q"  # allow-listed made-up sample PANs
 PAN_B = "ABCDE1234F"
 

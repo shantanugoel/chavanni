@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import sqlite3
 import zipfile
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ import httpx
 
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
-from chavanni.core.ledger.isin_history import isin_map
+from chavanni.core.ledger.isin_history import instrument_group_ids, isin_map
 from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.scope import instruments_that_matter
 
@@ -424,11 +425,24 @@ def _normalize_ticker(value: str | None) -> str:
 def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
     existing_by_isin: dict[str, sqlite3.Row] = isin_map(conn)
 
-    # Price-file hints for Data Health: only an ISIN not in use whose ticker or name fits a
-    # share that has ledger rows (a held share). No price is stored for a share nobody holds.
+    # Price-file hints for Data Health: only an ISIN not in use whose whole name or exact
+    # ticker fits a share still held (net units > 0). No price is stored for a share nobody holds.
     held_rows = conn.execute(
         """
-        SELECT DISTINCT i.id, i.isin, i.ticker, i.name, i.kind
+        SELECT i.id, i.isin, i.ticker, i.name, i.kind,
+               COALESCE(SUM(
+                   CASE
+                       WHEN le.event_type IN ('BUY', 'TRANSFER_IN', 'SWITCH_IN_MERGER',
+                                              'OPENING_LOT', 'BONUS', 'SEGREGATION',
+                                              'SGB_ISSUE', 'SWITCH_IN')
+                           THEN ABS(CAST(le.quantity AS REAL))
+                       WHEN le.event_type IN ('SELL', 'TRANSFER_OUT', 'SWITCH_OUT',
+                                              'SWITCH_OUT_MERGER', 'REDEMPTION',
+                                              'WITHDRAWAL')
+                           THEN -ABS(CAST(le.quantity AS REAL))
+                       ELSE 0
+                   END
+               ), 0) AS net_units
         FROM instruments i
         JOIN ledger_events le ON le.instrument_id = i.id
         WHERE le.event_type <> 'REVERSAL'
@@ -436,39 +450,53 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
               SELECT 1 FROM ledger_events r
               WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
           )
+        GROUP BY i.id
+        HAVING net_units > 0.00000001
         """
     ).fetchall()
     in_use_ids = {int(r["id"]) for r in held_rows}
     held_by_ticker: dict[str, list[sqlite3.Row]] = {}
-    held_tokens: list[tuple[set[str], sqlite3.Row]] = []
+    held_names: list[tuple[str, sqlite3.Row]] = []
     held_isins: set[str] = set()
+    held_group_ids: set[int] = set()
     for hr in held_rows:
         if hr["kind"] not in ("equity", "etf"):
+            continue
+        try:
+            row_group = set(instrument_group_ids(conn, int(hr["id"])))
+        except Exception:
+            row_group = {int(hr["id"])}
+        if len(row_group) > 1:
+            # An already linked share needs no hint for another ISIN.
             continue
         if hr["isin"]:
             held_isins.add(str(hr["isin"]).strip().upper())
         ticker = _normalize_ticker(hr["ticker"])
         if ticker:
             held_by_ticker.setdefault(ticker, []).append(hr)
-        tokens = _name_tokens(hr["name"])
-        if tokens:
-            held_tokens.append((tokens, hr))
+        full = re.sub(r"[^a-z0-9]+", "", str(hr["name"] or "").lower())
+        if full:
+            held_names.append((full, hr))
+        held_group_ids.update(row_group)
 
     def feed_name_fits(symbol: str) -> bool:
         key = _normalize_ticker(symbol)
         if key and key in held_by_ticker:
             return True
-        tokens = _name_tokens(symbol)
-        if not tokens:
+        full = re.sub(r"[^a-z0-9]+", "", str(symbol or "").lower())
+        if not full:
             return False
-        for held_tokens_set, _hr in held_tokens:
-            if held_tokens_set & tokens:
-                return True
-        return False
+        return any(full == held_name for held_name, _hr in held_names)
 
     def record_candidate(r: BhavcopyRow, inst_id: int | None) -> None:
         if inst_id is not None and inst_id in in_use_ids:
             return
+        if inst_id is not None:
+            try:
+                if set(instrument_group_ids(conn, int(inst_id))) & held_group_ids:
+                    return
+            except Exception:
+                pass
         code = r.isin.strip().upper()
         if not code or code in held_isins:
             return

@@ -166,6 +166,8 @@ def _uncertain_merged_holdings(
                 continue
             if ev.id in matched_in or ev.id in matched_out:
                 continue
+            if not _merger_out_event(ev):
+                continue
             inst = ledger.instruments.get(ev.instrument_id)
             if inst is None or inst.kind != "mutual_fund":
                 continue
@@ -175,8 +177,6 @@ def _uncertain_merged_holdings(
             if pan and acc.owner_pan != pan:
                 continue
             if acc.owner_pan and in_acc.owner_pan and acc.owner_pan != in_acc.owner_pan:
-                continue
-            if ev.event_type not in ACQUISITION_EVENTS or statement_balance_adds_nothing(ev):
                 continue
             candidate = True
             break
@@ -524,6 +524,19 @@ def _scope_return_reasons(
         for merged_id in uncertain_merged:
             if instrument_ok(merged_id):
                 base[merged_id].add(CORPORATE_ACTION_SIDE)
+    for m in replay.closed_matches:
+        if m.sale_price_known or m.sell_event_type not in ("MERGER",):
+            continue
+        acc = ledger.accounts.get(m.account_id)
+        if (
+            acc is None
+            or acc.status == "superseded"
+            or acc.superseded_by is not None
+            or (pan and acc.owner_pan != pan)
+            or not instrument_ok(m.instrument_id)
+        ):
+            continue
+        base[m.instrument_id].add(SALE_PRICE_UNKNOWN)
     for ud in replay.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
         if (

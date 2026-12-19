@@ -77,6 +77,7 @@ from chavanni.core.ledger.quality import (
     AcquisitionFacts,
     acquisition_facts,
     entered_units_mismatch_note,
+    fmv_2018_value_for_instrument,
     folio_covers,
     folio_exactness,
     is_opening_balance,
@@ -105,6 +106,7 @@ from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
     PendingBonusUpdate,
     StatementBonusCredit,
+    _claim_statement_credit,
     apply_bonus_stripping_day,
     bonus_cost_adjustment_note,
     is_statement_bonus_credit_event,
@@ -700,6 +702,7 @@ def load_ledger(
 
     # 31-Jan-2018 values: the survivor's own row wins; otherwise the first old row.
     nav_candidates: dict[int, list[tuple[int, int, int, Decimal, str]]] = defaultdict(list)
+    per_stored_nav: dict[int, tuple[Decimal, str]] = {}
     if loaded_ids:
         marks = ",".join("?" for _ in loaded_ids)
         for r in conn.execute(
@@ -712,6 +715,8 @@ def load_ledger(
         ):
             stored = int(r["instrument_id"])
             canon = _canon(stored)
+            if stored not in per_stored_nav:
+                per_stored_nav[stored] = (Decimal(r["fmv"]), str(r["source"]))
             nav_candidates[canon].append(
                 (
                     0 if r["source"] == "user" else 1,
@@ -741,6 +746,22 @@ def load_ledger(
             fmv, source = listed
             nav_2018[iid] = fmv
             nav_2018_source[iid] = source
+    # The 31-Jan-2018 value of each stored ISIN itself (issue #26, B3): a lot recorded under the
+    # old ISIN with a link dated after 31 Jan 2018 keeps the old ISIN's value, even though the
+    # survivor's own value wins for the holding panel.
+    fmv_by_stored: dict[int, tuple[Decimal, str | None]] = {}
+    for stored in loaded_ids:
+        if stored in per_stored_nav:
+            fmv_by_stored[stored] = per_stored_nav[stored]
+            continue
+        row = all_rows.get(stored)
+        if row is None:
+            continue
+        if str(row["kind"]) not in ("equity", "etf"):
+            continue
+        listed = listed_fmv_for_isin(row["isin"])
+        if listed is not None:
+            fmv_by_stored[stored] = listed
 
     snapshots: list[StatementSnapshot] = []
     if loaded_ids:
@@ -891,9 +912,23 @@ def load_ledger(
                 (int(r["old_instrument_id"]), int(r["new_instrument_id"]), str(r["changed_on"]))
                 for r in resolution_links
             ],
+            "_fmv_2018_by_stored": fmv_by_stored,
         },
         settlement_remainders=settled.remainders,
     )
+    # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
+    for survivor in survivors:
+        group = resolution.group_of(survivor)
+        if len(group) <= 1:
+            continue
+        source_iid = _isin_instrument_on_reference(ledger, survivor)
+        if source_iid in fmv_by_stored:
+            fmv, src = fmv_by_stored[source_iid]
+            nav_2018[survivor] = fmv
+            nav_2018_source[survivor] = src or "recorded"
+        else:
+            nav_2018.pop(survivor, None)
+            nav_2018_source.pop(survivor, None)
     adjustments: dict[int, tuple[Decimal, Decimal]] = {}
     _replay(ledger, effective_as_of, None, opening_adjustments=adjustments)
     if adjustments:
@@ -1078,24 +1113,6 @@ def _share_ratio_units(units: Decimal, ca: CorporateAction) -> Decimal:
         return units * ca.ratio_num / ca.ratio_den
 
 
-def _carried_share_fmv(
-    ledger: Ledger, lot: OpenLot, old_units: Decimal, new_units: Decimal, source_id: int
-) -> tuple[Decimal | None, bool, int | None]:
-    """Move a lot's 31-Jan-2018 value total onto its new shares (not verified)."""
-    if lot.fmv_2018_carried:
-        old_fmv = lot.fmv_2018_per_unit
-        source = lot.fmv_2018_source_instrument_id or source_id
-    else:
-        old_fmv = ledger.nav_2018.get(source_id)
-        source = source_id
-    if old_fmv is None or new_units <= ZERO:
-        return None, True, source
-    with localcontext() as ctx:
-        ctx.prec = 60
-        new_fmv = old_fmv * old_units / new_units
-    return new_fmv, True, source
-
-
 def statement_share_credit_action(
     *,
     credit_date: date,
@@ -1114,16 +1131,24 @@ def statement_share_credit_action(
     counts up to 365 days after the ex-date; any other credit counts up to 60 days. A remainder
     under one share is rounding; a larger remainder stays as an unlinked credit.
     """
-    _ = broker_accounts  # kept for callers; the action explains only the same account
+    eligible = (account_id, *broker_accounts)
     candidates: list[tuple[tuple[date, int], CorporateAction]] = []
     for action in actions:
-        if action.action_kind not in SHARE_CORPORATE_ACTION_KINDS:
-            continue
-        if action.new_instrument_id != instrument_id:
+        if action.action_kind in SHARE_CORPORATE_ACTION_KINDS:
+            if action.new_instrument_id != instrument_id:
+                continue
+        elif action.action_kind == "SPLIT":
+            if action.instrument_id != instrument_id or not any(
+                (action.id, aid) in effect_units for aid in eligible
+            ):
+                continue
+        else:
             continue
         if action.ex_date > credit_date:
             continue
-        expected = effect_units.get((action.id, account_id), ZERO)
+        expected = sum(
+            (effect_units.get((action.id, aid), ZERO) for aid in eligible), ZERO
+        )
         if expected <= ZERO:
             continue
         window_days = 365 if credit_units == expected else 60
@@ -1133,31 +1158,15 @@ def statement_share_credit_action(
     if not candidates:
         return None, ZERO, credit_units, {}
     _, action = max(candidates, key=lambda item: item[0])
-    left = Fraction(credit_units)
-    compared: dict[int, Fraction] = {}
-    key = (action.id, account_id)
-    units = Fraction(effect_units.get(key, ZERO))
-    if units <= 0:
-        return None, ZERO, credit_units, {}
-    used = explained.get(key, Fraction(0))
-    linked_here = min(left, max(Fraction(0), units - used))
-    explained[key] = used + linked_here
-    left -= linked_here
-    compared[account_id] = linked_here
-    remaining_decimal = Decimal(left.numerator) / Decimal(left.denominator)
-    linked = credit_units - remaining_decimal
-    if remaining_decimal < ONE:
-        remaining_decimal = ZERO
-    return (
-        action,
-        linked,
-        remaining_decimal,
-        {
-            account_id: Decimal(linked_here.numerator) / Decimal(linked_here.denominator)
-            if linked_here
-            else ZERO
-        },
+    linked, remaining, compared = _claim_statement_credit(
+        action=action,
+        credit_units=credit_units,
+        account_id=account_id,
+        broker_accounts=broker_accounts,
+        effect_units=effect_units,
+        explained=explained,
     )
+    return action, linked, remaining, compared
 
 
 def corporate_action_order(ca: CorporateAction) -> tuple[date, int, int]:
@@ -1305,7 +1314,13 @@ def _bonus_effect(
     )
 
 
-def _credit_bonus(lots: deque[OpenLot], effect: BonusEffect, owner_pan: str | None) -> None:
+def _credit_bonus(
+    lots: deque[OpenLot],
+    effect: BonusEffect,
+    owner_pan: str | None,
+    *,
+    fmv_source: int | None = None,
+) -> None:
     """Credit one bonus lot, carrying any bonus-stripping cost or unknown-cost mark from pending."""
     if effect.credited_units <= ZERO:
         return
@@ -1330,6 +1345,7 @@ def _credit_bonus(lots: deque[OpenLot], effect: BonusEffect, owner_pan: str | No
             bonus_action_id=effect.action_id,
             bonus_stripping_adjustment=(adjustment if cost_known else ZERO),
             bonus_stripping_note=effect.bonus_stripping_note,
+            fmv_2018_source_instrument_id=fmv_source,
         )
     )
 
@@ -1405,20 +1421,72 @@ def _apply_pending_updates(
         awaiting_credit[key] = _PendingBonus(new_effect, pending.scaled, pending.den)
 
 
+FMV_REFERENCE_DATE = date(2018, 1, 31)
+
+
+def _isin_instrument_on_reference(ledger: Ledger, stored_iid: int) -> int:
+    """The stored instrument id whose ISIN the share had on 31-Jan-2018 (issue #26, B3).
+
+    Starts from the instrument the lot/row was recorded under and follows active links whose
+    changed_on is on or before the reference date forward, or those dated after it backward, so
+    a lot recorded under the old ISIN with a later link keeps the old ISIN's own value, and a lot
+    recorded under the new ISIN with an earlier link uses the new ISIN's value.
+    """
+    links = ledger.memo.get("_instrument_links")
+    if not links:
+        return int(stored_iid)
+    parsed: list[tuple[int, int, date]] = []
+    for old_id, new_id, changed_on in links:
+        try:
+            changed = (
+                changed_on
+                if isinstance(changed_on, date)
+                else date.fromisoformat(str(changed_on))
+            )
+        except ValueError:
+            continue
+        parsed.append((int(old_id), int(new_id), changed))
+    current = int(stored_iid)
+    for _ in range(len(parsed) + 2):
+        moved = False
+        for old_id, new_id, changed in parsed:
+            if new_id == current and changed > FMV_REFERENCE_DATE:
+                current = old_id
+                moved = True
+                break
+        if moved:
+            continue
+        for old_id, new_id, changed in parsed:
+            if old_id == current and changed <= FMV_REFERENCE_DATE:
+                current = new_id
+                moved = True
+                break
+        if not moved:
+            break
+    return current
+
+
+def _lot_order_key(lot: OpenLot) -> tuple[object, ...]:
+    """FIFO order inside one day, preserving the original lot's key through actions and transfers."""
+    return (lot_queue_date(lot), lot.fifo_key or (lot.acq_date, 0, lot.lot_id))
+
+
 def _lot_fmv_total(
     ledger: Ledger, lot: OpenLot, source_id: int
 ) -> tuple[Decimal | None, int]:
     """(total 31-Jan-2018 value on this lot, source instrument id that supplied it)."""
+    source = lot.fmv_2018_source_instrument_id or _isin_instrument_on_reference(
+        ledger, source_id
+    )
     if lot.fmv_2018_carried:
-        source = lot.fmv_2018_source_instrument_id or source_id
         if lot.fmv_2018_per_unit is None:
             return None, source
         return lot.fmv_2018_per_unit * lot.remaining_units, source
-    # A lot that has not carried a value uses its instrument's value per unit.
-    per_unit = ledger.nav_2018.get(source_id)
-    if per_unit is None:
-        return None, source_id
-    return per_unit * lot.remaining_units, source_id
+    # A lot that has not carried a value uses the value of the ISIN it had on 31-Jan-2018.
+    value = fmv_2018_value_for_instrument(ledger, source)
+    if value is None:
+        return None, source
+    return value[0] * lot.remaining_units, source
 
 
 def _allocate_whole_units(
@@ -1443,7 +1511,10 @@ def _allocate_whole_units(
     # Remainder units go to the oldest purchase first (binding FIFO tie rule).
     order = sorted(
         range(len(parts)),
-        key=lambda i: (-parts[i][2], parts[i][0].acq_date, parts[i][0].lot_id),
+        key=lambda i: (
+            -parts[i][2],
+            parts[i][0].fifo_key or (parts[i][0].acq_date, 0, parts[i][0].lot_id),
+        ),
     )
     for idx in order:
         if remaining <= ZERO:
@@ -1493,6 +1564,11 @@ def _fraction_note(dropped: Decimal, action_word: str) -> str:
     )
 
 
+def _synthetic_merger_event_id(ca: CorporateAction, account_id: int) -> int:
+    """A negative event id for the closed lots of a merger that credited no whole share."""
+    return -(4_000_000_000 + int(ca.id) * 1_000_000 + int(account_id))
+
+
 def _apply_share_transition(
     lots: deque[OpenLot],
     ca: CorporateAction,
@@ -1503,12 +1579,14 @@ def _apply_share_transition(
     produced_lots: dict[tuple[int, int], list[tuple[date, OpenLot, int, int]]] | None,
     share_effects: list[ShareActionEffect] | None,
     next_corporate_lot_id: list[int] | None,
+    closed_matches: list[ClosedLotMatch] | None = None,
 ) -> None:
     """Move lots to the resulting company of a share merger, or create them for a demerger.
 
     Shares and ETFs are credited whole per account, rounded down on the account's total (as for
     a bonus). Cost and fees are conserved to the paisa; the fraction's cost stays with the whole
-    shares, and no cash is invented for it.
+    shares, and no cash is invented for it. A merger that credits less than one share closes the
+    old lots as an unknown-price disposal instead of dropping their cost.
     """
     target_id = ca.new_instrument_id
     if target_id is None or ledger is None or produced_lots is None or share_effects is None:
@@ -1517,6 +1595,17 @@ def _apply_share_transition(
         return
     target_inst = ledger.instruments.get(target_id)
     target_kind = target_inst.effective_kind if target_inst is not None else "equity"
+    before_reference = ca.ex_date <= FMV_REFERENCE_DATE
+    target_stored_id = (
+        int(ca.stored_new_instrument_id)
+        if ca.stored_new_instrument_id is not None
+        else int(target_id)
+    )
+    source_stored_id = (
+        int(ca.stored_instrument_id)
+        if ca.stored_instrument_id is not None
+        else int(source_instrument_id)
+    )
     if ca.action_kind == "MERGER":
         eligible = [lot for lot in lots if lot.remaining_units > ZERO and lot.acq_date < ca.ex_date]
         if not eligible:
@@ -1525,12 +1614,52 @@ def _apply_share_transition(
         cost_before = sum((lot.cost_with_fees for lot in eligible), ZERO)
         credited, dropped = _share_units_for_account(eligible, ca, target_kind)
         fraction_note = _fraction_note(dropped, "merger") if dropped else None
-        allocations = _allocate_whole_units(eligible, credited)
-        for lot in eligible:
-            lots.remove(lot)
         if credited <= ZERO:
-            # No new share could be credited: keep the cost on a zero-unit? Nothing to show;
-            # such a ratio on a holding smaller than one share has no target shares.
+            # Less than one new share: close the old lots at the effective date with an unknown
+            # sale price so cost and gain stay visible as unknown and disappear from nowhere.
+            if closed_matches is not None:
+                for lot in eligible:
+                    lots.remove(lot)
+                    closed_matches.append(
+                        ClosedLotMatch(
+                            sell_event_id=_synthetic_merger_event_id(ca, account_id),
+                            sell_event_type="MERGER",
+                            lot_id=lot.lot_id,
+                            lot_event_type=lot.event_type,
+                            account_id=account_id,
+                            instrument_id=source_instrument_id,
+                            owner_pan=owner_pan,
+                            acq_date=lot.acq_date,
+                            sell_date=ca.ex_date,
+                            units=lot.remaining_units,
+                            cost_amount=lot.remaining_cost,
+                            allocated_acq_fees=lot.remaining_fees,
+                            sale_amount=ZERO,
+                            allocated_sell_fees=ZERO,
+                            stt=ZERO,
+                            is_sgb_primary=lot.is_sgb_primary,
+                            cost_known=lot.cost_known,
+                            acquired_known=lot.acquired_known,
+                            quality_note=lot.quality_note,
+                            sale_price_known=False,
+                            split_date=lot.split_date,
+                            bonus_action_id=lot.bonus_action_id,
+                            lot_account_id=lot.account_id,
+                            bonus_stripping_adjustment=lot.bonus_stripping_adjustment,
+                            bonus_stripping_note=lot.bonus_stripping_note,
+                            statement_bonus_credit_id=lot.statement_bonus_credit_id,
+                            fmv_2018_per_unit=lot.fmv_2018_per_unit,
+                            fmv_2018_carried=lot.fmv_2018_carried,
+                            fmv_2018_source_instrument_id=lot.fmv_2018_source_instrument_id,
+                            origin_event_id=(
+                                lot.origin_event_id
+                                if lot.origin_event_id is not None
+                                else lot.lot_id
+                            ),
+                            transfer_rule_ids=lot.transfer_rule_ids,
+                            fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
+                        )
+                    )
             share_effects.append(
                 ShareActionEffect(
                     action_id=ca.id,
@@ -1544,9 +1673,13 @@ def _apply_share_transition(
                     cost_before=cost_before,
                     cost_after=ZERO,
                     dropped_units=dropped or ZERO,
+                    fraction_note=fraction_note,
                 )
             )
             return
+        allocations = _allocate_whole_units(eligible, credited)
+        for lot in eligible:
+            lots.remove(lot)
         orphan_cost = ZERO
         orphan_fees = ZERO
         orphan_adj = ZERO
@@ -1555,15 +1688,19 @@ def _apply_share_transition(
         orphan_rule_ids: list[str] = []
         made_any = False
         new_total_units = ZERO
+        target_source = _isin_instrument_on_reference(ledger, target_stored_id)
         for lot in sorted(eligible, key=lambda x: (x.acq_date, x.lot_id)):
             units = allocations.get(lot.lot_id, ZERO)
-            old_units = lot.remaining_units
-            fmv_total, fmv_source = _lot_fmv_total(ledger, lot, source_instrument_id)
+            if before_reference:
+                fmv_total = None
+                fmv_source = target_source
+            else:
+                fmv_total, fmv_source = _lot_fmv_total(ledger, lot, source_instrument_id)
             if units <= ZERO:
                 orphan_cost += lot.remaining_cost
                 orphan_fees += lot.remaining_fees
                 orphan_adj += lot.bonus_stripping_adjustment
-                if fmv_total is not None:
+                if not before_reference and fmv_total is not None:
                     orphan_fmv += fmv_total
                     orphan_has_fmv = True
                 orphan_rule_ids.extend(lot.transfer_rule_ids)
@@ -1571,22 +1708,16 @@ def _apply_share_transition(
             fmv_unit = (
                 fmv_total / units if fmv_total is not None and units > ZERO else None
             )
+            # After 31 Jan 2018 a missing value stays missing (carried True with no value);
+            # on or before that date nothing is carried and the resulting company's own value applies.
+            carried_fmv = not before_reference
+            rule_parts = [*lot.transfer_rule_ids, "share_merger"]
+            if not before_reference and fmv_total is not None:
+                rule_parts.append("fmv_2018_merger_demerger")
+            rules = tuple(dict.fromkeys(rule_parts))
             assert next_corporate_lot_id is not None
             new_id = next_corporate_lot_id[0]
             next_corporate_lot_id[0] -= 1
-            rules = tuple(
-                dict.fromkeys(
-                    (
-                        *lot.transfer_rule_ids,
-                        "share_merger",
-                        *(
-                            ("fmv_2018_merger_demerger",)
-                            if fmv_unit is not None
-                            else ()
-                        ),
-                    )
-                )
-            )
             new_lot = replace(
                 lot,
                 lot_id=new_id,
@@ -1601,31 +1732,40 @@ def _apply_share_transition(
                 ),
                 bonus_stripping_adjustment=lot.bonus_stripping_adjustment,
                 queue_date=ca.ex_date,
-                fmv_2018_per_unit=fmv_unit,
-                fmv_2018_carried=True,
-                fmv_2018_source_instrument_id=fmv_source,
+                fmv_2018_per_unit=fmv_unit if not before_reference else None,
+                fmv_2018_carried=carried_fmv,
+                fmv_2018_source_instrument_id=(
+                    fmv_source if not before_reference else target_source
+                ),
                 transfer_rule_ids=rules,
-                fifo_key=(ca.ex_date, lot.acq_date, lot.lot_id),
+                fifo_key=(lot.fifo_key or (lot.acq_date, 0, lot.lot_id)),
                 fraction_note=fraction_note,
             )
+            # Re-bind the target ISIN source for an action on or before 31 Jan 2018.
+            if before_reference:
+                new_lot = replace(new_lot, fmv_2018_source_instrument_id=target_source)
             produced_lots[(target_id, account_id)].append(
                 (ca.ex_date, new_lot, ca.id, source_instrument_id)
             )
             made_any = True
             new_total_units += units
-        # Fractional cost from lots that received no whole share stays with the whole shares.
         if made_any and (orphan_cost or orphan_fees or orphan_adj or orphan_fmv):
             entries = produced_lots[(target_id, account_id)]
-            # The first produced lot of this action/account absorbs orphan cost.
             for idx in range(len(entries) - 1, -1, -1):
                 day, lot, aid, sid = entries[idx]
                 if aid == ca.id and sid == source_instrument_id and lot.account_id == account_id:
                     cost_add = orphan_cost
                     fee_add = orphan_fees
                     adj_add = orphan_adj
-                    if orphan_has_fmv and orphan_fmv:
+                    if (
+                        not before_reference
+                        and orphan_has_fmv
+                        and orphan_fmv
+                        and lot.fmv_2018_carried
+                        and lot.fmv_2018_per_unit is not None
+                    ):
                         old_total = (
-                            (lot.fmv_2018_per_unit or ZERO) * lot.remaining_units
+                            lot.fmv_2018_per_unit * lot.remaining_units
                             + orphan_fmv
                         )
                         lot = replace(
@@ -1663,6 +1803,7 @@ def _apply_share_transition(
                 cost_before=cost_before,
                 cost_after=cost_before,
                 dropped_units=dropped or ZERO,
+                fraction_note=fraction_note,
             )
         )
         return
@@ -1679,9 +1820,26 @@ def _apply_share_transition(
     units_before = sum((lot.remaining_units for lot in eligible), ZERO)
     cost_before = sum((lot.cost_with_fees for lot in eligible), ZERO)
     credited, dropped = _share_units_for_account(eligible, ca, target_kind)
-    if credited <= ZERO:
-        return
     fraction_note = _fraction_note(dropped, "demerger") if dropped else None
+    if credited <= ZERO:
+        # Less than one new share: the parent keeps the whole cost; the action says so.
+        share_effects.append(
+            ShareActionEffect(
+                action_id=ca.id,
+                action_kind="DEMERGER",
+                account_id=account_id,
+                source_instrument_id=source_instrument_id,
+                new_instrument_id=target_id,
+                ex_date=ca.ex_date,
+                units_before=units_before,
+                units_after=ZERO,
+                cost_before=cost_before,
+                cost_after=ZERO,
+                dropped_units=dropped or ZERO,
+                fraction_note=fraction_note,
+            )
+        )
+        return
     allocations = _allocate_whole_units(eligible, credited)
     new_total_units = ZERO
     new_cost_total = ZERO
@@ -1691,21 +1849,28 @@ def _apply_share_transition(
     orphan_fmv = ZERO
     orphan_has_fmv = False
     orphan_rule_ids: list[str] = []
+    parent_source = _isin_instrument_on_reference(ledger, source_stored_id)
+    child_source = _isin_instrument_on_reference(ledger, target_stored_id)
     for lot in sorted(eligible, key=lambda x: (x.acq_date, x.lot_id)):
         old_units = lot.remaining_units
         units = allocations.get(lot.lot_id, ZERO)
         old_cost = lot.remaining_cost
         old_fees = lot.remaining_fees
         old_adj = lot.bonus_stripping_adjustment
-        fmv_total, fmv_source = _lot_fmv_total(ledger, lot, source_instrument_id)
+        if before_reference:
+            fmv_total = None
+            fmv_source = parent_source
+            new_fmv_total: Decimal | None = None
+        else:
+            fmv_total, fmv_source = _lot_fmv_total(ledger, lot, source_instrument_id)
+            new_fmv_total = (
+                _split_new_part(fmv_total, new_fraction)
+                if fmv_total is not None and fmv_total > ZERO
+                else (ZERO if fmv_total is not None else None)
+            )
         new_cost = _split_new_part(old_cost, new_fraction)
         new_fees = _split_new_part(old_fees, new_fraction)
         new_adj = _split_new_part(old_adj, new_fraction)
-        new_fmv_total = (
-            _split_new_part(fmv_total, new_fraction)
-            if fmv_total is not None and fmv_total > ZERO
-            else ZERO
-        )
         # The parent keeps the retained share of cost, fees, adjustment and 2018 value.
         lot.remaining_cost = old_cost - new_cost
         lot.remaining_fees = old_fees - new_fees
@@ -1717,21 +1882,23 @@ def _apply_share_transition(
         lot.unit_cost = (
             lot.remaining_cost / lot.remaining_units if lot.remaining_units > ZERO else ZERO
         )
-        if fmv_total is not None:
+        if before_reference:
+            lot.fmv_2018_per_unit = None
+            lot.fmv_2018_carried = False
+            lot.fmv_2018_source_instrument_id = parent_source
+        elif fmv_total is not None and new_fmv_total is not None:
             parent_fmv_total = fmv_total - new_fmv_total
             lot.fmv_2018_per_unit = parent_fmv_total / old_units if old_units > ZERO else None
             lot.fmv_2018_carried = True
             lot.fmv_2018_source_instrument_id = fmv_source
             lot.transfer_rule_ids = tuple(
-                dict.fromkeys(
-                    (*lot.transfer_rule_ids, "fmv_2018_merger_demerger")
-                )
+                dict.fromkeys((*lot.transfer_rule_ids, "fmv_2018_merger_demerger"))
             )
         if units <= ZERO:
             orphan_cost += new_cost
             orphan_fees += new_fees
             orphan_adj += new_adj
-            if fmv_total is not None:
+            if not before_reference and new_fmv_total is not None:
                 orphan_fmv += new_fmv_total
                 orphan_has_fmv = True
             orphan_rule_ids.extend(lot.transfer_rule_ids)
@@ -1739,25 +1906,33 @@ def _apply_share_transition(
         assert next_corporate_lot_id is not None
         new_id = next_corporate_lot_id[0]
         next_corporate_lot_id[0] -= 1
-        rules = tuple(
-            dict.fromkeys(
-                (
-                    *lot.transfer_rule_ids,
-                    "share_demerger",
-                    *(
-                        ("fmv_2018_merger_demerger",)
-                        if fmv_total is not None
-                        else ()
-                    ),
+        if before_reference:
+            child_fmv_unit = None
+            child_carried = False
+            child_source = _isin_instrument_on_reference(ledger, target_stored_id)
+            child_rules = tuple(dict.fromkeys((*lot.transfer_rule_ids, "share_demerger")))
+        elif fmv_total is not None and new_fmv_total is not None:
+            child_fmv_unit = new_fmv_total / units if units > ZERO else None
+            child_carried = True
+            child_source = fmv_source
+            child_rules = tuple(
+                dict.fromkeys(
+                    (*lot.transfer_rule_ids, "share_demerger", "fmv_2018_merger_demerger")
                 )
             )
-        )
+        else:
+            # The parent's 2018 value is missing: it stays missing and never becomes zero.
+            child_fmv_unit = None
+            child_carried = True
+            child_source = fmv_source if not before_reference else child_source
+            child_rules = tuple(
+                dict.fromkeys((*lot.transfer_rule_ids, "share_demerger"))
+            )
         new_bonus_note = (
             bonus_cost_adjustment_note(new_adj)
             if new_adj > ZERO and lot.bonus_stripping_note
             else None
         )
-        new_fmv_unit = new_fmv_total / units if units > ZERO else None
         new_lot = replace(
             lot,
             lot_id=new_id,
@@ -1769,12 +1944,12 @@ def _apply_share_transition(
             remaining_fees=new_fees,
             bonus_stripping_adjustment=new_adj,
             bonus_stripping_note=new_bonus_note,
-            fmv_2018_per_unit=new_fmv_unit,
-            fmv_2018_carried=True,
-            fmv_2018_source_instrument_id=fmv_source,
-            transfer_rule_ids=rules,
+            fmv_2018_per_unit=child_fmv_unit,
+            fmv_2018_carried=child_carried,
+            fmv_2018_source_instrument_id=child_source,
+            transfer_rule_ids=child_rules,
             queue_date=ca.ex_date,
-            fifo_key=(ca.ex_date, lot.acq_date, lot.lot_id),
+            fifo_key=(lot.fifo_key or (lot.acq_date, 0, lot.lot_id)),
             fraction_note=fraction_note,
         )
         produced_lots[(target_id, account_id)].append(
@@ -1782,7 +1957,6 @@ def _apply_share_transition(
         )
         new_total_units += units
         new_cost_total += new_cost + new_fees
-    # Any cost/fees from a lot that gave no whole share stay with the whole new shares.
     new_cost_total += orphan_cost + orphan_fees
     if orphan_cost or orphan_fees or orphan_adj or orphan_has_fmv:
         entries = produced_lots[(target_id, account_id)]
@@ -1792,9 +1966,15 @@ def _apply_share_transition(
                 new_cost_value = lot.remaining_cost + orphan_cost
                 new_fee_value = lot.remaining_fees + orphan_fees
                 new_adj_value = lot.bonus_stripping_adjustment + orphan_adj
-                if orphan_has_fmv and orphan_fmv:
+                if (
+                    not before_reference
+                    and orphan_has_fmv
+                    and orphan_fmv
+                    and lot.fmv_2018_carried
+                    and lot.fmv_2018_per_unit is not None
+                ):
                     old_total = (
-                        (lot.fmv_2018_per_unit or ZERO) * lot.remaining_units + orphan_fmv
+                        lot.fmv_2018_per_unit * lot.remaining_units + orphan_fmv
                     )
                     lot = replace(
                         lot,
@@ -1829,8 +2009,231 @@ def _apply_share_transition(
             cost_after=new_cost_total,
             new_cost_total=new_cost_total,
             dropped_units=dropped or ZERO,
+            fraction_note=fraction_note,
         )
     )
+
+
+def _apply_in_transit_actions(
+    ledger: Ledger,
+    lots: list[OpenLot],
+    ev: LedgerEvent,
+    *,
+    instrument_id: int,
+    account_id: int,
+    owner_pan: str | None,
+    produced_lots: dict[tuple[int, int], list[tuple[date, OpenLot, int, int]]],
+    share_effects: list[ShareActionEffect],
+    next_corporate_lot_id: list[int],
+    closed_matches: list[ClosedLotMatch],
+    cycle_action_ids: set[int],
+) -> list[OpenLot]:
+    """Apply share actions that fell between a lot's purchase date and a late arriving row.
+
+    An own transfer whose out and in rows straddle a merger/demerger/split (or a stale statement
+    opening row after an action) must not recreate shares of the old company after the action.
+    The lot is converted on the action's effective date with the same replay code.
+    """
+    actions = sorted(
+        (
+            ca
+            for ca in ledger.corporate_actions.get(instrument_id, ())
+            if ca.action_kind in ("SPLIT", "MERGER", "DEMERGER")
+            and ca.ratio_num > ZERO
+            and ca.ratio_den > ZERO
+            and ca.id not in cycle_action_ids
+            and (ca.action_kind != "SPLIT" or not any(
+                ca.id == (e.action_id) for e in share_effects
+            ))
+        ),
+        key=corporate_action_order,
+    )
+    if not actions:
+        return lots
+    out: list[OpenLot] = []
+    for lot in lots:
+        relevant = [
+            ca
+            for ca in actions
+            if lot.acq_date < ca.ex_date <= ev.trade_date
+            and (ca.action_kind != "MERGER" or ca.new_instrument_id is not None)
+        ]
+        # Old shares do not exist after a merger's effective date. A late arrival (for example a
+        # transfer-in row after an out row that straddled the merger) is still converted on the
+        # effective date, with unknown facts if its row gave none.
+        for ca in actions:
+            if (
+                ca.action_kind == "MERGER"
+                and ca.new_instrument_id is not None
+                and ca.ex_date <= ev.trade_date
+                and ca not in relevant
+            ):
+                relevant.append(ca)
+        relevant.sort(key=corporate_action_order)
+        if not relevant:
+            out.append(lot)
+            continue
+        temp: deque[OpenLot] = deque([lot])
+        current_iid = instrument_id
+        for ca in relevant:
+            if ca.action_kind == "SPLIT":
+                _apply_corporate_action(temp, ca, owner_pan, account_id)
+            elif ca.action_kind in SHARE_CORPORATE_ACTION_KINDS:
+                if ca.new_instrument_id is None:
+                    continue
+                target_key = (int(ca.new_instrument_id), account_id)
+                before_count = len(produced_lots.get(target_key, []))
+                restore_lots: list[tuple[OpenLot, date, bool, str | None]] = []
+                temp_for_call = temp
+                if ca.action_kind == "MERGER" and any(
+                    item_lot.acq_date >= ca.ex_date for item_lot in temp
+                ):
+                    temp_for_call = deque(
+                        (
+                            replace(item_lot, acq_date=ca.ex_date - timedelta(days=1))
+                            if item_lot.acq_date >= ca.ex_date
+                            else item_lot
+                        )
+                        for item_lot in temp
+                    )
+                    restore_lots = [
+                        (item_lot, item_lot.acq_date, item_lot.acquired_known, item_lot.quality_note)
+                        for item_lot in temp
+                        if item_lot.acq_date >= ca.ex_date
+                    ]
+                _apply_share_transition(
+                    temp_for_call,
+                    ca,
+                    account_id,
+                    owner_pan,
+                    ledger,
+                    current_iid,
+                    produced_lots,
+                    share_effects,
+                    next_corporate_lot_id,
+                    closed_matches,
+                )
+                if restore_lots:
+                    entries = produced_lots.get(target_key, [])
+                    for idx in range(before_count, len(entries)):
+                        day, prod_lot, aid, sid = entries[idx]
+                        match_restore = next(
+                            (
+                                item
+                                for item in restore_lots
+                                if item[0].lot_id == prod_lot.lot_id
+                                or (
+                                    item[0].account_id == prod_lot.account_id
+                                    and item[0].instrument_id == instrument_id
+                                )
+                            ),
+                            None,
+                        )
+                        if match_restore is not None:
+                            _orig, orig_acq, orig_known, orig_note = match_restore
+                            entries[idx] = (
+                                day,
+                                replace(
+                                    prod_lot,
+                                    acq_date=orig_acq,
+                                    acquired_known=orig_known,
+                                    quality_note=prod_lot.quality_note or orig_note,
+                                ),
+                                aid,
+                                sid,
+                            )
+                temp = temp_for_call
+                current_iid = int(ca.new_instrument_id)
+        out.extend(temp)
+    return out
+
+
+def _convert_pending_bonus_on_merger(
+    *,
+    account_id: int,
+    owner_pan: str | None,
+    ca: CorporateAction,
+    ledger: Ledger,
+    source_instrument_id: int,
+    target_id: int,
+    target_stored_id: int,
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
+    effects: list[BonusEffect],
+    produced_lots: dict[tuple[int, int], list[tuple[date, OpenLot, int, int]]] | None,
+    next_corporate_lot_id: list[int] | None,
+    cutoff: date | None,
+) -> None:
+    """Move a bonus still due on the old company across a merger (review note 8).
+
+    The entitlement was fixed before the merger; each old bonus share becomes target shares at
+    the merger ratio (whole shares, rounded down per account). If it cannot be converted to whole
+    target shares the effect stays recorded with zero units and its dropped fraction note, never
+    as old-company shares that no longer exist.
+    """
+    target_inst = ledger.instruments.get(target_id)
+    target_kind = target_inst.effective_kind if target_inst is not None else "equity"
+    for key, pending in list(awaiting_credit.items()):
+        if key[1] != account_id:
+            continue
+        effect = pending.effect
+        if int(effect.instrument_id) != int(source_instrument_id):
+            continue
+        converted, dropped = _bonus_amounts(
+            effect.credited_units * ca.ratio_num, ca.ratio_den, target_kind
+        )
+        awaiting_credit.pop(key, None)
+        adjustment = effect.bonus_stripping_adjustment
+        cost_known = not effect.bonus_stripping_cost_unknown
+        new_effect = replace(
+            effect,
+            instrument_id=target_id,
+            units_held=(
+                effect.units_held * ca.ratio_num / ca.ratio_den
+                if ca.ratio_den > ZERO
+                else effect.units_held
+            ),
+            exact_units=converted + dropped,
+            credited_units=converted,
+            dropped_units=dropped,
+            bonus_stripping_adjustment=(adjustment if cost_known else ZERO),
+        )
+        try:
+            effects[effects.index(effect)] = new_effect
+        except ValueError:
+            effects.append(new_effect)
+        if converted <= ZERO or produced_lots is None:
+            continue
+        if cutoff is not None and effect.credited_on > cutoff:
+            continue
+        if next_corporate_lot_id is None:
+            continue
+        new_id = next_corporate_lot_id[0]
+        next_corporate_lot_id[0] -= 1
+        new_lot = OpenLot(
+            lot_id=new_id,
+            account_id=account_id,
+            instrument_id=target_id,
+            owner_pan=owner_pan,
+            acq_date=effect.credited_on,
+            event_type="BONUS",
+            original_units=converted,
+            remaining_units=converted,
+            unit_cost=(adjustment / converted if adjustment > ZERO else ZERO),
+            remaining_cost=(adjustment if cost_known else ZERO),
+            remaining_fees=ZERO,
+            cost_known=cost_known,
+            quality_note=(effect.bonus_stripping_note if not cost_known else None),
+            fifo_key=(effect.credited_on, -1, effect.action_id),
+            bonus_action_id=effect.action_id,
+            bonus_stripping_adjustment=(adjustment if cost_known else ZERO),
+            bonus_stripping_note=effect.bonus_stripping_note,
+            fmv_2018_source_instrument_id=_isin_instrument_on_reference(
+                ledger, target_stored_id
+            ),
+        )
+        produced_lots.setdefault((target_id, account_id), []).append(
+            (effect.credited_on, new_lot, ca.id, source_instrument_id)
+        )
 
 
 def _run_action_step(
@@ -1847,6 +2250,9 @@ def _run_action_step(
     produced_lots: dict[tuple[int, int], list[tuple[date, OpenLot, int, int]]] | None = None,
     share_effects: list[ShareActionEffect] | None = None,
     next_corporate_lot_id: list[int] | None = None,
+    split_credit_units: dict[tuple[int, int], Decimal] | None = None,
+    closed_matches: list[ClosedLotMatch] | None = None,
+    cutoff: date | None = None,
 ) -> None:
     """Run one step of a corporate action on every account of the instrument."""
     ca = step.action
@@ -1856,6 +2262,25 @@ def _run_action_step(
         and not (ca.action_kind == "DEMERGER" and ca.new_instrument_id is None)
     ):
         for aid in account_ids:
+            if ca.action_kind == "MERGER" and ca.new_instrument_id is not None and ledger is not None:
+                _convert_pending_bonus_on_merger(
+                    account_id=aid,
+                    owner_pan=owner_pan,
+                    ca=ca,
+                    ledger=ledger,
+                    source_instrument_id=source_instrument_id,
+                    target_id=int(ca.new_instrument_id),
+                    target_stored_id=(
+                        int(ca.stored_new_instrument_id)
+                        if ca.stored_new_instrument_id is not None
+                        else int(ca.new_instrument_id)
+                    ),
+                    awaiting_credit=awaiting_credit,
+                    effects=effects,
+                    produced_lots=produced_lots,
+                    next_corporate_lot_id=next_corporate_lot_id,
+                    cutoff=cutoff,
+                )
             _apply_share_transition(
                 lots_by_acc[aid],
                 ca,
@@ -1866,19 +2291,62 @@ def _run_action_step(
                 produced_lots,
                 share_effects,
                 next_corporate_lot_id,
+                closed_matches,
             )
         return
+    resolution = ledger.memo.get("_link_resolution") if ledger is not None else None
+    linked_split = bool(
+        resolution is not None
+        and source_instrument_id is not None
+        and len(resolution.group_of(source_instrument_id)) > 1
+    )
     for aid in account_ids:
         if ca.action_kind != "BONUS":
+            before_split = ZERO
+            if ca.action_kind == "SPLIT" and linked_split:
+                before_split = sum(
+                    (
+                        lot.remaining_units
+                        for lot in lots_by_acc[aid]
+                        if lot.acq_date < ca.ex_date
+                    ),
+                    ZERO,
+                )
             _apply_corporate_action(lots_by_acc[aid], ca, owner_pan, aid)
             if ca.action_kind == "SPLIT":
+                if linked_split and split_credit_units is not None and before_split > ZERO:
+                    after_split = sum(
+                        (
+                            lot.remaining_units
+                            for lot in lots_by_acc[aid]
+                            if lot.acq_date < ca.ex_date
+                        ),
+                        ZERO,
+                    )
+                    if after_split > ZERO:
+                        key = (ca.id, aid)
+                        split_credit_units[key] = split_credit_units.get(key, ZERO) + after_split
                 _rescale_pending(awaiting_credit, aid, ca, instrument_kind, effects)
             elif ca.action_kind == "DEMERGER":
                 _scale_pending_demerger(awaiting_credit, aid, ca, effects)
         elif step.phase == "credit":
             pending = awaiting_credit.pop((ca.id, aid), None)
             if pending is not None:
-                _credit_bonus(lots_by_acc[aid], pending.effect, owner_pan)
+                _credit_bonus(
+                    lots_by_acc[aid],
+                    pending.effect,
+                    owner_pan,
+                    fmv_source=(
+                        _isin_instrument_on_reference(
+                            ledger,
+                            int(ca.stored_instrument_id)
+                            if ca.stored_instrument_id is not None
+                            else int(ca.instrument_id),
+                        )
+                        if ledger is not None
+                        else None
+                    ),
+                )
         else:
             effect = _bonus_effect(lots_by_acc[aid], ca, aid, instrument_kind)
             if effect is None:
@@ -1890,7 +2358,21 @@ def _run_action_step(
                     effect, held * ca.ratio_num, ca.ratio_den
                 )
             else:
-                _credit_bonus(lots_by_acc[aid], effect, owner_pan)
+                _credit_bonus(
+                    lots_by_acc[aid],
+                    effect,
+                    owner_pan,
+                    fmv_source=(
+                        _isin_instrument_on_reference(
+                            ledger,
+                            int(ca.stored_instrument_id)
+                            if ca.stored_instrument_id is not None
+                            else int(ca.instrument_id),
+                        )
+                        if ledger is not None
+                        else None
+                    ),
+                )
 
 
 def _apply_corporate_action(
@@ -3259,13 +3741,13 @@ def _insert_lots(
     lots = lots_by_acc[aid]
     if not lots:
         lots.extend(new_lots)
-    elif len(new_lots) == 1 and lot_queue_date(new_lots[0]) >= lot_queue_date(lots[-1]):
+    elif (
+        len(new_lots) == 1
+        and _lot_order_key(new_lots[0]) >= _lot_order_key(lots[-1])
+    ):
         lots.append(new_lots[0])
     else:
-        key = lot_queue_date if len(new_lots) > 1 or pooled_flag or has_dep else (
-            lambda lot: (lot_queue_date(lot), lot.lot_id)
-        )
-        lots_by_acc[aid] = deque(sorted([*lots, *new_lots], key=key))
+        lots_by_acc[aid] = deque(sorted([*lots, *new_lots], key=_lot_order_key))
 
 
 def _group_statement_opening_days(
@@ -3356,6 +3838,78 @@ def _stored_id(ev: LedgerEvent) -> int:
     return int(ev.stored_instrument_id if ev.stored_instrument_id is not None else ev.instrument_id)
 
 
+_ACTION_DEBIT_BLOCKED_RE = re.compile(
+    r"\b(?:gift|transmission|off[\s-]*market|transfer|sale|sold|sell|market\s+sale)\b",
+    re.IGNORECASE,
+)
+
+
+def _debit_blocks_share_action(ev: LedgerEvent) -> bool:
+    """A plain transfer, gift or sale debit is never the corporate action's own old-share row."""
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    text = " ".join(
+        str(detail.get(key) or "")
+        for key in ("description", "narration", "transfer_reason")
+    )
+    if text and _SHARE_ACTION_WORDS_RE.search(text):
+        return False
+    if is_market_sale(ev.event_type, detail) or classify_narration(detail) == KIND_MARKET:
+        return True
+    return bool(text and _ACTION_DEBIT_BLOCKED_RE.search(text))
+
+
+def _held_before_action(
+    ledger: Ledger, ca: CorporateAction, source_group: set[int]
+) -> dict[int, Decimal]:
+    """Units of the old share each account held just before `ca.ex_date`.
+
+    Used only to check that a depository old-share debit is the action's own record (A2), not an
+    ordinary gift/sale/transfer. The pre-action replay has no corporate actions, so it cannot
+    recurse into this check.
+    """
+    cutoff = ca.ex_date - timedelta(days=1)
+    key = ("pre_action_holdings", tuple(sorted(source_group)), cutoff)
+    cached = ledger.memo.get(key)
+    if isinstance(cached, dict):
+        return cached
+    keep_keys = (
+        "_source_events",
+        "_settlement_matches",
+        "_link_resolution",
+        "_instrument_isins",
+        "_instrument_links",
+    )
+    plain_ledger = replace(
+        ledger,
+        corporate_actions={},
+        memo={k: v for k, v in ledger.memo.items() if k in keep_keys},
+    )
+    rep, _ = _replay_core(plain_ledger, cutoff, None, carry_moves=False)
+    held: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    for lot in rep.open_lots:
+        if lot.remaining_units > ZERO and int(lot.instrument_id) in source_group:
+            held[int(lot.account_id)] += lot.remaining_units
+    result = dict(held)
+    ledger.memo[key] = result
+    return result
+
+
+def _held_units_for_debit(
+    ledger: Ledger, held_by_account: dict[int, Decimal], account_id: int
+) -> Decimal:
+    """Units held before the action for the debit's account or the same person's pooled accounts."""
+    acc = ledger.accounts.get(account_id)
+    owner = acc.owner_pan if acc is not None else None
+    if not owner:
+        return held_by_account.get(int(account_id), ZERO)
+    total = ZERO
+    for aid, units in held_by_account.items():
+        other = ledger.accounts.get(aid)
+        if other is not None and other.owner_pan == owner:
+            total += units
+    return total
+
+
 def _recognize_statement_action_events(
     ledger: Ledger, cutoff: date, matches: EventPairMatches
 ) -> tuple[set[int], dict[int, list[tuple[str, Decimal, Decimal]]]]:
@@ -3436,6 +3990,9 @@ def _recognize_statement_action_events(
             else int(ca.instrument_id)
         )
         source_group = set(resolution.group_of(source_stored))
+        if ca.action_kind == "DEMERGER":
+            # A demerger never debits the parent shares. A parent debit is an ordinary row.
+            continue
         if ca.action_kind == "SPLIT":
             # A plain split in the same ISIN is not an old-debit/new-credit pair between two
             # instruments; only a split with a linked new ISIN is recognised this way.
@@ -3455,12 +4012,16 @@ def _recognize_statement_action_events(
         if ca.action_kind == "SPLIT" and len(source_group) > 1:
             # Only a split in a linked group (a new ISIN) needs this old-debit/new-credit pair.
             pass
+        held_by_account = _held_before_action(ledger, ca, source_group)
         action_debits = [
             ev
             for ev in old_debits
             if _stored_id(ev) in source_group
             and ev.trade_date >= ca.ex_date
             and ev.id not in recognised
+            and not _debit_blocks_share_action(ev)
+            and abs(ev.quantity)
+            == _held_units_for_debit(ledger, held_by_account, int(ev.account_id))
         ]
         action_credits = [
             ev
@@ -3520,6 +4081,8 @@ def _recognize_statement_action_events(
     # when they are close in time; keep the action's units once and let Reconcile say "can't
     # compare" rather than silently counting both.
     for ca in actions:
+        if ca.action_kind == "DEMERGER":
+            continue
         if ca.action_kind == "SPLIT":
             src_stored = int(ca.stored_instrument_id) if ca.stored_instrument_id is not None else int(ca.instrument_id)
             src_g = set(resolution.group_of(src_stored))
@@ -3527,6 +4090,7 @@ def _recognize_statement_action_events(
                 continue
             tgt_stored = None
             tgt_g = set(src_g)
+            held_by_account = _held_before_action(ledger, ca, src_g)
         else:
             if ca.new_instrument_id is None:
                 continue
@@ -3534,11 +4098,18 @@ def _recognize_statement_action_events(
             src_g = set(resolution.group_of(src_stored))
             tgt_stored = int(ca.stored_new_instrument_id) if ca.stored_new_instrument_id is not None else int(ca.new_instrument_id)
             tgt_g = set(resolution.group_of(tgt_stored))
+            held_by_account = _held_before_action(ledger, ca, src_g)
         mismatch_candidates: list[tuple[tuple[object, ...], LedgerEvent, LedgerEvent, Decimal, Decimal]] = []
         for deb in old_debits:
             if deb.id in recognised or _stored_id(deb) not in src_g:
                 continue
             if deb.trade_date < ca.ex_date:
+                continue
+            if _debit_blocks_share_action(deb):
+                continue
+            if abs(deb.quantity) != _held_units_for_debit(
+                ledger, held_by_account, int(deb.account_id)
+            ):
                 continue
             old_qty = abs(deb.quantity)
             expected, _d = _bonus_amounts(old_qty * ca.ratio_num, ca.ratio_den, "equity")
@@ -4189,12 +4760,25 @@ def _replay_core(
                 adjusted_actions.append(ca)
             actions = adjusted_actions
         action_steps = _action_steps(actions, cutoff)
+        link_resolution = ledger.memo.get("_link_resolution")
+        linked_here = bool(
+            link_resolution is not None and len(link_resolution.group_of(instrument_id)) > 1
+        )
         targeting_share_actions = [
             ca
             for inst_actions in ledger.corporate_actions.values()
             for ca in inst_actions
-            if ca.action_kind in SHARE_CORPORATE_ACTION_KINDS
-            and ca.new_instrument_id == instrument_id
+            if (
+                (
+                    ca.action_kind in SHARE_CORPORATE_ACTION_KINDS
+                    and ca.new_instrument_id == instrument_id
+                )
+                or (
+                    linked_here
+                    and ca.action_kind == "SPLIT"
+                    and ca.instrument_id == instrument_id
+                )
+            )
             and ca.ex_date <= cutoff
             and ca.id not in cycle_action_ids
         ]
@@ -4226,8 +4810,7 @@ def _replay_core(
             ),
             key=lambda item: (
                 item[0],
-                item[1].acq_date,
-                item[1].lot_id,
+                item[1].fifo_key or (item[1].acq_date, 0, item[1].lot_id),
             ),
         )
         # What each account was entitled to at the ex-date of a bonus not credited yet.
@@ -4271,6 +4854,7 @@ def _replay_core(
             if _account_role(ledger.accounts[aid]) == "broker"
         ]
         next_lot_id = [-1]
+        split_credit_units: dict[tuple[int, int], Decimal] = {}
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
         def _capture_boundary(
@@ -4309,6 +4893,9 @@ def _replay_core(
                     produced_lots=produced_lots,
                     share_effects=share_action_effects,
                     next_corporate_lot_id=next_corporate_lot_id,
+                    split_credit_units=split_credit_units,
+                    closed_matches=closed_matches,
+                    cutoff=cutoff,
                 )
                 ca_idx += 1
             while produced_idx < len(group_produced) and group_produced[produced_idx][0] <= day:
@@ -4320,14 +4907,7 @@ def _replay_core(
                     # The arrival joins the FIFO queue on its effective date; among lots of one
                     # day the older purchase comes first.
                     lots_by_acc[incoming_lot.account_id] = deque(
-                        sorted(
-                            lots,
-                            key=lambda lot: (
-                                lot_queue_date(lot),
-                                lot.acq_date,
-                                lot.lot_id,
-                            ),
-                        )
+                        sorted(lots, key=_lot_order_key)
                     )
             match_start = len(closed_matches)
             pre_taken = False
@@ -4439,6 +5019,10 @@ def _replay_core(
                         and targeting_share_actions
                         and ev.id not in matched_in_ids
                     ):
+                        credit_effect_units = {
+                            **share_effect_units,
+                            **split_credit_units,
+                        }
                         linked_action, linked_units, remaining_units, compared_units = (
                             statement_share_credit_action(
                                 credit_date=ev.trade_date,
@@ -4446,7 +5030,7 @@ def _replay_core(
                                 account_id=aid,
                                 instrument_id=instrument_id,
                                 actions=targeting_share_actions,
-                                effect_units=share_effect_units,
+                                effect_units=credit_effect_units,
                                 explained=explained_share_by_action_account,
                                 broker_accounts=(
                                     broker_account_ids
@@ -4465,9 +5049,21 @@ def _replay_core(
                                     statement_share_credit_totals_by_action.get(key, ZERO)
                                     + compared_qty
                                 )
-                            expected_here = share_effect_units.get(
-                                (linked_action.id, aid), ZERO
+                            eligible_expected = sum(
+                                (
+                                    credit_effect_units.get((linked_action.id, b_aid), ZERO)
+                                    for b_aid in (
+                                        aid,
+                                        *(
+                                            broker_account_ids
+                                            if _account_role(ledger.accounts[aid]) == "demat"
+                                            else ()
+                                        ),
+                                    )
+                                ),
+                                ZERO,
                             )
+                            expected_here = eligible_expected
                             if expected_here > ZERO and abs(ev.quantity) != expected_here:
                                 mismatch_key = (
                                     int(linked_action.new_instrument_id)
@@ -4578,6 +5174,42 @@ def _replay_core(
                                 queue_by_credit=carry_moves,
                             )
                         ]
+                    lot_source_stored = (
+                        int(ev.stored_instrument_id)
+                        if ev.stored_instrument_id is not None
+                        else int(instrument_id)
+                    )
+                    lot_fmv_source = _isin_instrument_on_reference(
+                        ledger, lot_source_stored
+                    )
+                    new_lots = [
+                        lot
+                        if lot.fmv_2018_source_instrument_id is not None
+                        else replace(lot, fmv_2018_source_instrument_id=lot_fmv_source)
+                        for lot in new_lots
+                    ]
+                    if ev.event_type in (
+                        "BUY",
+                        "TRANSFER_IN",
+                        "SWITCH_IN_MERGER",
+                        "OPENING_LOT",
+                        "BONUS",
+                        "SEGREGATION",
+                        "SGB_ISSUE",
+                    ) and ledger.corporate_actions.get(instrument_id):
+                        new_lots = _apply_in_transit_actions(
+                            ledger,
+                            new_lots,
+                            ev,
+                            instrument_id=instrument_id,
+                            account_id=aid,
+                            owner_pan=group_owner_pan,
+                            produced_lots=produced_lots,
+                            share_effects=share_action_effects,
+                            next_corporate_lot_id=next_corporate_lot_id,
+                            closed_matches=closed_matches,
+                            cycle_action_ids=cycle_action_ids,
+                        )
                     pooled_flag, _pool_aids, has_dep = pool_by_account[aid]
                     _insert_lots(
                         lots_by_acc, aid, new_lots, pooled_flag=pooled_flag, has_dep=has_dep
@@ -4799,6 +5431,7 @@ def _replay_core(
                                     else lot.lot_id
                                 ),
                                 transfer_rule_ids=lot.transfer_rule_ids,
+                                fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
                             )
                             closed_matches.append(match_obj)
                             # Units that a short sender takes from another demat (as main does) are

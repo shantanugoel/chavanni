@@ -74,21 +74,41 @@ const UnitsChange: React.FC<{ before: string; after: string }> = ({ before, afte
   </span>
 );
 
-const CostChange: React.FC<{ before: string | null; after: string | null; privacy: boolean }> = ({
-  before,
-  after,
-  privacy,
-}) => {
+const CostChange: React.FC<{
+  before: string | null;
+  after: string | null;
+  privacy: boolean;
+  beforeUnits?: string;
+  afterUnits?: string;
+  wholeUnits?: boolean;
+}> = ({ before, after, privacy, beforeUnits, afterUnits, wholeUnits = true }) => {
+  const empty = wholeUnits ? "no shares" : "no units";
   const unknown = (
     <span className="text-[var(--cv-ink-muted)]" title="At least one lot has no known cost">
       cost unknown
     </span>
   );
+  const showBefore =
+    before === null && beforeUnits === "0" ? (
+      <span className="text-[var(--cv-ink-muted)]">{empty}</span>
+    ) : before === null ? (
+      unknown
+    ) : (
+      <Money value={before} privacy={privacy} decimals={2} />
+    );
+  const showAfter =
+    after === null && afterUnits === "0" ? (
+      <span className="text-[var(--cv-ink-muted)]">{empty}</span>
+    ) : after === null ? (
+      unknown
+    ) : (
+      <Money value={after} privacy={privacy} decimals={2} className="font-semibold" />
+    );
   return (
     <span className="inline-flex flex-wrap items-center justify-end gap-x-1">
-      {before === null ? unknown : <Money value={before} privacy={privacy} decimals={2} />}
+      {showBefore}
       <span aria-label="becomes">→</span>
-      {after === null ? unknown : <Money value={after} privacy={privacy} decimals={2} className="font-semibold" />}
+      {showAfter}
     </span>
   );
 };
@@ -139,7 +159,13 @@ export const PreviewTable: React.FC<{
             </div>
             <div>
               Average cost:{" "}
-              <CostChange before={c.avg_cost_before ?? null} after={c.avg_cost_after ?? null} privacy={privacy} />
+              <CostChange
+                before={c.avg_cost_before ?? null}
+                after={c.avg_cost_after ?? null}
+                privacy={privacy}
+                beforeUnits={c.units_before}
+                afterUnits={c.units_after}
+              />
             </div>
           </div>
         ))}
@@ -164,7 +190,14 @@ export const PreviewTable: React.FC<{
                     <UnitsChange before={a.units_before} after={a.units_after} />
                   </td>
                   <td className="num">
-                    <CostChange before={a.avg_cost_before} after={a.avg_cost_after} privacy={privacy} />
+                    <CostChange
+                      before={a.avg_cost_before}
+                      after={a.avg_cost_after}
+                      privacy={privacy}
+                      beforeUnits={a.units_before}
+                      afterUnits={a.units_after}
+                      wholeUnits={wholeUnits}
+                    />
                   </td>
                 </tr>
                 {a.fraction_note && (
@@ -539,7 +572,7 @@ const ActionForm: React.FC<FormProps> = ({
       )}
       {isinChange && (
         <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
-          The old ISIN keeps resolving to the same instrument for old statements and price feeds.
+          Old statements and imports still find this holding under its old ISIN. Nothing is moved.
         </p>
       )}
 
