@@ -230,6 +230,7 @@ class _StoredCommit:
     ignored: list[dict[str, Any]]
     force_reparse: bool
     account_overrides: dict[str, int] = dataclasses.field(default_factory=dict)
+    joint_copies: frozenset[str] = frozenset()  # accounts whose rows another holder's file gives
 
 
 def _parse_states(saved: dict[str, Any]) -> dict[int, tuple[str | None, str, int | None]]:
@@ -340,6 +341,7 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
             account_overrides={
                 str(k): int(v) for k, v in (content.get("account_overrides") or {}).items()
             },
+            joint_copies=frozenset(str(k) for k in content["joint_copies"]),
         )
     except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
         raise _damaged_commit(file_id) from None

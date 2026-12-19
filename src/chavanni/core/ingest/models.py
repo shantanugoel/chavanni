@@ -158,6 +158,9 @@ class UnconfirmedAccount:
     is_secondary_joint_copy: bool
     confirmed_pan: str | None = None
     linked_account_without_pan: bool = False
+    # Why the account can't be filed yet: it belongs to another person than the file names, and
+    # the person has not chosen its present owner.
+    owner_conflict: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

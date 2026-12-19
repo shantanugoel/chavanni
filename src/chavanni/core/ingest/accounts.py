@@ -160,10 +160,9 @@ def resolve_manual_account(
             external_id=folio_ext,
             detected_pan=clean_pan,
         )
+        any_owner = replace(folio, detected_pan=None)
         if (
-            find_existing_account(
-                conn, folio, person_pan=clean_pan, file_isins=file_isins
-            )
+            find_existing_account(conn, any_owner, person_pan=None, file_isins=None)
             is not None
         ):
             acc = folio
@@ -262,9 +261,19 @@ def preferred_folio_external(old: str, new: str) -> str:
     return old
 
 
+# "Mutual Fund (111Q)": a second person's folio whose number another person already has at a fund
+# house that no file named. The folio number itself stays as printed.
+_OWN_HOUSE_RE = re.compile(r"\s\([A-Z0-9]{4}(?:-\d+)?\)$")
+
+
+def is_unnamed_fund_house(institution: str | None) -> bool:
+    """Whether a folio's institution says nothing about its fund house."""
+    name = _OWN_HOUSE_RE.sub("", str(institution or "").strip())
+    return name.lower() in {"", "mutual fund", "unknown", "manual"}
+
+
 def preferred_institution(old: str, new: str) -> str:
-    generic = {"", "mutual fund", "unknown"}
-    if old.strip().lower() in generic and new.strip().lower() not in generic:
+    if is_unnamed_fund_house(old) and not is_unnamed_fund_house(new):
         return new
     return old
 
@@ -385,14 +394,13 @@ def _find_folio_account(
 ) -> object | None:
     parts = folio_parts(acc.external_id)
     amc_tok = amc_first_token(acc.institution)
-    generic_amcs = {"mutual fund", "unknown", "", "manual"}
-    is_acc_generic = acc.institution.strip().lower() in generic_amcs
+    is_acc_generic = is_unnamed_fund_house(acc.institution)
     file_prefixes = _fund_prefixes(file_isins)
     wanted_pan = (person_pan or acc.detected_pan or "").upper() or None
     eligible: list[object] = []
     for cand in _active_rows(conn, "mf_folio", planned_accounts):
         cand_tok = amc_first_token(str(cand["institution"] or ""))
-        is_cand_generic = str(cand["institution"] or "").strip().lower() in generic_amcs
+        is_cand_generic = is_unnamed_fund_house(cand["institution"])
         if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
             continue
         cand_parts = folio_parts(str(cand["external_id"] or ""))
@@ -408,7 +416,9 @@ def _find_folio_account(
             and owner_up
             and owner_up != wanted_pan
             and (is_acc_generic or is_cand_generic)
+            and not (cand["holding_pattern"] == "joint" and acc.holding_pattern == "joint")
             and not _same_fund_house(conn, cand, file_prefixes)
+            and not _account_named_by_earlier_import(conn, int(cand["id"]), wanted_pan)
         ):
             # The same folio number at two fund houses is a different folio.
             continue
@@ -672,6 +682,25 @@ def _own_account_for_pan(
         number += 1
 
 
+def _own_folio_for_pan(
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    person_pan: str,
+    planned_accounts: list[dict[str, object]] | None = None,
+) -> ParsedAccount:
+    """A free place for a folio whose number another person has at another, unnamed fund house.
+
+    `_find_folio_account` finds it again by its number, so the number stays as printed.
+    """
+    number = 1
+    while True:
+        tag = person_pan[-4:] if number == 1 else f"{person_pan[-4:]}-{number}"
+        own = replace(acc, institution=f"{acc.institution} ({tag})")
+        if _find_exact_account(conn, own, planned_accounts) is None:
+            return own
+        number += 1
+
+
 def resolve_account(
     conn: sqlite3.Connection,
     acc: ParsedAccount,
@@ -718,6 +747,16 @@ def resolve_account(
                     return acc, row
                 raise IngestionError(message)
             return _own_account_for_pan(conn, acc, person_pan, planned_accounts)
+
+    if (
+        row is None
+        and acc.kind == "mf_folio"
+        and _find_exact_account(conn, acc, planned_accounts) is not None
+    ):
+        # The search above passed over another person's folio: same number, other fund house.
+        if _is_placeholder_account_name(acc.external_id):
+            return _own_account_for_pan(conn, acc, person_pan or "", planned_accounts)
+        return _own_folio_for_pan(conn, acc, person_pan or "", planned_accounts), None
 
     if acc.kind == "nps" and person_pan:
         others = [
@@ -854,14 +893,6 @@ def match_accounts(
                     row["kind"], row["institution"], row["external_id"],
                 )
                 target_inst, target_ext = row["institution"], row["external_id"]
-                is_secondary = bool(
-                    acc.holding_pattern == "joint"
-                    and existing_pan
-                    and acc.detected_pan
-                    and existing_pan != acc.detected_pan
-                )
-                if is_secondary:
-                    secondary_joint_keys.add(key)
                 effective_pan = existing_pan or confirmed or acc.detected_pan
                 needs_conf = existing_pan is None
                 if acc.external_id == "ZERODHA-PRIMARY" and acc.detected_pan is None and existing_pan is None:
@@ -878,12 +909,13 @@ def match_accounts(
                         existing_pan=existing_pan,
                         holding_pattern=acc.holding_pattern,
                         needs_confirmation=needs_conf,
-                        is_secondary_joint_copy=is_secondary,
+                        is_secondary_joint_copy=False,
                         confirmed_pan=existing_pan or confirmed or acc.detected_pan,
                     )
                 )
                 continue
 
+        warned_before = len(account_warnings)
         resolved_acc, row = resolve_account(
             conn,
             acc,
@@ -944,6 +976,7 @@ def match_accounts(
                 needs_confirmation=needs_conf,
                 is_secondary_joint_copy=is_secondary,
                 confirmed_pan=confirmed,
+                owner_conflict=" ".join(account_warnings[warned_before:]) or None,
             )
         )
 

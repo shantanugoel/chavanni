@@ -306,8 +306,10 @@ export function useInboxImport({
 
           for (const acc of res.unconfirmed_accounts) {
             if (!(cardKey(acc) in nextPanMap)) {
-              const candidate =
-                acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : "");
+              // Another person's account: the owner must be picked, never filled in (#150).
+              const candidate = acc.owner_conflict
+                ? ""
+                : acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : "");
               nextPanMap[cardKey(acc)] = candidate;
               if (candidate && !pans.some((p) => p.pan === candidate)) {
                 nextCustomPan[cardKey(acc)] = true;
@@ -382,7 +384,9 @@ export function useInboxImport({
       const nextPanMap: Record<string, string> = {};
       const nextCustomPan: Record<string, boolean> = {};
       for (const acc of res.unconfirmed_accounts) {
-        const candidate = acc.confirmed_pan || acc.existing_pan || acc.detected_pan || "";
+        const candidate = acc.owner_conflict
+          ? ""
+          : acc.confirmed_pan || acc.existing_pan || acc.detected_pan || "";
         nextPanMap[cardKey(acc)] = candidate;
         if (candidate && !pans.some((p) => p.pan === candidate)) {
           nextCustomPan[cardKey(acc)] = true;

@@ -7,6 +7,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
@@ -51,6 +52,7 @@ from chavanni.core.ingest.models import (
     statement_to_json,
 )
 from chavanni.core.ingest.pipeline.common import (
+    CHAVANNI_CSV_SOURCE,
     VALID_CONFLICT_RESOLUTIONS,
     VALID_QUESTION_ANSWERS,
     _active_events_for_dedup,
@@ -63,6 +65,7 @@ from chavanni.core.ingest.pipeline.common import (
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
     commit_blockers,
+    number_repeated_rows,
 )
 from chavanni.core.ledger.models import Account
 from chavanni.core.ledger.mutations import (
@@ -135,7 +138,12 @@ def _upsert_account(
             if old_parts is not None and old_parts == new_parts:
                 new_ext = new_parts[0] + (f"/{new_parts[1]}" if new_parts[1] else "")
             new_inst = preferred_institution(str(row["institution"] or ""), acc.institution)
-            if new_ext != row["external_id"] or new_inst != row["institution"]:
+            taken = conn.execute(
+                "SELECT 1 FROM accounts WHERE kind = 'mf_folio' AND institution = ? "
+                "AND external_id = ? AND status = 'active' AND id != ?",
+                (new_inst, new_ext, acc_id),
+            ).fetchone()
+            if not taken and (new_ext != row["external_id"] or new_inst != row["institution"]):
                 conn.execute(
                     "UPDATE accounts SET external_id = ?, institution = ? WHERE id = ?",
                     (new_ext, new_inst, acc_id),
@@ -692,6 +700,16 @@ def _import_transaction(
                     preview.source_kind,
                 ),
             )
+
+    if preview.source_kind == CHAVANNI_CSV_SOURCE:
+        numbered = number_repeated_rows([d.event for d in preview.diff_events], account_ids)
+        preview = replace(
+            preview,
+            diff_events=[
+                replace(d, event=ev, occurrence_index=ev.occurrence_index)
+                for d, ev in zip(preview.diff_events, numbered, strict=True)
+            ],
+        )
 
     instrument_ids: dict[str, int] = {}
     for inst_key, inst in preview.instruments.items():
@@ -1449,6 +1467,9 @@ def _store_commit(
         "account_ids": dict(account_ids),
         "account_overrides": {str(k): int(v) for k, v in account_overrides.items()},
         "confirmations": dict(confirmations),
+        "joint_copies": sorted(
+            u.account_key for u in preview.unconfirmed_accounts if u.is_secondary_joint_copy
+        ),
         "account_states": account_states(conn),
         "instrument_ids": dict(instrument_ids),
         "resolutions": {str(i): act for i, act in conflict_actions.items()},

@@ -121,3 +121,41 @@ describe("two files with the same account name for two people", () => {
     ]);
   });
 });
+
+describe("a file for an account number that belongs to another person", () => {
+  it("fills in nobody and sends only the owner that is picked", async () => {
+    const card = `${KEY}|${RAVI}`;
+    const onPreview = vi.fn(async (_form: FormData) => {
+      const preview = previewOf(RAVI);
+      Object.assign(preview.unconfirmed_accounts[0], {
+        existing_pan: ASHA,
+        owner_conflict: true,
+        pan_required: true,
+        pan_required_message: "This account belongs to another PAN.",
+      });
+      return preview;
+    });
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["x"], "ravi.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(hook.result.current.panMap[card]).toBe("");
+    expect(hook.result.current.missingPoints).toEqual(["This account belongs to another PAN."]);
+
+    await act(async () =>
+      hook.result.current.repreviewWithPanMap(hook.result.current.choosePan(card, ASHA))
+    );
+    const form = onPreview.mock.calls[onPreview.mock.calls.length - 1][0];
+    expect(JSON.parse(String(form.get("pan_confirmations")))[KEY]).toBe(ASHA);
+    expect(hook.result.current.missingPoints).toEqual([]);
+  });
+});

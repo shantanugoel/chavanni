@@ -1650,3 +1650,136 @@ def test_random_mixed_family_csvs_no_pan_rereads_joint_and_two_houses(tmp_path: 
             ).fetchall()
         ) == 1
         conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Fix check of 9b6784f
+# --------------------------------------------------------------------------------------
+
+
+def _house_cas(day: str, folio: str | None, qty: int, pan: str, isin: str) -> NSDLCASData:
+    return _mf_pseudo_cas(
+        day, folio, qty, pan=pan, isin=isin, amfi=isin[3:9], name=f"Made Up {isin[3:7]} Fund"
+    )
+
+
+@pytest.mark.parametrize("folio", [None, "12345678", "0012345/67"])
+def test_three_people_with_one_folio_number_at_unnamed_different_houses(
+    tmp_path: Path, folio: str | None
+) -> None:
+    cfg, conn = setup(tmp_path)
+    people = {PAN: "INF879O01027", OTHER_PAN: "INF179K01XQ0", SAME_LAST_PAN: "INF090I01239"}
+    # Every person has three statements: later files must find the same account again.
+    for month, qty in ((4, 10), (5, 12), (6, 15)):
+        for pan, isin in people.items():
+            import_file(
+                conn, cfg, f"%PDF-1.4 {month} {pan}".encode(), f"{month}-{pan}.pdf", pan=pan,
+                cas_model=_house_cas(f"2026-0{month}-28", folio, qty, pan, isin),
+            )
+            assert units(conn, isin, pan) == qty
+    assert len(active_accounts(conn)) == 3
+    assert {a[4] for a in active_accounts(conn)} == set(people)
+    conn.close()
+
+
+def test_own_folio_at_unnamed_house_gets_the_house_of_a_later_file(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    for pan, isin, qty in ((PAN, "INF179K01XQ0", 10), (OTHER_PAN, "INF879O01027", 4)):
+        import_file(
+            conn, cfg, f"%PDF-1.4 {pan}".encode(), f"{pan}.pdf", pan=pan,
+            cas_model=_house_cas("2026-04-30", "12345678", qty, pan, isin),
+        )
+    import_file(
+        conn, cfg, b"%PDF-1.4 named", "named.pdf", pan=OTHER_PAN,
+        cas_model=_summary_cas("2026-05-31", "12345678", 6, pan=OTHER_PAN),
+    )
+    assert units(conn, "INF879O01027", OTHER_PAN) == 6
+    assert units(conn, "INF179K01XQ0", PAN) == 10
+    folios = [(a[2], a[3], a[4]) for a in active_accounts(conn) if a[1] == "mf_folio"]
+    assert len(folios) == 2 and ("PPFAS Mutual Fund", "12345678", OTHER_PAN) in folios, folios
+    conn.close()
+
+
+def test_moved_folio_with_a_new_fund_house_stays_one_account(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    import_file(
+        conn, cfg, b"%PDF-1.4 one", "one.pdf", pan=PAN,
+        cas_model=_house_cas("2026-04-30", "12345678", 10, PAN, "INF879O01027"),
+    )
+    _reassign_account(conn, active_accounts(conn)[0][0], OTHER_PAN)
+    import_file(
+        conn, cfg, b"%PDF-1.4 two", "two.pdf", pan=PAN,
+        cas_model=_house_cas("2026-05-31", "12345678", 4, PAN, "INF179K01XQ0"),
+    )
+    assert len(active_accounts(conn)) == 1
+    assert units(conn, "INF179K01XQ0", OTHER_PAN) == 4
+    conn.close()
+
+
+def test_api_marks_another_persons_number_so_no_owner_is_filled_in(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    import_file(conn, cfg, chavanni(equity_row("1208160012345678", PAN, "10", "2026-04-10")), "a.csv")
+    raw = chavanni(equity_row("1208160012345678", OTHER_PAN, "4", "2026-04-11"))
+    with client_for(cfg, conn) as client:
+        r = client.post("/api/imports/preview", files={"file": ("b.csv", raw, "text/csv")}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        (acc,) = body["unconfirmed_accounts"]
+        assert acc["owner_conflict"] is True and acc["pan_required"] is True
+        assert "belongs to PAN ******234F" in acc["pan_required_message"]
+        # Nothing chosen: refused. The present owner chosen: accepted.
+        commit = {"preview_token": body["preview_token"]}
+        assert client.post("/api/imports/commit", json=commit, headers=ORIGIN).status_code == 400
+        commit["pan_confirmations"] = {acc["account_key"]: PAN}
+        done = client.post("/api/imports/commit", json=commit, headers=ORIGIN)
+        assert done.status_code == 200, done.text
+    assert units(conn, HDFC, PAN) == 14
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "chosen"),
+    [
+        (("HOME-1", PAN, "Broker"), ("HOME-1", "", ""), None),
+        (("HOME-1", PAN, ""), ("HOME-1", OTHER_PAN, ""), PAN),
+        (("1208160012345678", PAN, "CDSL"), ("12081600-12345678", "", "CDSL"), None),
+    ],
+)
+def test_equal_rows_of_two_blocks_in_one_account_are_both_kept(
+    tmp_path: Path, first: tuple[str, ...], second: tuple[str, ...], chosen: str | None
+) -> None:
+    cfg, conn = setup(tmp_path)
+    raw = b"account,pan,institution,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+    for cells in (first, second):
+        raw += (",".join(cells) + f",equity,{HDFC},HDFCBANK,HDFC Bank Ltd,BUY,2026-04-10,5,100,500,0\n").encode()
+    prev = preview_import(conn, raw, "two.csv")
+    choices = {u.account_key: chosen for u in prev.unconfirmed_accounts} if chosen else None
+    done = commit_import(conn, cfg, prev, raw, pan_confirmations=choices)
+    assert (done.inserted_events, done.skipped_duplicates) == (2, 0)
+    assert units(conn, HDFC, PAN) == 10
+    # Reading the file again finds both rows, and so does importing it after an undo.
+    preview, saved, context = reread_import_preview(conn, cfg, done.import_file_id)
+    assert context.nothing_changes is True
+    commit_reread_import(conn, cfg, preview, saved, context)
+    assert units(conn, HDFC, PAN) == 10
+    conn.close()
+
+
+def test_reread_of_a_joint_statement_after_an_owner_change_keeps_its_units(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    owners = [DematOwner(name="Aarav Sharma", PAN=PAN), DematOwner(name="Meera Sharma", PAN=OTHER_PAN)]
+    first = _demat_cas("2026-04-30", owners=owners, shares=10)
+    second = _demat_cas("2026-04-30", owners=owners[::-1], shares=10)
+    _, res_a = import_file(conn, cfg, b"%PDF-1.4 a", "a.pdf", pan=PAN, cas_model=first)
+    with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=second):
+        prev = preview_import(conn, b"%PDF-1.4 b", "b.pdf")
+        assert prev.unconfirmed_accounts[0].is_secondary_joint_copy is True
+        res_b = commit_import(conn, cfg, prev, b"%PDF-1.4 b")
+    _reassign_account(conn, active_accounts(conn)[0][0], OTHER_PAN)
+    for model, file_id in ((first, res_a.import_file_id), (second, res_b.import_file_id)):
+        with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
+            preview, raw, context = reread_import_preview(conn, cfg, file_id)
+            commit_reread_import(conn, cfg, preview, raw, context)
+        assert units(conn, HDFC, OTHER_PAN) == 10
+        assert len(active_accounts(conn)) == 1
+    conn.close()
