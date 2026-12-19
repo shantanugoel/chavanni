@@ -270,6 +270,9 @@ test("sample mode is separate, labelled on every page, opens in two tabs and lea
   await expectSampleBanner(page);
   await expect(page.getByText("Invested Capital")).toBeVisible();
   await expectNoTechnicalTerms(page);
+  const syncFeeds = page.getByRole("button", { name: "Sync Free Feeds" });
+  await expect(syncFeeds).toBeDisabled();
+  await expect(syncFeeds).toHaveAttribute("title", "Not available with sample data");
 
   // The same sign-in keeps working and the real installation still has no PANs.
   expect(emptyServer.runCli(["pans"])).toContain("No PANs yet");
@@ -305,6 +308,8 @@ test("sample mode is separate, labelled on every page, opens in two tabs and lea
     page.getByRole("heading", { name: "Start with your statements, or explore sample data" })
   ).toBeVisible();
   await expect(page.getByRole("status", { name: "Sample data" })).toHaveCount(0);
+  await second.bringToFront();
+  await second.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(
     second.getByRole("heading", { name: "Start with your statements, or explore sample data" })
   ).toBeVisible({ timeout: 15_000 });

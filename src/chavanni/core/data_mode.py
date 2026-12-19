@@ -32,6 +32,10 @@ log = logging.getLogger(__name__)
 ACTIVE_MODE_FILENAME = "active-mode"
 SAMPLE_DIRNAME = "sample"
 SAMPLE_DB_FILENAME = "chavanni.db"
+SAMPLE_MARKER_FILENAME = ".chavanni-sample"
+SAMPLE_MARKER_CONTENT = (
+    "chavanni sample data; created by the app; safe to delete by leaving sample mode\n"
+)
 DATA_MODE_HEADER = "X-Chavanni-Data-Mode"
 VALID_MODES = ("real", "sample")
 
@@ -40,18 +44,22 @@ class DataModeError(RuntimeError):
     """Raised when the sample data set cannot be created, switched or removed safely."""
 
 
+class DataModeConflict(DataModeError):
+    """A write declared a different data set from the one the request was pinned to."""
+
+
 def active_mode_path(config: Config) -> Path:
     return config.data_dir / ACTIVE_MODE_FILENAME
 
 
 def read_active_mode(config: Config) -> str:
-    """The mode saved outside both ledgers; a missing or damaged file means real data."""
+    """The mode saved outside both ledgers; a missing, unreadable or damaged path means real data."""
     path = active_mode_path(config)
     try:
         if path.is_symlink() or not path.is_file():
             return "real"
-        mode = path.read_text(encoding="utf-8").strip().lower()
-    except OSError:
+        mode = path.read_bytes().decode("utf-8", errors="strict").strip().lower()
+    except (OSError, UnicodeDecodeError):
         return "real"
     return mode if mode in VALID_MODES else "real"
 
@@ -101,8 +109,83 @@ def is_sample_config(config: Config) -> bool:
     return bool(config.sample_mode)
 
 
+def guard_sample_write(config: Config, path: Path) -> Path:
+    """The one guard for files written by sample mode: every file must stay under <data>/sample."""
+    target = Path(path).expanduser()
+    if not config.sample_mode:
+        return target
+    try:
+        root = config.data_dir.resolve()
+        resolved = target.resolve()
+    except OSError as exc:
+        raise DataModeError(f"Not available with sample data: cannot resolve {target} ({exc}).") from exc
+    if resolved != root and not resolved.is_relative_to(root):
+        raise DataModeError(
+            f"Not available with sample data: cannot write to {target} outside {root}."
+        )
+    return target
+
+
+def _sample_marker_ok(sdir: Path) -> bool:
+    marker = sdir / SAMPLE_MARKER_FILENAME
+    try:
+        if marker.is_symlink() or not marker.is_file():
+            return False
+        return marker.read_text(encoding="utf-8") == SAMPLE_MARKER_CONTENT
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _folder_is_empty(path: Path) -> bool:
+    try:
+        return path.is_dir() and not path.is_symlink() and next(path.iterdir(), None) is None
+    except OSError:
+        return False
+
+
+def _write_sample_marker(sdir: Path) -> None:
+    ensure_private_dir(sdir)
+    marker = sdir / SAMPLE_MARKER_FILENAME
+    tmp = sdir / f".{SAMPLE_MARKER_FILENAME}.{os.getpid()}.{threading.get_ident()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+    try:
+        os.write(fd, SAMPLE_MARKER_CONTENT.encode("ascii"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, marker)
+
+
+def _check_sample_folder_for_creation(config: Config) -> Path:
+    sdir = config.data_dir / SAMPLE_DIRNAME
+    if not sdir.exists() and not sdir.is_symlink():
+        return sdir
+    try:
+        parent = config.data_dir.resolve()
+        resolved = sdir.resolve()
+    except OSError as exc:
+        raise DataModeError(
+            f"Could not check the sample data folder {sdir} ({exc}). Nothing was deleted."
+        ) from exc
+    if sdir.is_symlink() or resolved.parent != parent or resolved.name != SAMPLE_DIRNAME:
+        raise DataModeError(
+            f"Cannot enter sample mode: {sdir} is not the sample data folder. Nothing was deleted."
+        )
+    if not sdir.is_dir():
+        raise DataModeError(
+            f"Cannot enter sample mode: {sdir} is in the way and was not created by Chavanni. "
+            "Move it aside; nothing was deleted."
+        )
+    if _sample_marker_ok(sdir) or _folder_is_empty(sdir):
+        return sdir
+    raise DataModeError(
+        f"Cannot enter sample mode: {sdir} already exists and has no Chavanni sample marker "
+        f"({SAMPLE_MARKER_FILENAME}). Move it aside or use an empty folder; nothing was deleted."
+    )
+
+
 def _drop_sample_folder(config: Config) -> None:
-    """Remove only `<data_dir>/sample`, verified to be that folder, and never follow a symlink."""
+    """Remove only `<data_dir>/sample` when the app made it, and never follow a symlink."""
     if config.sample_mode:
         raise DataModeError("Refusing to remove the active config folder as a sample folder.")
     sdir = config.data_dir / SAMPLE_DIRNAME
@@ -115,17 +198,27 @@ def _drop_sample_folder(config: Config) -> None:
         if sdir.exists() or sdir.is_symlink():
             raise DataModeError(f"Refusing to remove {sdir}: it is not the sample data folder.")
         return
-    if sdir.exists():
-        shutil.rmtree(sdir)
+    if not sdir.exists():
+        return
+    if not sdir.is_dir():
+        raise DataModeError(f"Refusing to remove {sdir}: it is not a sample data folder.")
+    if not _sample_marker_ok(sdir) and not _folder_is_empty(sdir):
+        raise DataModeError(
+            f"Refusing to delete {sdir}: it has no Chavanni sample marker "
+            f"({SAMPLE_MARKER_FILENAME}). Move it aside if you no longer need it."
+        )
+    shutil.rmtree(sdir)
 
 
 def drop_sample_database(config: Config) -> None:
-    """Delete the sample database and every derived sample file."""
+    """Delete the sample database and every derived sample file, only when the app made it."""
     _drop_sample_folder(config)
 
 
 def _sample_is_usable(config: Config) -> bool:
     cfg = sample_config(config)
+    if not _sample_marker_ok(cfg.data_dir):
+        return False
     try:
         state = inspect_database(cfg.db_path)
     except Exception:
@@ -154,7 +247,7 @@ def ensure_sample_database(config: Config, *, fresh: bool = False) -> Config:
     """Create a fresh seeded sample database, or keep a valid existing one.
 
     Only ever writes inside `<data_dir>/sample/`; the real database, backups and imports are never
-    touched.
+    touched. A non-empty folder without the app's marker is refused and never deleted.
     """
     real_cfg = config if not config.sample_mode else replace(
         config, data_dir=config.data_dir.parent, sample_mode=False
@@ -163,9 +256,11 @@ def ensure_sample_database(config: Config, *, fresh: bool = False) -> Config:
     if not fresh and _sample_is_usable(real_cfg):
         cfg.ensure_dirs()
         return cfg
+    _check_sample_folder_for_creation(real_cfg)
     _drop_sample_folder(real_cfg)
     try:
         cfg.ensure_dirs()
+        _write_sample_marker(real_cfg.data_dir / SAMPLE_DIRNAME)
         migrate(cfg.db_path)
         from chavanni.core.seed_demo import seed_demo_data
 
@@ -238,9 +333,24 @@ class DataModeController:
         with self._cond:
             return self._cache_for(self._mode)
 
-    def pin(self) -> DataContext:
+    def pin(
+        self, declared_mode: str | None = None, *, is_write: bool = False
+    ) -> DataContext:
         with self._cond:
             mode = self._mode
+            declared = (declared_mode or "").strip().lower()
+            if declared not in VALID_MODES:
+                declared = None
+            if declared is not None and declared != mode:
+                raise DataModeConflict(
+                    "The data changed in another tab or window. Reload the page to continue."
+                )
+            if is_write and declared is None and mode != "real":
+                # A write without the header counts as a real-data write, so it is refused
+                # while the app is showing sample data.
+                raise DataModeConflict(
+                    "The data changed in another tab or window. Reload the page to continue."
+                )
             cfg = sample_config(self.real_config) if mode == "sample" else self.real_config
             cache = self._cache_for(mode)
             self._active[mode] += 1

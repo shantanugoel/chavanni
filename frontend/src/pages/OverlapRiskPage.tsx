@@ -17,6 +17,7 @@ type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 export interface OverlapRiskPageProps {
   data: LookThroughResponse;
   privacy: boolean;
+  sampleMode?: boolean;
   themeKey: string;
   onRunJob?: (jobName: string) => Promise<void>;
 }
@@ -24,6 +25,7 @@ export interface OverlapRiskPageProps {
 export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   data,
   privacy,
+  sampleMode = false,
   themeKey,
   onRunJob,
 }) => {
@@ -385,27 +387,35 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
             )}
           </div>
           {onRunJob && (
-            <button
-              type="button"
-              disabled={syncingMf}
-              onClick={async () => {
-                setSyncError(null);
-                setSyncingMf(true);
-                try {
-                  await onRunJob("sync-mf-portfolios");
-                } catch (err) {
-                  setSyncError(
-                    err instanceof Error ? err.message : "Failed to sync MF portfolio holdings"
-                  );
-                } finally {
-                  setSyncingMf(false);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-60 shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncingMf ? "animate-spin" : ""}`} />
-              <span>{syncingMf ? "Syncing MF Holdings…" : "Sync MF Holdings Now"}</span>
-            </button>
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={syncingMf || sampleMode}
+                title={sampleMode ? "Not available with sample data" : undefined}
+                onClick={async () => {
+                  setSyncError(null);
+                  setSyncingMf(true);
+                  try {
+                    await onRunJob("sync-mf-portfolios");
+                  } catch (err) {
+                    setSyncError(
+                      err instanceof Error ? err.message : "Failed to sync MF portfolio holdings"
+                    );
+                  } finally {
+                    setSyncingMf(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-60 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingMf ? "animate-spin" : ""}`} />
+                <span>{syncingMf ? "Syncing MF Holdings…" : "Sync MF Holdings Now"}</span>
+              </button>
+              {sampleMode && (
+                <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                  Not available with sample data
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}

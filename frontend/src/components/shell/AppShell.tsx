@@ -60,6 +60,7 @@ export interface AppShellProps {
   onCycleTheme: () => void;
   onLogout: () => void;
   dataMode?: "real" | "sample";
+  sampleMode?: boolean;
   onLeaveSample?: () => void | Promise<void>;
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
@@ -129,6 +130,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onCycleTheme,
   onLogout,
   dataMode = "real",
+  sampleMode = dataMode === "sample",
   onLeaveSample,
   onOpenCommandPalette,
   onOpenShortcuts,
@@ -255,8 +257,9 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Main Column + Optional Push Right Panel */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* 52px Contextual Top Bar */}
-        <header className="h-[52px] px-3 sm:px-6 border-b border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] sticky top-0 relative z-20 flex items-center justify-between gap-2">
+        {/* Contextual Top Bar + permanent sample strip */}
+        <header className="sticky top-0 z-30 bg-[var(--cv-surface-raised)] border-b border-[var(--cv-rule)]">
+        <div className="h-[52px] px-3 sm:px-6 relative flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="md:hidden shrink-0">
               <BrandMark size={24} />
@@ -382,16 +385,15 @@ export const AppShell: React.FC<AppShellProps> = ({
               className="absolute inset-x-0 bottom-0 h-[2px] bg-[var(--cv-accent)] animate-pulse"
             />
           )}
-        </header>
-
-        {dataMode === "sample" && (
+        </div>
+        {sampleMode && (
           <div
             role="status"
             aria-label="Sample data"
-            className="px-3 sm:px-6 py-2 border-b border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[12.5px] text-[var(--cv-ink)] flex flex-wrap items-center justify-between gap-2"
+            className="px-3 sm:px-6 py-1.5 border-t border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[12px] text-[var(--cv-ink)] flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
           >
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--cv-gold)] text-[var(--cv-surface)] text-[11px] font-semibold uppercase tracking-wider">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--cv-gold)] text-[var(--cv-surface)] text-[10.5px] font-semibold uppercase tracking-wider">
                 Sample data
               </span>
               <span className="text-[var(--cv-ink-muted)]">
@@ -403,12 +405,13 @@ export const AppShell: React.FC<AppShellProps> = ({
               type="button"
               title="Leave sample data and delete the sample database"
               onClick={() => void onLeaveSample?.()}
-              className="shrink-0 px-3 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold hover:border-[var(--cv-accent)]"
+              className="shrink-0 px-2.5 py-0.5 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold hover:border-[var(--cv-accent)]"
             >
               Leave
             </button>
           </div>
         )}
+        </header>
 
         {/* Mobile Asset Bucket Strip (<640px) when in portfolio scope */}
         {showScopeBar && (

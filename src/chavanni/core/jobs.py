@@ -50,14 +50,16 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
     today = today_ist()
     daily_dir = config.backups_dir / "daily"
     monthly_dir = config.backups_dir / "monthly"
+    from chavanni.core.data_mode import guard_sample_write
+
     ensure_private_dir(daily_dir)
     ensure_private_dir(monthly_dir)
 
-    dest = daily_dir / f"chavanni-{today.isoformat()}.db"
+    dest = guard_sample_write(config, daily_dir / f"chavanni-{today.isoformat()}.db")
     write_checked_backup(conn, dest)
 
     # Monthly snapshot copy on 1st of month or if current month snapshot missing
-    month_dest = monthly_dir / f"chavanni-{today.strftime('%Y-%m')}.db"
+    month_dest = guard_sample_write(config, monthly_dir / f"chavanni-{today.strftime('%Y-%m')}.db")
     if not month_dest.exists():
         write_checked_backup(conn, month_dest)
 
@@ -74,11 +76,16 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
         old.unlink(missing_ok=True)
 
     second_summary: dict[str, object] = {"path": "", "status": "not_configured", "error": None}
-    second_row = conn.execute(
-        "SELECT value FROM app_settings WHERE key = 'backup_second_dir'"
-    ).fetchone()
+    # A second backup folder does not exist in sample mode, whatever the setting says.
+    second_row = (
+        None
+        if config.sample_mode
+        else conn.execute(
+            "SELECT value FROM app_settings WHERE key = 'backup_second_dir'"
+        ).fetchone()
+    )
     second_dir_text = str(second_row[0] or "").strip() if second_row is not None else ""
-    if second_dir_text:
+    if second_dir_text and not config.sample_mode:
         folder = Path(second_dir_text)
         install_id = installation_id(config)
         previous = _previous_second_last_good(conn, str(folder))

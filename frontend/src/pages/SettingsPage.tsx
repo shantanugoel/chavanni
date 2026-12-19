@@ -378,6 +378,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {subTab === "system" && (
         <SettingsSystemTab
           summary={summary}
+          sampleMode={dataMode === "sample"}
           prefDraft={prefDraft}
           setPrefDraft={setPrefDraft}
           cronDraft={cronDraft}

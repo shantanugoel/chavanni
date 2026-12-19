@@ -10,7 +10,8 @@ export const InboxStaleBanner: React.FC<{
   setSubTab: (next: InboxSubTab) => void;
   onRunJob: (jobName: string) => Promise<void>;
   s: InboxImportState;
-}> = ({ staleChips, subTab, setSubTab, onRunJob, s }) => {
+  sampleMode?: boolean;
+}> = ({ staleChips, subTab, setSubTab, onRunJob, s, sampleMode = false }) => {
   const { setError, runningJob, setRunningJob } = s;
   if (staleChips.length === 0) return null;
   return (
@@ -46,7 +47,8 @@ export const InboxStaleBanner: React.FC<{
                   {isFeed ? (
                     <button
                       type="button"
-                      disabled={runningJob !== null}
+                      disabled={runningJob !== null || sampleMode}
+                      title={sampleMode ? "Not available with sample data" : undefined}
                       onClick={async () => {
                         setError(null);
                         setRunningJob(chip.source_kind);

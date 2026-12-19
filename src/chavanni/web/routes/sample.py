@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
-from chavanni.core.data_mode import DataModeController, sample_config
+from chavanni.core.data_mode import DataModeController, DataModeError, sample_config
 from chavanni.web.auth import require_full_session
 from chavanni.web.routes.common import (
     RealDbDep,
@@ -39,7 +39,10 @@ def enter_sample_data(request: Request, conn: RealDbDep) -> DataModeResponse:
     cfg = get_real_config(request)
     require_full_session(request, conn, cfg, touch=False)
     controller: DataModeController = request.app.state.data_mode
-    controller.enter_sample()
+    try:
+        controller.enter_sample()
+    except DataModeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _response(controller)
 
 
@@ -48,5 +51,8 @@ def leave_sample_data(request: Request, conn: RealDbDep) -> DataModeResponse:
     cfg = get_real_config(request)
     require_full_session(request, conn, cfg, touch=False)
     controller: DataModeController = request.app.state.data_mode
-    controller.leave_sample()
+    try:
+        controller.leave_sample()
+    except DataModeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _response(controller)

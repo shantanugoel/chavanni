@@ -33,6 +33,7 @@ export interface TaxPageProps {
   income: IncomeResponse | null;
   taxLabels: TaxLabelsResponse | null;
   privacy: boolean;
+  sampleMode?: boolean;
   themeKey: string;
   /** Saves a cost and purchase date for the event that opened a lot (PATCH /api/events/{id}). */
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
@@ -52,6 +53,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   income,
   taxLabels: loadedTaxLabels,
   privacy,
+  sampleMode = false,
   themeKey,
   onEditEvent,
   onOpenTaxClass,
@@ -141,7 +143,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             href={`/api/income.csv?fy=${encodeURIComponent(selectedFy)}${
               selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : ""
             }`}
-            download={`chavanni_income_${selectedFy}.csv`}
+            download={`chavanni_${sampleMode ? "sample_" : ""}income_${selectedFy}.csv`}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
@@ -151,7 +153,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           selectedPan && (
             <a
               href={`/api/gains/schedule-112a.csv?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
-              download={`chavanni_schedule_112a_${selectedFy}.csv`}
+              download={`chavanni_${sampleMode ? "sample_" : ""}schedule_112a_${selectedFy}.csv`}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
             >
               <Download className="w-3.5 h-3.5" />

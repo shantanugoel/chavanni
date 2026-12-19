@@ -2,6 +2,8 @@
 
 **Chavanni** is a local-first Indian stocks, mutual funds, SGB, and provident-fund portfolio & tax workbench built for a multi-PAN household—with zero paid APIs, your data kept on your own machine, and an immutable append-only SQLite WAL ledger. It is not fully offline: it downloads public market data, and by default two history backfills ask about individual holdings (see [What leaves your machine](#what-leaves-your-machine)).
 
+> **New here? Go to [Quickstart](#quickstart).**
+
 > **Scope:** Chavanni is an end-of-day tracking and tax-worksheet workbench. It intentionally does not fetch emails, connect broker OAuth, execute trades, stream intraday ticks, or file tax returns.
 
 ## Showcase
@@ -66,7 +68,7 @@ Sample mode never runs feeds, scheduled jobs or price refreshes, so opening samp
 
 Chavanni runs on Linux. You can run it **directly** with `uv` and `pnpm`, or with **Docker Compose** (a `web` container and a `scheduler` container). After signing in, the first screen offers two starting points: **Import statements** for your own data, or **Explore with sample data** to try the app with a made-up family portfolio. Sample data lives in its own separate database with a permanent **Sample data** label and a one-click **Leave** button; it never changes your real ledger, and it makes no network requests.
 
-You need `git`. For the direct install you also need Python 3.12 via [`uv`](https://docs.astral.sh/uv/) and Node.js 24 with `pnpm`. For Docker you need Docker Engine with Compose v2 (and, for HTTPS, Caddy or another TLS reverse proxy). No paid APIs or accounts are needed.
+You need `git`. For the direct install you also need [`uv`](https://docs.astral.sh/uv/) (it downloads Python 3.12 if it is missing), Node.js 24 or newer, and [`pnpm`](https://pnpm.io/installation) (12.29.0 is what this repo pins). For Docker you need Docker Engine with Compose v2 (and, for HTTPS, Caddy or another TLS reverse proxy). No paid APIs or accounts are needed.
 
 ### Option 1: Direct (`uv` + `pnpm`)
 
@@ -83,15 +85,17 @@ uv run chavanni auth bootstrap   # prints a 15-minute, single-use passkey regist
 CHAVANNI_COOKIE_SECURE=0 uv run chavanni web --host 127.0.0.1 --port 8765
 ```
 
-Open `http://localhost:8765` (use `localhost`, not `127.0.0.1`: WebAuthn does not allow an IP address as its relying party, so passkeys only work on `localhost` or a domain name). Paste the bootstrap token on the setup screen to create your first passkey and save the recovery key it shows once. The first screen then offers Import statements or Explore with sample data. `CHAVANNI_COOKIE_SECURE=0` is for local plain HTTP only; keep the default `Secure` `__Host-` cookie behind HTTPS. To keep data or settings somewhere else, set `CHAVANNI_DATA_DIR` and `CHAVANNI_CONFIG_DIR` before every `chavanni` command and before starting the server.
+Open `http://localhost:8765` (use `localhost`, not `127.0.0.1`: WebAuthn does not allow an IP address as its relying party, so passkeys only work on `localhost` or a domain name). Paste the bootstrap token on the setup screen to create your first passkey and save the recovery key it shows once. The first screen then offers Import statements or Explore with sample data. The server runs in this terminal; press Ctrl+C to stop it. To start it again later, run only the last command (`CHAVANNI_COOKIE_SECURE=0 uv run chavanni web --host 127.0.0.1 --port 8765`) in the `chavanni` folder. You don't need a new token. If port 8765 is in use, choose another number after `--port` and open that one. If the bootstrap token has expired, run `uv run chavanni auth bootstrap` again.
 
-If you prefer the command-line demo portfolio instead of the first-screen sample mode:
+`CHAVANNI_COOKIE_SECURE=0` is for local plain HTTP only; keep the default `Secure` `__Host-` cookie behind HTTPS. Data is kept in `~/.local/share/chavanni` and settings in `~/.config/chavanni`. To use other folders, set `CHAVANNI_DATA_DIR` and `CHAVANNI_CONFIG_DIR` before every `chavanni` command and before starting the server.
+
+For a command-line demo portfolio instead of the first-screen sample mode:
 
 ```bash
 uv run chavanni seed-demo
 ```
 
-Then restart the web server or reload the page; you can also skip this and use **Explore with sample data** on the first screen.
+This writes the made-up portfolio into your **real** ledger (the command prints `Data source: real data`), so use it only in a data folder you do not plan to keep. For a trial, use **Explore with sample data** instead; you can also skip this and use it on the first screen.
 
 ### Option 2: Docker Compose (Web + Scheduler)
 
@@ -108,7 +112,16 @@ docker compose up -d --build
 docker compose exec web chavanni auth bootstrap   # paste this token on the setup screen
 ```
 
-With the default `.env`, open `https://chavanni.home.example.com` through Caddy (see [HTTPS, hostname and passkeys](#https-hostname-and-passkeys)). For a local plain-HTTP trial without Caddy, set `CHAVANNI_COOKIE_SECURE=0` in `.env`, run `docker compose up -d --build`, open `http://localhost:8765` and paste the bootstrap token there. The first screen offers Import statements or Explore with sample data. Optional command-line demo seed: `docker compose exec web chavanni seed-demo`.
+With the default `.env`, open `https://chavanni.home.example.com` through Caddy (see [HTTPS, hostname and passkeys](#https-hostname-and-passkeys)). For a local plain-HTTP trial without Caddy, set these four lines in `.env` (or export them before `docker compose up`):
+
+```bash
+CHAVANNI_HOSTNAME=localhost
+CHAVANNI_RP_ID=localhost
+CHAVANNI_ORIGIN=http://localhost:8765
+CHAVANNI_COOKIE_SECURE=0
+```
+
+Then run `docker compose up -d --build`, open `http://localhost:8765` and paste the bootstrap token there; passkeys work on `localhost`, and `CHAVANNI_HOSTNAME=localhost` / `CHAVANNI_RP_ID=localhost` / `CHAVANNI_ORIGIN=http://localhost:8765` are the values the server expects for that trial. The first screen offers Import statements or Explore with sample data. The scheduler starts with `docker compose up`; the web server alone can be started with `docker compose up -d web`. The optional command-line demo seed `docker compose exec web chavanni seed-demo` writes the made-up portfolio into your **real** ledger, so use it only in a data folder you do not plan to keep. On Linux, if your host user is not UID 1000, set `CHAVANNI_UID=$(id -u)` and `CHAVANNI_GID=$(id -g)` in `.env` so the containers can write the bind mounts.
 
 ### HTTPS, hostname and passkeys
 
@@ -120,7 +133,7 @@ Passkeys only work at `localhost` or a hostname; WebAuthn never allows an IP add
    - `CHAVANNI_RP_ID` — the same bare hostname, with no scheme or port.
    - `CHAVANNI_ORIGIN` — `https://` plus the hostname.
    - Keep `CHAVANNI_COOKIE_SECURE=1` (the default) so the session cookie is `Secure` and `__Host-`.
-3. Terminate HTTPS in a reverse proxy on port 443 and forward to `127.0.0.1:8765`. `deploy/Caddyfile` is an example using Caddy with Cloudflare DNS-01 (the Caddy binary needs the Cloudflare DNS module and a `CLOUDFLARE_API_TOKEN`); it issues a certificate for a private hostname without proxying traffic through the cloud:
+3. Terminate HTTPS in a reverse proxy on port 443 and forward to `127.0.0.1:8765`. `deploy/Caddyfile` is an example using Caddy with Cloudflare DNS-01 (you need a Caddy build that includes the Cloudflare DNS module, for example `xcaddy build --with github.com/caddy-dns/cloudflare`, and a `CLOUDFLARE_API_TOKEN` with DNS edit rights); it issues a certificate for a private hostname without proxying traffic through the cloud:
 
    ```bash
    export CLOUDFLARE_API_TOKEN=...
@@ -134,7 +147,7 @@ For a local trial, `CHAVANNI_COOKIE_SECURE=0` over `http://localhost:8765` is en
 
 ## CLI Commands
 
-Data commands (`pans`, `import`, `run`, `secret`, `seed-demo`, `mcp`, `restore`, `backup-encrypted`) accept `--sample` to use the disposable sample data set; without it they always use your real data and print `Data source: real data (...)` at the start (MCP says the data source on stderr and in its server description/HTTP header). Sign-in (`auth`) and MCP tokens always belong to the real installation, so `--sample` is refused for them.
+Data commands (`pans`, `import`, `run`, `secret`, `seed-demo`, `mcp`, `restore`, `backup-encrypted`) accept `--sample` to use the disposable sample data set; without it they always use your real data and print `Data source: real data (...)` at the start (MCP says the data source on stderr and in its server description/HTTP header). Read-only `--sample pans`, `--sample secret list` and `--sample mcp` do not create sample data: on a computer with no sample data yet they print `No sample data yet. Open the app and choose Explore with sample data first` and create nothing. Sign-in (`auth`) and MCP tokens always belong to the real installation, so `--sample` is refused for them.
 
 | Command | Purpose |
 | --- | --- |
@@ -159,7 +172,7 @@ Data commands (`pans`, `import`, `run`, `secret`, `seed-demo`, `mcp`, `restore`,
 
 To upgrade:
 
-- **Direct clone:** run `git pull --ff-only` in your clone, then `uv sync --python 3.12`, `pnpm --dir frontend install --frozen-lockfile`, `pnpm --dir frontend build`, and restart the web server and scheduler. If you run them by hand instead of through a systemd unit, run `uv run chavanni migrate` once (it asks for confirmation on an existing older database and writes a pre-migration backup under `backups/pre-migration/`; use `--yes` in scripts). A fresh empty data folder needs no prompt. Delete nothing under `~/.local/share/chavanni` unless you want to start over.
+- **Direct clone:** stop the web server and scheduler (Ctrl+C or `systemctl --user stop chavanni-web chavanni-scheduler`). In your clone run `git pull --ff-only`, `uv sync --python 3.12`, `pnpm --dir frontend install --frozen-lockfile` and `pnpm --dir frontend build`, then start them again. They back up and upgrade the database on start. To do that step yourself first, run `uv run chavanni migrate` before starting them (it asks for confirmation on an existing older database and writes a pre-migration backup under `backups/pre-migration/`; use `--yes` in scripts). A fresh empty data folder needs no prompt. Delete nothing under `~/.local/share/chavanni` unless you want to start over.
 - **Docker Compose:** run `git pull --ff-only` (or pull the new image), then `docker compose up -d --build` (or `docker compose up -d` if using a published image). The `web` and `scheduler` services upgrade on start, backing up first. To run the upgrade explicitly in the container: `docker compose run --rm web chavanni migrate --yes`.
 - **Systemd:** pull the new code and rebuild the frontend as for the direct clone, then `systemctl --user restart chavanni-web chavanni-scheduler`. Each service upgrades on start, backing up first.
 - **Manual/CLI:** `uv run chavanni migrate` on an existing older database prints the current and target schema versions and the `backups/pre-migration` backup folder, then asks for confirmation. After upgrading it prints the actual pre-migration backup file. It refuses when stdin is not a terminal rather than hanging; pass `--yes` in scripts, cron or other non-interactive runs (`uv run chavanni migrate --yes`).
@@ -210,7 +223,7 @@ Before changing anything, `restore` checks the file: it must be a readable SQLit
 
 ### Second backup folder
 
-Set `second backup folder` in Settings → Sync & Backups (or `PATCH /api/settings/preferences` with `{"preferences": {"backup_second_dir": "/path"}, "confirm_backup_second_dir": true}`). A marker file (`.chavanni-backup-folder`) is written **only once**, when you save the folder in Settings and confirm it; the marker carries this installation's id. From then on a missing marker is always a failure, whatever filesystem or device the folder is on, so an unmounted drive's mount point can never silently receive copies. To mark a new drive, save the folder setting again and confirm. Saving the data folder, config folder, `backups/` or any folder inside them is refused; a folder on the same drive is accepted with a visible warning; a missing folder is saved with a warning. If another installation already marked the folder, it is refused with a message and an explicit **Use this folder for this installation** choice; confirming updates the marker but leaves the other installation's copies untouched, and this installation writes its own copies with a sidecar metadata file. Old copies are pruned only when their metadata belongs to this installation and the content hash matches; foreign files are never overwritten or deleted. If the folder is unavailable, missing its marker, full or read-only, the local backup still succeeds and the warning is visible in Settings and Data Health, along with the newest good copy from the job history; if the folder disappears between the daily and monthly copy the job reports the failure and does not recreate an unmarked folder. Data Health shows the newest good copy in the second folder.
+Set `second backup folder` in Settings → Sync & Backups (or `PATCH /api/settings/preferences` with `{"preferences": {"backup_second_dir": "/path"}, "confirm_backup_second_dir": true}`). It is not available while sample data is shown, and sample backups never write to a second folder. A marker file (`.chavanni-backup-folder`) is written **only once**, when you save the folder in Settings and confirm it; the marker carries this installation's id. From then on a missing marker is always a failure, whatever filesystem or device the folder is on, so an unmounted drive's mount point can never silently receive copies. To mark a new drive, save the folder setting again and confirm. Saving the data folder, config folder, `backups/` or any folder inside them is refused; a folder on the same drive is accepted with a visible warning; a missing folder is saved with a warning. If another installation already marked the folder, it is refused with a message and an explicit **Use this folder for this installation** choice; confirming updates the marker but leaves the other installation's copies untouched, and this installation writes its own copies with a sidecar metadata file. Old copies are pruned only when their metadata belongs to this installation and the content hash matches; foreign files are never overwritten or deleted. If the folder is unavailable, missing its marker, full or read-only, the local backup still succeeds and the warning is visible in Settings and Data Health, along with the newest good copy from the job history; if the folder disappears between the daily and monthly copy the job reports the failure and does not recreate an unmarked folder. Data Health shows the newest good copy in the second folder.
 
 ### Raw statements
 

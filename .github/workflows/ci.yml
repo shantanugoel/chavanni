@@ -152,17 +152,29 @@ jobs:
           CHAVANNI_COOKIE_SECURE: "0"
           CHAVANNI_PORT: "8765"
         run: |
+          set -euo pipefail
+          export CHAVANNI_UID="$(id -u)"
+          export CHAVANNI_GID="$(id -g)"
           mkdir -p "$CHAVANNI_HOST_DATA_DIR" "$CHAVANNI_HOST_CONFIG_DIR"
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              docker compose ps || true
+              docker compose logs || true
+            fi
+            docker compose down -v || true
+          }
+          trap cleanup EXIT
           docker compose up -d --no-build web
-          trap 'docker compose down -v' EXIT
           for _ in $(seq 1 90); do
-            curl -sf http://localhost:8765/api/health >/dev/null && break
+            if curl -sf http://localhost:8765/api/health >/dev/null; then
+              break
+            fi
             sleep 1
           done
           curl -sf http://localhost:8765/api/health >/dev/null
           SESSION="$(docker compose exec -T web chavanni auth create-session | tail -n 1)"
           python3 scripts/check_fresh_install.py http://localhost:8765 "$SESSION"
-          docker compose down -v
 
   # Business dates are IST whatever the server zone; run the tests in IST too.
   tests-ist:

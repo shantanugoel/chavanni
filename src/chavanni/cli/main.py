@@ -16,6 +16,7 @@ import uvicorn
 
 from chavanni.core.clock import now_utc, to_ist_date
 from chavanni.core.config import Config, ConfigError
+from chavanni.core.data_mode import DataModeError
 from chavanni.core.db.backup import BackupError
 from chavanni.core.db.connect import (
     SCHEMA_VERSION,
@@ -228,10 +229,35 @@ def main(argv: list[str] | None = None) -> None:
                 file=sys.stderr,
             )
             raise SystemExit(1)
-        from chavanni.core.data_mode import ensure_sample_database, sample_config
+        from chavanni.core.data_mode import (
+            SAMPLE_MARKER_FILENAME,
+            DataModeError,
+            ensure_sample_database,
+            sample_config,
+        )
 
-        ensure_sample_database(cfg, fresh=False)
-        cfg = sample_config(cfg)
+        scfg = sample_config(cfg)
+        wants_existing_only = (
+            args.command in ("pans", "mcp")
+            or (args.command == "secret" and getattr(args, "secret_cmd", None) == "list")
+        )
+        sample_ready = (
+            (scfg.data_dir / SAMPLE_MARKER_FILENAME).is_file() and scfg.db_path.is_file()
+        )
+        if wants_existing_only and not sample_ready:
+            print(
+                "No sample data yet. Open the app and choose Explore with sample data first; "
+                "nothing was created.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        if not wants_existing_only:
+            try:
+                ensure_sample_database(cfg, fresh=False)
+            except DataModeError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                raise SystemExit(1) from exc
+        cfg = scfg
 
     if args.command == "restore":
         _print_data_source(cfg)
@@ -505,6 +531,9 @@ def _restore(cfg: Config, file: Path) -> None:
     except (RestoreError, DatabaseInUseError) as exc:
         print(f"Restore refused: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except DataModeError as exc:
+        print(f"Restore refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     upgraded = (
         f", upgraded from schema version {res.source_version}"
         if res.source_version != res.restored_version
@@ -546,6 +575,9 @@ def _restore_full(cfg: Config, file: Path, *, allow_overwrite: bool) -> None:
         passphrase = _read_passphrase("Passphrase for the encrypted backup: ")
         res = restore_full_backup(cfg, file, passphrase, allow_overwrite=allow_overwrite)
     except (RestoreError, DatabaseInUseError, PassphraseError) as exc:
+        print(f"Restore refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    except DataModeError as exc:
         print(f"Restore refused: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     print(
@@ -620,6 +652,9 @@ def _run_command(
             finally:
                 conn.close()
         except (PassphraseError, BackupError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        except DataModeError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         print(
@@ -737,7 +772,11 @@ def _run_command(
 
     if args.command == "run":
         _prepare_nonservice_database(cfg, state=db_state)
-        res = run_job(cfg, args.job)
+        try:
+            res = run_job(cfg, args.job)
+        except (RuntimeError, DataModeError, BackupError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
         print(json.dumps({"job": res.job_name, "status": res.status, "summary": res.summary}, indent=2))
         return
 

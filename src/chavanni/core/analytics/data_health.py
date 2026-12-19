@@ -644,7 +644,7 @@ def second_backup_status(
         "last_attempt_status": None,
         "same_device": None,
     }
-    if not configured:
+    if cfg.sample_mode or not configured:
         return out
     folder = Path(configured)
     out["configured_path"] = str(folder)

@@ -10,9 +10,10 @@ export const InboxJobsTab: React.FC<{
   s: InboxImportState;
   jobs: JobRunDto[];
   scheduledJobs: ScheduledJobDto[];
+  sampleMode?: boolean;
   onNavigateSettings?: () => void;
   onRunJob: (jobName: string) => Promise<void>;
-}> = ({ s, jobs, scheduledJobs, onNavigateSettings, onRunJob }) => {
+}> = ({ s, jobs, scheduledJobs, sampleMode = false, onNavigateSettings, onRunJob }) => {
   const { error, setError, runningJob, setRunningJob } = s;
   const scheduledByName = new Map(scheduledJobs.map((j) => [j.job_name, j]));
   return (
@@ -52,25 +53,31 @@ export const InboxJobsTab: React.FC<{
                       Schedule: {schedule} · Zero API cost
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={runningJob !== null}
-                    onClick={async () => {
-                      setError(null);
-                      setRunningJob(j.name);
-                      try {
-                        await onRunJob(j.name);
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : `Job ${j.name} failed`);
-                      } finally {
-                        setRunningJob(null);
-                      }
-                    }}
-                    className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50"
-                  >
-                    <Play className="w-3 h-3" />
-                    <span>{runningJob === j.name ? "Running…" : "Run now"}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={runningJob !== null || (sampleMode && j.name !== "backup")}
+                      title={sampleMode && j.name !== "backup" ? "Not available with sample data" : undefined}
+                      onClick={async () => {
+                        setError(null);
+                        setRunningJob(j.name);
+                        try {
+                          await onRunJob(j.name);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : `Job ${j.name} failed`);
+                        } finally {
+                          setRunningJob(null);
+                        }
+                      }}
+                      className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>{runningJob === j.name ? "Running…" : "Run now"}</span>
+                    </button>
+                    {sampleMode && j.name !== "backup" && (
+                      <span className="text-[11px] text-[var(--cv-ink-muted)]">Not available with sample data</span>
+                    )}
+                  </div>
                 </div>
               );
             })}

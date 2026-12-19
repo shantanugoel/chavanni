@@ -426,10 +426,12 @@ def create_full_backup_file(
     config: Config, conn: sqlite3.Connection, passphrase: str, destination: Path
 ) -> int:
     """Write an encrypted full backup atomically with 0600 permissions; read it back before success."""
+    from chavanni.core.data_mode import guard_sample_write
+
     check_passphrase(passphrase)
     payload = build_full_backup_payload(config, conn)
     encrypted = encrypt_payload(payload, passphrase)
-    destination = destination.expanduser()
+    destination = guard_sample_write(config, destination.expanduser())
     if destination.exists() and destination.is_dir():
         raise BackupError(f"{destination} is a folder; choose a file path for the encrypted backup.")
     parent = destination.parent

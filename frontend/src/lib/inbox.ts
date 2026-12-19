@@ -74,6 +74,7 @@ export interface InboxPageProps {
   activeSubTab?: InboxSubTab;
   onChangeSubTab?: (tab: InboxSubTab) => void;
   privacy: boolean;
+  sampleMode?: boolean;
   onNavigateSettings?: () => void;
   onPreview: (formData: FormData) => Promise<ImportPreviewResponse>;
   onCommit: (

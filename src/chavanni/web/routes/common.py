@@ -10,7 +10,9 @@ from fastapi import Depends, Request
 
 from chavanni.core.config import Config
 from chavanni.core.data_mode import (
+    DATA_MODE_HEADER,
     DataContext,
+    DataModeConflict,
     DataModeController,
     read_active_mode,
 )
@@ -20,9 +22,18 @@ from chavanni.core.ledger.cache import LedgerCache
 
 
 def get_data_context(request: Request) -> Iterator[DataContext]:
-    """Pin the request to the data set active when it started (real or sample)."""
+    """Pin the request to its data set and check the tab's declared mode under the same lock."""
+    from fastapi import HTTPException
+
     controller: DataModeController = request.app.state.data_mode
-    ctx = controller.pin()
+    is_write = request.method.upper() not in ("GET", "HEAD", "OPTIONS")
+    try:
+        ctx = controller.pin(
+            request.headers.get(DATA_MODE_HEADER),
+            is_write=is_write,
+        )
+    except DataModeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     request.state.data_context = ctx
     try:
         yield ctx

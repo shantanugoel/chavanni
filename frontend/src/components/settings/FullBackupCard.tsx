@@ -1,6 +1,7 @@
 import { Download, Lock, ShieldCheck } from "lucide-react";
 import React, { useState } from "react";
 import type { components } from "../../api/schema";
+import { dataModeHeaders } from "../../lib/api";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 
@@ -33,7 +34,7 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({ summary }) => {
     try {
       const res = await fetch("/api/backup/full", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...dataModeHeaders() },
         body: JSON.stringify({ passphrase }),
       });
       if (!res.ok) {

@@ -199,8 +199,8 @@ export const App: React.FC = () => {
     setApiDataMode(dataMode);
   }, [dataMode]);
 
-  // Another tab or a restart can change the active data set; reload this page if it does so a
-  // stale view never keeps showing the other ledger.
+  // Another tab or a restart can change the active data set. Ask when this tab regains focus
+  // and otherwise at most every 30 s; the server refuses a stale write anyway.
   useEffect(() => {
     if (!auth?.authenticated || auth.scope !== "full") return;
     let stopped = false;
@@ -215,14 +215,17 @@ export const App: React.FC = () => {
       }
     };
     const onFocus = () => void check();
-    const timer = window.setInterval(() => void check(), 1500);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void check();
+    };
+    const timer = window.setInterval(() => void check(), 30_000);
     window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       stopped = true;
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [auth?.authenticated, auth?.scope, dataMode]);
   const {
@@ -726,6 +729,7 @@ export const App: React.FC = () => {
       onSelectPan={setSelectedPan}
       selectedBucket={selectedBucket}
       onSelectBucket={setSelectedBucket}
+      sampleMode={dataMode === "sample"}
       privacy={privacy}
       onTogglePrivacy={() => setPrivacy((v) => !v)}
       themeMode={themeMode}
@@ -785,6 +789,7 @@ export const App: React.FC = () => {
         onSyncAll={handleSyncAll}
         onTogglePrivacy={() => setPrivacy((v) => !v)}
         onCycleTheme={cycleTheme}
+        sampleMode={dataMode === "sample"}
       />
 
       {bannerError && (
@@ -810,6 +815,7 @@ export const App: React.FC = () => {
               syncing={syncing}
               selectedPeriod={selectedPeriod}
               onSelectPeriod={setSelectedPeriod}
+              sampleMode={dataMode === "sample"}
               onOpenManual={() => {
                 setTab("holdings");
                 setSelectedInstrumentId(null);
@@ -856,6 +862,7 @@ export const App: React.FC = () => {
               selectedPan={selectedPan}
               selectedInstrumentId={selectedInstrumentId}
               privacy={privacy}
+              sampleMode={dataMode === "sample"}
               onSelectInstrument={(id) => {
                 setManualPanelOpen(false);
                 setPendingFmvOpen(false);
@@ -898,6 +905,7 @@ export const App: React.FC = () => {
               income={income}
               taxLabels={taxLabels}
               privacy={privacy}
+              sampleMode={dataMode === "sample"}
               themeKey={resolvedTheme}
               onEditEvent={handleEditEvent}
               onOpenTaxClass={(instrumentId) => {
@@ -919,6 +927,7 @@ export const App: React.FC = () => {
               activeSubTab={inboxSubTab}
               onChangeSubTab={setInboxSubTab}
               privacy={privacy}
+              sampleMode={dataMode === "sample"}
               onNavigateSettings={() => setTab("settings")}
               onPreview={async (fd) =>
                 apiJson<ImportPreviewResponse>("/api/imports/preview", {
@@ -991,6 +1000,7 @@ export const App: React.FC = () => {
             <OverlapRiskPage
               data={lookThrough}
               privacy={privacy}
+              sampleMode={dataMode === "sample"}
               themeKey={resolvedTheme}
               onRunJob={async (jobName) => {
                 await apiJson(`/api/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST" });

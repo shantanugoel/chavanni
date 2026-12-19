@@ -110,6 +110,7 @@ def test_first_run_meta_and_sample_isolation(tmp_path: Path) -> None:
         entered = client.post("/api/sample-data/enter", headers=ORIGIN)
         assert entered.status_code == 200, entered.text
         assert entered.json()["data_mode"] == "sample"
+        sample_headers = {**ORIGIN, "X-Chavanni-Data-Mode": "sample"}
         assert (cfg.data_dir / "sample" / "chavanni.db").is_file()
         assert _real_snapshot(cfg) == before
 
@@ -125,7 +126,7 @@ def test_first_run_meta_and_sample_isolation(tmp_path: Path) -> None:
         prev = client.post(
             "/api/imports/preview",
             files={"file": ("sample_new.csv", _sample_csv(), "text/csv")},
-            headers=ORIGIN,
+            headers=sample_headers,
         )
         assert prev.status_code == 200, prev.text
         token = prev.json()["preview_token"]
@@ -133,7 +134,7 @@ def test_first_run_meta_and_sample_isolation(tmp_path: Path) -> None:
         committed = client.post(
             "/api/imports/commit",
             json={"preview_token": token, "pan_confirmations": {acc_key: "ABCDE1234F"}},
-            headers=ORIGIN,
+            headers=sample_headers,
         )
         assert committed.status_code == 200, committed.text
         assert list((cfg.data_dir / "sample" / "imports").iterdir())
@@ -154,7 +155,7 @@ def test_first_run_meta_and_sample_isolation(tmp_path: Path) -> None:
                 "price": "1",
                 "amount": "1000",
             },
-            headers=ORIGIN,
+            headers=sample_headers,
         )
         assert manual.status_code == 200, manual.text
 
@@ -162,21 +163,21 @@ def test_first_run_meta_and_sample_isolation(tmp_path: Path) -> None:
         secret = client.post(
             "/api/settings/secrets",
             json={"name": "cas_password_sample", "value": "made-up-sample-password"},
-            headers=ORIGIN,
+            headers=sample_headers,
         )
         assert secret.status_code == 200, secret.text
         assert (cfg.data_dir / "sample" / "config" / "master.key").is_file()
         assert not (cfg.config_dir / "master.key").exists()
 
         # Backup job runs against sample backups only.
-        backup = client.post("/api/jobs/backup/run", headers=ORIGIN)
+        backup = client.post("/api/jobs/backup/run", headers=sample_headers)
         assert backup.status_code == 200, backup.text
         assert list((cfg.data_dir / "sample" / "backups" / "daily").glob("*.db"))
         assert not (cfg.backups_dir / "daily").exists()
 
         # Feeds never run for sample data and make no network request.
         for job in ("sync-nav", "sync-bhavcopy", "sync-all"):
-            refused = client.post(f"/api/jobs/{job}/run", headers=ORIGIN)
+            refused = client.post(f"/api/jobs/{job}/run", headers=sample_headers)
             assert refused.status_code == 400, refused.text
 
         # Exports read sample data only.
@@ -221,7 +222,7 @@ def test_import_preview_tokens_cannot_cross_data_sets(tmp_path: Path) -> None:
         refused = client.post(
             "/api/imports/commit",
             json={"preview_token": token, "pan_confirmations": {acc_key: "ABCDE1234F"}},
-            headers=ORIGIN,
+            headers={**ORIGIN, "X-Chavanni-Data-Mode": "sample"},
         )
         assert refused.status_code == 400, refused.text
         assert all(h["name"] != "New Sample Ltd" for h in client.get("/api/holdings").json())
@@ -296,7 +297,10 @@ def test_cli_and_mcp_say_which_data_they_use(tmp_path: Path, monkeypatch: pytest
     assert "real data" in out.lower()
     assert "sample data" not in out.lower()
 
-    # Told otherwise, the CLI uses the sample data and says so.
+    # Told otherwise, the CLI uses the sample data and says so (once sample data exists).
+    from chavanni.core.data_mode import ensure_sample_database
+
+    ensure_sample_database(cfg, fresh=True)
     cli_main(["--sample", "pans"])
     out = capsys.readouterr().out
     assert "sample data" in out.lower()

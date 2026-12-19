@@ -7,6 +7,11 @@ export function setApiDataMode(mode: string): void {
   currentDataMode = mode === "sample" ? "sample" : "real";
 }
 
+/** Headers for raw fetches that write data, so a stale tab is refused after a switch. */
+export function dataModeHeaders(): Record<string, string> {
+  return { "X-Chavanni-Data-Mode": currentDataMode };
+}
+
 export interface Shortfall {
   instrument_id: number;
   instrument_name: string;
