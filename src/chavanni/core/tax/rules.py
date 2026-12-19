@@ -56,10 +56,14 @@ EVIDENCE_LABELS = {
 }
 _EVIDENCE_ORDER = {"verified": 0, "supported": 1, "unverified": 2}
 
-RULES_DISCLAIMER = (
-    "No chartered accountant (CA) or other tax professional has reviewed these rules; "
-    "the figures are estimates."
+# The latest date on which docs/tax-rules.md was checked (see its "Checked." lines).
+# The footer date is taken from here and nowhere else, including the frontend.
+RULES_CHECKED_ON = date(2026, 12, 18)
+TAX_FOOTER = (
+    "Estimate, not tax advice. Rules checked against published sources on "
+    f"{RULES_CHECKED_ON.isoformat()}. Not reviewed by a tax professional."
 )
+RULES_DISCLAIMER = TAX_FOOTER
 
 
 @dataclass(frozen=True, slots=True)

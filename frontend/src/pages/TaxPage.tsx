@@ -462,11 +462,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       )}
 
       <footer className="text-[12px] text-[var(--cv-ink-muted)] pt-3 border-t border-[var(--cv-rule)]">
-        Estimate only. Known gaps may affect these figures.{" "}
         {taxLabels?.rules_disclaimer ||
           gains?.rules_disclaimer ||
           income?.rules_disclaimer ||
-          "No chartered accountant (CA) or other tax professional has reviewed these rules; the figures are estimates."}
+          harvest?.rules_disclaimer ||
+          "Estimate, not tax advice."}
       </footer>
     </div>
     </SaleExpandContext.Provider>
