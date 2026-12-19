@@ -53,7 +53,7 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES, ALLOWED_KINDS
 from chavanni.core.ledger.corporate_actions import SUPPORTED_KINDS as SUPPORTED_ACTION_KINDS
-from chavanni.core.ledger.isin_history import valid_isin_format
+from chavanni.core.ledger.corporate_actions import instruments_can_join
 from chavanni.core.ledger.user_actions import (
     ACTION_KINDS,
     action_checksum,
@@ -1203,12 +1203,6 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
     action_ids = {r["id"] for r in tables["corporate_actions"]}
     instrument_by_id = {r["id"]: r for r in tables["instruments"]}
     today = today_ist()
-    for inst in tables["instruments"]:
-        raw_isin = str(inst.get("isin") or "").strip().upper()
-        if raw_isin and not valid_isin_format(raw_isin):
-            raise IngestionError(
-                "The ledger archive is damaged: an instrument has a malformed ISIN."
-            )
     for row in tables["corporate_actions"]:
         if row["instrument_id"] not in instruments:
             raise IngestionError(
@@ -1258,12 +1252,6 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                 "The ledger archive is damaged: an ISIN change cannot link an instrument to itself."
             )
         detail_obj = json.loads(row["detail"] or "{}")
-        detail_isin_raw = detail_obj.get("new_isin")
-        if detail_isin_raw not in (None, ""):
-            if not valid_isin_format(str(detail_isin_raw).strip().upper()):
-                raise IngestionError(
-                    "The ledger archive is damaged: a corporate action has a malformed new ISIN."
-                )
         if a_kind == "DEMERGER" and detail_obj.get("new_instrument_id") not in (None, "") and new_id is None:
             raise IngestionError(
                 "The ledger archive is damaged: a demerger names a new company in its detail only."
@@ -1288,11 +1276,14 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                     raise IngestionError(
                         "The ledger archive is damaged: an ISIN change names a different target ISIN."
                     )
-        if a_kind in ("MERGER", "DEMERGER", "ISIN_CHANGE"):
+        if (
+            a_kind in ("MERGER", "DEMERGER", "ISIN_CHANGE")
+            and row["retired_at"] is None
+        ):
             src_row = instrument_by_id.get(row["instrument_id"])
             tgt_row = instrument_by_id.get(new_id) if new_id is not None else None
             if src_row is not None and tgt_row is not None:
-                if src_row["kind"] != tgt_row["kind"]:
+                if not instruments_can_join(src_row, tgt_row):
                     raise IngestionError(
                         "The ledger archive is damaged: a corporate action joins different kinds of instrument."
                     )
@@ -1307,12 +1298,6 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an instrument link names an unknown or the same instrument."
             )
-        for raw_code in (row["old_isin"], row["new_isin"]):
-            code = str(raw_code or "").strip().upper()
-            if not valid_isin_format(code):
-                raise IngestionError(
-                    "The ledger archive is damaged: an instrument link has a malformed ISIN."
-                )
         try:
             changed_on_d = date.fromisoformat(str(row["changed_on"]))
         except ValueError as exc:
@@ -1323,7 +1308,7 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an instrument link date is in the future."
             )
-        if instrument_by_id[old_id]["kind"] != instrument_by_id[new_id]["kind"]:
+        if not instruments_can_join(instrument_by_id[old_id], instrument_by_id[new_id]):
             raise IngestionError(
                 "The ledger archive is damaged: an instrument link joins different kinds of instrument."
             )

@@ -210,6 +210,33 @@ class Account:
         return account_label(self.institution, self.external_id, self.kind)
 
 
+def effective_instrument_kind(
+    *,
+    kind: str,
+    isin: str | None = None,
+    ticker: str | None = None,
+    name: str | None = None,
+    category: str | None = None,
+    sub_category: str | None = None,
+) -> str:
+    """The one effective kind of an instrument, from its stored kind and identifying fields."""
+    if is_fof_heading(category, sub_category):
+        return "mutual_fund"
+    if is_etf_instrument(
+        kind=kind,
+        name=name,
+        ticker=ticker,
+        category=category,
+        sub_category=sub_category,
+        isin=isin,
+    ):
+        return "etf"
+    if kind == "etf" or (kind == "equity" and is_fund_isin(isin)):
+        # Listed units, but the name says fund of funds: it is a mutual fund.
+        return "mutual_fund"
+    return kind
+
+
 @dataclass(frozen=True, slots=True)
 class Instrument:
     id: int
@@ -232,21 +259,14 @@ class Instrument:
 
     @property
     def effective_kind(self) -> str:
-        if is_fof_heading(self.category, self.sub_category):
-            return "mutual_fund"
-        if is_etf_instrument(
+        return effective_instrument_kind(
             kind=self.kind,
-            name=self.name,
+            isin=self.isin,
             ticker=self.ticker,
+            name=self.name,
             category=self.category,
             sub_category=self.sub_category,
-            isin=self.isin,
-        ):
-            return "etf"
-        if self.kind == "etf" or (self.kind == "equity" and is_fund_isin(self.isin)):
-            # Listed units, but the name says fund of funds: it is a mutual fund.
-            return "mutual_fund"
-        return self.kind
+        )
 
     @property
     def bucket(self) -> str:

@@ -55,10 +55,10 @@ from chavanni.core.ledger.models import (
     ZERO,
     BonusEffect,
     CorporateAction,
-    Instrument,
     Ledger,
     OpenLot,
     ReplayResult,
+    effective_instrument_kind,
 )
 from chavanni.core.tax.bonus_stripping import statement_bonus_difference_notes
 
@@ -512,31 +512,28 @@ def describe(
     return kind.title()
 
 
-def _effective_kind_of_row(row: sqlite3.Row) -> str:
-    inst = Instrument(
-        id=int(row["id"]),
+def _effective_kind_of_row(row: sqlite3.Row | Mapping[str, Any]) -> str:
+    return effective_instrument_kind(
         kind=str(row["kind"]),
-        isin=row["isin"],
-        amfi_code=row["amfi_code"],
-        ticker=row["ticker"],
-        exchange=row["exchange"],
-        name=str(row["name"]),
-        amc=row["amc"],
-        category=row["category"],
-        sub_category=row["sub_category"],
-        plan_type=row["plan_type"],
-        option_type=row["option_type"],
-        sector=row["sector"],
-        market_cap=row["market_cap"],
-        ter=None,
-        currency=str(row["currency"] or "INR"),
-        metadata={},
+        isin=(str(row["isin"]) if row["isin"] not in (None, "") else None),
+        ticker=(str(row["ticker"]) if row["ticker"] not in (None, "") else None),
+        name=(str(row["name"]) if row["name"] not in (None, "") else None),
+        category=(str(row["category"]) if row["category"] not in (None, "") else None),
+        sub_category=(
+            str(row["sub_category"]) if row["sub_category"] not in (None, "") else None
+        ),
     )
-    return inst.effective_kind
+
+
+def instruments_can_join(
+    row_a: sqlite3.Row | Mapping[str, Any], row_b: sqlite3.Row | Mapping[str, Any]
+) -> bool:
+    """The one check for whether two instruments may be joined (form, save, preview, archive)."""
+    return _effective_kind_of_row(row_a) == _effective_kind_of_row(row_b)
 
 
 def _resolve_target_company(
-    conn: sqlite3.Connection, draft: ActionDraft
+    conn: sqlite3.Connection, draft: ActionDraft, *, ignoring_id: int | None = None
 ) -> ActionDraft:
     """Resolve or create the resulting company of a merger/demerger."""
     if draft.action_kind not in ("MERGER", "DEMERGER"):
@@ -584,8 +581,8 @@ def _resolve_target_company(
     if target_row is not None:
         if int(target_row["id"]) == int(source["id"]):
             raise CorporateActionError("The new company must be a different instrument.")
-        target_kind = _effective_kind_of_row(target_row)
-        if target_kind != source_kind:
+        if not instruments_can_join(source, target_row):
+            target_kind = _effective_kind_of_row(target_row)
             raise CorporateActionError(
                 f"Cannot merge a {source_kind} into a {target_kind}: the two instruments are "
                 "different kinds."
@@ -596,6 +593,7 @@ def _resolve_target_company(
             draft.action_kind,
             draft.ex_date,
             source_id=int(draft.instrument_id),
+            ignoring_id=ignoring_id,
         ):
             raise CorporateActionConflict(
                 f"A {KIND_WORDS[draft.action_kind]} with the ex-date {draft.ex_date.isoformat()} "
@@ -636,16 +634,20 @@ def _live_clash_for_action(
     ex_date: date,
     *,
     source_id: int | None = None,
+    ignoring_id: int | None = None,
 ) -> bool:
-    # A demerger (or any action that names a new company) may repeat on the same day for another
-    # new company; the unique key includes the target company. Linked shares are one company.
+    # A merger/demerger may repeat on the same day into the same new company from a different
+    # old company, and a company may demerge into two different companies on one day. Linked
+    # shares are one company. An edit ignores the action being replaced.
     target_group = set(instrument_group_ids(conn, int(instrument_id)))
     source_group = set(instrument_group_ids(conn, int(source_id))) if source_id is not None else set()
     for r in conn.execute(
-        "SELECT instrument_id, new_instrument_id FROM corporate_actions "
+        "SELECT id, instrument_id, new_instrument_id FROM corporate_actions "
         "WHERE action_kind = ? AND ex_date = ? AND retired_at IS NULL",
         (action_kind, ex_date.isoformat()),
     ):
+        if ignoring_id is not None and int(r["id"]) == int(ignoring_id):
+            continue
         row_src = set(instrument_group_ids(conn, int(r["instrument_id"])))
         row_new = (
             set(instrument_group_ids(conn, int(r["new_instrument_id"])))
@@ -656,7 +658,9 @@ def _live_clash_for_action(
             if not source_group or not row_new or (row_new & source_group):
                 return True
         if row_new & target_group:
-            return True
+            # Two different old companies may merge into the same new company on one day.
+            if source_group and (row_src & source_group):
+                return True
         if source_group and row_src & source_group and not row_new:
             return True
     return False
@@ -725,9 +729,9 @@ def _check_isin_link(
                 "This ISIN link would make a circle between companies, and the app can't work "
                 "this out yet. Nothing was changed."
             )
-        src_kind = _effective_kind_of_row(source)
-        tgt_kind = _effective_kind_of_row(target_by_id)
-        if src_kind != tgt_kind:
+        if not instruments_can_join(source, target_by_id):
+            src_kind = _effective_kind_of_row(source)
+            tgt_kind = _effective_kind_of_row(target_by_id)
             raise CorporateActionError(
                 f"Cannot link {old_isin} to {new_isin}: they are different kinds of instrument "
                 f"({src_kind} and {tgt_kind})."
@@ -756,9 +760,9 @@ def _check_isin_link(
                 "This ISIN link would make a circle between companies, and the app can't work "
                 "this out yet. Nothing was changed."
             )
-        src_kind = _effective_kind_of_row(source)
-        tgt_kind = _effective_kind_of_row(target)
-        if src_kind != tgt_kind:
+        if not instruments_can_join(source, target):
+            src_kind = _effective_kind_of_row(source)
+            tgt_kind = _effective_kind_of_row(target)
             raise CorporateActionError(
                 f"Cannot link {old_isin} to {new_isin}: they are different kinds of instrument "
                 f"({src_kind} and {tgt_kind})."
@@ -782,54 +786,37 @@ def _undo_link(conn: sqlite3.Connection, link: sqlite3.Row, now: str) -> None:
     )
 
 
-def require_events(conn: sqlite3.Connection, instrument_id: int) -> None:
+def require_events(
+    conn: sqlite3.Connection, instrument_id: int, before_date: date | None = None
+) -> None:
+    """Refuse an action when the linked group never held units at all.
+
+    Answered by the replay (not a raw event lookup), so a share that exists only through an
+    earlier merger/demerger or through a linked group still counts as held.
+    """
     if conn.execute("SELECT 1 FROM instruments WHERE id = ?", (instrument_id,)).fetchone() is None:
         raise CorporateActionNotFound("Instrument not found.")
-    group = instrument_group_ids(conn, int(instrument_id))
-    marks = ",".join("?" for _ in group)
-    live = conn.execute(
-        f"""
-        SELECT 1 FROM ledger_events e
-        WHERE e.instrument_id IN ({marks}) AND e.event_type <> 'REVERSAL'
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = e.id
-          )
-        LIMIT 1
-        """,
-        group,
-    ).fetchone()
-    if live is not None:
+    today = clock.today_ist()
+    as_of = max(today, before_date) if before_date is not None else today
+    ledger = load_ledger(conn, as_of=as_of, instrument_ids=[int(instrument_id)])
+    rep = replay_lots(ledger)
+    canonical = ledger_instrument_id(ledger, int(instrument_id))
+    if any(
+        lot.remaining_units > ZERO and int(lot.instrument_id) == int(canonical)
+        for lot in rep.open_lots
+    ):
         return
-    # A company that exists only through a merger or demerger can have its own later actions.
-    target = conn.execute(
-        """
-        SELECT 1 FROM corporate_actions ca
-        WHERE ca.retired_at IS NULL
-          AND ca.action_kind IN ('MERGER', 'DEMERGER')
-          AND ca.new_instrument_id IN (
-              SELECT id FROM instruments WHERE id = ?
-              UNION
-              SELECT new_instrument_id FROM instrument_links
-              WHERE undone_at IS NULL AND old_instrument_id = ?
-          )
-        LIMIT 1
-        """,
-        (int(instrument_id), int(instrument_id)),
-    ).fetchone()
-    if target is not None:
+    if any(int(match.instrument_id) == int(canonical) for match in rep.closed_matches):
         return
-    if conn.execute(
-        "SELECT 1 FROM statement_snapshots WHERE instrument_id IN ("
-        + marks
-        + ") LIMIT 1",
-        group,
-    ).fetchone() is not None:
+    if any(
+        int(iid) == int(canonical) and value != ZERO
+        for (_aid, iid), value in rep.units_by_acc_inst.items()
+    ):
         return
     raise CorporateActionError(
         "This instrument has no transactions, so there is nothing for the action to apply to. "
         "Add or import the purchase first."
     )
-
 
 def _detail_json(draft: ActionDraft) -> str:
     detail: dict[str, str] = {}
@@ -1100,22 +1087,26 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
         (*instrument_group_ids(conn, source_id), *instrument_group_ids(conn, target_id))
     ))
     old_rows = conn.execute(
-        f"SELECT action_kind, ex_date, new_instrument_id FROM corporate_actions "
+        f"SELECT id, action_kind, ex_date, new_instrument_id FROM corporate_actions "
         f"WHERE instrument_id IN ({','.join('?' for _ in group)}) AND retired_at IS NULL",
         group,
     ).fetchall()
     target_rows = conn.execute(
-        "SELECT action_kind, ex_date, new_instrument_id FROM corporate_actions "
+        "SELECT id, action_kind, ex_date, new_instrument_id FROM corporate_actions "
         "WHERE new_instrument_id IN (" + ",".join("?" for _ in group) + ") AND retired_at IS NULL",
         group,
     ).fetchall()
-    other_counts: dict[tuple[str, str], int] = defaultdict(int)
-    for r in [*old_rows, *target_rows]:
-        key = (str(r["action_kind"]), str(r["ex_date"]))
-        if key == ("ISIN_CHANGE", draft.ex_date.isoformat()):
+    rows_by_id = {int(r["id"]): r for r in [*old_rows, *target_rows]}
+    other_counts: dict[tuple[str, str, int | None], int] = defaultdict(int)
+    for r in rows_by_id.values():
+        kind_text = str(r["action_kind"])
+        ex_text = str(r["ex_date"])
+        if (kind_text, ex_text) == ("ISIN_CHANGE", draft.ex_date.isoformat()):
             continue
-        other_counts[key] += 1
-    for (kind_text, ex_text), count in other_counts.items():
+        new_id = r["new_instrument_id"]
+        target_key = canonical_instrument_id(conn, int(new_id)) if new_id is not None else None
+        other_counts[(kind_text, ex_text, target_key)] += 1
+    for (kind_text, ex_text, _target), count in other_counts.items():
         if count > 1 and kind_text != "ISIN_CHANGE":
             raise CorporateActionConflict(
                 f"Both shares have a {KIND_WORDS.get(kind_text, kind_text)} on {ex_text}; "
@@ -1238,7 +1229,7 @@ def _check_demerger_cost_total(
 def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
     """Save a new action entered by hand. Never replaces a saved one."""
     if draft.action_kind != "ISIN_CHANGE":
-        require_events(conn, draft.instrument_id)
+        require_events(conn, draft.instrument_id, draft.ex_date)
     else:
         if conn.execute(
             "SELECT 1 FROM instruments WHERE id = ?", (draft.instrument_id,)
@@ -1282,7 +1273,7 @@ def edit_action(conn: sqlite3.Connection, action_id: int, draft: ActionDraft) ->
             raise CorporateActionError(
                 "Delete this ISIN change and add it again to change its date or ISIN."
             )
-        resolved = _resolve_target_company(conn, draft)
+        resolved = _resolve_target_company(conn, draft, ignoring_id=action_id)
         check_no_share_cycle(conn, resolved, ignoring_id=action_id)
         _check_demerger_cost_total(conn, resolved, ignoring_id=action_id)
         if _live_clash(conn, resolved, ignoring_id=action_id):
@@ -1910,8 +1901,6 @@ def preview_from_saved_change(
             src_after_units, _sac, src_after_avg = _company_stats(
                 after_ledger, after_rep, source_after, pan=pan
             )
-            if draft.action_kind == "MERGER":
-                src_after_units, src_after_avg = ZERO, None
             companies.append(
                 CompanyPreview(
                     role="old",
@@ -2516,8 +2505,8 @@ def _resolve_preview_target(conn: sqlite3.Connection, draft: ActionDraft) -> Act
                 "The new company cannot be the same instrument as the old one."
             )
     if target_row is not None:
-        target_kind = _effective_kind_of_row(target_row)
-        if target_kind != source_kind:
+        if not instruments_can_join(source, target_row):
+            target_kind = _effective_kind_of_row(target_row)
             raise CorporateActionError(
                 f"Cannot merge a {source_kind} into a {target_kind}: the two instruments are "
                 "different kinds."

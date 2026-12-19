@@ -291,7 +291,10 @@ const ActionForm: React.FC<FormProps> = ({
         const res = await apiJson<PreviewResponse>(`/api/corporate-actions/preview${qs}`, {
           method: "POST",
           headers: JSON_HEADERS,
-          body: JSON.stringify({ ...corporateActionBody(form, instrumentId), replaces_id: editing?.id ?? null }),
+          body: JSON.stringify({
+            ...corporateActionBody(form, editing?.instrument_id ?? instrumentId),
+            replaces_id: editing?.id ?? null,
+          }),
           signal: ac.signal,
         });
         setPreview(res);
@@ -308,7 +311,7 @@ const ActionForm: React.FC<FormProps> = ({
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [form, instrumentId, editing?.id, selectedPan, requireRecordDate]);
+  }, [form, instrumentId, editing?.id, editing?.instrument_id, selectedPan, requireRecordDate]);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();

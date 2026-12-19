@@ -1803,6 +1803,26 @@ export interface components {
             ratio_den: string;
             /** Retained Cost Pct */
             retained_cost_pct: string | null;
+            /**
+             * New Instrument Id
+             * @description Merger/demerger/ISIN change: the new company's instrument id.
+             */
+            new_instrument_id?: number | null;
+            /**
+             * New Isin
+             * @description New company or successor ISIN, for pre-filling an edit.
+             */
+            new_isin?: string | null;
+            /**
+             * New Name
+             * @description New company or successor name, for pre-filling an edit.
+             */
+            new_name?: string | null;
+            /**
+             * New Cost Pct
+             * @description Demerger: share of cost given to the new company.
+             */
+            new_cost_pct?: string | null;
             /** Source */
             source: string;
             /**

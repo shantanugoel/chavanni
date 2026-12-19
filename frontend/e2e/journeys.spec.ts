@@ -545,3 +545,73 @@ test("shows a reload message when a page chunk cannot be loaded", async ({
   await alert.getByRole("button", { name: "Reload page" }).click();
   await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
 });
+
+test("saves, edits and deletes a share merger from either company's page", async ({
+  page,
+  appServer,
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(`${appServer.url}/holdings`);
+  await selectPan(page, panLabel(HOLDING.pan));
+  const oldRow = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  await expect(oldRow).toBeVisible();
+  await oldRow.click();
+  let panel = page.getByRole("complementary", { name: HOLDING.name });
+  await expect(panel).toBeVisible();
+
+  await panel.getByRole("button", { name: "Add split / bonus" }).click();
+  const addForm = panel.getByRole("form", { name: "Add corporate action" });
+  await expect(addForm).toBeVisible();
+  await addForm.getByLabel("What happened").selectOption("MERGER");
+  await addForm.getByLabel("New company ISIN").fill("INE000A01099");
+  await addForm.getByLabel("New company name").fill("Chavanni E2E Result Ltd");
+  await expect(addForm.getByText("What this will do")).toBeVisible();
+  const saveAdd = addForm.getByRole("button", { name: "Save corporate action" });
+  await expect(saveAdd).toBeEnabled();
+  await saveAdd.click();
+  await expect(addForm).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+
+  const newRow = page.getByRole("row", { name: /Chavanni E2E Result Ltd/ });
+  await expect(newRow).toBeVisible();
+  await expect(newRow).toContainText(unitsLabel(HOLDING.initialUnits));
+  await newRow.click();
+  panel = page.getByRole("complementary", { name: "Chavanni E2E Result Ltd" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText(/Merger:/)).toBeVisible();
+
+  await panel.getByRole("button", { name: /^Edit Merger:/ }).click();
+  const editForm = panel.getByRole("form", { name: "Edit corporate action" });
+  await expect(editForm).toBeVisible();
+  await expect(editForm.getByLabel("New company ISIN")).toHaveValue("INE000A01099");
+  await expect(editForm.getByLabel("New company name")).toHaveValue("Chavanni E2E Result Ltd");
+  await editForm.getByLabel("Old shares").fill("1");
+  await editForm.getByLabel("New shares").fill("2");
+  await expect(editForm.getByText("What this will do")).toBeVisible();
+  const saveEdit = editForm.getByRole("button", { name: "Save changes" });
+  await expect(saveEdit).toBeEnabled();
+  await saveEdit.click();
+  await expect(editForm).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(newRow).toContainText(unitsLabel(HOLDING.initialUnits * 2));
+
+  await newRow.click();
+  panel = page.getByRole("complementary", { name: "Chavanni E2E Result Ltd" });
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: /^Delete Merger:/ }).click();
+  const confirm = panel.getByRole("group", { name: "Confirm delete" });
+  await expect(confirm).toBeVisible();
+  const del = confirm.getByRole("button", { name: "Delete", exact: true });
+  await expect(del).toBeEnabled();
+  await del.click();
+  await expect(confirm).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(newRow).toHaveCount(0);
+  await expect(oldRow).toBeVisible();
+  await expect(oldRow).toContainText(unitsLabel(HOLDING.initialUnits));
+});

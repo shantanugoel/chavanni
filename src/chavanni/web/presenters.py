@@ -22,6 +22,7 @@ from chavanni.core.ledger.engine import (
     scheme_class_on,
 )
 from chavanni.core.ledger.models import (
+    HUNDRED,
     ZERO,
     BonusEffect,
     HoldingSummary,
@@ -137,21 +138,28 @@ def _corporate_action_dtos(
             if draft.new_instrument_id is not None
             else None
         )
+        target_row = (
+            conn.execute(
+                "SELECT isin, name FROM instruments WHERE id = ?", (draft.new_instrument_id,)
+            ).fetchone()
+            if draft.new_instrument_id is not None
+            else None
+        )
         new_label = (
             new_company.name
             if new_company is not None
             else (
                 draft.new_name
-                or (str(conn.execute("SELECT name FROM instruments WHERE id = ?", (draft.new_instrument_id,)).fetchone()[0])
-                    if draft.new_instrument_id is not None
-                    and conn.execute("SELECT name FROM instruments WHERE id = ?", (draft.new_instrument_id,)).fetchone() is not None
-                    else None)
+                or (str(target_row["name"]) if target_row is not None and target_row["name"] else None)
             )
+        )
+        new_isin = new_isin or (
+            str(target_row["isin"]) if target_row is not None and target_row["isin"] else None
         )
         out.append(
             CorporateActionDto(
                 id=row["id"],
-                instrument_id=instrument_id,
+                instrument_id=draft.instrument_id,
                 action_kind=draft.action_kind,
                 description=corp_actions.describe(
                     draft.action_kind,
@@ -175,6 +183,14 @@ def _corporate_action_dtos(
                 retained_cost_pct=(
                     corp_actions.plain(draft.retained_cost_pct)
                     if draft.retained_cost_pct is not None
+                    else None
+                ),
+                new_instrument_id=draft.new_instrument_id,
+                new_isin=new_isin if draft.action_kind != "ISIN_CHANGE" else (new_isin or None),
+                new_name=new_label,
+                new_cost_pct=(
+                    corp_actions.plain(HUNDRED - draft.retained_cost_pct)
+                    if draft.action_kind == "DEMERGER" and draft.retained_cost_pct is not None
                     else None
                 ),
                 source=row["source"],

@@ -676,10 +676,11 @@ def test_a6_same_day_purchases_keep_sale_order_through_two_mergers(world: World)
 def test_a7_own_transfer_across_merger_never_leaves_old_shares(world: World) -> None:
     old = world.instrument(name="OLD Ltd", isin="INE000A01011")
     new = world.instrument(name="NEW Ltd", isin="INE000A01012")
+    acc2 = world.account(PAN_A, "A2")
     world.buy(world.acc_a, old, "2020-01-10", "100", "10000")
     world.event(world.acc_a, old, "TRANSFER_OUT", "2024-06-01", "100", "0")
     world.event(
-        world.acc_b,
+        acc2,
         old,
         "TRANSFER_IN",
         "2024-06-03",

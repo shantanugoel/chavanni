@@ -1732,6 +1732,34 @@ def remove_instrument_events(
 
     group = instrument_group_ids(conn, int(inst_row["id"]))
     group_marks = ",".join("?" for _ in group)
+    active_events = conn.execute(
+        f"""
+        SELECT 1 FROM ledger_events le
+        WHERE le.instrument_id IN ({group_marks})
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        LIMIT 1
+        """,
+        group,
+    ).fetchone()
+    if active_events is None:
+        merged = conn.execute(
+            f"""
+            SELECT action_kind FROM corporate_actions
+            WHERE retired_at IS NULL AND action_kind IN ('MERGER', 'DEMERGER')
+              AND new_instrument_id IN ({group_marks})
+            ORDER BY id DESC LIMIT 1
+            """,
+            group,
+        ).fetchone()
+        if merged is not None:
+            word = str(merged["action_kind"]).lower()
+            raise ValueError(
+                f"This holding exists only through a {word}. Delete the {word} first to remove it."
+            )
 
     with write_tx(conn):
         if clean_pan:

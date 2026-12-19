@@ -800,6 +800,18 @@ class CorporateActionDto(BaseModel):
     ratio_num: str
     ratio_den: str
     retained_cost_pct: str | None
+    new_instrument_id: int | None = Field(
+        default=None, description="Merger/demerger/ISIN change: the new company's instrument id."
+    )
+    new_isin: str | None = Field(
+        default=None, description="New company or successor ISIN, for pre-filling an edit."
+    )
+    new_name: str | None = Field(
+        default=None, description="New company or successor name, for pre-filling an edit."
+    )
+    new_cost_pct: str | None = Field(
+        default=None, description="Demerger: share of cost given to the new company."
+    )
     source: str
     source_label: str = Field(description="Where the action came from, in words.")
     created_at: str

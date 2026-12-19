@@ -65,6 +65,7 @@ from chavanni.core.ledger.moves import (
     lot_queue_date,
     move_matches,
     order_replay_groups,
+    transfer_conversion_targets,
 )
 from chavanni.core.ledger.moves import match_fund_mergers as match_fund_mergers
 from chavanni.core.ledger.moves import match_own_transfers as match_own_transfers
@@ -4018,15 +4019,26 @@ def _held_before_action(
 def _held_units_for_debit(
     ledger: Ledger, held_by_account: dict[int, Decimal], account_id: int
 ) -> Decimal:
-    """Units held before the action for the debit's account or the same person's pooled accounts."""
-    acc = ledger.accounts.get(account_id)
+    """Units held before the action by the debit's account and the same person's brokers.
+
+    This is the same account rule credit explanation uses: the debit's own account plus the
+    same person's broker accounts (where shares bought through a broker sit), never another
+    demat account of the person.
+    """
+    acc = ledger.accounts.get(int(account_id))
     owner = acc.owner_pan if acc is not None else None
+    total = held_by_account.get(int(account_id), ZERO)
     if not owner:
-        return held_by_account.get(int(account_id), ZERO)
-    total = ZERO
+        return total
     for aid, units in held_by_account.items():
+        if int(aid) == int(account_id):
+            continue
         other = ledger.accounts.get(aid)
-        if other is not None and other.owner_pan == owner:
+        if (
+            other is not None
+            and other.owner_pan == owner
+            and _account_role(other) == "broker"
+        ):
             total += units
     return total
 
@@ -4325,6 +4337,98 @@ def _incoming_slices(
     return []
 
 
+def _converted_out_slice(
+    lot: OpenLot,
+    take: Decimal,
+    *,
+    out_ev: LedgerEvent,
+    target_instrument_id: int,
+    account_id: int,
+    owner_pan: str | None,
+) -> tuple[OpenLot | None, ClosedLotMatch, CarriedSlice]:
+    """Take `take` days units from a converted target lot and build its carried slice."""
+    full_lot = take == lot.remaining_units
+    if full_lot:
+        cost_amt = lot.remaining_cost
+        acq_fee = lot.remaining_fees
+        adj_amt = lot.bonus_stripping_adjustment
+        bonus_note = lot.bonus_stripping_note
+        updated: OpenLot | None = None
+    else:
+        frac = take / lot.remaining_units
+        cost_amt = lot.remaining_cost * frac
+        acq_fee = lot.remaining_fees * frac
+        adj_amt = lot.bonus_stripping_adjustment * frac
+        remaining_note = lot.bonus_stripping_note
+        if adj_amt > ZERO and remaining_note:
+            remaining_note = updated_bonus_cost_adjustment_note(
+                remaining_note, lot.bonus_stripping_adjustment - adj_amt
+            )
+            bonus_note = updated_bonus_cost_adjustment_note(remaining_note, adj_amt)
+        else:
+            bonus_note = lot.bonus_stripping_note
+        updated = replace(
+            lot,
+            remaining_units=lot.remaining_units - take,
+            remaining_cost=lot.remaining_cost - cost_amt,
+            remaining_fees=lot.remaining_fees - acq_fee,
+            bonus_stripping_adjustment=lot.bonus_stripping_adjustment - adj_amt,
+            bonus_stripping_note=remaining_note,
+            unit_cost=(
+                (lot.remaining_cost - cost_amt)
+                / (lot.remaining_units - take)
+                if lot.remaining_units - take > ZERO
+                else ZERO
+            ),
+        )
+    match_obj = ClosedLotMatch(
+        sell_event_id=out_ev.id,
+        sell_event_type=out_ev.event_type,
+        lot_id=lot.lot_id,
+        lot_event_type=lot.event_type,
+        account_id=account_id,
+        instrument_id=target_instrument_id,
+        owner_pan=owner_pan,
+        acq_date=lot.acq_date,
+        sell_date=out_ev.trade_date,
+        units=take,
+        cost_amount=cost_amt,
+        allocated_acq_fees=acq_fee,
+        sale_amount=ZERO,
+        allocated_sell_fees=ZERO,
+        stt=ZERO,
+        is_sgb_primary=lot.is_sgb_primary,
+        cost_known=lot.cost_known,
+        acquired_known=lot.acquired_known,
+        quality_note=lot.quality_note,
+        sale_price_known=True,
+        split_date=lot.split_date,
+        bonus_action_id=lot.bonus_action_id,
+        lot_account_id=lot.account_id,
+        bonus_stripping_adjustment=adj_amt,
+        bonus_stripping_note=bonus_note,
+        statement_bonus_credit_id=lot.statement_bonus_credit_id,
+        fmv_2018_per_unit=lot.fmv_2018_per_unit,
+        fmv_2018_carried=lot.fmv_2018_carried,
+        fmv_2018_source_instrument_id=lot.fmv_2018_source_instrument_id,
+        origin_event_id=(
+            lot.origin_event_id if lot.origin_event_id is not None else lot.lot_id
+        ),
+        transfer_rule_ids=lot.transfer_rule_ids,
+        fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
+    )
+    return (
+        updated,
+        match_obj,
+        CarriedSlice.from_match(
+            match_obj,
+            full_lot=full_lot,
+            recorded_on=lot.recorded_on,
+            out_event_id=out_ev.id,
+        ),
+    )
+
+
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -4346,6 +4450,7 @@ def _replay_core(
     cp_out: dict[tuple[int, int], list[Checkpoint]] = {}
     cycle_action_ids, cycle_instrument_ids = _corporate_action_cycle_ids(ledger)
     matches = move_matches(ledger, cutoff) if carry_moves else EventPairMatches()
+    conversions = transfer_conversion_targets(ledger)
     recognized_statement_events, statement_action_mismatches = _recognize_statement_action_events(
         ledger, cutoff, matches
     )
@@ -5011,6 +5116,36 @@ def _replay_core(
 
         ev_idx = 0
         produced_idx = 0
+
+        def _run_action_step(
+            step: object,
+            *,
+            _all_account_ids: list[int] = all_account_ids,
+            _lots_by_acc: dict[int, deque[OpenLot]] = lots_by_acc,
+            _group_owner_pan: str | None = group_owner_pan,
+            _instrument_kind: str = instrument_kind,
+            _awaiting_credit: dict[tuple[int, int], _PendingBonus] = awaiting_credit,
+            _instrument_id: int = instrument_id,
+            _split_credit_units: dict[tuple[int, int], Decimal] = split_credit_units,
+        ) -> None:
+            _run_action_step_guarded(
+                step,
+                _all_account_ids,
+                _lots_by_acc,
+                owner_pan=_group_owner_pan,
+                instrument_kind=_instrument_kind,
+                awaiting_credit=_awaiting_credit,
+                effects=corporate_action_effects,
+                ledger=ledger,
+                source_instrument_id=_instrument_id,
+                produced_lots=produced_lots,
+                share_effects=share_action_effects,
+                next_corporate_lot_id=next_corporate_lot_id,
+                split_credit_units=_split_credit_units,
+                closed_matches=closed_matches,
+                cutoff=cutoff,
+            )
+
         for day in timeline_dates:
             day_end = ev_idx
             while day_end < len(events_all) and events_all[day_end].trade_date == day:
@@ -5018,28 +5153,18 @@ def _replay_core(
             day_events = events_all[ev_idx:day_end]
             day_opening_decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
             demat_solved = False
-            # On one day the target's own actions run first (older splits/bonuses never touch
+            # On one day: first the target's own splits/bonuses (older actions never touch
             # shares arriving from a merger/demerger), then the arriving shares of a merger or
-            # demerger (an event on the target's own timeline), then that day's other rows.
+            # demerger (an event on the target's own timeline), then the company's own mergers
+            # and demergers that take shares out (which depend on shares arriving into it), then
+            # that day's rows.
+            due_steps = []
             while ca_idx < len(action_steps) and action_steps[ca_idx].on <= day:
-                _run_action_step_guarded(
-                    action_steps[ca_idx],
-                    all_account_ids,
-                    lots_by_acc,
-                    owner_pan=group_owner_pan,
-                    instrument_kind=instrument_kind,
-                    awaiting_credit=awaiting_credit,
-                    effects=corporate_action_effects,
-                    ledger=ledger,
-                    source_instrument_id=instrument_id,
-                    produced_lots=produced_lots,
-                    share_effects=share_action_effects,
-                    next_corporate_lot_id=next_corporate_lot_id,
-                    split_credit_units=split_credit_units,
-                    closed_matches=closed_matches,
-                    cutoff=cutoff,
-                )
+                due_steps.append(action_steps[ca_idx])
                 ca_idx += 1
+            for step in due_steps:
+                if step.action.action_kind not in SHARE_CORPORATE_ACTION_KINDS:
+                    _run_action_step(step)
             while produced_idx < len(group_produced) and group_produced[produced_idx][0] <= day:
                 _ex_date, incoming_lot, _aid, _sid = group_produced[produced_idx]
                 produced_idx += 1
@@ -5051,6 +5176,9 @@ def _replay_core(
                     lots_by_acc[incoming_lot.account_id] = deque(
                         sorted(lots, key=_lot_order_key)
                     )
+            for step in due_steps:
+                if step.action.action_kind in SHARE_CORPORATE_ACTION_KINDS:
+                    _run_action_step(step)
             match_start = len(closed_matches)
             pre_taken = False
             post_taken = False
@@ -5222,6 +5350,20 @@ def _replay_core(
                             if remaining_units <= ZERO:
                                 continue
                             qty = remaining_units
+                    in_conv = conversions.get(ev.id)
+                    in_is_matched_own = (
+                        carry_moves
+                        and ev.id in matched_in_ids
+                        and matches.kinds.get(matches.in_to_out.get(ev.id, -1)) == "own_transfer"
+                    )
+                    if (
+                        in_is_matched_own
+                        and in_conv is not None
+                        and in_conv.action_kind == "SPLIT"
+                        and in_conv.applies_to(ev)
+                        and in_conv.target_instrument_id == instrument_id
+                    ):
+                        qty = in_conv.target_units
                     # An original acquisition date (a merger or transfer, or a purchase date the
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
                     facts_event = ev
@@ -5261,6 +5403,58 @@ def _replay_core(
                             ):
                                 split_date = ca.ex_date
                     new_lots: list[OpenLot]
+                    if (
+                        in_is_matched_own
+                        and in_conv is not None
+                        and in_conv.action_kind == "MERGER"
+                        and in_conv.applies_to(ev)
+                        and in_conv.target_instrument_id != instrument_id
+                    ):
+                        out_id = matches.in_to_out[ev.id]
+                        out_ev = events_by_id.get(out_id)
+                        slices = (
+                            _incoming_slices(
+                                ev.id,
+                                out_id,
+                                matches,
+                                carried_slices,
+                                preset_slices,
+                                nps_fallback_used,
+                            )
+                            if out_ev is not None
+                            else []
+                        )
+                        if out_ev is not None and slices:
+                            target_lots = carried_incoming_lots(
+                                ledger,
+                                ev,
+                                instrument_id=in_conv.target_instrument_id,
+                                account_id=aid,
+                                owner_pan=group_owner_pan,
+                                qty=in_conv.target_units,
+                                amount=amount,
+                                fees=fees,
+                                facts=facts,
+                                acq_date=acq_date,
+                                split_date=split_date,
+                                out_ev=out_ev,
+                                out_qty=sum((s.source_units for s in slices), ZERO),
+                                slices=slices,
+                                match_kind="own_transfer",
+                                next_lot_id=next_lot_id,
+                            )
+                            for target_lot in target_lots:
+                                produced_lots[
+                                    (in_conv.target_instrument_id, aid)
+                                ].append(
+                                    (
+                                        ev.trade_date,
+                                        target_lot,
+                                        in_conv.action_id,
+                                        instrument_id,
+                                    )
+                                )
+                            continue
                     if carry_moves and ev.id in matched_in_ids:
                         out_id = matches.in_to_out[ev.id]
                         out_ev = events_by_id.get(out_id)
@@ -5334,33 +5528,6 @@ def _replay_core(
                             for lot in new_lots
                         ]
                     if (
-                        ev.event_type
-                        in (
-                            "BUY",
-                            "TRANSFER_IN",
-                            "SWITCH_IN_MERGER",
-                            "OPENING_LOT",
-                            "BONUS",
-                            "SEGREGATION",
-                            "SGB_ISSUE",
-                        )
-                        and ledger.corporate_actions.get(instrument_id)
-                        and not (carry_moves and ev.id in matched_in_ids)
-                    ):
-                        new_lots = _apply_in_transit_actions(
-                            ledger,
-                            new_lots,
-                            ev,
-                            instrument_id=instrument_id,
-                            account_id=aid,
-                            owner_pan=group_owner_pan,
-                            produced_lots=produced_lots,
-                            share_effects=share_action_effects,
-                            next_corporate_lot_id=next_corporate_lot_id,
-                            closed_matches=closed_matches,
-                            cycle_action_ids=cycle_action_ids,
-                        )
-                    if (
                         instrument_kind == "nps"
                         and ev.event_type == "BUY"
                         and aid in pending_charge
@@ -5402,6 +5569,78 @@ def _replay_core(
                         total_stt = _stt_from_detail(ev.detail)
                     if qty_to_close <= ZERO:
                         continue
+                    out_conv = conversions.get(ev.id)
+                    if (
+                        out_conv is not None
+                        and out_conv.action_kind == "SPLIT"
+                        and out_conv.applies_to(ev)
+                        and out_conv.target_instrument_id == instrument_id
+                    ):
+                        qty_to_close = out_conv.target_units
+                        total_sell_qty = qty_to_close
+                        if qty_to_close <= ZERO:
+                            continue
+                    if (
+                        out_conv is not None
+                        and out_conv.action_kind == "MERGER"
+                        and out_conv.applies_to(ev)
+                        and instrument_id == out_conv.old_instrument_id
+                    ):
+                        target_key = (out_conv.target_instrument_id, aid)
+                        entries = produced_lots.get(target_key, [])
+                        candidate_idx = [
+                            idx
+                            for idx, (entry_day, entry_lot, entry_aid, entry_sid) in enumerate(
+                                entries
+                            )
+                            if entry_aid == out_conv.action_id and entry_lot.remaining_units > ZERO
+                        ]
+                        candidate_idx.sort(
+                            key=lambda idx: (
+                                entries[idx][0],
+                                entries[idx][1].fifo_key
+                                or (entries[idx][1].acq_date, 0, entries[idx][1].lot_id),
+                            )
+                        )
+                        available = sum((entries[idx][1].remaining_units for idx in candidate_idx), ZERO)
+                        if available >= out_conv.target_units:
+                            needed = out_conv.target_units
+                            slices: list[CarriedSlice] = []
+                            replacements: dict[int, tuple[date, OpenLot, int, int] | None] = {}
+                            for idx in candidate_idx:
+                                if needed <= ZERO:
+                                    break
+                                entry_day, entry_lot, entry_aid, entry_sid = entries[idx]
+                                take = min(needed, entry_lot.remaining_units)
+                                updated, match_obj, carried_slice = _converted_out_slice(
+                                    entry_lot,
+                                    take,
+                                    out_ev=ev,
+                                    target_instrument_id=out_conv.target_instrument_id,
+                                    account_id=aid,
+                                    owner_pan=group_owner_pan,
+                                )
+                                closed_matches.append(match_obj)
+                                slices.append(carried_slice)
+                                replacements[idx] = (
+                                    None
+                                    if updated is None
+                                    else (entry_day, updated, entry_aid, entry_sid)
+                                )
+                                needed -= take
+                            if replacements:
+                                new_entries = []
+                                for idx, entry in enumerate(entries):
+                                    if idx in replacements:
+                                        repl = replacements[idx]
+                                        if repl is not None:
+                                            new_entries.append(repl)
+                                    else:
+                                        new_entries.append(entry)
+                                produced_lots[target_key] = new_entries
+                            if ev.id in matched_out_ids:
+                                carried_slices[matches.out_to_in[ev.id]] = slices
+                            continue
                     if broker_assigned and _account_role(ledger.accounts[aid]) == "broker":
                         # The sold units may have come out of any demat, so each one's last
                         # statement promises that many fewer units now.

@@ -42,8 +42,8 @@ from chavanni.core.ledger.fmv_2018 import (
     format_fmv_value,
 )
 from chavanni.core.ledger.isin_history import (
-    canonical_instrument_id,
     clean_isin,
+    instrument_group_ids,
     isin_map,
     resolve_isin_row,
 )
@@ -1365,15 +1365,22 @@ def preview_corporate_action(
             raise HTTPException(
                 status_code=404, detail=f"Corporate action #{replacing_id} not found."
             )
-        same_inst = canonical_instrument_id(
-            conn, int(old["instrument_id"])
-        ) == canonical_instrument_id(conn, int(body.instrument_id))
-        if not same_inst or str(old["action_kind"]).upper() != str(body.action_kind or "").strip().upper():
+        old_source = int(old["instrument_id"])
+        source_group = set(instrument_group_ids(conn, old_source))
+        body_group = set(instrument_group_ids(conn, int(body.instrument_id)))
+        same_inst = bool(source_group & body_group)
+        from_target = False
+        if not same_inst and old["new_instrument_id"] is not None:
+            target_group = set(instrument_group_ids(conn, int(old["new_instrument_id"])))
+            from_target = bool(target_group & body_group)
+        if not (same_inst or from_target) or str(old["action_kind"]).upper() != str(body.action_kind or "").strip().upper():
             raise HTTPException(
                 status_code=400,
                 detail="An action's kind and instrument cannot be changed.",
             )
         payload = body.model_dump()
+        if from_target:
+            payload["instrument_id"] = old_source
         old_detail = json.loads(old["detail"] or "{}")
         old_target_isin = None
         if old["new_instrument_id"] is not None:

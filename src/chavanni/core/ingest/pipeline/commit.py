@@ -836,16 +836,18 @@ def _import_transaction(
             other_by_pi[pi].append(row)
 
     current_groups: dict[str, _GroupRunInfo] = {}
+    group_link_groups = link_resolution(conn)
     for pi, rows in dep_by_pi.items():
         pan, iid = pi
         first = rows[0]
         gkey = f"{pan}:{first.event.instrument_key}"
+        iid_group = set(group_link_groups.group_of(int(iid)))
         has_broker = any(
             r.event.event_type in BROKER_EVENT_TYPES for r in other_by_pi.get(pi, [])
         )
         if not has_broker:
             for ev in pre_live.events_by_id.values():
-                if ev.instrument_id != iid:
+                if int(ev.instrument_id) not in iid_group:
                     continue
                 acc = pre_live.accounts.get(ev.account_id)
                 if (
