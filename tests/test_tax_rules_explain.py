@@ -26,6 +26,7 @@ from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.gains import loss_set_off_note, realized_gains
 from chavanni.core.tax.rules import (
     TAX_RULES,
+    add_months,
     classify_disposal,
     estimate_leaves_out,
     fy_tax_labels,
@@ -96,6 +97,14 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
         ),
         "holding_unlisted_pre_2024": ("verified", "the periods and the date of change"),
         "holding_unlisted_from_2024": ("verified", "the periods and the date of change"),
+        "holding_listed_unit_same_result": (
+            "verified",
+            "short-term at 12 months or less and long-term after more than 24 months",
+        ),
+        "holding_undated_units": (
+            "unverified",
+            "showing that part of a sale as unknown because its FIFO order depends on a missing purchase date",
+        ),
         "holding_sgb_listed": (
             "unverified",
             "whether an SGB held as an RBI Certificate of Holding, not in demat, is a",
@@ -908,7 +917,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "equity",
             "equity_oriented",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: "holding_12m",
+            lambda d, acq: "holding_12m",
             {"holding_12m": 12},
         ),
         (
@@ -916,7 +925,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "mutual_fund",
             "equity_oriented",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: "holding_12m",
+            lambda d, acq: "holding_12m",
             {"holding_12m": 12},
         ),
         (
@@ -924,7 +933,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "etf",
             "equity_oriented",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: "holding_12m",
+            lambda d, acq: "holding_12m",
             {"holding_12m": 12},
         ),
         (
@@ -932,17 +941,27 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "etf",
             "other",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: (
-                "holding_listed_unit_from_2024" if d >= date(2024, 7, 23) else "holding_listed_unit_pre_2024"
+            lambda d, acq: (
+                "holding_listed_unit_pre_2024"
+                if d < date(2024, 7, 23)
+                else (
+                    "holding_listed_unit_from_2024"
+                    if d > add_months(acq, 12) and d <= add_months(acq, 24)
+                    else "holding_listed_unit_same_result"
+                )
             ),
-            {"holding_listed_unit_pre_2024": 36, "holding_listed_unit_from_2024": 12},
+            {
+                "holding_listed_unit_pre_2024": 36,
+                "holding_listed_unit_from_2024": 12,
+                "holding_listed_unit_same_result": 12,
+            },
         ),
         (
             "unlisted-gold-fund",
             "mutual_fund",
             "other",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: (
+            lambda d, acq: (
                 "holding_unlisted_from_2024" if d >= date(2024, 7, 23) else "holding_unlisted_pre_2024"
             ),
             {"holding_unlisted_pre_2024": 36, "holding_unlisted_from_2024": 24},
@@ -961,7 +980,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
                     sell_event_type="SELL",
                     lot_event_type="BUY",
                 )
-                expected = expected_rule(sell)
+                expected = expected_rule(sell, acq)
                 assert expected in d.rule_ids, (name, sell, acq, d.rule_ids)
                 for rid in d.rule_ids:
                     rule = TAX_RULES[rid]
@@ -1510,14 +1529,18 @@ def test_explain_table_all_asset_classes_dates_exchange_and_rule_dates_in_force(
                 # Every taxable SGB row is unverified (listed / certificate reading is not settled).
                 if kind == "sgb" and d.term != "EXEMPT":
                     assert d.rule_evidence == "unverified", (name, sell, d.rule_ids)
-                # Listed non-equity units after 23 Jul 2024 are Supported (12-month reading).
+                # Listed non-equity units after 23 Jul 2024: the Supported 12-month reading is
+                # cited only when 12-24 months; up to 12 or over 24 months the general 24-month
+                # rule is cited and the result is Verified.
                 if name == "gold-etf" and sell >= date(2024, 7, 23):
-                    assert (
-                        "holding_listed_unit_from_2024" in d.rule_ids
-                        or d.rule_ids == ("before_fy2017_18_unchecked",)
-                    )
-                    if "holding_listed_unit_from_2024" in d.rule_ids:
+                    over_12 = sell > add_months(acq, 12)
+                    over_24 = sell > add_months(acq, 24)
+                    if over_12 and not over_24:
+                        assert "holding_listed_unit_from_2024" in d.rule_ids
                         assert d.rule_evidence == "supported"
+                    else:
+                        assert "holding_listed_unit_same_result" in d.rule_ids
+                        assert d.rule_evidence == "verified"
 
 
 @pytest.mark.parametrize("sell", [date(2017, 4, 3), date(2017, 11, 1), date(2018, 1, 31), date(2018, 3, 28)])
@@ -1615,3 +1638,10 @@ def test_loss_order_note_names_each_bucket_once() -> None:
     note = loss_set_off_note("2025-26")
     assert note.count("equity LTCG") == 1
     assert "equity LTCG s.112A, then lower rates" in note
+
+
+def test_listed_unit_same_result_rule_does_not_talk_about_unlisted_units() -> None:
+    rule = TAX_RULES["holding_listed_unit_same_result"]
+    assert "Unlisted" not in rule.sentence
+    assert "12 months or less" in rule.sentence
+    assert "more than 24 months" in rule.sentence

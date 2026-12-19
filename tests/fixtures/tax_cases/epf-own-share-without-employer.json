@@ -1,0 +1,93 @@
+{
+  "id": "epf-own-share-without-employer",
+  "title": "Provident fund contributions in a year without an employer's share",
+  "rules": [
+    "epf-taxable-interest"
+  ],
+  "financial_year": "2021-22",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "epf",
+        "pan": "ABCDE1234F",
+        "kind": "epf",
+        "institution": "EPFO",
+        "number": "E-1"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "PF",
+        "kind": "epf",
+        "name": "Provident fund",
+        "isin": null,
+        "facts": {}
+      }
+    ],
+    "transactions": [
+      {
+        "id": "c1",
+        "date": "2021-04-05",
+        "account": "epf",
+        "instrument": "PF",
+        "type": "CONTRIBUTION",
+        "units": "0",
+        "amount": "600000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {
+          "employee": "600000.00",
+          "employer": "0.00"
+        }
+      },
+      {
+        "id": "i1",
+        "date": "2022-03-31",
+        "account": "epf",
+        "instrument": "PF",
+        "type": "INTEREST",
+        "units": "0",
+        "amount": "48000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [],
+    "totals": {
+      "epf_taxable_interest": "8000.00",
+      "epf_exempt_interest": "40000.00"
+    }
+  },
+  "working": [
+    "FY 2021-22: Income-tax Act, 1961, s.10(12) first and second provisos and Rule 9D apply (FA21; the 2025 Act does not apply).",
+    "Contribution c1 on 2021-04-05: employee share = 600000.00, employer share = 0.00; total contribution = 600000.00 + 0.00 = 600000.00.",
+    "Every contribution of the fund year records both employee and employer amounts and the employer part is 0.00, so the fund has no employer contribution and the threshold is 500000.00 (s.10(12) second proviso; Rule 9D).",
+    "Excess own contribution that enters the taxable account = 600000.00 - 500000.00 = 100000.00.",
+    "Contribution in the non-taxable account = 600000.00 - 100000.00 = 500000.00 (total balance = 500000.00 + 100000.00 = 600000.00).",
+    "Interest i1 on 2022-03-31 = 48000.00 is split using the fund-year balances before the credit: taxable interest = 48000.00 x (100000.00 / 600000.00) = 8000.00; exempt interest = 48000.00 x (500000.00 / 600000.00) = 40000.00.",
+    "Check: 8000.00 + 40000.00 = 48000.00. No withdrawals or opening balance change either account.",
+    "Charges and STT on c1 and i1 are 0.00 and do not change these figures.",
+    "The rules do not prescribe how interest within a year is apportioned (EPFO credits on monthly balances); the balance-proportional split above is the reading used here because the fund's own taxable-interest statement is not in the input."
+  ],
+  "working_b": [
+    "The contribution of 5 Apr 2021 is on or after 1 Apr 2021, so it counts toward the threshold.",
+    "The employer's part is 0.00 in the year's only contribution, so the threshold is 5,00,000, not 2,50,000.",
+    "Taxable account: 600000.00 - 500000.00 = 100000.00.",
+    "Non-taxable account: 600000.00 - 100000.00 = 500000.00. There is no balance at 31 Mar 2021 on record.",
+    "Both parts come from one contribution on one day and nothing is withdrawn, so each part earns interest for the same time and the interest is split by amount.",
+    "Taxable interest: 48000.00 x 100000.00 / 600000.00 = 8000.00.",
+    "Exempt interest: 48000.00 - 8000.00 = 40000.00.",
+    "Evidence: threshold and two-account method Verified (s.10(11)-(12), Rule 9D). How interest is apportioned within a year is Unverified in general; the equal timing here leaves no difference.",
+    "Taxable interest is taxed at slab rates, so no estimated tax is given."
+  ]
+}

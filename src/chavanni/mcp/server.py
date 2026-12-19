@@ -75,6 +75,7 @@ from chavanni.core.ledger.quality import (
     total_quality,
 )
 from chavanni.core.log_redaction import redact_text, uvicorn_log_config
+from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan, mask_pran
 from chavanni.core.settings import (
     McpTokenCheck,
@@ -104,7 +105,7 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import RULES_DISCLAIMER, rules_payload
+from chavanni.core.tax.rules import RULES_DISCLAIMER, rule_evidence_for, rules_payload
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
@@ -206,7 +207,7 @@ def _sgb_payload(isin: str | None, metadata: dict) -> dict[str, Any] | None:
         "series_name": details.series_name,
         "issue_date": details.issue_date.isoformat() if details.issue_date else None,
         "maturity_date": details.maturity_date.isoformat() if details.maturity_date else None,
-        "face_value": f"{details.face_value:.2f}" if details.face_value is not None else None,
+        "face_value": f"{to_paisa(details.face_value):.2f}" if details.face_value is not None else None,
         "coupon_pct": f"{details.coupon_pct:.2f}" if details.coupon_pct is not None else None,
         "source_issue": details.source_issue,
         "source_isin": details.source_isin,
@@ -324,9 +325,29 @@ def _family_estimate_note(reps: Iterable[GainsReport | TaxHarvestReport]) -> str
     )
 
 
+def _exemption_order_fields(reps: Iterable[GainsReport | TaxHarvestReport], fy: str) -> dict[str, Any]:
+    """The FY 2024-25 exemption-order note and rule, or empty fields when it does not apply."""
+    reps = list(reps)
+    ids: list[str] = []
+    notes: list[str] = []
+    for rep in reps:
+        for rid in getattr(rep, "exemption_order_rule_ids", ()):
+            if rid not in ids:
+                ids.append(rid)
+        note = getattr(rep, "exemption_order_note", None)
+        if note and note not in notes:
+            notes.append(note)
+    return {
+        "exemption_order_rule_ids": ids,
+        "exemption_order_rules": rules_payload(ids, fy),
+        "exemption_order_rule_evidence": rule_evidence_for(ids),
+        "exemption_order_note": " ".join(notes) if notes else None,
+    }
+
+
 def _headroom(value: Decimal, complete: bool) -> str | None:
     """The 112A room left as text, or None while any sale is left out (#13, #15)."""
-    return f"{value:.2f}" if complete else None
+    return f"{to_paisa(value):.2f}" if complete else None
 
 
 def _join_notes(*notes: str | None) -> str | None:
@@ -348,20 +369,21 @@ def _format_gains_report(
         "fy": rep.fy,
         "scope": masked,
         "pan": masked,
-        "ltcg_112a_gain": f"{rep.ltcg_112a_gain:.2f}",
-        "ltcg_112a_exemption_limit": f"{rep.ltcg_112a_exemption_limit:.2f}",
+        "ltcg_112a_gain": f"{to_paisa(rep.ltcg_112a_gain):.2f}",
+        "ltcg_112a_exemption_limit": f"{to_paisa(rep.ltcg_112a_exemption_limit):.2f}",
         "ltcg_112a_headroom": _headroom(rep.ltcg_112a_headroom, rep.totals_complete),
         "estimate_note": rep.estimate_note,
         "estimate_leaves_out": list(rep.estimate_leaves_out),
+        **_exemption_order_fields([rep], rep.fy),
         "rules_disclaimer": RULES_DISCLAIMER,
-        "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
-        "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
-        "stcg_slab_gain": f"{rep.stcg_slab_gain:.2f}",
-        "ltcg_112_gain": f"{rep.ltcg_112_gain:.2f}",
-        "exempt_gain": f"{rep.exempt_gain:.2f}",
-        "estimated_stcg_111a_tax": f"{rep.estimated_stcg_111a_tax:.2f}",
-        "estimated_ltcg_112a_tax": f"{rep.estimated_ltcg_112a_tax:.2f}",
-        "estimated_ltcg_112_tax": f"{rep.estimated_ltcg_112_tax:.2f}",
+        "ltcg_112a_taxable": f"{to_paisa(rep.ltcg_112a_taxable):.2f}",
+        "stcg_111a_gain": f"{to_paisa(rep.stcg_111a_gain):.2f}",
+        "stcg_slab_gain": f"{to_paisa(rep.stcg_slab_gain):.2f}",
+        "ltcg_112_gain": f"{to_paisa(rep.ltcg_112_gain):.2f}",
+        "exempt_gain": f"{to_paisa(rep.exempt_gain):.2f}",
+        "estimated_stcg_111a_tax": f"{to_paisa(rep.estimated_stcg_111a_tax):.2f}",
+        "estimated_ltcg_112a_tax": f"{to_paisa(rep.estimated_ltcg_112a_tax):.2f}",
+        "estimated_ltcg_112_tax": f"{to_paisa(rep.estimated_ltcg_112_tax):.2f}",
         "rows_count": len(rep.rows),
         # Sales whose tax class is a guess: their section, rate and every total above are not verified.
         "guessed_class_count": rep.guessed_class_count,
@@ -373,7 +395,7 @@ def _format_gains_report(
             _format_incomplete_row(r, masked, pan_id=pan_id, fy=rep.fy)
             for r in rep.incomplete_rows[:limit]
         ],
-        "speculative_gain": f"{rep.speculative_gain:.2f}",
+        "speculative_gain": f"{to_paisa(rep.speculative_gain):.2f}",
         "speculative_rows_count": rep.speculative_rows_count,
         "speculative_rows": [
             _format_speculative_row(r, masked, fy=rep.fy) for r in rep.speculative_rows[:limit]
@@ -412,9 +434,9 @@ def _format_gains_report(
                 "holding_days": r.holding_days,
                 "holding_from": r.holding_from.isoformat(),
                 "units": f"{r.units:.4f}",
-                "cost_of_acquisition": f"{r.cost_of_acquisition:.2f}",
-                "sale_consideration": f"{r.sale_consideration:.2f}",
-                "gain": f"{r.gain:.2f}",
+                "cost_of_acquisition": f"{to_paisa(r.cost_of_acquisition):.2f}",
+                "sale_consideration": f"{to_paisa(r.sale_consideration):.2f}",
+                "gain": f"{to_paisa(r.gain):.2f}",
                 "term": r.term,
                 "section": r.section,
                 "tax_rate_pct": str(r.tax_rate_pct) if r.tax_rate_pct is not None else None,
@@ -433,10 +455,10 @@ def _format_gains_report(
                 "unsupported_note": r.unsupported_note,
                 "loss_not_set_off": r.loss_not_set_off,
                 "fmv_2018_source": r.fmv_2018_source,
-                "bonus_stripping_loss_ignored": f"{r.bonus_stripping_loss_ignored:.2f}",
-                "bonus_stripping_cost_adjustment": f"{r.bonus_stripping_cost_adjustment:.2f}",
+                "bonus_stripping_loss_ignored": f"{to_paisa(r.bonus_stripping_loss_ignored):.2f}",
+                "bonus_stripping_cost_adjustment": f"{to_paisa(r.bonus_stripping_cost_adjustment):.2f}",
                 "bonus_stripping_unallocated_loss": (
-                    f"{r.bonus_stripping_unallocated_loss:.2f}"
+                    f"{to_paisa(r.bonus_stripping_unallocated_loss):.2f}"
                 ),
                 "bonus_stripping_note": r.bonus_stripping_note,
                 **(
@@ -475,11 +497,12 @@ def _format_incomplete_row(
         "acq_date": r.acq_date.isoformat() if r.acq_date else None,
         "sell_date": r.sell_date.isoformat(),
         "units": f"{r.units:.4f}",
-        "cost_of_acquisition": f"{r.actual_cost:.2f}" if r.actual_cost is not None else None,
-        "sale_consideration": f"{r.sale_consideration:.2f}" if r.sale_consideration is not None else None,
+        "cost_of_acquisition": f"{to_paisa(r.actual_cost):.2f}" if r.actual_cost is not None else None,
+        "sale_consideration": f"{to_paisa(r.sale_consideration):.2f}" if r.sale_consideration is not None else None,
         "gain": None,
         "term": r.term,
         "section": r.section,
+        "tax_rate_pct": str(r.tax_rate_pct) if r.tax_rate_pct is not None else None,
         "section_label": r.section_label or r.section,
         "rule_ids": list(r.rule_ids),
         "rules": rules_payload(r.rule_ids, fy),
@@ -514,13 +537,13 @@ def _format_speculative_row(
         "buy_date": r.buy_date.isoformat(),
         "sell_date": r.sell_date.isoformat(),
         "units": f"{r.units:.4f}",
-        "buy_amount": f"{r.buy_amount:.2f}",
-        "buy_fees": f"{r.buy_fees:.2f}",
-        "buy_stt": f"{r.buy_stt:.2f}",
-        "sale_amount": f"{r.sale_amount:.2f}",
-        "sale_fees": f"{r.sale_fees:.2f}",
-        "sale_stt": f"{r.sale_stt:.2f}",
-        "gain": f"{r.gain:.2f}",
+        "buy_amount": f"{to_paisa(r.buy_amount):.2f}",
+        "buy_fees": f"{to_paisa(r.buy_fees):.2f}",
+        "buy_stt": f"{to_paisa(r.buy_stt):.2f}",
+        "sale_amount": f"{to_paisa(r.sale_amount):.2f}",
+        "sale_fees": f"{to_paisa(r.sale_fees):.2f}",
+        "sale_stt": f"{to_paisa(r.sale_stt):.2f}",
+        "gain": f"{to_paisa(r.gain):.2f}",
         "rule_ids": list(r.rule_ids),
         "section_label": r.section_label,
         "rules": rules_payload(r.rule_ids, fy),
@@ -552,17 +575,17 @@ def _format_harvest_suggestion(
         "sale_date": c.sale_date.isoformat(),
         "price": harvest_decimal_text(c.price, 2),
         "price_date": c.price_date.isoformat(),
-        "sale_amount": f"{c.sale_amount:.2f}",
+        "sale_amount": f"{to_paisa(c.sale_amount):.2f}",
         "units": harvest_decimal_text(c.units, 4),
-        "short_term_gain": f"{c.short_term_gain:.2f}",
-        "long_term_gain": f"{c.long_term_gain:.2f}",
-        "total_gain": f"{c.total_gain:.2f}",
+        "short_term_gain": f"{to_paisa(c.short_term_gain):.2f}",
+        "long_term_gain": f"{to_paisa(c.long_term_gain):.2f}",
+        "total_gain": f"{to_paisa(c.total_gain):.2f}",
         "rule_ids": list(c.rule_ids),
         "rules": rules_payload(c.rule_ids, fy),
         "rule_evidence": c.rule_evidence,
         "assumptions": list(c.assumptions),
         "section_labels": list(c.section_labels),
-        "bonus_stripping_adjustment": f"{c.bonus_stripping_adjustment:.2f}",
+        "bonus_stripping_adjustment": f"{to_paisa(c.bonus_stripping_adjustment):.2f}",
         "bonus_stripping_note": c.bonus_stripping_note,
         "warnings": [{"code": w.code, "message": w.message} for w in c.warnings],
         "rule_notes": list(c.rule_notes),
@@ -603,16 +626,17 @@ def _harvest_summary(
         "fy": res.fy,
         "scope": scope,
         "pan": mask_pan(pan) if pan else None,
-        "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
-        "ltcg_112a_limit": f"{res.ltcg_112a_limit:.2f}",
+        "ltcg_112a_realized": f"{to_paisa(res.ltcg_112a_realized):.2f}",
+        "ltcg_112a_limit": f"{to_paisa(res.ltcg_112a_limit):.2f}",
         "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
         "estimate_note": res.estimate_note,
-        "stcg_realized": f"{res.stcg_realized:.2f}",
+        "stcg_realized": f"{to_paisa(res.stcg_realized):.2f}",
         "excluded_sales_count": res.excluded_sales_count,
         "totals_complete": res.totals_complete,
         "headroom_note": res.headroom_note,
         "loss_offset_note": res.loss_offset_note,
         "estimate_leaves_out": list(res.estimate_leaves_out),
+        **_exemption_order_fields([res], res.fy),
         "rules_disclaimer": RULES_DISCLAIMER,
         "option_note": res.option_note,
         "separate_lists_note": res.separate_lists_note,
@@ -886,18 +910,18 @@ def create_mcp_server(
             "bucket": bucket,
             "holdings_count": len(hs),
             "priced_holdings_count": len(valued),
-            "total_invested": f"{invested:.2f}" if invested is not None else None,
-            "net_worth": f"{net_worth:.2f}" if net_worth is not None else None,
-            "unrealized_gain": f"{gain:.2f}" if gain is not None else None,
+            "total_invested": f"{to_paisa(invested):.2f}" if invested is not None else None,
+            "net_worth": f"{to_paisa(net_worth):.2f}" if net_worth is not None else None,
+            "unrealized_gain": f"{to_paisa(gain):.2f}" if gain is not None else None,
             "unrealized_gain_pct": (
                 f"{totals.gain_pct:.1f}" if totals.gain_pct is not None else None
             ),
-            "bonus_stripping_adjustment": f"{totals.bonus_stripping_adjustment:.2f}",
+            "bonus_stripping_adjustment": f"{to_paisa(totals.bonus_stripping_adjustment):.2f}",
             # Invested and gain leave out holdings with an unknown cost (priced only) and holdings
             # with no price (counted only as unpriced, whatever their cost). XIRR leaves out ones
             # with an unknown cost or purchase date (net worth includes the priced ones).
             "cost_unknown_count": totals.cost_unknown_count,
-            "cost_unknown_value": f"{totals.cost_unknown_value:.2f}" if totals.cost_unknown_count else None,
+            "cost_unknown_value": f"{to_paisa(totals.cost_unknown_value):.2f}" if totals.cost_unknown_count else None,
             "unpriced_count": totals.unpriced_count,
             "xirr_excluded_count": totals.xirr_excluded_count,
             # XIRR also leaves out instruments with a sale that has no known price, a transfer out
@@ -912,7 +936,7 @@ def create_mcp_server(
                 }
                 for code, n in totals.left_out_counts
             ],
-            "day_change": f"{day_summary.change:.2f}" if day_summary.change is not None else None,
+            "day_change": f"{to_paisa(day_summary.change):.2f}" if day_summary.change is not None else None,
             "day_change_pct": f"{day_summary.change_pct:.1f}" if day_summary.change_pct is not None else None,
             "day_change_holdings_count": day_summary.holdings_count,
             "day_change_dates": [d.isoformat() for d in day_summary.dates],
@@ -1003,16 +1027,16 @@ def create_mcp_server(
                 "ter": str(h.ter) if h.ter is not None else None,
                 "units": f"{h.units:.4f}",
                 "avg_cost": f"{h.avg_cost:.4f}" if h.avg_cost is not None else None,
-                "cost_basis": f"{h.cost_basis:.2f}" if h.cost_basis is not None else None,
-                "latest_price": f"{h.latest_price:.2f}" if h.latest_price is not None else None,
+                "cost_basis": f"{to_paisa(h.cost_basis):.2f}" if h.cost_basis is not None else None,
+                "latest_price": f"{to_paisa(h.latest_price):.2f}" if h.latest_price is not None else None,
                 "price_date": h.price_date.isoformat() if h.price_date else None,
                 "price_source": h.price_source,
-                "market_value": f"{h.market_value:.2f}" if h.market_value is not None else None,
-                "unrealized_gain": f"{h.unrealized_gain:.2f}" if h.unrealized_gain is not None else None,
+                "market_value": f"{to_paisa(h.market_value):.2f}" if h.market_value is not None else None,
+                "unrealized_gain": f"{to_paisa(h.unrealized_gain):.2f}" if h.unrealized_gain is not None else None,
                 "unrealized_gain_pct": (
                     f"{h.unrealized_gain_pct:.1f}" if h.unrealized_gain_pct is not None else None
                 ),
-                "day_change": f"{h.day_change:.2f}" if h.day_change is not None else None,
+                "day_change": f"{to_paisa(h.day_change):.2f}" if h.day_change is not None else None,
                 "day_change_pct": str(h.day_change_pct) if h.day_change_pct is not None else None,
                 "xirr_pct": str(h.xirr_pct) if h.xirr_pct is not None else None,
                 "xirr_annualised": h.xirr_annualised,
@@ -1062,11 +1086,11 @@ def create_mcp_server(
                     if h.kind == "nps" and h.instrument_id in ledger.instruments
                     else None
                 ),
-                "bonus_stripping_adjustment": f"{h.bonus_stripping_adjustment:.2f}",
-                "tax_cost_basis": f"{h.tax_cost_basis:.2f}" if h.tax_cost_basis is not None else None,
+                "bonus_stripping_adjustment": f"{to_paisa(h.bonus_stripping_adjustment):.2f}",
+                "tax_cost_basis": f"{to_paisa(h.tax_cost_basis):.2f}" if h.tax_cost_basis is not None else None,
                 "paid_avg_cost": f"{h.paid_avg_cost:.4f}" if h.paid_avg_cost is not None else None,
                 "paid_unrealized_gain": (
-                    f"{h.paid_unrealized_gain:.2f}" if h.paid_unrealized_gain is not None else None
+                    f"{to_paisa(h.paid_unrealized_gain):.2f}" if h.paid_unrealized_gain is not None else None
                 ),
                 "paid_unrealized_gain_pct": (
                     f"{h.paid_unrealized_gain_pct:.1f}"
@@ -1190,21 +1214,21 @@ def create_mcp_server(
                     "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
                     "remaining_units": f"{lot.remaining_units:.4f}",
                     "unit_cost": f"{lot.unit_cost:.4f}" if lot.cost_known else None,
-                    "remaining_cost": f"{lot.remaining_cost:.2f}" if lot.cost_known else None,
+                    "remaining_cost": f"{to_paisa(lot.remaining_cost):.2f}" if lot.cost_known else None,
                     "paid_unit_cost": f"{lot.paid_unit_cost:.4f}" if lot.cost_known else None,
                     "paid_remaining_cost": (
-                        f"{lot.paid_remaining_cost:.2f}" if lot.cost_known else None
+                        f"{to_paisa(lot.paid_remaining_cost):.2f}" if lot.cost_known else None
                     ),
-                    "bonus_stripping_adjustment": f"{lot.bonus_stripping_adjustment:.2f}",
+                    "bonus_stripping_adjustment": f"{to_paisa(lot.bonus_stripping_adjustment):.2f}",
                     "bonus_stripping_note": lot.bonus_stripping_note,
                     "paid_unrealized_gain": (
-                        f"{pug:.2f}"
+                        f"{to_paisa(pug):.2f}"
                         if (pug := lot.paid_unrealized_gain(mv)) is not None
                         else None
                     ),
-                    "latest_price": f"{px.price:.2f}" if px is not None else None,
-                    "market_value": f"{mv:.2f}" if mv is not None else None,
-                    "unrealized_gain": f"{ug:.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
+                    "latest_price": f"{to_paisa(px.price):.2f}" if px is not None else None,
+                    "market_value": f"{to_paisa(mv):.2f}" if mv is not None else None,
+                    "unrealized_gain": f"{to_paisa(ug):.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
                     "holding_days": decision.holding_days if decision else None,
                     "holding_from": decision.holding_from.isoformat() if decision else None,
                     "rule_note": _join_notes(lot_rule_note, lot.bonus_stripping_note),
@@ -1292,9 +1316,9 @@ def create_mcp_server(
                     "account_label": format_account_label(acc.institution, acc.external_id, acc.kind),
                     "owner_pan": mask_pan(acc.owner_pan) if acc.owner_pan else None,
                     "quantity": f"{ev.quantity:.4f}",
-                    "price": f"{ev.price:.2f}",
+                    "price": f"{to_paisa(ev.price):.2f}",
                     "amount": (
-                        f"{(
+                        f"{to_paisa(
                             ev.amount
                             if (
                                 isinstance(ev.detail, dict)
@@ -1306,9 +1330,9 @@ def create_mcp_server(
                             )
                         ):.2f}"
                         if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
-                        else f"{ev.amount:.2f}"
+                        else f"{to_paisa(ev.amount):.2f}"
                     ),
-                    "fees": f"{ev.fees:.2f}",
+                    "fees": f"{to_paisa(ev.fees):.2f}",
                     "source_kind": ev.source_kind,
                     "quality_reasons": (
                         []
@@ -1454,22 +1478,23 @@ def create_mcp_server(
             "fy": target_fy,
             "scope": _family_scope(ledger),
             "pan": None,
-            "ltcg_112a_gain": f"{sum((r.ltcg_112a_gain for r in reps), ZERO):.2f}",
-            "ltcg_112a_exemption_limit": f"{sum((r.ltcg_112a_exemption_limit for r in reps), ZERO):.2f}",
+            "ltcg_112a_gain": f"{to_paisa(sum((r.ltcg_112a_gain for r in reps), ZERO)):.2f}",
+            "ltcg_112a_exemption_limit": f"{to_paisa(sum((r.ltcg_112a_exemption_limit for r in reps), ZERO)):.2f}",
             "ltcg_112a_headroom": _headroom(
                 sum((r.ltcg_112a_headroom for r in reps), ZERO), all(r.totals_complete for r in reps)
             ),
             "estimate_note": _family_estimate_note(reps),
             "estimate_leaves_out": list(merge_estimate_leaves_out(reps)),
+            **_exemption_order_fields(reps, target_fy),
             "rules_disclaimer": RULES_DISCLAIMER,
-            "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
-            "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
-            "stcg_slab_gain": f"{sum((r.stcg_slab_gain for r in reps), ZERO):.2f}",
-            "ltcg_112_gain": f"{sum((r.ltcg_112_gain for r in reps), ZERO):.2f}",
-            "exempt_gain": f"{sum((r.exempt_gain for r in reps), ZERO):.2f}",
-            "estimated_stcg_111a_tax": f"{sum((r.estimated_stcg_111a_tax for r in reps), ZERO):.2f}",
-            "estimated_ltcg_112a_tax": f"{sum((r.estimated_ltcg_112a_tax for r in reps), ZERO):.2f}",
-            "estimated_ltcg_112_tax": f"{sum((r.estimated_ltcg_112_tax for r in reps), ZERO):.2f}",
+            "ltcg_112a_taxable": f"{to_paisa(sum((r.ltcg_112a_taxable for r in reps), ZERO)):.2f}",
+            "stcg_111a_gain": f"{to_paisa(sum((r.stcg_111a_gain for r in reps), ZERO)):.2f}",
+            "stcg_slab_gain": f"{to_paisa(sum((r.stcg_slab_gain for r in reps), ZERO)):.2f}",
+            "ltcg_112_gain": f"{to_paisa(sum((r.ltcg_112_gain for r in reps), ZERO)):.2f}",
+            "exempt_gain": f"{to_paisa(sum((r.exempt_gain for r in reps), ZERO)):.2f}",
+            "estimated_stcg_111a_tax": f"{to_paisa(sum((r.estimated_stcg_111a_tax for r in reps), ZERO)):.2f}",
+            "estimated_ltcg_112a_tax": f"{to_paisa(sum((r.estimated_ltcg_112a_tax for r in reps), ZERO)):.2f}",
+            "estimated_ltcg_112_tax": f"{to_paisa(sum((r.estimated_ltcg_112_tax for r in reps), ZERO)):.2f}",
             "rows_count": sum(len(r.rows) for r in reps),
             "guessed_class_count": sum(r.guessed_class_count for r in reps),
             "guessed_class_note": GUESSED_NOTE if any(r.guessed_class_count for r in reps) else None,
@@ -1490,7 +1515,7 @@ def create_mcp_server(
                     x["lot_id"] or 0,
                 ),
             )[:safe_limit],
-            "speculative_gain": f"{sum((r.speculative_gain for r in reps), ZERO):.2f}",
+            "speculative_gain": f"{to_paisa(sum((r.speculative_gain for r in reps), ZERO)):.2f}",
             "speculative_rows_count": sum(r.speculative_rows_count for r in reps),
             "speculative_rows": sorted(
                 (
@@ -1656,15 +1681,16 @@ def create_mcp_server(
         fam: dict[str, Any] = {
             "fy": target_fy,
             "scope": _family_scope(ledger),
-            "ltcg_112a_realized": f"{sum((res.ltcg_112a_realized for _, res in results), ZERO):.2f}",
-            "ltcg_112a_limit": f"{sum((res.ltcg_112a_limit for _, res in results), ZERO):.2f}",
+            "ltcg_112a_realized": f"{to_paisa(sum((res.ltcg_112a_realized for _, res in results), ZERO)):.2f}",
+            "ltcg_112a_limit": f"{to_paisa(sum((res.ltcg_112a_limit for _, res in results), ZERO)):.2f}",
             "ltcg_112a_headroom": _headroom(
                 sum((res.ltcg_112a_headroom for _, res in results), ZERO), all_complete
             ),
             "estimate_note": _family_estimate_note(res for _, res in results),
             "estimate_leaves_out": list(merge_estimate_leaves_out(res for _, res in results)),
+            **_exemption_order_fields((res for _, res in results), target_fy),
             "rules_disclaimer": RULES_DISCLAIMER,
-            "stcg_realized": f"{sum((res.stcg_realized for _, res in results), ZERO):.2f}",
+            "stcg_realized": f"{to_paisa(sum((res.stcg_realized for _, res in results), ZERO)):.2f}",
             "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),
             "totals_complete": all_complete,
             "headroom_note": None if all_complete else _HEADROOM_UNKNOWN_NOTE,
@@ -1770,18 +1796,18 @@ def create_mcp_server(
         return {
             "fy": rep.fy,
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
-            "total_income": f"{rep.total_income:.2f}",
-            "taxable_dividend": f"{rep.taxable_dividend:.2f}",
-            "exempt_dividend": f"{rep.exempt_dividend:.2f}",
+            "total_income": f"{to_paisa(rep.total_income):.2f}",
+            "taxable_dividend": f"{to_paisa(rep.taxable_dividend):.2f}",
+            "exempt_dividend": f"{to_paisa(rep.exempt_dividend):.2f}",
             "taxable_interest": (
-                None if rep.taxable_interest is None else f"{rep.taxable_interest:.2f}"
+                None if rep.taxable_interest is None else f"{to_paisa(rep.taxable_interest):.2f}"
             ),
             "exempt_interest": (
-                None if rep.exempt_interest is None else f"{rep.exempt_interest:.2f}"
+                None if rep.exempt_interest is None else f"{to_paisa(rep.exempt_interest):.2f}"
             ),
-            "unknown_interest": f"{rep.unknown_interest:.2f}",
+            "unknown_interest": f"{to_paisa(rep.unknown_interest):.2f}",
             "not_verified": rep.not_verified,
-            "dividend_115bbda_taxable": f"{rep.dividend_115bbda_taxable:.2f}",
+            "dividend_115bbda_taxable": f"{to_paisa(rep.dividend_115bbda_taxable):.2f}",
             "rule_notes": [
                 {
                     "section": n.section,
@@ -1797,14 +1823,14 @@ def create_mcp_server(
                 {
                     "instrument_name": r.instrument_name,
                     "kind": r.kind,
-                    "total_amount": f"{r.total_amount:.2f}",
+                    "total_amount": f"{to_paisa(r.total_amount):.2f}",
                     "taxable_amount": (
-                        None if r.taxable_amount is None else f"{r.taxable_amount:.2f}"
+                        None if r.taxable_amount is None else f"{to_paisa(r.taxable_amount):.2f}"
                     ),
                     "exempt_amount": (
-                        None if r.exempt_amount is None else f"{r.exempt_amount:.2f}"
+                        None if r.exempt_amount is None else f"{to_paisa(r.exempt_amount):.2f}"
                     ),
-                    "unknown_interest": f"{r.unknown_interest:.2f}",
+                    "unknown_interest": f"{to_paisa(r.unknown_interest):.2f}",
                     "quality": quality_payload(r.quality, pan_id=rep_pan_id),
                 }
                 for r in rep.by_instrument[:20]
@@ -1815,12 +1841,12 @@ def create_mcp_server(
                     "trade_date": e.trade_date.isoformat(),
                     "event_type": e.event_type,
                     "instrument_name": e.instrument_name,
-                    "amount": f"{e.amount:.2f}",
+                    "amount": f"{to_paisa(e.amount):.2f}",
                     "taxable_amount": (
-                        None if e.taxable_amount is None else f"{e.taxable_amount:.2f}"
+                        None if e.taxable_amount is None else f"{to_paisa(e.taxable_amount):.2f}"
                     ),
                     "exempt_amount": (
-                        None if e.exempt_amount is None else f"{e.exempt_amount:.2f}"
+                        None if e.exempt_amount is None else f"{to_paisa(e.exempt_amount):.2f}"
                     ),
                     "tax_bucket": e.tax_bucket,
                     "rule_section": e.rule_section,

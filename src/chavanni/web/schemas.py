@@ -1259,6 +1259,10 @@ class IncompleteGainRowDto(BaseModel):
     stt: str
     term: str | None
     section: str | None
+    tax_rate_pct: str | None = Field(
+        default=None,
+        description="Rate for the known term and section, when the purchase date is known; null when unknown.",
+    )
     status: str = Field(
         description=(
             "needs_sale_price | needs_cost | needs_purchase_date | "
@@ -1376,6 +1380,26 @@ class GainsResponse(BaseModel):
     estimate_leaves_out: list[str] = Field(
         default_factory=list,
         description="What the estimated tax leaves out, only entries that can matter for this page; same list in CSV footer and MCP.",
+    )
+    exemption_order_rule_ids: list[str] = Field(
+        default_factory=list,
+        description=(
+            "The 2024-25 exemption-order rule id when the exemption and estimated tax depend on "
+            "which rate side is covered first: only when both 10% and 12.5% have net gains after "
+            "losses and the exemption does not cover all of them. Empty otherwise."
+        ),
+    )
+    exemption_order_rules: list[TaxRuleDto] = Field(
+        default_factory=list,
+        description="The exemption-order rule entry with its Not verified evidence label, when it applies.",
+    )
+    exemption_order_rule_evidence: str | None = Field(
+        default=None,
+        description="Evidence level of the exemption-order rule (unverified) when it applies; null otherwise.",
+    )
+    exemption_order_note: str | None = Field(
+        default=None,
+        description="The Not verified exemption-order note shown beside the exemption and estimated tax when it applies.",
     )
     rules_disclaimer: str = Field(
         default="",
@@ -1548,6 +1572,13 @@ class TaxHarvestResponse(BaseModel):
         ),
     )
     estimate_leaves_out: list[str] = Field(default_factory=list)
+    exemption_order_rule_ids: list[str] = Field(
+        default_factory=list,
+        description="The 2024-25 exemption-order rule id when the exemption and estimated tax depend on it; empty otherwise.",
+    )
+    exemption_order_rules: list[TaxRuleDto] = Field(default_factory=list)
+    exemption_order_rule_evidence: str | None = None
+    exemption_order_note: str | None = None
     rules_disclaimer: str = ""
     stcg_realized: str
     excluded_sales_count: int = Field(

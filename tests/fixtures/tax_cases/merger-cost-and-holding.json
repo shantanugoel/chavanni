@@ -1,0 +1,128 @@
+{
+  "id": "merger-cost-and-holding",
+  "title": "Share merger into an Indian company carries old cost and old holding period",
+  "rules": [
+    "corporate-actions-and-transfers",
+    "holding-periods",
+    "section-112a-exemption"
+  ],
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "OLDCO",
+        "kind": "equity",
+        "name": "Old Co Ltd",
+        "isin": "INE000A01024",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "NEWCO2",
+        "kind": "equity",
+        "name": "Merged Co Ltd",
+        "isin": "INE000A01025",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2022-01-10",
+        "account": "demat",
+        "instrument": "OLDCO",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2024-08-01",
+        "account": "demat",
+        "instrument": "NEWCO2",
+        "type": "SELL",
+        "units": "100",
+        "amount": "300000.00",
+        "charges": "0.00",
+        "stt": "300.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": [
+      {
+        "id": "c1",
+        "instrument": "OLDCO",
+        "kind": "MERGER",
+        "ex_date": "2024-02-01",
+        "record_date": null,
+        "allotment_date": null,
+        "ratio": "1:1",
+        "resulting_instrument": "NEWCO2",
+        "cost_share_percent": null
+      }
+    ]
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "100",
+        "acquired": "2022-01-10",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "300000.00",
+        "cost": "100000.00",
+        "gain": "200000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "200000.00",
+      "exemption_used": "125000.00",
+      "exemption_left": "0.00",
+      "estimated_tax": "9375.00"
+    }
+  },
+  "working": [
+    "Bought 100 OLDCO shares on 2022-01-10 at ₹1,000.00 = ₹100000.00 (STT recorded separately and not used). Merger c1: ex-date 2024-02-01, ratio 1:1 (new:old) into Indian company NEWCO2, paid in shares, so 100 OLDCO become 100 NEWCO2 shares.",
+    "Merger rule (s.47(vii), s.49(2)): cost of old shares ₹100000.00 is carried to NEWCO2 shares (no new cost); holding period includes the time OLDCO was held, so acquisition date remains 2022-01-10.",
+    "Sold 100 NEWCO2 shares on 2024-08-01 at ₹3,000.00 = ₹300000.00; gain = ₹300000.00 − ₹100000.00 = ₹200000.00. Held from 2022-01-10 (more than 12 months): LTCG s.112A at 12.5% after 23 July 2024.",
+    "Exemption used = lower of ₹200000.00 and ₹1,25,000.00 = ₹125000.00; taxable gain = ₹200000.00 − ₹125000.00 = ₹75000.00; tax = ₹75000.00 × 12.5% = ₹9375.00.",
+    "If holding period restarted at the merger date 2024-02-01, the shares would be short-term (under 12 months) and s.111A at 20% would tax ₹200000.00 × 20% = ₹40000.00 instead of ₹9375.00."
+  ],
+  "working_b": [
+    "c1: merger 1:1 into NEWCO2, paid in its shares: 100 x 1/1 = 100 NEWCO2 shares, cost of the old shares 100000.00 carried over, holding period from 2022-01-10.",
+    "t2: 100 of 100 units sold on 2024-08-01. Sale amount 300000.00 x 100/100 = 300000.00; less selling charges 0.00 x 100/100 = 0.00; net 300000.00 - 0.00 = 300000.00.",
+    "t2: cost carried over from OLDCO 100000.00 + charges 0.00 = 100000.00.",
+    "t2: STT 300.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t2: held from 2022-01-10 to 2024-08-01; 12 months end on 2023-01-10; 2024-08-01 is after that, so held more than 12 months: long-term.",
+    "t2: section 112A, transfer on or after 23 July 2024: 12.5%.",
+    "t2: gain = 300000.00 - 100000.00 = 200000.00.",
+    "112A gain at 12.5%: 200000.00 - exemption 125000.00 = 75000.00; tax 75000.00 x 12.5% = 9375.00.",
+    "Exemption for the year 125000.00: used 125000.00, left 125000.00 - 125000.00 = 0.00.",
+    "Estimated tax (no surcharge, cess or slab-rate tax) = 9375.00."
+  ]
+}

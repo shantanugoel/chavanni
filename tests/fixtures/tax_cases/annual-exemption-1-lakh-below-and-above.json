@@ -1,0 +1,185 @@
+{
+  "id": "annual-exemption-1-lakh-below-and-above",
+  "title": "FY 2023-24 ₹1 lakh exemption: one gain below it and one above it",
+  "rules": [
+    "section-112a-exemption",
+    "holding-periods"
+  ],
+  "financial_year": "2023-24",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      },
+      {
+        "pan": "FGHIJ5678K",
+        "name": "Ravi Sample"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      },
+      {
+        "id": "demat_ravi",
+        "pan": "FGHIJ5678K",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "2201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "ALPHA",
+        "kind": "equity",
+        "name": "Alpha Mills Ltd",
+        "isin": "INE000A01008",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "BETA",
+        "kind": "equity",
+        "name": "Beta Works Ltd",
+        "isin": "INE000A01009",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2021-01-10",
+        "account": "demat",
+        "instrument": "ALPHA",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2023-12-15",
+        "account": "demat",
+        "instrument": "ALPHA",
+        "type": "SELL",
+        "units": "100",
+        "amount": "180000.00",
+        "charges": "0.00",
+        "stt": "180.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2021-01-10",
+        "account": "demat_ravi",
+        "instrument": "BETA",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2023-12-15",
+        "account": "demat_ravi",
+        "instrument": "BETA",
+        "type": "SELL",
+        "units": "100",
+        "amount": "350000.00",
+        "charges": "0.00",
+        "stt": "350.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "100",
+        "acquired": "2021-01-10",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "180000.00",
+        "cost": "100000.00",
+        "gain": "80000.00",
+        "rate_percent": "10",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t4",
+        "units": "100",
+        "acquired": "2021-01-10",
+        "bought_by": "t3",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "350000.00",
+        "cost": "100000.00",
+        "gain": "250000.00",
+        "rate_percent": "10",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "330000.00",
+      "exemption_used": "180000.00",
+      "exemption_left": "20000.00",
+      "estimated_tax": "15000.00",
+      "by_pan": {
+        "ABCDE1234F": {
+          "ltcg_112a": "80000.00",
+          "exemption_used": "80000.00",
+          "exemption_left": "20000.00",
+          "estimated_tax": "0.00"
+        },
+        "FGHIJ5678K": {
+          "ltcg_112a": "250000.00",
+          "exemption_used": "100000.00",
+          "exemption_left": "0.00",
+          "estimated_tax": "15000.00"
+        }
+      }
+    }
+  },
+  "working": [
+    "Asha (ABCDE1234F, ALPHA): bought 100 × ₹1,000.00 = ₹100000.00; sold 100 × ₹1,800.00 = ₹180000.00; gain = ₹180000.00 − ₹100000.00 = ₹80000.00. Held over 12 months: LTCG s.112A at 10%. Exemption used = lower of ₹80000.00 and ₹1,00,000.00 = ₹80000.00; taxable gain = ₹80000.00 − ₹80000.00 = ₹0.00; tax = ₹0.00 × 10% = ₹0.00. Exemption left for Asha = ₹20000.00. STT is recorded separately and not used.",
+    "Ravi (FGHIJ5678K, BETA): bought 100 × ₹1,000.00 = ₹100000.00; sold 100 × ₹3,500.00 = ₹350000.00; gain = ₹350000.00 − ₹100000.00 = ₹250000.00. Held over 12 months: LTCG s.112A at 10%. Exemption used = lower of ₹250000.00 and ₹1,00,000.00 = ₹100000.00; taxable gain = ₹250000.00 − ₹100000.00 = ₹150000.00; tax = ₹150000.00 × 10% = ₹15000.00.",
+    "The exemption is per PAN per year. Totals across the two people: gains ₹80000.00 + ₹250000.00 = ₹330000.00; exemption used ₹80000.00 + ₹100000.00 = ₹180000.00; exemption left ₹20000.00; estimated tax ₹0.00 + ₹15000.00 = ₹15000.00. Using ₹1,25,000 here would wrongly tax Ravi only ₹12500.00 instead of ₹15000.00."
+  ],
+  "working_b": [
+    "FY 2023-24: 112A rate 10%, exemption 1,00,000.00 per person.",
+    "t2: 100 of 100 units sold on 2023-12-15. Sale amount 180000.00 x 100/100 = 180000.00; less selling charges 0.00 x 100/100 = 0.00; net 180000.00 - 0.00 = 180000.00.",
+    "t2: cost from t1 = 100000.00 x 100/100 = 100000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t2: STT 180.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t2: held from 2021-01-10 to 2023-12-15; 12 months end on 2022-01-10; 2023-12-15 is after that, so held more than 12 months: long-term.",
+    "t2: section 112A, transfer before 23 July 2024: 10%.",
+    "t2: gain = 180000.00 - 100000.00 = 80000.00.",
+    "t4: 100 of 100 units sold on 2023-12-15. Sale amount 350000.00 x 100/100 = 350000.00; less selling charges 0.00 x 100/100 = 0.00; net 350000.00 - 0.00 = 350000.00.",
+    "t4: cost from t3 = 100000.00 x 100/100 = 100000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t4: STT 350.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t4: held from 2021-01-10 to 2023-12-15; 12 months end on 2022-01-10; 2023-12-15 is after that, so held more than 12 months: long-term.",
+    "t4: section 112A, transfer before 23 July 2024: 10%.",
+    "t4: gain = 350000.00 - 100000.00 = 250000.00.",
+    "ABCDE1234F: 112A gain at 10%: 80000.00 - exemption 80000.00 = 0.00; tax 0.00 x 10% = 0.00.",
+    "ABCDE1234F: Exemption for the year 100000.00: used 80000.00, left 100000.00 - 80000.00 = 20000.00.",
+    "ABCDE1234F: Estimated tax (no surcharge, cess or slab-rate tax) = 0.00.",
+    "FGHIJ5678K: 112A gain at 10%: 250000.00 - exemption 100000.00 = 150000.00; tax 150000.00 x 10% = 15000.00.",
+    "FGHIJ5678K: Exemption for the year 100000.00: used 100000.00, left 100000.00 - 100000.00 = 0.00.",
+    "FGHIJ5678K: Estimated tax (no surcharge, cess or slab-rate tax) = 15000.00.",
+    "The exemption is per PAN per year, so each person is worked out alone (totals.by_pan); the flat totals are the two people's figures added up."
+  ]
+}

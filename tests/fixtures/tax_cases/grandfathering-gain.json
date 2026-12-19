@@ -1,0 +1,107 @@
+{
+  "id": "grandfathering-gain",
+  "title": "31-Jan-2018 value raises cost and produces a gain",
+  "rules": [
+    "grandfathering-31-jan-2018",
+    "section-112a-exemption",
+    "holding-periods"
+  ],
+  "financial_year": "2023-24",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "OLDSHARE",
+        "kind": "equity",
+        "name": "Old Economy Ltd",
+        "isin": "INE000A01016",
+        "facts": {
+          "fmv_31_jan_2018": "1500.00",
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2017-06-01",
+        "account": "demat",
+        "instrument": "OLDSHARE",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "10.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2023-12-15",
+        "account": "demat",
+        "instrument": "OLDSHARE",
+        "type": "SELL",
+        "units": "100",
+        "amount": "300000.00",
+        "charges": "0.00",
+        "stt": "30.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "100",
+        "acquired": "2017-06-01",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "300000.00",
+        "cost": "150000.00",
+        "gain": "150000.00",
+        "rate_percent": "10",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "150000.00",
+      "exemption_used": "100000.00",
+      "exemption_left": "0.00",
+      "estimated_tax": "5000.00"
+    }
+  },
+  "working": [
+    "Bought before 1 February 2018: 100 × ₹1,000.00 = ₹100000.00 actual cost (STT recorded separately and not used). 31-Jan-2018 FMV fact = ₹1,500.00 per share × 100 = ₹150000.00. Sold 100 × ₹3,000.00 = ₹300000.00 on 2023-12-15.",
+    "Cost = higher of actual cost ₹100000.00 and lower of (31-Jan-2018 value ₹150000.00, sale value ₹300000.00) = higher of ₹100000.00 and ₹150000.00 = ₹150000.00.",
+    "Gain = ₹300000.00 − ₹150000.00 = ₹150000.00. Held over 12 months: LTCG s.112A at 10% (FY 2023-24).",
+    "Exemption used = lower of ₹150000.00 and ₹1,00,000.00 = ₹100000.00; taxable gain = ₹150000.00 − ₹100000.00 = ₹50000.00; tax = ₹50000.00 × 10% = ₹5000.00. Using actual cost only would give gain ₹200000.00 and tax ₹10000.00, different from ₹5000.00."
+  ],
+  "working_b": [
+    "Bought on 2017-06-01, before 1 February 2018: value on 31 January 2018 = 100 x 1500.00 = 150000.00.",
+    "t2: 100 of 100 units sold on 2023-12-15. Sale amount 300000.00 x 100/100 = 300000.00; less selling charges 0.00 x 100/100 = 0.00; net 300000.00 - 0.00 = 300000.00.",
+    "t2: lower of value 150000.00 and sale value 300000.00 = 150000.00; higher of actual cost 100000.00 and 150000.00 = 150000.00; cost 150000.00.",
+    "t2: STT 30.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t2: held from 2017-06-01 to 2023-12-15; 12 months end on 2018-06-01; 2023-12-15 is after that, so held more than 12 months: long-term.",
+    "t2: section 112A, transfer before 23 July 2024: 10%.",
+    "t2: gain = 300000.00 - 150000.00 = 150000.00.",
+    "112A gain at 10%: 150000.00 - exemption 100000.00 = 50000.00; tax 50000.00 x 10% = 5000.00.",
+    "Exemption for the year 100000.00: used 100000.00, left 100000.00 - 100000.00 = 0.00.",
+    "Estimated tax (no surcharge, cess or slab-rate tax) = 5000.00."
+  ]
+}

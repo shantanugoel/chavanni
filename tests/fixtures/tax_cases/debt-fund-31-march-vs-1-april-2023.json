@@ -1,0 +1,161 @@
+{
+  "id": "debt-fund-31-march-vs-1-april-2023",
+  "title": "Debt fund bought 31 March 2023 versus 1 April 2023, sold in June 2025",
+  "rules": [
+    "section-50aa-specified-mutual-fund",
+    "holding-periods",
+    "section-112-ltcg"
+  ],
+  "financial_year": "2025-26",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "mf_folio",
+        "pan": "ABCDE1234F",
+        "kind": "mf_folio",
+        "institution": "Example AMC",
+        "number": "3001"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "DEBTOLD",
+        "kind": "mutual_fund",
+        "name": "Steady Debt Fund Old Units",
+        "isin": "INF000A01004",
+        "facts": {
+          "amfi_category": "Debt Scheme - Corporate Bond Fund",
+          "fund_class": "specified_mf",
+          "debt_percent": "100",
+          "listed": false
+        }
+      },
+      {
+        "id": "DEBTNEW",
+        "kind": "mutual_fund",
+        "name": "Steady Debt Fund New Units",
+        "isin": "INF000A01005",
+        "facts": {
+          "amfi_category": "Debt Scheme - Corporate Bond Fund",
+          "fund_class": "specified_mf",
+          "debt_percent": "100",
+          "listed": false
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2023-03-31",
+        "account": "mf_folio",
+        "instrument": "DEBTOLD",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2025-06-01",
+        "account": "mf_folio",
+        "instrument": "DEBTOLD",
+        "type": "SELL",
+        "units": "1000",
+        "amount": "300000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2023-04-01",
+        "account": "mf_folio",
+        "instrument": "DEBTNEW",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2025-06-01",
+        "account": "mf_folio",
+        "instrument": "DEBTNEW",
+        "type": "SELL",
+        "units": "1000",
+        "amount": "300000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "1000",
+        "acquired": "2023-03-31",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112",
+        "sale_amount": "300000.00",
+        "cost": "100000.00",
+        "gain": "200000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t4",
+        "units": "1000",
+        "acquired": "2023-04-01",
+        "bought_by": "t3",
+        "term": "STCG",
+        "section": "SLAB",
+        "sale_amount": "300000.00",
+        "cost": "100000.00",
+        "gain": "200000.00",
+        "rate_percent": null,
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112": "200000.00",
+      "slab_gains": "200000.00",
+      "estimated_tax": "25000.00"
+    }
+  },
+  "working": [
+    "DEBTOLD bought 2023-03-31: 1,000 × ₹100.00 = ₹100000.00; sold 2025-06-01: 1,000 × ₹300.00 = ₹300000.00; gain = ₹300000.00 − ₹100000.00 = ₹200000.00. Units acquired before 1 April 2023 are never caught by s.50AA.",
+    "DEBTOLD held 2023-03-31 to 2025-06-01 = 26 months 1 day, more than 24 months for unlisted non-equity fund units on a transfer after 23 July 2024: LTCG s.112 at 12.5% = ₹200000.00 × 12.5% = ₹25000.00.",
+    "DEBTNEW bought 2023-04-01 (exactly on the acquisition cutoff): 1,000 × ₹100.00 = ₹100000.00; sold 2025-06-01: 1,000 × ₹300.00 = ₹300000.00; gain = ₹300000.00 − ₹100000.00 = ₹200000.00.",
+    "DEBTNEW is a specified mutual fund: it invests more than 65% in debt/money-market instruments (new definition for FY 2025-26; also within the old <=35% domestic-equity test). Units were acquired on or after 1 April 2023, so s.50AA deems the gain short-term whatever the holding period. It is taxed at slab rates (section SLAB; rate not known, not in estimated_tax).",
+    "Totals: ltcg_112 = ₹200000.00; slab_gains = ₹200000.00; estimated_tax = ₹25000.00. If the 31 March 2023 purchase were also treated as specified, ltcg_112 would fall to ₹0.00; if the 1 April 2023 purchase were treated as long-term, estimated tax would rise to ₹50000.00."
+  ],
+  "working_b": [
+    "t2: bought on 2023-03-31, before 1 April 2023, so section 50AA never applies; unlisted non-equity fund unit sold from 23 July 2024: 24 months.",
+    "t2: 1000 of 1000 units sold on 2025-06-01. Sale amount 300000.00 x 1000/1000 = 300000.00; less selling charges 0.00 x 1000/1000 = 0.00; net 300000.00 - 0.00 = 300000.00.",
+    "t2: cost from t1 = 100000.00 x 1000/1000 = 100000.00, plus purchase charges 0.00 x 1000/1000 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t2: held from 2023-03-31 to 2025-06-01; 24 months end on 2025-03-31; 2025-06-01 is after that, so held more than 24 months: long-term.",
+    "t2: section 112, transfer on or after 23 July 2024: 12.5%.",
+    "t2: gain = 300000.00 - 100000.00 = 200000.00.",
+    "t4: bought on 2023-04-01 and the fund has 100% debt, more than 65%: specified fund, always short-term at slab rates, whatever the holding period.",
+    "t4: 1000 of 1000 units sold on 2025-06-01. Sale amount 300000.00 x 1000/1000 = 300000.00; less selling charges 0.00 x 1000/1000 = 0.00; net 300000.00 - 0.00 = 300000.00.",
+    "t4: cost from t3 = 100000.00 x 1000/1000 = 100000.00, plus purchase charges 0.00 x 1000/1000 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t4: gain = 300000.00 - 100000.00 = 200000.00.",
+    "Section 112 gain 200000.00 x 12.5% = 25000.00; the 112A exemption does not apply to it.",
+    "Slab-rate tax is not part of estimated_tax.",
+    "Estimated tax (no surcharge, cess or slab-rate tax) = 25000.00."
+  ]
+}

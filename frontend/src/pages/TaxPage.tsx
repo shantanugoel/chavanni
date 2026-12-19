@@ -20,6 +20,29 @@ type TaxHarvestResponse = components["schemas"]["TaxHarvestResponse"];
 type IncomeResponse = components["schemas"]["IncomeResponse"];
 type TaxLabelsResponse = components["schemas"]["TaxLabelsResponse"];
 
+const ExemptionOrderStatus: React.FC<{
+  gains: GainsResponse;
+  place: "exemption" | "estimated-tax";
+  label: string;
+}> = ({ gains, place, label }) => {
+  if (!gains.exemption_order_note) return null;
+  return (
+    <div
+      data-testid={`exemption-order-${place}`}
+      className="text-[11px] text-[var(--cv-warning)] flex flex-wrap items-center gap-1.5"
+    >
+      <span>{label}</span>
+      <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]">
+        Not verified
+      </span>
+      <InfoTip
+        label="Exemption-order reading"
+        explanation={gains.exemption_order_note}
+      />
+    </div>
+  );
+};
+
 export interface TaxPageProps {
   pans: PanDto[];
   /** Opaque `pan_id` of the PAN in scope ("" for the family). */
@@ -279,6 +302,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 </div>
               </>
             )}
+            <ExemptionOrderStatus
+              gains={gains}
+              place="exemption"
+              label="Exemption set against 10% gains first"
+            />
           </div>
 
           <div className="cv-card p-4 space-y-1 min-w-0">
@@ -357,6 +385,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               Taxable 112A:{" "}
               <Money value={taxUnknown ? null : gains.ltcg_112a_taxable} privacy={privacy} />
             </div>
+            <ExemptionOrderStatus
+              gains={gains}
+              place="estimated-tax"
+              label="Estimated tax uses the exemption on 10% gains first"
+            />
             <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
               <span>Losses set off lowest-taxed first</span>
               <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]">
@@ -462,11 +495,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       )}
 
       <footer className="text-[12px] text-[var(--cv-ink-muted)] pt-3 border-t border-[var(--cv-rule)]">
-        Estimate only. Known gaps may affect these figures.{" "}
         {taxLabels?.rules_disclaimer ||
           gains?.rules_disclaimer ||
           income?.rules_disclaimer ||
-          "No chartered accountant (CA) or other tax professional has reviewed these rules; the figures are estimates."}
+          harvest?.rules_disclaimer ||
+          "Estimate, not tax advice."}
       </footer>
     </div>
     </SaleExpandContext.Provider>
