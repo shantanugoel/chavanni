@@ -12,7 +12,7 @@ from decimal import Decimal
 import pytest
 
 from chavanni.core import clock
-from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger.models import (
     Account,
     CorporateAction,
@@ -404,6 +404,83 @@ def test_harvesting_skips_a_known_lot_when_unknown_pool_units_may_be_older():
         for e in res.left_out
         for r in e.reasons
     )
+
+
+def test_nps_scheme_change_carries_undated_units_to_the_new_scheme_holding():
+    """Issue #129 with #41/#143: an undated NPS unit can make the moved units cost/date unknown."""
+    def build(*, with_undated: bool) -> tuple[Book, int, int]:
+        b = Book()
+        acc = b.account("NPS1", kind="nps", institution="Protean")
+        old = b.instrument(kind="nps", name="NPS Scheme A")
+        new = b.instrument(kind="nps", name="NPS Scheme B")
+        b.event("BUY", "2025-01-02", "100", "1000", acc=acc, inst=old, price="10")
+        if with_undated:
+            b.event(
+                "OPENING_LOT",
+                "2025-01-30",
+                "110",
+                "0",
+                acc=acc,
+                inst=old,
+                price="0",
+                detail={
+                    "opening_balance_only": True,
+                    "cost_known": False,
+                    "acquired_known": False,
+                },
+                statement_units="110",
+            )
+        change = {"nps_scheme_change": True, "change_id": "c1"}
+        b.event(
+            "TRANSFER_OUT",
+            "2025-02-10",
+            "60",
+            "0",
+            acc=acc,
+            inst=old,
+            price="0",
+            detail={**change, "cost_known": False, "acquired_known": False},
+        )
+        b.event(
+            "TRANSFER_IN",
+            "2025-02-10",
+            "60",
+            "0",
+            acc=acc,
+            inst=new,
+            price="0",
+            detail={**change, "cost_known": False, "acquired_known": False},
+        )
+        b.price(old, "2026-06-01", "25")
+        b.price(new, "2026-06-01", "25")
+        return b, old, new
+
+    plain, plain_old, plain_new = build(with_undated=False)
+    plain_holdings = {
+        h.instrument_id: h for h in compute_holdings(plain.ledger(), pan=PAN, replay=replay_lots(plain.ledger()))
+    }
+    assert (plain_holdings[plain_old].units, plain_holdings[plain_old].cost_basis) == (D("40"), D("400"))
+    assert plain_holdings[plain_old].unrealized_gain == D("600")
+    assert (plain_holdings[plain_new].units, plain_holdings[plain_new].cost_basis) == (D("60"), D("600"))
+    assert plain_holdings[plain_new].unrealized_gain == D("900")
+    assert plain_holdings[plain_new].cost_known and plain_holdings[plain_new].acquired_known
+
+    b, old, new = build(with_undated=True)
+    ledger = b.ledger()
+    rep = replay_lots(ledger)
+    holdings = {h.instrument_id: h for h in compute_holdings(ledger, pan=PAN, replay=rep)}
+    # The old scheme's holding has 10 undated units; the 60 moved units could include 10 of them.
+    for iid in (old, new):
+        h = holdings[iid]
+        assert h.cost_known is False and h.acquired_known is False
+        assert h.cost_basis is None and h.unrealized_gain is None
+        assert h.cost_unknown_units == D("10")
+    assert holdings[new].units == D("60")
+    transfer_matches = [m for m in rep.closed_matches if m.sell_event_type == "TRANSFER_OUT"]
+    assert sorted((m.units, m.acquired_known) for m in transfer_matches) == [
+        (D("10"), False),
+        (D("50"), True),
+    ]
 
 
 def test_full_history_portfolio_is_unchanged():

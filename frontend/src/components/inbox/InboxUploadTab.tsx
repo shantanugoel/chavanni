@@ -281,11 +281,12 @@ export const InboxUploadTab: React.FC<{
                 </div>
                 <div className="p-3 rounded-[6px] bg-[var(--cv-surface)] border border-[var(--cv-rule)] space-y-1">
                   <div className="font-semibold text-[var(--cv-ink)]">
-                    EPF, PPF &amp; Other Brokers
+                    EPF, PPF, NPS &amp; Other Brokers
                   </div>
                   <p className="text-[var(--cv-ink-muted)] leading-relaxed">
-                    Use the <strong>Chavanni CSV template</strong> above for bulk imports, or add
-                    contributions and interest payouts directly from Holdings → Add transaction.
+                    Use the <strong>Chavanni CSV template</strong> above for bulk imports
+                    (including NPS scheme columns), or add contributions and interest payouts
+                    directly from Holdings → Add transaction or the NPS panel.
                   </p>
                 </div>
               </div>

@@ -49,7 +49,7 @@ from chavanni.core.ledger.quality import (
     reasons_except,
     returns_quality,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_ids
 from chavanni.core.settings import get_app_settings
 
@@ -373,7 +373,7 @@ def compute_overview(
     provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
 
     scope_label = (
-        f"PAN {redact_pans(ledger.pans[pan].label)}" if pan and pan in ledger.pans else "Family"
+        f"PAN {redact_text(ledger.pans[pan].label)}" if pan and pan in ledger.pans else "Family"
     )
     if bucket != "all":
         scope_label = f"{scope_label} · {bucket_label(bucket)}"
@@ -733,6 +733,10 @@ def compute_overview(
             continue
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
+            continue
+        from chavanni.core.nps import is_nps_internal_move
+
+        if is_nps_internal_move(ev.detail):
             continue
         mk = f"{ev.trade_date.year:04d}-{ev.trade_date.month:02d}"
         if mk not in cf_map:

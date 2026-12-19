@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import returns_left_out
@@ -68,7 +69,7 @@ from chavanni.core.ledger.quality import (
     reason_spec,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.secrets import mask_pan
 from chavanni.core.settings import get_app_settings
 from chavanni.core.tax.gains import realized_gains
@@ -351,7 +352,7 @@ def _statement_sources(
         age = (today - last_import).days if last_import is not None else None
         due = limit is not None and (age is None or age > limit)
         periods, gaps = _merge_coverage(covs)
-        account_label = redact_pans(f"{acc.institution} · {acc.external_id}")
+        account_label = redact_text(format_account_label(acc.institution, acc.external_id, acc.kind))
         source_label = _source_label(kind)
         owner_key = _pan_id_for(ledger, acc.owner_pan) or "family"
         sources.append(
@@ -446,7 +447,7 @@ def _feed_facts(
         stale = age is None or age > limit
         run = latest_feed_run(conn, job_name)
         success = latest_feed_check(conn, job_name)
-        run_error = redact_pans(run.error) if run.error else None
+        run_error = redact_text(run.error) if run.error else None
         feeds.append(
             {
                 "job_name": job_name,
@@ -670,7 +671,7 @@ def second_backup_status(
             )
             out["last_attempt_status"] = second.get("status")
             if second.get("status") == "failed":
-                out["error"] = redact_pans(
+                out["error"] = redact_text(
                     str(second.get("error") or "The second backup folder could not be written.")
                 )
         if out["last_good_date"] is None and second.get("last_good_date"):
@@ -771,7 +772,7 @@ def _backup_facts(
     )
     last_run_status = str(run_row["status"]) if run_row is not None else None
     last_error = (
-        redact_pans(str(run_row["error"]))
+        redact_text(str(run_row["error"]))
         if run_row is not None and run_row["error"]
         else None
     )
@@ -957,6 +958,28 @@ def build_data_health(
     reconcile_rows = compute_reconcile(ledger, pan=pan, bucket=bucket)
     left = returns_left_out(ledger, rep, pan=pan, bucket=bucket)
     breakdowns = event_reason_breakdowns(ledger, rep, pan=pan, bucket=bucket)
+    incomplete_nps_in_events: dict[int, set[int]] = defaultdict(set)
+    for mv in rep.matched_moves:
+        if (
+            getattr(mv, "kind", None) == "nps_scheme_change"
+            and not (mv.cost_known and getattr(mv, "acquired_known", False))
+        ):
+            incomplete_nps_in_events[int(mv.in_instrument_id)].add(int(mv.in_event_id))
+    suppress_unknown_cost_date: set[int] = set()
+    for inst_id, in_ids in incomplete_nps_in_events.items():
+        unknown_lots = [
+            lot
+            for lot in rep.open_lots
+            if lot.instrument_id == inst_id
+            and lot.remaining_units > ZERO
+            and (not lot.cost_known or not lot.acquired_known)
+        ]
+        if unknown_lots and all(
+            getattr(lot, "origin_event_id", None) in in_ids
+            or "own_account_transfer" in getattr(lot, "transfer_rule_ids", ())
+            for lot in unknown_lots
+        ):
+            suppress_unknown_cost_date.add(inst_id)
 
     sources, source_items = _statement_sources(
         ledger, pan=pan, limits=limits, today=today, pan_id=pan_id
@@ -1065,6 +1088,11 @@ def build_data_health(
         if empty:
             continue
         for reason in q.reasons:
+            if (
+                reason.code in (COST_UNKNOWN, PURCHASE_DATE_UNKNOWN)
+                and h.instrument_id in suppress_unknown_cost_date
+            ):
+                continue
             # Units sold earlier can have had an unknown cost while the ones still held are known.
             about_held = h.instrument_id in held_with_unknown.get(reason.code, {h.instrument_id})
             add_reason(
@@ -1203,7 +1231,9 @@ def build_data_health(
             inst = ledger.instruments.get(ev.instrument_id)
             if inst is None or not inst.matches_bucket(bucket):
                 continue
-            qev = event_quality(ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan))
+            qev = event_quality(
+                ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan), replay=rep
+            )
             if not qev.reasons:
                 continue
             person_key = holding_person_by_inst.get(

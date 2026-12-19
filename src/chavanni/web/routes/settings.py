@@ -34,7 +34,7 @@ from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     remove_ignored_instrument,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_for_id
 from chavanni.core.scheduler import get_job_schedules, update_job_schedule
 from chavanni.core.secrets import SecretKeyError, list_secret_names, set_secret
@@ -98,7 +98,7 @@ def _token_pans(conn: sqlite3.Connection, pan_id_list: list[str] | None) -> list
         return None
     labels = {str(r["pan_id"]): str(r["label"]) for r in conn.execute("SELECT pan_id, label FROM pans")}
     return [
-        McpTokenPanDto(pan_id=pid, label=redact_pans(labels.get(pid, "Removed PAN")))
+        McpTokenPanDto(pan_id=pid, label=redact_text(labels.get(pid, "Removed PAN")))
         for pid in pan_id_list
     ]
 
@@ -239,7 +239,7 @@ def upsert_pan(body: PanUpsertRequest, request: Request, conn: DbDep) -> PanDto:
         )
         row = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (pan,)).fetchone()
     return PanDto(
-        pan=pan, pan_id=row["pan_id"], label=redact_pans(label), is_primary=body.is_primary
+        pan=pan, pan_id=row["pan_id"], label=redact_text(label), is_primary=body.is_primary
     )
 
 
@@ -263,7 +263,7 @@ def rename_pan(
             "UPDATE pans SET label = ?, is_primary = ? WHERE pan = ?",
             (label, 1 if is_prim else 0, clean_pan),
         )
-    return PanDto(pan=clean_pan, pan_id=row["pan_id"], label=redact_pans(label), is_primary=is_prim)
+    return PanDto(pan=clean_pan, pan_id=row["pan_id"], label=redact_text(label), is_primary=is_prim)
 
 
 @router.post("/api/settings/accounts/{account_id}/reassign-pan", tags=["settings"])
@@ -279,17 +279,43 @@ def reassign_account_pan(
     if row is None:
         raise HTTPException(status_code=404, detail="Account not found.")
     now = datetime.now(UTC).isoformat()
+    moved_ids = [account_id]
+    if str(row["kind"]) == "nps":
+        moved_ids = [
+            int(r["id"])
+            for r in conn.execute(
+                """
+                SELECT id FROM accounts
+                WHERE kind = 'nps' AND external_id = ? AND status = 'active'
+                ORDER BY id
+                """,
+                (str(row["external_id"]),),
+            )
+        ]
+        if account_id not in moved_ids:
+            moved_ids.append(account_id)
+        moved_ids.sort()
     with write_tx(conn):
         if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (new_pan,)).fetchone() is None:
             conn.execute(
                 "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, 0, ?)",
                 (new_pan, f"Member {new_pan[-4:]}", now),
             )
+        marks = ",".join("?" for _ in moved_ids)
         conn.execute(
-            "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
-            (new_pan, now, account_id),
+            f"UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id IN ({marks})",
+            (new_pan, now, *moved_ids),
         )
-    return {"account_id": account_id, "owner_pan": new_pan}
+    return {
+        "account_id": account_id,
+        "owner_pan": new_pan,
+        "moved_account_ids": moved_ids,
+        "message": (
+            "Moved all active NPS accounts of this PRAN together to the new PAN."
+            if str(row["kind"]) == "nps"
+            else "Account PAN updated."
+        ),
+    }
 
 
 @router.get("/api/settings/mcp-tokens", response_model=list[McpTokenDto], tags=["settings"])

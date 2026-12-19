@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.ledger.engine import (
     fy_bounds,
@@ -34,6 +35,7 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    NPS_TAX_UNSUPPORTED,
     PURCHASE_DATE_UNKNOWN,
     SALE_PRICE_UNKNOWN,
     SGB_MATURITY_UNKNOWN,
@@ -260,8 +262,10 @@ class IncompleteGainRow:
 
     @property
     def status(self) -> str:
-        """`needs_earlier_purchase`, `needs_sale_price`, `needs_cost`, `needs_purchase_date` or
-        `needs_cost_and_purchase_date`."""
+        """`needs_earlier_purchase`, `needs_sale_price`, `needs_cost`, `needs_purchase_date`,
+        `needs_cost_and_purchase_date` or `nps_tax_unsupported`."""
+        if NPS_TAX_UNSUPPORTED in self.reasons:
+            return "nps_tax_unsupported"
         if UNMATCHED_DISPOSAL in self.reasons:
             return "needs_earlier_purchase"
         if SALE_PRICE_UNKNOWN in self.reasons:
@@ -984,7 +988,7 @@ def realized_gains(
                 buy_event_id=sm.buy_event_id,
                 sell_event_id=sm.sell_event_id,
                 account_id=sm.account_id,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 instrument_id=sm.instrument_id,
                 instrument_name=inst.name,
                 isin=inst.isin,
@@ -1011,6 +1015,55 @@ def realized_gains(
 
     rows: list[RealizedGainRow] = []
     incomplete: list[IncompleteGainRow] = []
+    # NPS tax is not supported: every NPS withdrawal, exit/annuity or sale is shown with that
+    # note, never a gain figure and never counted in totals or excluded_sales_count.
+    from chavanni.core.nps import NPS_KIND, NPS_TAX_NOTE, is_nps_internal_move
+
+    nps_unsupported: list[IncompleteGainRow] = []
+    for ev in ledger.events:
+        if ev.trade_date < fy_start or ev.trade_date > fy_end:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments.get(ev.instrument_id)
+        if inst is None or inst.kind != NPS_KIND:
+            continue
+        if ev.event_type not in ("SELL", "REDEMPTION", "WITHDRAWAL", "SWITCH_OUT", "TRANSFER_OUT"):
+            continue
+        if ev.event_type == "TRANSFER_OUT" and is_nps_internal_move(ev.detail):
+            continue
+        nps_unsupported.append(
+            IncompleteGainRow(
+                sell_event_id=ev.id,
+                lot_id=None,
+                account_id=ev.account_id,
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+                instrument_id=ev.instrument_id,
+                instrument_name=inst.name,
+                isin=inst.isin,
+                kind=inst.kind,
+                scheme_basis=scheme_class_on(ledger, ev.instrument_id, ev.trade_date).basis,
+                basis_source=scheme_class_on(ledger, ev.instrument_id, ev.trade_date).source,
+                acq_date=None,
+                sell_date=ev.trade_date,
+                holding_days=None,
+                units=abs(ev.quantity),
+                actual_cost=None,
+                sale_consideration=None,
+                transfer_expenses=ZERO,
+                stt=ZERO,
+                term=None,
+                section=None,
+                possibly_112a=False,
+                reasons=(NPS_TAX_UNSUPPORTED,),
+                note=NPS_TAX_NOTE,
+                cost_source="unknown",
+                assumptions=(NPS_TAX_NOTE,),
+                unsupported=True,
+                unsupported_note=NPS_TAX_NOTE,
+            )
+        )
     for m in rep.closed_matches:
         if m.owner_pan != pan:
             continue
@@ -1018,10 +1071,12 @@ def realized_gains(
             continue
         # Transfers between own demats & Section 47(xviii) MF mergers are non-taxable
         # See docs/tax-rules.md#corporate-actions-and-transfers
+        inst = ledger.instruments[m.instrument_id]
+        if inst.kind == NPS_KIND or inst.effective_kind == NPS_KIND:
+            continue
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
 
-        inst = ledger.instruments[m.instrument_id]
         acc = ledger.accounts[m.account_id]
         cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
         basis = cls.basis
@@ -1055,7 +1110,7 @@ def realized_gains(
                     sell_event_id=m.sell_event_id,
                     lot_id=m.lot_id,
                     account_id=m.account_id,
-                    account_label=f"{acc.institution} · {acc.external_id}",
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                     instrument_id=m.instrument_id,
                     instrument_name=inst.name,
                     isin=inst.isin,
@@ -1159,7 +1214,7 @@ def realized_gains(
                     sell_event_id=m.sell_event_id,
                     lot_id=m.lot_id,
                     account_id=m.account_id,
-                    account_label=f"{acc.institution} · {acc.external_id}",
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                     instrument_id=m.instrument_id,
                     instrument_name=inst.name,
                     isin=inst.isin,
@@ -1267,7 +1322,7 @@ def realized_gains(
                     sell_event_id=m.sell_event_id,
                     lot_id=m.lot_id,
                     account_id=m.account_id,
-                    account_label=f"{acc.institution} · {acc.external_id}",
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                     instrument_id=m.instrument_id,
                     instrument_name=inst.name,
                     isin=inst.isin,
@@ -1368,7 +1423,7 @@ def realized_gains(
                 sell_event_id=m.sell_event_id,
                 lot_id=m.lot_id,
                 account_id=m.account_id,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 instrument_id=m.instrument_id,
                 instrument_name=inst.name,
                 isin=inst.isin,
@@ -1436,6 +1491,8 @@ def realized_gains(
         if ud.date < fy_start or ud.date > fy_end:
             continue
         inst = ledger.instruments[ud.instrument_id]
+        if inst.kind == NPS_KIND or inst.effective_kind == NPS_KIND:
+            continue
         ud_class = scheme_class_on(ledger, ud.instrument_id, ud.date)
         basis = ud_class.basis
         sale_consideration: Decimal | None = None
@@ -1455,7 +1512,7 @@ def realized_gains(
                 sell_event_id=ud.event_id,
                 lot_id=None,
                 account_id=ud.account_id,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 instrument_id=ud.instrument_id,
                 instrument_name=inst.name,
                 isin=inst.isin,
@@ -1480,6 +1537,7 @@ def realized_gains(
             )
         )
 
+    incomplete.extend(nps_unsupported)
     rows.sort(key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id))
     if _rows_only:
         # Internal path for a trial sale in tax_harvesting: same row build, no headroom search
@@ -1504,7 +1562,9 @@ def realized_gains(
             estimated_ltcg_112a_tax=ZERO,
             estimated_ltcg_112_tax=ZERO,
             incomplete_rows=incomplete,
-            excluded_sales_count=len({r.sell_event_id for r in incomplete}),
+            excluded_sales_count=len(
+                {r.sell_event_id for r in incomplete if NPS_TAX_UNSUPPORTED not in r.reasons}
+            ),
         )
 
     stcg_111a, stcg_slab, ltcg_112a, ltcg_112 = _section_totals(rows)
@@ -1559,7 +1619,9 @@ def realized_gains(
         estimated_ltcg_112_tax=est_ltcg_112,
         rows_filter=bucket or "all",
         incomplete_rows=listed_incomplete,
-        excluded_sales_count=len({r.sell_event_id for r in incomplete}),
+        excluded_sales_count=len(
+            {r.sell_event_id for r in incomplete if NPS_TAX_UNSUPPORTED not in r.reasons}
+        ),
         speculative_rows=listed_speculative,
         speculative_gain=_q2(speculative_gain),
         speculative_rows_count=len(speculative_all),
@@ -3160,8 +3222,19 @@ def tax_harvesting(
         lots = groups[key]
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
-        account_label = f"{acc.institution} · {acc.external_id}"
+        account_label = format_account_label(acc.institution, acc.external_id, acc.kind)
         total_units = sum((lot.remaining_units for lot in lots), ZERO)
+        if inst.kind == "nps" or inst.effective_kind == "nps":
+            from chavanni.core.nps import NPS_TAX_NOTE
+
+            acc_total[key] = total_units
+            add_reason(
+                key,
+                "nps_tax_unsupported",
+                NPS_TAX_NOTE
+                + (" (Tier I is locked until retirement)" if (acc.institution or "").endswith("Tier I") else ""),
+            )
+            continue
         acc_total[key] = total_units
         matches_bucket = inst.matches_bucket(bucket)
 
@@ -3853,7 +3926,7 @@ def tax_harvesting(
         left_out.append(
             HarvestLeftOut(
                 account_id=account_id,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 instrument_id=instrument_id,
                 instrument_name=inst.name,
                 isin=inst.isin,
@@ -3933,6 +4006,8 @@ def has_approaching_ltcg_lot(
         if lot.remaining_units <= ZERO or not lot.acquired_known:
             continue
         inst = ledger.instruments[lot.instrument_id]
+        if inst.kind == "nps" or inst.effective_kind == "nps":
+            continue
         cls = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
         if cls.basis != "equity_oriented" or cls.guessed:
             continue

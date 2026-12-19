@@ -27,6 +27,10 @@ export const HoldingsEventsTab: React.FC<{
     setDeleteShortfall,
     filteredEvents,
     eventColumns,
+    selectedHasSchemeChange,
+    confirmDeleteEvId,
+    setConfirmDeleteEvId,
+    onDeleteEvent,
   } = ev;
   if (ev.evFilter === "all" && filteredEvents.length === 0) {
     return (
@@ -56,6 +60,68 @@ export const HoldingsEventsTab: React.FC<{
             getRowId={(r) => r.id}
             numericColumnIds={["quantity", "price", "amount"]}
             onRowClick={(e) => onSelectInstrument(e.instrument_id)}
+            isRowExpanded={(r) => confirmDeleteEvId === r.id}
+            renderExpandedRow={(evRow) => (
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                <span className="font-semibold text-[var(--cv-ink)]">
+                  {evRow.nps_scheme_change
+                    ? "Delete the whole NPS scheme change (all its rows)?"
+                    : "Delete this transaction?"}
+                </span>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={async () => {
+                    setActionBusy(true);
+                    setActionErr(null);
+                    setDeleteShortfall(null);
+                    try {
+                      await onDeleteEvent(evRow.id);
+                      setConfirmDeleteEvId(null);
+                      setSelectedEventIds((prev) => {
+                        const next = new Set(prev);
+                        next.delete(evRow.id);
+                        return next;
+                      });
+                      setActionMsg(
+                        evRow.nps_scheme_change
+                          ? "Deleted the whole NPS scheme change (all its rows)."
+                          : `Deleted transaction #${evRow.id}.`
+                      );
+                    } catch (err) {
+                      if (
+                        err instanceof ApiError &&
+                        err.status === 409 &&
+                        err.shortfalls.length > 0
+                      ) {
+                        setConfirmDeleteEvId(null);
+                        setDeleteShortfall({
+                          shortfalls: err.shortfalls,
+                          message: err.message,
+                          eventId: evRow.id,
+                        });
+                      } else {
+                        setActionErr(
+                          err instanceof Error ? err.message : "Failed to delete transaction"
+                        );
+                      }
+                    } finally {
+                      setActionBusy(false);
+                    }
+                  }}
+                  className="px-2 py-1 rounded-[4px] bg-[var(--cv-error)] text-white font-semibold disabled:opacity-50"
+                >
+                  {actionBusy ? "Deleting…" : "Confirm"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteEvId(null)}
+                  className="px-2 py-1 rounded-[4px] border border-[var(--cv-rule)]"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
             renderToolbar={(filtered) => (
               <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 <div className="inline-flex items-center border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface-raised)] p-0.5">
@@ -117,7 +183,12 @@ export const HoldingsEventsTab: React.FC<{
                         <span>Delete selected ({selectedEventIds.size})</span>
                       </button>
                     ) : (
-                      <span className="inline-flex items-center gap-1">
+                      <span className="inline-flex flex-wrap items-center gap-1">
+                        {selectedHasSchemeChange && (
+                          <span className="text-[11px] font-semibold text-[var(--cv-warning)]">
+                            Includes NPS scheme changes: all rows of each change will be deleted.
+                          </span>
+                        )}
                         <button
                           type="button"
                           disabled={actionBusy}
@@ -130,7 +201,11 @@ export const HoldingsEventsTab: React.FC<{
                               await onBulkDeleteEvents(ids);
                               setSelectedEventIds(new Set());
                               setConfirmBulkDelete(false);
-                              setActionMsg(`Deleted ${ids.length} selected transaction(s).`);
+                              setActionMsg(
+                                selectedHasSchemeChange
+                                  ? "Deleted the selected transactions, including every row of each NPS scheme change."
+                                  : `Deleted ${ids.length} selected transaction(s).`
+                              );
                             } catch (err) {
                               if (
                                 err instanceof ApiError &&
