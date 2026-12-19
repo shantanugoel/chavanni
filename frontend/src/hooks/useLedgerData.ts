@@ -469,8 +469,12 @@ export function useLedgerData({
   // When the person or scope changed, old figures must never stand under the new scope.
   // Period/FY changes keep the page (marked as earlier choice if that load fails) so controls
   // such as the Tax year and person pickers stay usable while the new answer loads.
+  const scopedTab = tab !== "inbox" && tab !== "settings";
   const tabDataStaleForChoice =
-    loadedTabs[tab] === true && loadedScope !== null && loadedScope !== currentQscope;
+    scopedTab &&
+    loadedTabs[tab] === true &&
+    loadedScope !== null &&
+    loadedScope !== currentQscope;
 
   return {
     meta,
