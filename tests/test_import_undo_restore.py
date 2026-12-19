@@ -980,6 +980,7 @@ def test_restore_keeps_same_trade_id_row_the_user_kept_alongside(tmp_path: Path)
     conn.close()
 
 
+@pytest.mark.speed
 def test_undo_of_thousands_of_replacements_is_fast(tmp_path: Path) -> None:
     n = 2000
     syms = [("TCS", TCS), ("ITC", "INE154A01025"), ("INFY", INFY), ("HDFCBANK", HDFC)]
