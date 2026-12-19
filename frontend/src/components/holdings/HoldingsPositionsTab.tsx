@@ -387,9 +387,6 @@ export const HoldingsPositionsTab: React.FC<{
               </button>
             ))}
           </div>
-          <span className="text-[12px] text-[var(--cv-ink-muted)] md:hidden">
-            {filteredHoldings.length} of {holdings.length} holdings
-          </span>
         </div>
 
         <LedgerTable
@@ -563,8 +560,8 @@ export const HoldingsPositionsTab: React.FC<{
                           selectedInstrumentId === h.instrument_id ? "border-[var(--cv-accent)]" : ""
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+                          <div className="min-w-0 flex-1 basis-[12rem] space-y-0.5">
                             <div className="font-semibold text-[13.5px] leading-snug text-[var(--cv-ink)] break-words">
                               {h.name}
                             </div>
@@ -573,7 +570,7 @@ export const HoldingsPositionsTab: React.FC<{
                               {h.sub_category ? ` · ${h.sub_category}` : ""}
                             </div>
                           </div>
-                          <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                          <div className="flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1">
                             {h.nps_details?.locked && (
                               <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)] shrink-0 whitespace-nowrap">
                                 Locked

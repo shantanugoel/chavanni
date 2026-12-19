@@ -16,7 +16,11 @@ from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 from typing import Any
 
 from chavanni.core.clock import today_ist
-from chavanni.core.ingest.accounts import account_key, normalize_reported_account
+from chavanni.core.ingest.accounts import (
+    account_key,
+    normalize_account_name,
+    normalize_reported_account,
+)
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
     IngestionError,
@@ -186,6 +190,11 @@ def _evaluate(
         missing.append("Choose a Price or Amount column.")
     if not str(mapping.get("account_name") or "").strip():
         missing.append("Enter an account name.")
+    else:
+        try:
+            normalize_account_name(mapping.get("account_name"))
+        except IngestionError as exc:
+            errors.add(str(exc))
     requested_kind = str(mapping.get("kind") or "").strip().lower() or None
     if requested_kind not in ("shares_etf", "mutual_fund"):
         missing.append("Choose the kind of holdings in this file: shares or ETFs, or mutual funds.")
@@ -843,7 +852,10 @@ def _evaluate(
     records: list[dict[str, Any]] = []
     events_instruments: dict[str, ParsedInstrument] = {}
     accounts: dict[str, ParsedAccount] = {}
-    account_name = str(mapping.get("account_name") or "").strip()
+    try:
+        account_name = normalize_account_name(mapping.get("account_name") or "")
+    except IngestionError:
+        account_name = str(mapping.get("account_name") or "").strip()
     charges_are_credits = _as_bool(mapping.get("charges_are_credits"))
     negative_charges_seen = False
     for row, forced_type, _q, _b in active_rows:
@@ -1255,7 +1267,12 @@ def _evaluate(
                 }
         assert instrument is not None
 
-        row_account = _cell(row, account_col) if account_col is not None else ""
+        raw_row_account = _cell(row, account_col) if account_col is not None else ""
+        try:
+            row_account = normalize_account_name(raw_row_account) if raw_row_account else ""
+        except IngestionError as exc:
+            errors.add(f"Row {row_number}, {columns[account_col]}: {exc}")
+            continue
         if requested_kind == "mutual_fund":
             acc_kind = "mf_folio"
             ext_id = row_account or account_name

@@ -177,6 +177,18 @@ describe("HoldingsPage positions", () => {
     expect(firstRow?.textContent).toContain("Loser Ltd");
   });
 
+  it("shows only one count while searching the phone cards", () => {
+    const many = [holding(1, "Winner Ltd", "200")];
+    for (let i = 2; i <= 31; i += 1) many.push(holding(i, `Holding ${i}`, "10"));
+    page(many);
+    fireEvent.change(screen.getByPlaceholderText("Filter rows…"), {
+      target: { value: "Winner" },
+    });
+    const counts = screen.getAllByText(/of 31 holdings/);
+    expect(counts).toHaveLength(1);
+    expect(counts[0].textContent).toBe("1 of 31 holdings");
+  });
+
   it("shows the totals only when something is held", () => {
     const { unmount } = page([holding(1, "Winner Ltd", "200")]);
     expect(screen.getByText("· click row")).toBeTruthy();

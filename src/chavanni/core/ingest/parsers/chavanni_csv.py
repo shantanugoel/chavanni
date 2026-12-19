@@ -152,7 +152,10 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
 
     group_pans: dict[tuple[str, str, str], list[tuple[int, str | None]]] = defaultdict(list)
     for row_num, row in parsed_rows:
-        key = _group_key(row)
+        try:
+            key = _group_key(row)
+        except IngestionError as exc:
+            raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
         if key is None:
             continue
         pan_val = (row.get("pan") or "").strip().upper() or None

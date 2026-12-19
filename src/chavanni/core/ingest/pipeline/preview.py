@@ -6,7 +6,7 @@ import dataclasses
 import hashlib
 import json
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -457,6 +457,167 @@ def preview_statement(
             inst_row_cache[key] = _find_existing_instrument(conn, inst)
         return inst_row_cache[key]
     event_partners = parsed_event_partners(parsed.events)
+    used_conflict_ids: set[int] = set()
+
+    def _conflict_row_key(event_id: int) -> tuple[object, ...]:
+        row = conn.execute(
+            "SELECT event_type, trade_date, settle_date, quantity, price, amount, fees, currency "
+            "FROM ledger_events WHERE id = ?",
+            (int(event_id),),
+        ).fetchone()
+        if row is None:
+            return ("missing", int(event_id))
+
+        def dec(value: object) -> str:
+            try:
+                return format(Decimal(str(value)).normalize(), "f")
+            except Exception:  # noqa: BLE001
+                return str(value)
+
+        return (
+            str(row["event_type"]),
+            str(row["trade_date"]),
+            str(row["settle_date"] or ""),
+            dec(row["quantity"]),
+            dec(row["price"]),
+            dec(row["amount"]),
+            dec(row["fees"]),
+            str(row["currency"]),
+        )
+
+    def _pick_conflict_row(
+        quantity: Decimal, candidates: list[sqlite3.Row]
+    ) -> sqlite3.Row | None:
+        """The clashing old row a question should name, or None when none is left.
+
+        Old rows that the file confirms are never offered. Of the others, first one with the
+        same units, then a copy of several equal rows, then any other. Each copy is named once,
+        so each of several new rows replaces its own copy.
+        """
+        keys = {int(row["id"]): _conflict_row_key(int(row["id"])) for row in candidates}
+        counts = Counter(keys.values())
+
+        def is_copy(row: sqlite3.Row) -> bool:
+            return counts[keys[int(row["id"])]] > 1
+
+        unused = [row for row in candidates if int(row["id"]) not in used_conflict_ids]
+        if not unused:
+            return None
+        units = abs(quantity)
+        chosen = min(
+            unused,
+            key=lambda row: (abs(Decimal(str(row["quantity"]))) != units, not is_copy(row)),
+        )
+        if is_copy(chosen):
+            used_conflict_ids.add(int(chosen["id"]))
+        return chosen
+
+    # Old rows that this file already confirms as duplicates are used up before any question
+    # is picked. The pass runs over the whole file first because a duplicate may come after
+    # the rows that clash with it.
+    cover_rows_cache: dict[int, list[sqlite3.Row]] = {}
+    clash_rows: dict[int, tuple[list[sqlite3.Row], list[sqlite3.Row]]] = {}
+    for row_idx, ev in enumerate(parsed.events):
+        acc = acc_by_key[ev.account_key]
+        inst = parsed.instruments[ev.instrument_key]
+        if ev.account_key in secondary_joint_keys:
+            continue
+        acc_id = existing_acc_ids.get(ev.account_key)
+        eff_pan = effective_pan_by_key.get(ev.account_key)
+        inst_row = _cached_inst_row(inst)
+        inst_group = _group_for(int(inst_row["id"])) if inst_row is not None else None
+        if ignored_list and (
+            match_ignored_instrument(
+                ignored_list,
+                existing_instrument_id=int(inst_row["id"]) if inst_row is not None else None,
+                isin=inst.isin,
+                amfi_code=inst.amfi_code,
+                ticker=inst.ticker,
+                kind=inst.kind,
+            )
+            is not None
+        ):
+            continue
+        if acc_id is not None:
+            all_key = (acc_id, ev.dedup_key)
+            if all_key not in dedup_cache:
+                dedup_cache[all_key] = _active_events_for_dedup_all_sources(
+                    conn, acc_id, ev.dedup_key
+                )
+            all_matches = dedup_cache[all_key]
+            active_matches = [
+                r for r in all_matches if r["source_kind"] == parsed.source_kind
+            ]
+            if ev.occurrence_index < len(active_matches):
+                used_conflict_ids.add(int(active_matches[ev.occurrence_index]["id"]))
+                continue
+            ckey = (parsed.source_kind, acc_id, ev.dedup_key)
+            if ckey not in suppressed_cache:
+                suppressed_cache[ckey] = _user_suppressed_count_for_dedup(
+                    conn, parsed.source_kind, acc_id, ev.dedup_key
+                )
+            if ev.occurrence_index < len(active_matches) + suppressed_cache[ckey]:
+                continue
+            matched_other = _same_dedup_conflict_from_other_source(
+                parsed.source_kind, ev, all_matches
+            )
+            if matched_other is not None and not ev.detail.get(
+                "cdsl_depository_txn"
+            ) and not (
+                ev.detail.get("opening_balance_only")
+                or ev.detail.get("demat_opening_balance")
+            ):
+                used_conflict_ids.add(int(matched_other["id"]))
+                continue
+        is_opening_only = bool(
+            ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
+        )
+        if eff_pan and inst_row is not None and not is_opening_only:
+            cover_rows = _covering_folio_duplicates(
+                conn,
+                eff_pan,
+                int(inst_row["id"]),
+                acc,
+                ev,
+                existing_acc_ids.get(ev.account_key),
+                group_ids=inst_group,
+            )
+            cover_rows_cache[row_idx] = cover_rows
+            if cover_rows:
+                used_conflict_ids.add(int(cover_rows[0]["id"]))
+                continue
+        # Depository rows are settled against broker trades by the settlement rule, not matched
+        # row by row here (issue #14).
+        if inst_row is None or is_opening_only or ev.detail.get("cdsl_depository_txn"):
+            continue
+        own_rows = (
+            _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group)
+            if acc_id is not None
+            else []
+        )
+        other_rows = (
+            _cross_source_conflicts(
+                conn, eff_pan, int(inst_row["id"]), acc_id, ev, group_ids=inst_group
+            )
+            if eff_pan
+            else []
+        )
+        if own_rows or other_rows:
+            clash_rows[row_idx] = (own_rows, other_rows)
+
+    # Every row of the file asks about its own account's rows first. Only then do the rows that
+    # found none there ask about another account, so that they can't use up a row which a later
+    # row of that account corrects.
+    picked: dict[int, tuple[sqlite3.Row, bool]] = {}
+    for from_own_account in (True, False):
+        for row_idx, (own_rows, other_rows) in clash_rows.items():
+            if row_idx in picked:
+                continue
+            chosen = _pick_conflict_row(
+                parsed.events[row_idx].quantity, own_rows if from_own_account else other_rows
+            )
+            if chosen is not None:
+                picked[row_idx] = (chosen, from_own_account)
 
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
@@ -593,15 +754,17 @@ def preview_statement(
             and inst_row is not None
             and not is_opening_only
         ):
-            cover_rows = _covering_folio_duplicates(
-                conn,
-                eff_pan,
-                int(inst_row["id"]),
-                acc,
-                ev,
-                existing_acc_ids.get(ev.account_key),
-                group_ids=inst_group,
-            )
+            cover_rows = cover_rows_cache.get(row_idx)
+            if cover_rows is None:
+                cover_rows = _covering_folio_duplicates(
+                    conn,
+                    eff_pan,
+                    int(inst_row["id"]),
+                    acc,
+                    ev,
+                    existing_acc_ids.get(ev.account_key),
+                    group_ids=inst_group,
+                )
             if cover_rows:
                 crow = cover_rows[0]
                 status = "duplicate"
@@ -611,47 +774,26 @@ def preview_statement(
                     f"Same transaction in covering folio {crow['institution']} · "
                     f"{crow['external_id']} (#{crow['id']})"
                 )
-        if (
-            status == "new"
-            and acc_id is not None
-            and inst_row is not None
-            and not is_opening_only
-            and not ev.detail.get("cdsl_depository_txn")
-        ):
-            srows = _same_day_conflicts(
-                conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group
-            )
-            if srows:
-                srow = srows[0]
-                status = "conflict"
-                clashing = [int(r["id"]) for r in srows]
-                conflicting_id = int(srow["id"])
-                reason = (
-                    f"Same-day {ev.event_type} exists (#{srow['id']}: "
-                    f"{srow['quantity']} units, ₹{srow['amount']})"
+        if status == "new" and row_idx in picked:
+            named, from_own_account = picked[row_idx]
+            own_rows, other_rows = clash_rows[row_idx]
+            status = "conflict"
+            conflicting_id = int(named["id"])
+            clashing = list(
+                dict.fromkeys(
+                    [conflicting_id, *(int(row["id"]) for row in [*own_rows, *other_rows])]
                 )
-
-        # Depository rows are settled against broker trades by the settlement rule, not matched
-        # row by row here (issue #14).
-        if (
-            status in ("new", "conflict")
-            and eff_pan
-            and inst_row is not None
-            and not is_opening_only
-            and not ev.detail.get("cdsl_depository_txn")
-        ):
-            crows = _cross_source_conflicts(
-                conn, eff_pan, int(inst_row["id"]), acc_id, ev, group_ids=inst_group
             )
-            clashing += [int(r["id"]) for r in crows]
-            if crows and status == "new":
-                crow = crows[0]
-                status = "conflict"
-                conflicting_id = int(crow["id"])
-                other_lbl = redact_text(f"{crow['institution']} · {crow['external_id']}")
+            if from_own_account:
                 reason = (
-                    f"Cross-source match in {other_lbl} (#{crow['id']} on {crow['trade_date']}: "
-                    f"{crow['quantity']} units, ₹{crow['amount']})"
+                    f"Same-day {ev.event_type} exists (#{named['id']}: "
+                    f"{named['quantity']} units, ₹{named['amount']})"
+                )
+            else:
+                other_lbl = redact_text(f"{named['institution']} · {named['external_id']}")
+                reason = (
+                    f"Cross-source match in {other_lbl} (#{named['id']} on {named['trade_date']}: "
+                    f"{named['quantity']} units, ₹{named['amount']})"
                 )
 
         if status == "conflict" and clashing:

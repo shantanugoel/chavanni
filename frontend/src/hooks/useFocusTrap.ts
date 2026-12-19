@@ -68,17 +68,28 @@ export function useFocusTrap(
     initialFocusRef?: RefObject<HTMLElement | null>;
     nonModal?: boolean;
     priority?: number;
+    /** Changes when the panel switches to another row while staying open; focus returns there. */
+    returnFocusKey?: unknown;
   } = {}
 ): void {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const initialFocusRef = options.initialFocusRef;
   const nonModal = options.nonModal ?? false;
+  const nonModalRef = useRef(nonModal);
+  nonModalRef.current = nonModal;
   const priority = options.priority ?? 0;
+  const returnFocusKey = options.returnFocusKey;
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const returnFocusKeyRef = useRef<unknown>(returnFocusKey);
 
+  // Opening/closing is the only time the trap moves focus. Resizing across the modal threshold
+  // (`nonModal` changing) must keep focus where it is, even inside a form field.
   useLayoutEffect(() => {
     if (!open) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    previousFocusRef.current = previous;
+    returnFocusKeyRef.current = returnFocusKey;
     const focusFirst = () => {
       const root = containerRef.current;
       if (!root) return;
@@ -103,7 +114,7 @@ export function useFocusTrap(
         onCloseRef.current();
         return;
       }
-      if (nonModal || e.key !== "Tab") return;
+      if (nonModalRef.current || e.key !== "Tab") return;
       const items = focusableInside(root);
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (items.length === 0) {
@@ -125,7 +136,7 @@ export function useFocusTrap(
       }
     };
     trap = registerTrap(onKey, priority);
-    if (!nonModal) {
+    if (!nonModalRef.current) {
       // Wait for the dialog/panel to commit and any caller autofocus timer to settle.
       timer = window.setTimeout(() => {
         if (trap?.isTop()) focusFirst();
@@ -134,13 +145,28 @@ export function useFocusTrap(
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
       trap?.unregister();
-      if (previous && previous.isConnected) {
-        previous.focus({ preventScroll: true });
+      const restore = previousFocusRef.current;
+      if (restore && restore.isConnected) {
+        restore.focus({ preventScroll: true });
         // A re-render in the same commit can put focus back where it was; put it on the opener.
         queueMicrotask(() => {
-          if (previous.isConnected) previous.focus({ preventScroll: true });
+          if (restore.isConnected) restore.focus({ preventScroll: true });
         });
       }
     };
-  }, [open, containerRef, initialFocusRef, nonModal, priority]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, containerRef, initialFocusRef, priority]);
+
+  // Switching the open panel to another row (keyboard) makes that row the place Esc returns to.
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (returnFocusKey === null || returnFocusKey === undefined) return;
+    if (returnFocusKeyRef.current === returnFocusKey) return;
+    returnFocusKeyRef.current = returnFocusKey;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const root = containerRef.current;
+    if (active && active.isConnected && (!root || !root.contains(active))) {
+      previousFocusRef.current = active;
+    }
+  }, [open, returnFocusKey, containerRef]);
 }
