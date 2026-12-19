@@ -14,6 +14,7 @@ The same JSON files under `tests/fixtures/tax_cases/` are loaded into an empty d
 - [Bonus stripping: loss on original shares ignored and added to bonus cost](#bonus-stripping) — `bonus-stripping`
 - [Debt fund bought 31 March 2023 versus 1 April 2023, sold in June 2025](#debt-fund-31-march-vs-1-april-2023) — `debt-fund-31-march-vs-1-april-2023`
 - [Demerger splits old cost 40% to resulting company and 60% retained](#demerger-cost-apportionment) — `demerger-cost-apportionment`
+- [Demerger splits purchase charges 40% to resulting company and 60% retained](#demerger-purchase-charges) — `demerger-purchase-charges`
 - [Dividend received on 1 April 2020 is taxable at slab rates](#dividend-after-1-april-2020) — `dividend-after-1-april-2020`
 - [Dividend received on 31 March 2020 is exempt](#dividend-before-1-april-2020) — `dividend-before-1-april-2020`
 - [EPF: own contributions above ₹2.5 lakh over two years with employer amounts](#epf-interest-above-threshold-two-years) — `epf-interest-above-threshold-two-years`
@@ -22,6 +23,7 @@ The same JSON files under `tests/fixtures/tax_cases/` are loaded into an empty d
 - [FIFO across two purchases with charges and STT recorded separately](#fifo-charges-and-stt) — `fifo-charges-and-stt`
 - [Gold ETF and gold fund of funds sold in October 2026](#gold-etf-and-gold-fund-held-18-months) — `gold-etf-and-gold-fund-held-18-months`
 - [Gold ETF and gold fund of funds sold in FY 2025-26: outside the new specified definition](#gold-etf-and-gold-fund-of-funds) — `gold-etf-and-gold-fund-of-funds`
+- [31 January 2018 purchase gets the value; 1 February 2018 does not](#grandfathering-31-january-cutoff) — `grandfathering-31-january-cutoff`
 - [31-Jan-2018 value raises cost and produces a gain](#grandfathering-gain) — `grandfathering-gain`
 - [31-Jan-2018 value does not raise cost above a higher actual cost](#grandfathering-loss) — `grandfathering-loss`
 - [Sale price between cost and 31-Jan-2018 value caps the step-up](#grandfathering-sale-between-cost-and-value) — `grandfathering-sale-between-cost-and-value`
@@ -711,6 +713,80 @@ The same JSON files under `tests/fixtures/tax_cases/` are loaded into an empty d
 17. Exemption for the year 125000.00: used 125000.00, left 125000.00 - 125000.00 = 0.00.
 18. Estimated tax (no surcharge, cess or slab-rate tax) = 134375.00.
 
+<a id="demerger-purchase-charges"></a>
+
+## Demerger splits purchase charges 40% to resulting company and 60% retained
+
+`demerger-purchase-charges` · **Financial year:** 2024-25 · **Rules:** [Cost and dates after bonus, rights, split, merger, demerger, gift and moves between own accounts](tax-rules.md#corporate-actions-and-transfers), [LTCG on listed equity and equity-oriented funds, and the annual exemption (s.112A / s.198)](tax-rules.md#section-112a-exemption), [Holding periods: shares, fund units, gold ETFs and funds, bonds (s.2(42A) / s.2(101))](tax-rules.md#holding-periods)
+
+### Inputs
+
+**People:** Asha Example (`ABCDE1234F`)
+
+**Accounts:**
+
+| id | PAN | kind | institution | number | facts |
+| --- | --- | --- | --- | --- | --- |
+| demat | ABCDE1234F | demat | CDSL | 1201 | — |
+
+**Instruments:**
+
+| id | kind | name | ISIN | facts |
+| --- | --- | --- | --- | --- |
+| PARENT | equity | Parent Industries Ltd | INE000A01043 | `listed`=true |
+| NEWCO | equity | Resulting Spinoff Ltd | INE000A01044 | `listed`=true |
+
+**Transactions:**
+
+| id | date | account | instrument | type | units | amount | charges | STT | facts |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| t1 | 2021-01-05 | demat | PARENT | BUY | 1000 | 1000000.00 | 10000.00 | 1000.00 | — |
+| t2 | 2024-08-01 | demat | NEWCO | SELL | 500 | 1000000.00 | 0.00 | 1000.00 | — |
+| t3 | 2024-08-02 | demat | PARENT | SELL | 1000 | 1200000.00 | 0.00 | 1200.00 | — |
+
+**Corporate actions:**
+
+| id | instrument | kind | ex date | record date | allotment date | ratio | resulting instrument | cost share % |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| c1 | PARENT | DEMERGER | 2024-02-01 | null | null | 1:2 | NEWCO | 40 |
+
+### Expected
+
+| sale | units | acquired | bought_by | term | section | sale_amount | cost | gain | rate_percent | evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| t2 | 500 | 2021-01-05 | t1 | LTCG | 112A | 1000000.00 | 404000.00 | 596000.00 | 12.5 | Verified |
+| t3 | 1000 | 2021-01-05 | t1 | LTCG | 112A | 1200000.00 | 606000.00 | 594000.00 | 12.5 | Verified |
+
+**Totals:**
+
+| Total | Value |
+| --- | --- |
+| ltcg_112a | 1190000.00 |
+| exemption_used | 125000.00 |
+| exemption_left | 0.00 |
+| estimated_tax | 133125.00 |
+
+### Working (Agent A)
+
+1. Bought 1,000 PARENT shares on 2021-01-05 at ₹1,000.00 = ₹1000000.00 plus purchase charges ₹10000.00 (STT ₹1000.00 recorded separately and not used); total cost of acquisition with purchase charges = ₹1010000.00. Demerger c1: ex-date 2024-02-01, ratio 1:2 (new:old), resulting company NEWCO, cost share to resulting company 40%.
+2. The cost of acquisition (including purchase charges, following s.49(2C)-(2D) and the cost rules in docs/tax-rules.md) is split in the same 40/60 share. NEWCO cost = ₹1010000.00 × 40 / 100 = ₹404000.00. PARENT cost falls by the same amount: ₹1010000.00 − ₹404000.00 = ₹606000.00. Units: 1,000 old × 1/2 = 500 NEWCO shares; PARENT 1,000 shares unchanged.
+3. Sold 500 NEWCO shares on 2024-08-01 at ₹2,000.00 = ₹1000000.00; gain = ₹1000000.00 − ₹404000.00 = ₹596000.00. Sold 1,000 PARENT shares on 2024-08-02 at ₹1,200.00 = ₹1200000.00; gain = ₹1200000.00 − ₹606000.00 = ₹594000.00.
+4. Both holdings include the old holding period from 2021-01-05, so both are held more than 12 months: LTCG s.112A at 12.5% after 23 July 2024.
+5. Total LTCG = ₹596000.00 + ₹594000.00 = ₹1190000.00. Exemption used = lower of ₹1190000.00 and ₹1,25,000.00 = ₹125000.00; taxable gain = ₹1065000.00; tax = ₹1065000.00 × 12.5% = ₹133125.00.
+6. If all purchase charges stayed with the old company, NEWCO cost would be ₹400000.00 (gain ₹600000.00) and PARENT cost ₹610000.00 (gain ₹590000.00). The total gain and tax would happen to be the same, but both rows' costs and gains would be wrong, so this example catches that error.
+
+### Working (Agent B)
+
+1. c1: 1 NEWCO share for every 2 PARENT: 1000 x 1/2 = 500 NEWCO shares.
+2. Purchase cost is 1000000.00 + purchase charges 10000.00 = 1010000.00. Cost share of NEWCO 40%: 1010000.00 x 40% = 404000.00; PARENT keeps 1010000.00 - 404000.00 = 606000.00. The purchase charges are split by the same 40/60 cost share.
+3. NEWCO's holding period includes the time PARENT was held, so it starts on 2021-01-05.
+4. t2: 500 of 500 units sold on 2024-08-01. Sale amount 1000000.00 x 500/500 = 1000000.00; less selling charges 0.00 x 500/500 = 0.00; net 1000000.00 - 0.00 = 1000000.00.
+5. t2: cost of the 500 NEWCO shares 404000.00. STT 1000.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.
+6. t2: held from 2021-01-05 to 2024-08-01; 12 months end on 2022-01-05; 2024-08-01 is after that, so held more than 12 months: long-term. Section 112A, transfer on or after 23 July 2024: 12.5%. Gain = 1000000.00 - 404000.00 = 596000.00.
+7. t3: 1000 of 1000 units sold on 2024-08-02. Sale amount 1200000.00 x 1000/1000 = 1200000.00; less selling charges 0.00 x 1000/1000 = 0.00; net 1200000.00 - 0.00 = 1200000.00.
+8. t3: cost of the 1000 PARENT shares after the demerger 606000.00. STT 1200.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost. Held from 2021-01-05 to 2024-08-02, more than 12 months: long-term; section 112A, 12.5%. Gain = 1200000.00 - 606000.00 = 594000.00.
+9. 112A gain at 12.5%: 1190000.00 - exemption 125000.00 = 1065000.00; tax 1065000.00 x 12.5% = 133125.00. Exemption used 125000.00, left 0.00. Estimated tax (no surcharge, cess or slab-rate tax) = 133125.00.
+
 <a id="dividend-after-1-april-2020"></a>
 
 ## Dividend received on 1 April 2020 is taxable at slab rates
@@ -1235,6 +1311,74 @@ _No gain rows (income only)._
 13. t4: gain = 300000.00 - 100000.00 = 200000.00.
 14. Section 112 gain 400000.00 x 12.5% = 50000.00; the 112A exemption does not apply to it.
 15. Estimated tax (no surcharge, cess or slab-rate tax) = 50000.00.
+
+<a id="grandfathering-31-january-cutoff"></a>
+
+## 31 January 2018 purchase gets the value; 1 February 2018 does not
+
+`grandfathering-31-january-cutoff` · **Financial year:** 2024-25 · **Rules:** [Grandfathering at 31 January 2018 (s.55(2)(ac) / s.90(7)-(8))](tax-rules.md#grandfathering-31-jan-2018), [LTCG on listed equity and equity-oriented funds, and the annual exemption (s.112A / s.198)](tax-rules.md#section-112a-exemption), [Holding periods: shares, fund units, gold ETFs and funds, bonds (s.2(42A) / s.2(101))](tax-rules.md#holding-periods)
+
+### Inputs
+
+**People:** Asha Example (`ABCDE1234F`)
+
+**Accounts:**
+
+| id | PAN | kind | institution | number | facts |
+| --- | --- | --- | --- | --- | --- |
+| demat | ABCDE1234F | demat | CDSL | 1201 | — |
+
+**Instruments:**
+
+| id | kind | name | ISIN | facts |
+| --- | --- | --- | --- | --- |
+| CUTOFF | equity | Cutoff Date Ltd | INE000A01042 | `fmv_31_jan_2018`="1500.00"; `listed`=true |
+
+**Transactions:**
+
+| id | date | account | instrument | type | units | amount | charges | STT | facts |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| t1 | 2018-01-31 | demat | CUTOFF | BUY | 100 | 100000.00 | 0.00 | 100.00 | — |
+| t2 | 2018-02-01 | demat | CUTOFF | BUY | 100 | 100000.00 | 0.00 | 100.00 | — |
+| t3 | 2024-08-05 | demat | CUTOFF | SELL | 100 | 200000.00 | 0.00 | 200.00 | — |
+| t4 | 2024-08-06 | demat | CUTOFF | SELL | 100 | 200000.00 | 0.00 | 200.00 | — |
+
+### Expected
+
+| sale | units | acquired | bought_by | term | section | sale_amount | cost | gain | rate_percent | evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| t3 | 100 | 2018-01-31 | t1 | LTCG | 112A | 200000.00 | 150000.00 | 50000.00 | 12.5 | Verified |
+| t4 | 100 | 2018-02-01 | t2 | LTCG | 112A | 200000.00 | 100000.00 | 100000.00 | 12.5 | Verified |
+
+**Totals:**
+
+| Total | Value |
+| --- | --- |
+| ltcg_112a | 150000.00 |
+| exemption_used | 125000.00 |
+| exemption_left | 0.00 |
+| estimated_tax | 3125.00 |
+
+### Working (Agent A)
+
+1. Rule from docs/tax-rules.md (s.55(2)(ac)): only an equity asset acquired before 1 February 2018, that is on or before 31 January 2018, gets the 31-Jan-2018 value. Cost = higher of actual cost and lower of fair market value on 31 January 2018 and sale value.
+2. t1 bought 100 CUTOFF shares on 2018-01-31 at ₹1,000.00 = ₹100000.00 (STT ₹100.00 recorded separately and not used); the purchase date is on or before 31 January 2018. 31-Jan-2018 value = ₹1,500.00 × 100 = ₹150000.00. t2 bought 100 shares on 2018-02-01 at ₹1,000.00 = ₹100000.00 (STT ₹100.00 recorded separately and not used); the purchase date is after 31 January 2018, so no 31-Jan-2018 value applies.
+3. t3 sold 100 shares on 2024-08-05 for 100 × ₹2,000.00 = ₹200000.00 (STT recorded separately and not used); FIFO takes t1. Cost = higher of actual ₹100000.00 and lower of ₹150000.00 and ₹200000.00 = ₹150000.00; gain = ₹200000.00 − ₹150000.00 = ₹50000.00. Held from 2018-01-31 to 2024-08-05, more than 12 months: LTCG s.112A at 12.5% (transfer on or after 23 July 2024).
+4. t4 sold 100 shares on 2024-08-06 for 100 × ₹2,000.00 = ₹200000.00 (STT recorded separately and not used); FIFO takes t2. No 31-Jan-2018 value applies, so cost = actual cost ₹100000.00; gain = ₹200000.00 − ₹100000.00 = ₹100000.00. Held from 2018-02-01 to 2024-08-06, more than 12 months: LTCG s.112A at 12.5%.
+5. Total s.112A gain = ₹50000.00 + ₹100000.00 = ₹150000.00. Exemption used = min(₹150000.00, ₹1,25,000.00) = ₹125000.00; exemption left = ₹0.00; taxable gain = ₹150000.00 − ₹125000.00 = ₹25000.00; tax = ₹25000.00 × 12.5% = ₹3125.00.
+6. If the cutoff were moved one day earlier (only acquisitions before 31 January 2018), t1 would lose the value: cost ₹100000.00, gain ₹100000.00, total gain ₹200000.00, taxable ₹75000.00, tax ₹9375.00. If moved one day later (acquired on or before 1 February 2018), t2 would also get the value: cost ₹150000.00, gain ₹50000.00, total gain ₹100000.00, tax ₹0.00. Both shifts would change the result, so the example pins the cutoff to 31 January 2018.
+
+### Working (Agent B)
+
+1. t1: 100 of 100 units bought on 2018-01-31. Cost = 100000.00 + purchase charges 0.00 = 100000.00. Purchase STT 100.00 is recorded separately and is not added to cost. The date is before 1 February 2018, so the 31-Jan-2018 value applies.
+2. t2: 100 of 100 units bought on 2018-02-01. Cost = 100000.00 + purchase charges 0.00 = 100000.00. Purchase STT 100.00 is recorded separately and is not added to cost. The date is on or after 1 February 2018, so no 31-Jan-2018 value applies.
+3. t3: 100 of 100 units sold on 2024-08-05. Sale amount 200000.00 x 100/100 = 200000.00; less selling charges 0.00 x 100/100 = 0.00; net 200000.00 - 0.00 = 200000.00. STT 200.00 is not deducted from the sale amount.
+4. t3: lower of 31-Jan-2018 value 100 x 1500.00 = 150000.00 and sale value 200000.00 = 150000.00; higher of actual cost 100000.00 and 150000.00 = 150000.00; cost 150000.00.
+5. t3: held from 2018-01-31 to 2024-08-05; 12 months end on 2019-01-31; 2024-08-05 is after that, so held more than 12 months: long-term. Section 112A, transfer on or after 23 July 2024: 12.5%. Gain = 200000.00 - 150000.00 = 50000.00.
+6. t4: 100 of 100 units sold on 2024-08-06. Sale amount 200000.00 x 100/100 = 200000.00; less selling charges 0.00 x 100/100 = 0.00; net 200000.00 - 0.00 = 200000.00. STT 200.00 is not deducted from the sale amount.
+7. t4: no 31-Jan-2018 value because the purchase date 2018-02-01 is not before 1 February 2018; cost = actual cost 100000.00. Held from 2018-02-01 to 2024-08-06; 12 months end on 2019-02-01; 2024-08-06 is after that, so held more than 12 months: long-term. Section 112A, transfer on or after 23 July 2024: 12.5%. Gain = 200000.00 - 100000.00 = 100000.00.
+8. 112A gain 50000.00 + 100000.00 = 150000.00. 112A gain at 12.5%: 150000.00 - exemption 125000.00 = 25000.00; tax 25000.00 x 12.5% = 3125.00.
+9. Exemption for the year 125000.00: used 125000.00, left 125000.00 - 125000.00 = 0.00. Estimated tax (no surcharge, cess or slab-rate tax) = 3125.00.
 
 <a id="grandfathering-gain"></a>
 

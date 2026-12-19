@@ -621,6 +621,29 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
             "indexation before 23 July 2024, which the app does not apply; the figure is an "
             "unindexed upper limit where that is valid (docs/tax-rules.md#section-112-ltcg)."
         )
+    same_day_sales = {
+        r.sell_event_id
+        for r in rows
+        if r.term != "EXEMPT" and "speculative_same_day" in r.rule_ids
+    }
+    if same_day_sales:
+        m = len(same_day_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} whose lots "
+            "depend on same-day buy and sell matching (docs/tax-rules.md#intraday-speculative)."
+        )
+    undated_sales = {
+        r.sell_event_id
+        for r in rows
+        if r.term != "EXEMPT" and "holding_undated_units" in r.rule_ids
+    }
+    if undated_sales:
+        m = len(undated_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} whose units "
+            "depend on the order of older units with a missing purchase date "
+            "(docs/tax-rules.md#corporate-actions-and-transfers)."
+        )
     return " ".join(parts) if parts else None
 
 
@@ -1022,19 +1045,54 @@ def realized_gains(
         for m in rep.closed_matches
         if m.owner_pan == pan and m.order_uncertain
     }
-    # A sale after a same-day buy/sell match in the same account depends on that matching: the
-    # old lots are still there only because the same-day trade matched first.
-    first_speculative_day: dict[tuple[int, int], date] = {}
+    # A sale after a same-day buy/sell match of the same person's shares depends on that
+    # matching: the old lots are still there only because the same-day trade matched first.
+    # Same-day matching is not per account: one demat and one broker of a person are one FIFO
+    # queue, and an own transfer carries the lots. The dependence also carries through a saved
+    # merger/demerger (and a split with a new ISIN if the ids differ) in date order, old company
+    # to new company only, when the old share's first same-day day is on or before the ex-date.
+    first_speculative_day: dict[tuple[str, int], date] = {}
     for sm in rep.speculative_matches:
         if sm.owner_pan != pan:
             continue
-        key = (sm.account_id, sm.instrument_id)
+        key = (pan, sm.instrument_id)
         earlier = first_speculative_day.get(key)
         if earlier is None or sm.trade_date < earlier:
             first_speculative_day[key] = sm.trade_date
+    chained_speculative_day = dict(first_speculative_day)
+    actions: list[tuple[date, int, int, int]] = []
+    seen_actions: set[int] = set()
+    for actions_of_instrument in ledger.corporate_actions.values():
+        for ca in actions_of_instrument:
+            if ca.id in seen_actions:
+                continue
+            seen_actions.add(ca.id)
+            if (
+                ca.action_kind in ("MERGER", "DEMERGER", "SPLIT", "ISIN_CHANGE")
+                and ca.new_instrument_id is not None
+                and ca.instrument_id != ca.new_instrument_id
+            ):
+                actions.append((ca.ex_date, ca.id, ca.instrument_id, ca.new_instrument_id))
+    actions.sort()
+    # A circle of actions cannot loop forever: every write only lowers a day to an action's
+    # ex-date, so the fixed point is reached within a few passes over the saved actions.
+    for _ in range(len(actions) + 2):
+        changed = False
+        for ex_date, _aid, source_id, target_id in actions:
+            old_key = (pan, source_id)
+            old_day = chained_speculative_day.get(old_key)
+            if old_day is None or old_day > ex_date:
+                continue
+            new_key = (pan, target_id)
+            current = chained_speculative_day.get(new_key)
+            if current is None or ex_date < current:
+                chained_speculative_day[new_key] = ex_date
+                changed = True
+        if not changed:
+            break
 
-    def _same_day_matching_before(account_id: int, instrument_id: int, sell_date: date) -> bool:
-        first = first_speculative_day.get((account_id, instrument_id))
+    def _same_day_matching_before(instrument_id: int, sell_date: date) -> bool:
+        first = chained_speculative_day.get((pan, instrument_id))
         return first is not None and first <= sell_date
 
     # See docs/tax-rules.md#intraday-speculative (issue #16): speculative/intraday matches are
@@ -1166,7 +1224,7 @@ def realized_gains(
             if m.sell_event_id in order_sale_ids and "holding_undated_units" not in sp_rules_list:
                 sp_rules_list.append("holding_undated_units")
             if _same_day_matching_before(
-                m.account_id, m.instrument_id, m.sell_date
+                m.instrument_id, m.sell_date
             ) and "speculative_same_day" not in sp_rules_list:
                 sp_rules_list.append("speculative_same_day")
             if (
@@ -1286,7 +1344,7 @@ def realized_gains(
             ):
                 incomplete_rule_ids_list.append("holding_undated_units")
             if (
-                _same_day_matching_before(m.account_id, m.instrument_id, m.sell_date)
+                _same_day_matching_before(m.instrument_id, m.sell_date)
                 and "speculative_same_day" not in incomplete_rule_ids_list
             ):
                 incomplete_rule_ids_list.append("speculative_same_day")
@@ -1498,7 +1556,7 @@ def realized_gains(
         ):
             row_rule_ids.append("holding_undated_units")
         if (
-            _same_day_matching_before(m.account_id, m.instrument_id, m.sell_date)
+            _same_day_matching_before(m.instrument_id, m.sell_date)
             and "speculative_same_day" not in row_rule_ids
         ):
             row_rule_ids.append("speculative_same_day")
@@ -1791,7 +1849,7 @@ def _row_status(r: RealizedGainRow) -> str:
         return status
     if r.basis_source == SOURCE_GUESS:
         return "Complete" + _GUESSED_STATUS
-    if unverified_rule_note(r.rule_note) is not None:
+    if unverified_rule_note(r.rule_note) is not None or r.rule_evidence == "unverified":
         return "Complete, not verified"
     return "Complete, unsupported" if r.unsupported else "Complete"
 

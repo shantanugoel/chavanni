@@ -10,7 +10,9 @@ value with the agreed answer.  All people, PANs, accounts and instruments are ma
 from __future__ import annotations
 
 import asyncio
+import csv
 import inspect
+import io
 import json
 import re
 import sqlite3
@@ -19,7 +21,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import pytest
@@ -42,8 +44,8 @@ from chavanni.core.ledger.mutations import (
     validate_event_values,
 )
 from chavanni.core.tax.class_override import set_user_override
-from chavanni.core.tax.gains import realized_gains
-from chavanni.core.tax.rules import RULES_DISCLAIMER, rules_payload
+from chavanni.core.tax.gains import export_schedule_112a_csv, realized_gains
+from chavanni.core.tax.rules import RULES_CHECKED_ON, RULES_DISCLAIMER, rules_payload
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "tax_cases"
@@ -469,7 +471,7 @@ def _plain_decimal(value: Decimal) -> str:
 
 
 def _money(value: Decimal) -> str:
-    return f"{value.quantize(Decimal('0.01')):.2f}"
+    return f"{value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):.2f}"
 
 
 def _evidence(value: str | None) -> str | None:
@@ -907,7 +909,7 @@ def _rows_diff(
             used.add(idx)
         pairs.append((e, act[idx] if idx is not None else None, idx))
     unmatched_actual = [a for i, a in enumerate(act) if i not in used]
-    if all(row_matches(e, a) for e, a, _ in pairs if a is not None) and not unmatched_actual:
+    if all(a is not None and row_matches(e, a) for e, a, _ in pairs) and not unmatched_actual:
         return None
     lines = [
         f"{case_id}: rows differ",
@@ -1172,3 +1174,56 @@ def test_frontend_footer_has_no_hardcoded_date() -> None:
     assert "Estimate only. Known gaps" not in source
     assert "2026-12-18" not in source
     assert "rules_disclaimer" in source
+
+
+def test_same_day_and_undated_unverified_rows_show_in_estimate_note_and_csv(tmp_path: Path) -> None:
+    cases = [
+        ("same-day-buy-sell-beside-old-holding", "same-day"),
+        ("unknown-date-with-undated-units", "missing purchase date"),
+    ]
+    for name, phrase in cases:
+        case = load_case_file(FIXTURES / f"{name}.json")
+        loaded = load_case(case, tmp_path / name)
+        try:
+            rep = realized_gains(loaded.ledger, str(case["financial_year"]), "ABCDE1234F", replay=loaded.replay)
+            assert phrase in (rep.estimate_note or ""), (name, rep.estimate_note)
+            csv_rows = list(csv.DictReader(io.StringIO(export_schedule_112a_csv(rep))))
+            assert any(
+                row["Rule Evidence"] == "unverified" and row["Status"] == "Complete, not verified"
+                for row in csv_rows
+            ), (name, csv_rows)
+        finally:
+            loaded.conn.close()
+
+
+def test_rules_checked_on_is_the_latest_checked_date_in_the_tax_rules() -> None:
+    text = (ROOT / "docs" / "tax-rules.md").read_text(encoding="utf-8")
+    dates = [
+        date.fromisoformat(m.group(1))
+        for m in re.finditer(r"Checked[^\n]{0,30}?(\d{4}-\d{2}-\d{2})", text)
+    ]
+    assert dates, "no Checked dates found"
+    assert RULES_CHECKED_ON == max(dates)
+
+
+def test_rows_diff_fails_when_an_expected_row_is_missing() -> None:
+    row = {
+        "sale": "t1",
+        "units": "10",
+        "acquired": "2020-01-01",
+        "bought_by": "b1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "1000.00",
+        "cost": "500.00",
+        "gain": "500.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified",
+    }
+    diff = _rows_diff("x", [row], [])
+    assert diff is not None and "missing from app" in diff
+
+
+def test_money_format_rounds_half_paisa_up() -> None:
+    assert _money(Decimal("7.675")) == "7.68"
+    assert _money(Decimal("-7.675")) == "-7.68"

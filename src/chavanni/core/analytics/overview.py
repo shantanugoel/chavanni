@@ -51,6 +51,7 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_ids
+from chavanni.core.rounding import to_paisa
 from chavanni.core.settings import get_app_settings
 
 _MAX_CHART_POINTS = 400
@@ -182,7 +183,7 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
         return f"{v:.4f}"
     if places == 1:
         return f"{v:.1f}"
-    return f"{v:.2f}"
+    return f"{to_paisa(v):.2f}"
 
 
 def _pan_id_for(ledger: Ledger, pan: str | None) -> str | None:

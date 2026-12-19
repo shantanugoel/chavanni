@@ -691,12 +691,12 @@ def get_tax_harvest(
             sale_date=c.sale_date.isoformat(),
             price=harvest_decimal_text(c.price, 2),
             price_date=c.price_date.isoformat(),
-            sale_amount=f"{c.sale_amount:.2f}",
+            sale_amount=_s(c.sale_amount) or "0.00",
             units=harvest_decimal_text(c.units, 4),
-            short_term_gain=f"{c.short_term_gain:.2f}",
-            long_term_gain=f"{c.long_term_gain:.2f}",
-            total_gain=f"{c.total_gain:.2f}",
-            bonus_stripping_adjustment=f"{c.bonus_stripping_adjustment:.2f}",
+            short_term_gain=_s(c.short_term_gain) or "0.00",
+            long_term_gain=_s(c.long_term_gain) or "0.00",
+            total_gain=_s(c.total_gain) or "0.00",
+            bonus_stripping_adjustment=_s(c.bonus_stripping_adjustment) or "0.00",
             bonus_stripping_note=c.bonus_stripping_note,
             warnings=[
                 HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings

@@ -179,6 +179,13 @@ _RULES: tuple[TaxRule, ...] = (
         (),
     ),
     TaxRule(
+        "holding_listed_unit_same_result", "2(42A)", "2(101)", date(2024, 7, 23), None,
+        "12 months or less short-term; more than 24 months long-term",
+        "verified", "holding-periods",
+        "A listed unit that is not equity-oriented sold from 23 July 2024 is short-term at 12 months or less and long-term after more than 24 months under both the Supported 12-month reading and the general 24-month period, so the result does not depend on the Supported reading.",
+        (),
+    ),
+    TaxRule(
         "holding_unlisted_pre_2024", "2(42A)", None, date(2017, 4, 1), date(2024, 7, 22), "long-term after more than 36 months",
         "verified", "holding-periods",
         "Unlisted fund units and bonds are long-term only after 36 months for transfers before 23 July 2024.",
@@ -1259,7 +1266,7 @@ def classify_disposal(
             hold_rule = (
                 "holding_listed_unit_from_2024"
                 if over_12 and not over_24
-                else "holding_unlisted_from_2024"
+                else "holding_listed_unit_same_result"
             )
         else:
             hold_rule = "holding_listed_unit_pre_2024"
