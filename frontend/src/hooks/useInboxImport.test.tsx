@@ -197,3 +197,96 @@ describe("a file for an account number that belongs to another person", () => {
     expect(hook.result.current.missingPoints).toEqual(["This account belongs to another PAN."]);
   });
 });
+
+describe("column mapping previews keep the choices shown on screen", () => {
+  function previewKeys(keys: string[]): ImportPreviewResponse {
+    return {
+      preview_token: "t",
+      already_imported: false,
+      new_count: 0,
+      conflict_count: 0,
+      question_count: 0,
+      warnings: [],
+      diff_events: [],
+      depository_groups: [],
+      unconfirmed_accounts: keys.map((key) => ({
+        account_key: key,
+        institution: "Manual",
+        external_id: key,
+        detected_pan: null,
+      })),
+    } as unknown as ImportPreviewResponse;
+  }
+
+  it("sends the PANs and account links that are still on screen", async () => {
+    const onPreview = vi.fn(async (_form: FormData) => previewKeys([KEY, "demat:Manual:ACC-2"]));
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["x"], "mapped.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    act(() => void hook.result.current.choosePan(KEY, RAVI));
+    await act(async () =>
+      hook.result.current.linkAccount("demat:Manual:ACC-2", { id: 7, owner_pan: ASHA })
+    );
+    await act(async () =>
+      hook.result.current.previewWithMapping(hook.result.current.batchItems[0].id, {
+        kind: "shares_etf",
+        account_name: "Manual",
+      })
+    );
+    const form = onPreview.mock.calls[onPreview.mock.calls.length - 1][0];
+    expect(JSON.parse(String(form.get("pan_confirmations")))).toEqual({
+      [KEY]: RAVI,
+      "demat:Manual:ACC-2": ASHA,
+    });
+    expect(JSON.parse(String(form.get("account_overrides")))).toEqual({
+      "demat:Manual:ACC-2": 7,
+    });
+  });
+
+  it("does not reset another queued file's account link when continuing one file", async () => {
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      return previewKeys([name === "one.csv" ? "demat:Manual:ONE" : "demat:Manual:TWO"]);
+    });
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() =>
+      hook.result.current.addFiles([new File(["a"], "one.csv"), new File(["b"], "two.csv")])
+    );
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    await act(async () =>
+      hook.result.current.linkAccount("demat:Manual:TWO", { id: 9, owner_pan: RAVI })
+    );
+    expect(hook.result.current.accountOverrides["demat:Manual:TWO"]).toBe(9);
+    const one = hook.result.current.batchItems.find((it) => it.file.name === "one.csv");
+    expect(one).toBeTruthy();
+    await act(async () =>
+      hook.result.current.previewWithMapping(one!.id, {
+        kind: "shares_etf",
+        account_name: "Manual",
+      })
+    );
+    expect(hook.result.current.accountOverrides["demat:Manual:TWO"]).toBe(9);
+    expect(hook.result.current.panMap["demat:Manual:TWO"]).toBe(RAVI);
+  });
+});
+

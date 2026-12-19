@@ -499,6 +499,7 @@ def preview_statement(
             continue
 
         covering_duplicate = False
+        clashing: list[int] = []
         if acc_id is not None:
             all_key = (acc_id, ev.dedup_key)
             if all_key not in dedup_cache:
@@ -570,7 +571,6 @@ def preview_statement(
                     f"Same transaction in covering folio {crow['institution']} · "
                     f"{crow['external_id']} (#{crow['id']})"
                 )
-        clashing: list[int] = []
         if (
             status == "new"
             and acc_id is not None

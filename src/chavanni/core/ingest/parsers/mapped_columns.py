@@ -21,6 +21,7 @@ from typing import Any
 import openpyxl
 
 from chavanni.core.ingest.file_guidance import (
+    XLSX_MAX_COLUMNS,
     XLSX_MAX_ROWS,
     XLSX_MAX_UNPACKED_BYTES,
     decode_csv_text,
@@ -32,6 +33,7 @@ from chavanni.core.ingest.file_guidance import (
     xlsx_unpacked_size,
 )
 from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ledger.mutations import MAX_DECIMAL_PLACES, MAX_INTEGER_DIGITS
 from chavanni.core.log_redaction import redact_text
 
 PARSER_VERSION = "column-mapping-v1"
@@ -274,10 +276,19 @@ def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
     if found is None:
         raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
     sheet_path = str(found.get("path") or "")
-    row_count, formula_count = xlsx_sheet_scan(raw_bytes, sheet_path)
-    if row_count > XLSX_MAX_ROWS:
+    try:
+        max_row, max_col, formula_count = xlsx_sheet_scan(raw_bytes, sheet_path)
+    except Exception as exc:  # noqa: BLE001 - invalid sheet XML is a plain read refusal
+        raise IngestionError(
+            "Could not read the Excel file: the sheet is damaged or not valid XML."
+        ) from exc
+    if max_row > XLSX_MAX_ROWS:
         raise IngestionError(
             f"This sheet has more than {XLSX_MAX_ROWS:,} rows; it was refused before reading."
+        )
+    if max_col > XLSX_MAX_COLUMNS:
+        raise IngestionError(
+            f"This sheet has more than {XLSX_MAX_COLUMNS:,} columns; it was refused before reading."
         )
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
@@ -290,18 +301,19 @@ def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
         if hasattr(ws, "reset_dimensions"):
             ws.reset_dimensions()
         raw_rows: list[RawRow] = []
-        last_nonempty = 0
         for row_number, values in enumerate(ws.iter_rows(values_only=True), start=1):
             cells = [_cell_text(v) for v in values]
+            if not any(c.strip() for c in cells):
+                continue
             kinds = [
                 "date" if isinstance(v, (date, datetime)) else "text"
                 for v in values
             ]
-            if any(c.strip() for c in cells):
-                last_nonempty = row_number
             raw_rows.append(RawRow(row_number=row_number, cells=cells, cell_types=kinds))
-        trailing = len(raw_rows) - last_nonempty
-        raw_rows = raw_rows[:last_nonempty] if trailing > 100 else raw_rows
+    except IngestionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - damaged sheet gets a plain refusal
+        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
     finally:
         wb.close()
     table = _table_from_raw_rows("excel", "Excel workbook", raw_rows)
@@ -439,6 +451,11 @@ def parse_mapped_number(raw: object) -> Decimal:
             raise InvalidNumber("not a number") from exc
         if not value.is_finite():
             raise InvalidNumber("not a number")
+        if value != 0 and (
+            value.adjusted() + 1 > MAX_INTEGER_DIGITS
+            or value.as_tuple().exponent < -MAX_DECIMAL_PLACES
+        ):
+            raise InvalidNumber("is out of range")
         if negative and value != 0:
             value = -value
         if "E" in str(value) or "e" in str(value):
@@ -483,6 +500,11 @@ def parse_mapped_number(raw: object) -> Decimal:
         raise InvalidNumber("not a number") from exc
     if not value.is_finite():
         raise InvalidNumber("not a number")
+    if value != 0 and (
+        value.adjusted() + 1 > MAX_INTEGER_DIGITS
+        or value.as_tuple().exponent < -MAX_DECIMAL_PLACES
+    ):
+        raise InvalidNumber("is out of range")
     if negative and value != 0:
         value = -value
     return value
@@ -511,7 +533,7 @@ def _classify_date_text(text: str) -> _DateCell:
     ist = timezone(timedelta(hours=5, minutes=30))
     stamp = re.match(
         r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2}):(\d{2})"
-        r"(?::(\d{2})(?:\.(\d+))?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$",
+        r"(?::(\d{2})(?:\.(\d+))?)?\s*(?:AM|PM)?\s*(Z|[+-]\d{2}:?\d{2})?)?$",
         text,
         re.IGNORECASE,
     )
@@ -551,8 +573,9 @@ def _classify_date_text(text: str) -> _DateCell:
     candidate = text
     numeric_time = re.match(
         r"^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})(?:\s+\d{1,2}:\d{2}"
-        r"(?::\d{2}(?:\.\d+)?)?)?$",
+        r"(?::\d{2}(?:\.\d+)?)?(?:\s*(?:AM|PM))?)?$",
         candidate,
+        re.IGNORECASE,
     )
     if numeric_time:
         a, b = int(numeric_time.group(1)), int(numeric_time.group(2))
@@ -573,7 +596,7 @@ def _classify_date_text(text: str) -> _DateCell:
     # Month names: 10 Apr 2026, 10-Apr-26, Apr 10, 2026, 10 April 2026 09:15:00.
     cleaned = text
     cleaned = re.sub(
-        r"\s+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:Z|[+-]\d{2}:?\d{2}))?$",
+        r"\s+\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*(?:Z|[+-]\d{2}:?\d{2}))?(?:\s*(?:AM|PM))?$",
         "",
         cleaned,
         flags=re.IGNORECASE,

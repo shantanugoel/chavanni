@@ -20,6 +20,7 @@ from chavanni.core.log_redaction import redact_text
 MAX_GUIDANCE_ROWS = 50
 XLSX_MAX_UNPACKED_BYTES = 100 * 1024 * 1024
 XLSX_MAX_ROWS = 200_000
+XLSX_MAX_COLUMNS = 16_384
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,29 +404,61 @@ def xlsx_sheet_info(raw_bytes: bytes) -> list[dict[str, Any]]:
         return sheets
 
 
-def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int]:
-    """Return (row count, formula cells without a saved value) for one sheet XML."""
+def _xlsx_col_number(letters: str) -> int:
+    col = 0
+    for ch in letters.upper():
+        if "A" <= ch <= "Z":
+            col = col * 26 + (ord(ch) - 64)
+    return col
+
+
+def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int]:
+    """Return (highest row number, highest column number, uncached formulas) for one sheet XML.
+
+    Row and column limits are checked from the references as the XML is read, so a single cell
+    at row 20,000,000 is refused without allocating the rows in between. Invalid XML raises
+    ElementTree.ParseError so the caller can turn it into one plain read error.
+    """
     if not sheet_path:
-        return 0, 0
-    rows = 0
+        return 0, 0, 0
+    max_row = 0
+    max_col = 0
+    row_seen = 0
     formulas = 0
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf, zf.open(sheet_path) as fh:
-            for _, elem in ET.iterparse(fh, events=("end",)):
-                name = _local(elem.tag)
-                if name == "c":
-                    has_formula = any(_local(ch.tag) == "f" for ch in elem)
-                    if has_formula:
-                        values = [ch for ch in elem if _local(ch.tag) == "v"]
-                        if not any((ch.text or "").strip() for ch in values):
-                            formulas += 1
-                    elem.clear()
-                elif name == "row":
-                    rows += 1
-                    elem.clear()
-    except (zipfile.BadZipFile, KeyError, OSError, ET.ParseError):
-        return 0, 0
-    return rows, formulas
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf, zf.open(sheet_path) as fh:
+        for _, elem in ET.iterparse(fh, events=("end",)):
+            name = _local(elem.tag)
+            if name == "c":
+                ref = elem.attrib.get("r", "")
+                letters = "".join(ch for ch in ref if ch.isalpha())
+                digits = "".join(ch for ch in ref if ch.isdigit())
+                if letters:
+                    max_col = max(max_col, _xlsx_col_number(letters))
+                if digits:
+                    try:
+                        max_row = max(max_row, int(digits))
+                    except ValueError:
+                        pass
+                has_formula = any(_local(ch.tag) == "f" for ch in elem)
+                if has_formula:
+                    values = [ch for ch in elem if _local(ch.tag) == "v"]
+                    if not any((ch.text or "").strip() for ch in values):
+                        formulas += 1
+                elem.clear()
+            elif name == "row":
+                row_seen += 1
+                ref = elem.attrib.get("r", "")
+                try:
+                    row_number = int(ref) if ref else row_seen
+                except ValueError:
+                    row_number = row_seen
+                max_row = max(max_row, row_number)
+                elem.clear()
+            else:
+                elem.clear()
+            if max_row > XLSX_MAX_ROWS or max_col > XLSX_MAX_COLUMNS:
+                return max_row, max_col, formulas
+    return max_row, max_col, formulas
 
 
 def _csv_rows_for(text: str, delimiter: str) -> list[list[str]]:
@@ -715,6 +748,7 @@ __all__ = [
     "SupportedFormat",
     "UnknownFileError",
     "UnknownFileInfo",
+    "XLSX_MAX_COLUMNS",
     "XLSX_MAX_ROWS",
     "XLSX_MAX_UNPACKED_BYTES",
     "build_unknown_file_info",

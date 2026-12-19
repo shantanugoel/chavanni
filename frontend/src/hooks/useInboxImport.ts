@@ -295,6 +295,20 @@ export function useInboxImport({
       fd.append("file", target.file);
       if (sourceKind) fd.append("source_kind", sourceKind);
       fd.append("mapping", JSON.stringify(mapping));
+      const currentPreview = target.preview;
+      if (currentPreview) {
+        const confs: Record<string, string> = {};
+        for (const [key, pan] of Object.entries(choicesForFile(currentPreview, panMap))) {
+          if (pan.trim()) confs[key] = pan.trim().toUpperCase();
+        }
+        if (Object.keys(confs).length > 0) {
+          fd.append("pan_confirmations", JSON.stringify(confs));
+        }
+        const links = choicesForFile(currentPreview, accountOverrides);
+        if (Object.keys(links).length > 0) {
+          fd.append("account_overrides", JSON.stringify(links));
+        }
+      }
       const res = await onPreview(fd);
       setBatchItems((cur) =>
         cur.map((it) =>
@@ -335,8 +349,6 @@ export function useInboxImport({
         return merged;
       });
       setCustomPanAccounts((prev) => ({ ...nextCustomPan, ...prev }));
-      setAccountOverrides({});
-      setPanBeforeLink({});
       setConfirmLostEdits(false);
       setStepText("Ready to review (1 file)");
       return res;

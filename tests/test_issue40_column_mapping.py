@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import time
+import zipfile
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -384,10 +385,13 @@ def test_mutual_fund_xlsx_layout_with_title_rows_total_and_rupee_sign(tmp_path: 
     new_q = [q for q in plan["questions"]["instruments"] if "Made Up New Fund" in q["label"]]
     assert len(new_q) == 1
     assert not any(c["name"] == "Made Up New Fund Direct Growth" for c in new_q[0]["candidates"])
+    assert plan["questions"]["amount_basis"]["needed"] is True
+    assert plan["questions"]["amount_basis"]["value"] is None
     mapping = unique_mapping(
         plan,
         kind="mutual_fund",
         account_name="Made Up Mutual Fund",
+        amount_basis="before_charges",
     )
     assert not plan["can_preview"]
     mapping["instruments"][new_q[0]["key"]] = {
@@ -2375,4 +2379,385 @@ def test_mapped_file_equal_rows_of_two_folio_blocks_stay_two_in_one_account(tmp_
     assert holdings_units(conn, MF_REGULAR) == Decimal("10")
     preview, saved, context = reread_import_preview(conn, cfg, res.import_file_id)
     assert context.nothing_changes is True
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Second review fixes for PR #155
+# --------------------------------------------------------------------------------------
+
+
+def _conflict_setup(conn, cfg, action: str):
+    add_instrument(conn, kind="equity", isin=REL, ticker="RELIANCE", name="Reliance Industries Ltd")
+    header = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+    )
+    other = (
+        header
+        + f"ACC1,{PAN},equity,{REL},RELIANCE,Reliance Industries Ltd,BUY,2026-04-09,7,2500,17500,0\n"
+    ).encode()
+    april = (
+        header
+        + f"ACC1,{PAN},equity,{REL},RELIANCE,Reliance Industries Ltd,BUY,2026-04-10,100,50,5000,10\n"
+    ).encode()
+    for raw, name in ((other, "other.csv"), (april, "april.csv")):
+        prev = preview_import(conn, raw, name)
+        commit_import(
+            conn,
+            cfg,
+            prev,
+            raw,
+            pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        )
+    other_id = int(
+        conn.execute("SELECT id FROM import_files WHERE filename = 'other.csv'").fetchone()[0]
+    )
+    raw = (
+        b"Date,Type,Name,ISIN,Folio,Qty,Price,Fees\n"
+        b"10-Apr-2026,Buy,Reliance Industries Ltd,INE002A01018,ACC1,100,50,25\n"
+    )
+    plan = plan_file(conn, raw, "mapped.csv")
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Broker")
+    prev = preview_mapped(conn, raw, "mapped.csv", mapping)
+    row = prev.diff_events[0]
+    assert row.status == "conflict" and "april.csv" in (row.reason or "")
+    res = commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={row.row_index: action},
+    )
+    return other_id, res.import_file_id, raw, mapping
+
+
+def _active_fees(conn) -> list[Decimal]:
+    return sorted(
+        Decimal(r[0])
+        for r in conn.execute(
+            """
+            SELECT fees FROM ledger_events le
+            WHERE le.event_type != 'REVERSAL'
+              AND NOT EXISTS (SELECT 1 FROM ledger_events r
+                              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+            """
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "units_after", "fees_after"),
+    [
+        ("skip", Decimal("100"), [Decimal("10")]),
+        ("keep_both", Decimal("200"), [Decimal("10"), Decimal("25")]),
+        ("replace_existing", Decimal("100"), [Decimal("25")]),
+    ],
+)
+def test_conflict_answer_survives_undoing_an_unrelated_file(
+    tmp_path: Path, action: str, units_after: Decimal, fees_after: list[Decimal]
+) -> None:
+    cfg, conn = setup(tmp_path)
+    other_id, _mapped_id, _raw, _mapping = _conflict_setup(conn, cfg, action)
+    reverse_import(conn, other_id)
+    assert holdings_units(conn, REL) == units_after
+    assert _active_fees(conn) == fees_after
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "units"),
+    [
+        ("skip", Decimal("107")),
+        ("keep_both", Decimal("207")),
+        ("replace_existing", Decimal("107")),
+    ],
+)
+def test_conflict_answer_survives_read_this_file_again(
+    tmp_path: Path, action: str, units: Decimal
+) -> None:
+    cfg, conn = setup(tmp_path)
+    _other_id, mapped_id, _raw, _mapping = _conflict_setup(conn, cfg, action)
+    assert holdings_units(conn, REL) == units
+    preview, saved_raw, context = reread_import_preview(conn, cfg, mapped_id)
+    conflict = next(d for d in preview.diff_events if d.status == "conflict")
+    assert context.conflict_resolutions.get(conflict.row_index) == action
+    assert context.nothing_changes is True
+    commit_reread_import(conn, cfg, preview, saved_raw, context)
+    assert holdings_units(conn, REL) == units
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "status", "skipped_before"),
+    [
+        ("skip", "conflict", True),
+        ("keep_both", "duplicate", False),
+        ("replace_existing", "duplicate", False),
+    ],
+)
+def test_importing_the_file_again_survives_the_answer(
+    tmp_path: Path, action: str, status: str, skipped_before: bool
+) -> None:
+    cfg, conn = setup(tmp_path)
+    _other_id, _mapped_id, raw, mapping = _conflict_setup(conn, cfg, action)
+    prev = preview_mapped(conn, raw, "mapped.csv", mapping, force_reparse=True)
+    row = prev.diff_events[0]
+    assert row.status == status
+    assert row.skipped_before is skipped_before
+    if action == "skip":
+        assert (row.reason or "").startswith("Skipped before")
+    conn.close()
+
+
+def test_isin_only_matching_never_uses_a_ticker_of_another_isin(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin="INE009A01021", ticker="INFY", name="Infosys Ltd")
+    infy_id = int(
+        conn.execute("SELECT id FROM instruments WHERE isin = 'INE009A01021'").fetchone()[0]
+    )
+    new_isin = "INE860A01027"
+    # Mapping chosen from the panel: old candidate name/ticker with a newly typed ISIN.
+    raw = b"Date,Type,Name,Qty,Price\n10-Apr-2026,Buy,Info Tech Ltd,10,100\n"
+    plan = plan_file(conn, raw, "typed-isin.csv")
+    q = plan["questions"]["instruments"][0]
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Broker")
+    mapping["instruments"] = {
+        q["key"]: {
+            "isin": new_isin,
+            "name": "Infosys Ltd",
+            "ticker": "INFY",
+            "kind": "shares_etf",
+        }
+    }
+    prev = preview_mapped(conn, raw, "typed-isin.csv", mapping)
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+    )
+    row = conn.execute(
+        """
+        SELECT le.instrument_id, i.isin, i.name, i.ticker
+        FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id
+        WHERE le.event_type != 'REVERSAL'
+        """
+    ).fetchone()
+    assert row["instrument_id"] != infy_id
+    assert row["isin"] == new_isin
+    assert row["name"] == "Info Tech Ltd"
+    assert row["ticker"] != "INFY"
+    # A row with an ISIN column and another instrument's ticker is also matched by ISIN only.
+    raw2 = (
+        b"Date,Type,Name,ISIN,Ticker,Qty,Price\n"
+        + f"11-Apr-2026,Buy,Info Tech Ltd,{new_isin},INFY,10,100\n".encode()
+    )
+    plan2 = plan_file(conn, raw2, "typed-isin-2.csv")
+    mapping2 = unique_mapping(plan2, kind="shares_etf", account_name="Broker")
+    prev2 = preview_mapped(conn, raw2, "typed-isin-2.csv", mapping2)
+    commit_import(
+        conn,
+        cfg,
+        prev2,
+        raw2,
+        pan_confirmations={u.account_key: PAN for u in prev2.unconfirmed_accounts},
+    )
+    infy_rows = int(
+        conn.execute(
+            "SELECT count(*) FROM ledger_events WHERE instrument_id = ?", (infy_id,)
+        ).fetchone()[0]
+    )
+    assert infy_rows == 0
+    conn.close()
+
+
+def test_amount_basis_mrf_after_charges_fits_better_than_before(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MRF", name="Made Up Expensive Ltd")
+    raw = (
+        b"Date,Type,Ticker,Qty,Price,Amount,Brokerage,GST,Stamp Duty\n"
+        b"10-Apr-2026,Buy,MRF,1,130000.00,130043.10,20.00,3.60,19.50\n"
+    )
+    plan = plan_file(conn, raw, "mrf.csv")
+    q = plan["questions"]["amount_basis"]
+    assert q["needed"] is True
+    assert q["value"] == "after_charges"
+    mapping = unique_mapping(plan, kind="shares_etf", account_name="Broker")
+    prev = preview_mapped(conn, raw, "mrf.csv", mapping)
+    event = prev.diff_events[0].event
+    assert event.amount == Decimal("130000.00")
+    assert event.amount + event.fees == Decimal("130043.10")
+    conn.close()
+
+
+def test_amount_basis_property_small_quantities_preselection_is_never_wrong(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="HUGE", name="Made Up Huge Ltd")
+    for seed in range(200):
+        rng = __import__("random").Random(seed)
+        qty = Decimal(rng.choice([1, 2]))
+        price = Decimal(rng.randint(10000000, 20000000)).scaleb(-2)
+        trade = (qty * price).quantize(Decimal("0.01"))
+        fees = Decimal(rng.randint(1000, 5000)).scaleb(-2)
+        truth = rng.choice(["before_charges", "after_charges"])
+        event_type = rng.choice(["Buy", "Sell"])
+        if truth == "after_charges":
+            amount = trade + fees if event_type == "Buy" else trade - fees
+        else:
+            amount = trade
+        raw = (
+            "Date,Type,Ticker,Qty,Price,Amount,Fees\n"
+            f"10-Apr-2026,{event_type},HUGE,{qty},{price},{amount},{fees}\n"
+        ).encode()
+        plan = plan_file(conn, raw, f"small-{seed}.csv")
+        selected = plan["questions"]["amount_basis"]["value"]
+        assert selected in (None, truth), (seed, qty, price, fees, truth, selected)
+    conn.close()
+
+
+def _xlsx_with_sheet_xml(base: bytes, sheet_xml: bytes) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(base)) as zin, zipfile.ZipFile(
+        out, "w", zipfile.ZIP_DEFLATED
+    ) as zout:
+        for info in zin.infolist():
+            data = (
+                sheet_xml
+                if info.filename == "xl/worksheets/sheet1.xml"
+                else zin.read(info.filename)
+            )
+            zout.writestr(info, data)
+    return out.getvalue()
+
+
+def test_xlsx_row_and_column_references_are_limited_before_reading(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    base = _workbook(
+        (
+            "Trades",
+            [
+                ["Date", "Ticker", "Type", "Qty", "Price"],
+                ["2026-04-10", "MADEUP", "Buy", 10, 100],
+            ],
+            None,
+        ),
+    )
+    far = _xlsx_with_sheet_xml(
+        base,
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b'<sheetData><row r="20000000"><c r="A20000000" t="inlineStr">'
+        b"<is><t>Date</t></is></c></row></sheetData></worksheet>",
+    )
+    with pytest.raises(IngestionError, match="more than 200,000 rows"):
+        plan_file(conn, far, "far-row.xlsx")
+    with pytest.raises(IngestionError, match="more than 200,000 rows"):
+        preview_mapped(conn, far, "far-row.xlsx", {})
+    too_wide = _xlsx_with_sheet_xml(
+        base,
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        b'<sheetData><row r="1"><c r="XFE1" t="inlineStr">'
+        b"<is><t>Date</t></is></c></row></sheetData></worksheet>",
+    )
+    with pytest.raises(IngestionError, match="more than 16,384 columns"):
+        load_table_rows = __import__(
+            "chavanni.core.ingest.parsers.mapped", fromlist=["load_table"]
+        ).load_table
+        load_table_rows(too_wide, "wide.xlsx")
+    conn.close()
+
+
+def test_xlsx_invalid_sheet_xml_is_a_normal_read_error(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    base = _workbook(
+        (
+            "Trades",
+            [
+                ["Date", "Ticker", "Type", "Qty", "Price"],
+                ["2026-04-10", "MADEUP", "Buy", 10, 100],
+            ],
+            None,
+        ),
+    )
+    bad = _xlsx_with_sheet_xml(base, b"<worksheet><sheetData><row")
+    with client_for(cfg, conn) as client:
+        r = client.post(
+            "/api/imports/mapping/plan",
+            files={
+                "file": (
+                    "bad.xlsx",
+                    bad,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+            headers=ORIGIN,
+        )
+    assert r.status_code == 400, r.text
+    assert "Could not read the Excel file" in r.json()["detail"]
+    with pytest.raises(IngestionError, match="Could not read the Excel file"):
+        preview_mapped(conn, bad, "bad.xlsx", {})
+    with pytest.raises(IngestionError, match="Could not read the Excel file"):
+        preview_import(conn, bad, "bad.xlsx")
+    conn.close()
+
+
+def test_zero_unused_buy_sell_column_negative_net_sale_and_number_and_time_edges(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    # Zero in the unused column counts as empty.
+    raw = (
+        b"Date,Name,ISIN,Buy Qty,Sell Qty,Price\n"
+        b"10-Apr-2026,Made Up Ltd,INE002A01018,10,0,100\n"
+        b"11-Apr-2026,Made Up Ltd,INE002A01018,0,-5,110\n"
+    )
+    plan = plan_file(conn, raw, "zero-qty.csv")
+    mapping = unique_mapping(
+        plan,
+        kind="shares_etf",
+        account_name="Broker",
+        type_source="buy_sell_columns",
+    )
+    prev = preview_mapped(conn, raw, "zero-qty.csv", mapping)
+    assert [(d.event_type, d.event.quantity) for d in prev.diff_events] == [
+        ("BUY", Decimal("10")),
+        ("SELL", Decimal("5")),
+    ]
+    # A negative net sale amount with charges keeps its sign: -3 + 10 = 7.
+    raw_net = (
+        b"Date,Type,Name,ISIN,Qty,Amount,Fees\n"
+        b"10-Apr-2026,Sell,Made Up Ltd,INE002A01018,1,-3,10\n"
+    )
+    plan_net = plan_file(conn, raw_net, "net.csv")
+    mapping_net = unique_mapping(
+        plan_net,
+        kind="shares_etf",
+        account_name="Broker",
+        amount_basis="after_charges",
+    )
+    event_net = preview_mapped(conn, raw_net, "net.csv", mapping_net).diff_events[0].event
+    assert event_net.amount == Decimal("7")
+    assert event_net.price == Decimal("7")
+    # 1e400 gives a normal row/column error, not a Decimal exception repr.
+    raw_big = (
+        b"Date,Type,Name,ISIN,Qty,Price\n"
+        b"10-Apr-2026,Buy,Made Up Ltd,INE002A01018,1e400,100\n"
+    )
+    plan_big = plan_file(conn, raw_big, "big.csv")
+    text = " ".join(plan_big["errors"])
+    assert "Row 2" in text and "Qty" in text
+    assert "InvalidOperation" not in text
+    # AM/PM after a 24-hour-style time is read.
+    add_instrument(conn, kind="equity", isin="INE999A01011", ticker="TIME", name="Time Ltd")
+    raw_time = (
+        b"Date,Type,Ticker,Qty,Price\n"
+        b"13/04/2026 09:15:00 PM,TIME,Buy,10,100\n"
+    )
+    plan_time = plan_file(conn, raw_time, "ampm.csv")
+    assert plan_time["questions"]["date_order"]["value"] == "dmy"
+    assert plan_time["columns"][0]["field"] == "date"
     conn.close()

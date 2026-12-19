@@ -216,6 +216,12 @@ def _evaluate(
     date_text_cache: dict[str, _DateCell] = {}
     number_cache: dict[str, tuple[Decimal | None, str | None]] = {}
     seen_data = False
+
+    def _qty_has_value(raw: str) -> bool:
+        if not raw or not raw.strip():
+            return False
+        parsed, err = _number_lookup(raw, number_cache)
+        return not (err is None and parsed is not None and parsed == 0)
     for row in table.rows:
         n = row.row_number
         nonempty = [c.strip() for c in row.cells if c.strip()]
@@ -504,6 +510,22 @@ def _evaluate(
     # One catalogue index per request.
     index = _catalogue_index(conn, requested_kind)
     effective_instruments: dict[str, dict[str, Any]] = {}
+
+    def _ticker_conflicts(ticker: str, clean_isin: str) -> bool:
+        if not ticker or not clean_isin:
+            return False
+        return any(
+            (entry.isin or None) != clean_isin
+            for entry in index.by_ticker.get(_norm_key(ticker), [])
+        )
+
+    def _name_conflicts(name: str, clean_isin: str) -> bool:
+        if not name or not clean_isin:
+            return False
+        return any(
+            (entry.isin or None) != clean_isin
+            for entry in index.by_name.get(_norm_key(name), [])
+        )
     supplied_instruments_raw = (
         mapping.get("instruments") if isinstance(mapping.get("instruments"), Mapping) else {}
     )
@@ -607,7 +629,21 @@ def _evaluate(
     def _tolerance(qty_v: Decimal, price_v: Decimal) -> Decimal:
         return qty_v * Decimal("0.00005") + price_v * Decimal("0.0005") + Decimal("0.01")
 
-    def _fits_values(
+    def _rounding_tolerance(qty_v: Decimal, price_v: Decimal) -> Decimal:
+        exponent = price_v.as_tuple().exponent
+        if not isinstance(exponent, int):
+            exponent = -2
+        step = Decimal(1).scaleb(exponent)
+        return qty_v * (step / 2) + Decimal("0.01")
+
+    def _trade_for_basis(
+        event_type: str, amount_v: Decimal, charges_v: Decimal, basis: str
+    ) -> Decimal:
+        if basis == "after_charges":
+            return amount_v - charges_v if event_type == "BUY" else amount_v + charges_v
+        return amount_v
+
+    def _fits_basis_row(
         event_type: str,
         qty_v: Decimal,
         price_v: Decimal,
@@ -615,15 +651,9 @@ def _evaluate(
         charges_v: Decimal,
         basis: str,
     ) -> bool:
-        trade = (
-            amount_v - charges_v
-            if basis == "after_charges" and event_type == "BUY"
-            else amount_v + charges_v
-            if basis == "after_charges"
-            else amount_v
-        )
+        trade = _trade_for_basis(event_type, amount_v, charges_v, basis)
         expected = qty_v * price_v
-        tol = _tolerance(qty_v, price_v)
+        tol = _rounding_tolerance(qty_v, price_v)
         if abs(trade - expected) <= tol:
             return True
         return bool(
@@ -651,14 +681,16 @@ def _evaluate(
                 elif type_source == "buy_sell_columns":
                     buy_raw = _cell(row, buy_qty_col)
                     sell_raw = _cell(row, sell_qty_col)
-                    if bool(buy_raw) == bool(sell_raw):
+                    buy_present = _qty_has_value(buy_raw)
+                    sell_present = _qty_has_value(sell_raw)
+                    if buy_present == sell_present:
                         continue
-                    raw_q = buy_raw or sell_raw
+                    raw_q = buy_raw if buy_present else sell_raw
                     parsed_q, err = _number_lookup(raw_q, number_cache)
                     if parsed_q is None or parsed_q == 0:
                         continue
-                    event_type = "BUY" if buy_raw else "SELL"
-                    if buy_raw and parsed_q < 0:
+                    event_type = "BUY" if buy_present else "SELL"
+                    if buy_present and parsed_q < 0:
                         continue
                     qty_v = abs(parsed_q)
                 elif type_source == "all_purchases":
@@ -706,7 +738,7 @@ def _evaluate(
                 if raw_amount:
                     val, _err = _number_lookup(raw_amount, number_cache)
                     if val is not None:
-                        amount_v = abs(val)
+                        amount_v = val
             if amount_v is None or price_v is None:
                 continue
             fit_rows.append(
@@ -725,53 +757,55 @@ def _evaluate(
                 }
             )
         if fit_rows:
-            all_before = all(
-                _fits_values(
-                    r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "before_charges"
+            row_fits = [
+                (
+                    r,
+                    _fits_basis_row(
+                        r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "before_charges"
+                    ),
+                    _fits_basis_row(
+                        r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "after_charges"
+                    ),
                 )
                 for r in fit_rows
-            )
-            all_after = all(
-                _fits_values(
-                    r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "after_charges"
-                )
-                for r in fit_rows
-            )
+            ]
+            all_before = all(b for _r, b, _a in row_fits)
+            all_after = all(a for _r, _b, a in row_fits)
             if all_before and not all_after:
                 amount_basis = "before_charges"
             elif all_after and not all_before:
                 amount_basis = "after_charges"
             elif all_before and all_after:
-                amount_basis = "before_charges"
-            else:
-                bad_row = next(
-                    (
-                        r
-                        for r in fit_rows
-                        if not _fits_values(
-                            r["event_type"],
-                            r["qty"],
-                            r["price"],
-                            r["amount"],
-                            r["charges"],
-                            "before_charges",
-                        )
-                        and not _fits_values(
-                            r["event_type"],
-                            r["qty"],
-                            r["price"],
-                            r["amount"],
-                            r["charges"],
-                            "after_charges",
-                        )
-                    ),
-                    fit_rows[0],
-                )
+                # Both readings fit within rounding: leave it unanswered and ask.
+                amount_basis = None
+            elif not all_before and not all_after:
+                neither = [r for r, b, a in row_fits if not b and not a]
+                pool = neither or fit_rows
+
+                def _misfit(r: dict[str, Any]) -> Decimal:
+                    expected = r["qty"] * r["price"]
+                    return min(
+                        abs(
+                            _trade_for_basis(
+                                r["event_type"], r["amount"], r["charges"], "before_charges"
+                            )
+                            - expected
+                        ),
+                        abs(
+                            _trade_for_basis(
+                                r["event_type"], r["amount"], r["charges"], "after_charges"
+                            )
+                            - expected
+                        ),
+                    )
+
+                bad_row = max(pool, key=_misfit)
                 before_v = bad_row["amount"]
-                after_v = (
-                    bad_row["amount"] - bad_row["charges"]
-                    if bad_row["event_type"] == "BUY"
-                    else bad_row["amount"] + bad_row["charges"]
+                after_v = _trade_for_basis(
+                    bad_row["event_type"],
+                    bad_row["amount"],
+                    bad_row["charges"],
+                    "after_charges",
                 )
                 expected = bad_row["qty"] * bad_row["price"]
                 raw_amount = _cell(bad_row["row"], bad_row["amount_col"])
@@ -787,8 +821,11 @@ def _evaluate(
                 )
                 basis_error = True
                 amount_basis = None
+            else:
+                # One reading is only better in total; it does not fit every row within rounding.
+                amount_basis = None
     if basis_needed:
-        if amount_basis is None and not basis_error:
+        if amount_basis is None:
             missing.append(
                 "Choose whether the Amount column is before charges or after charges."
             )
@@ -831,19 +868,21 @@ def _evaluate(
                 sell_heading = columns[sell_qty_col] if sell_qty_col is not None else "Sell quantity"
                 buy_raw = _cell(row, buy_qty_col)
                 sell_raw = _cell(row, sell_qty_col)
-                if buy_raw and sell_raw:
+                buy_present = _qty_has_value(buy_raw)
+                sell_present = _qty_has_value(sell_raw)
+                if buy_present and sell_present:
                     errors.add(
                         f"Row {row_number}, {buy_heading} and {sell_heading}: fill in the buy "
                         "quantity or the sell quantity, not both."
                     )
                     continue
-                if not buy_raw and not sell_raw:
+                if not buy_present and not sell_present:
                     errors.add(
                         f"Row {row_number}, {buy_heading} and {sell_heading}: both quantities "
                         "are blank."
                     )
                     continue
-                if buy_raw:
+                if buy_present:
                     buy_val, num_err = _number_lookup(buy_raw, number_cache)
                     if buy_val is None:
                         errors.add(
@@ -1005,7 +1044,7 @@ def _evaluate(
                         f"{_number_error_message(num_err)}."
                     )
                     continue
-                amount_value = abs(raw_amount_value)
+                amount_value = raw_amount_value
         if price is None and amount_value is None:
             errors.add(f"Row {row_number}, {amount_heading}: enter a price or an amount.")
             continue
@@ -1025,10 +1064,13 @@ def _evaluate(
                 )
                 continue
             existing = index.by_isin.get(clean_isin)
+            safe_row_ticker = row_ticker
+            if existing is None and row_ticker and _ticker_conflicts(row_ticker, clean_isin):
+                safe_row_ticker = ""
             kind, kind_err = instrument_kind_for_row(
                 isin=clean_isin,
                 name=row_name or (existing.name if existing else None),
-                ticker=row_ticker or (existing.ticker if existing else None),
+                ticker=safe_row_ticker or (existing.ticker if existing else None),
                 file_kind=requested_kind,
                 existing_kind=existing.kind if existing else None,
                 category=existing.category if existing else None,
@@ -1045,7 +1087,7 @@ def _evaluate(
                     kind=kind,
                     isin=existing.isin,
                     amfi_code=existing.amfi_code,
-                    ticker=row_ticker or existing.ticker,
+                    ticker=existing.ticker or safe_row_ticker or None,
                     exchange=existing.exchange,
                     name=existing.name,
                     amc=existing.amc,
@@ -1061,9 +1103,9 @@ def _evaluate(
                     kind=kind,
                     isin=clean_isin,
                     amfi_code=None,
-                    ticker=row_ticker or None,
+                    ticker=safe_row_ticker or None,
                     exchange="NSE" if kind in ("equity", "etf", "sgb") else None,
-                    name=row_name or row_ticker or clean_isin,
+                    name=row_name or safe_row_ticker or clean_isin,
                 )
         else:
             key = row_instrument_key.get(row_number)
@@ -1114,7 +1156,9 @@ def _evaluate(
                 existing = index.by_isin.get(clean_isin) if clean_isin else None
                 existing_by_ticker: _CatalogueEntry | None = None
                 existing_by_name: _CatalogueEntry | None = None
-                if existing is None and spec.get("existing"):
+                # A row/choice with an ISIN is matched by ISIN only, never by a ticker or name
+                # belonging to another ISIN.
+                if existing is None and clean_isin is None and spec.get("existing"):
                     if row_ticker:
                         opts = index.by_ticker.get(_norm_key(row_ticker), [])
                         if len(opts) == 1:
@@ -1124,10 +1168,22 @@ def _evaluate(
                         if len(opts) == 1:
                             existing_by_name = opts[0]
                 base_existing = existing or existing_by_ticker or existing_by_name
+                spec_name = str(spec.get("name") or "").strip()
+                spec_ticker = str(spec.get("ticker") or "").strip().upper()
+                safe_row_ticker = row_ticker
+                if clean_isin:
+                    if spec_name and _name_conflicts(spec_name, clean_isin):
+                        spec_name = ""
+                    if spec_ticker and _ticker_conflicts(spec_ticker, clean_isin):
+                        spec_ticker = ""
+                    if row_ticker and _ticker_conflicts(row_ticker, clean_isin):
+                        safe_row_ticker = ""
                 kind, kind_err = instrument_kind_for_row(
                     isin=clean_isin,
-                    name=str(spec.get("name") or row_name or (base_existing.name if base_existing else "")),
-                    ticker=str(spec.get("ticker") or row_ticker or (base_existing.ticker if base_existing else "")),
+                    name=spec_name or row_name or (base_existing.name if base_existing else ""),
+                    ticker=spec_ticker
+                    or safe_row_ticker
+                    or (base_existing.ticker if base_existing else ""),
                     file_kind=requested_kind,
                     existing_kind=(
                         base_existing.kind
@@ -1149,6 +1205,10 @@ def _evaluate(
                     )
                     continue
                 if base_existing is not None:
+                    if existing is not None:
+                        instrument_ticker = existing.ticker or spec_ticker or safe_row_ticker or None
+                    else:
+                        instrument_ticker = spec_ticker or base_existing.ticker or safe_row_ticker or None
                     instrument = ParsedInstrument(
                         instrument_key=(
                             clean_isin
@@ -1158,7 +1218,7 @@ def _evaluate(
                         kind=kind,
                         isin=base_existing.isin,
                         amfi_code=base_existing.amfi_code,
-                        ticker=str(spec.get("ticker") or base_existing.ticker or row_ticker or "") or None,
+                        ticker=instrument_ticker,
                         exchange=base_existing.exchange,
                         name=base_existing.name,
                         amc=base_existing.amc,
@@ -1169,8 +1229,8 @@ def _evaluate(
                         currency=base_existing.currency,
                     )
                 else:
-                    inst_ticker = str(spec.get("ticker") or row_ticker or "").strip().upper() or None
-                    inst_name = str(spec.get("name") or row_name or inst_ticker or clean_isin or "").strip()
+                    inst_ticker = (spec_ticker or safe_row_ticker or "").strip().upper() or None
+                    inst_name = str(spec_name or row_name or inst_ticker or clean_isin or "").strip()
                     instrument = ParsedInstrument(
                         instrument_key=clean_isin or f"{kind.upper()}:{inst_ticker or inst_name.upper()}",
                         kind=kind,

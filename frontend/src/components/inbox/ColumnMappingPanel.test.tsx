@@ -292,4 +292,61 @@ describe("ColumnMappingPanel review fixes", () => {
     expect(sent.account_name).toBe("Kept Account");
     expect(sent.amount_basis).toBe("after_charges");
   });
+
+  it("drops the chosen name and ticker when a different ISIN is typed", async () => {
+    const chosen = {
+      isin: "INE009A01021",
+      name: "Infosys Ltd",
+      ticker: "INFY",
+      kind: "shares_etf",
+    };
+    apiJson.mockResolvedValue(
+      plan({
+        mapping: { ...plan().mapping, instruments: { "name:infotech": chosen } },
+        questions: {
+          ...plan().questions,
+          date_order: { needed: false, value: "dmy", reason: null },
+          instruments: [
+            {
+              key: "name:infotech",
+              label: "Info Tech Ltd",
+              source: "name",
+              count: 1,
+              candidates: [
+                {
+                  isin: "INE009A01021",
+                  name: "Infosys Ltd",
+                  ticker: "INFY",
+                  kind: "equity",
+                },
+              ],
+              value: chosen,
+            },
+          ],
+        },
+        missing: [],
+        can_preview: true,
+      })
+    );
+    const onContinue = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ColumnMappingPanel
+        file={new File(["a"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        onContinue={onContinue}
+        onClose={vi.fn()}
+      />
+    );
+    const input = await screen.findByLabelText("ISIN for Info Tech Ltd");
+    expect((input as HTMLInputElement).value).toBe("INE009A01021");
+    fireEvent.change(input, { target: { value: "INE860A01027" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to preview" }));
+    await waitFor(() => expect(onContinue).toHaveBeenCalled());
+    const sent = onContinue.mock.calls[0][0] as {
+      instruments: Record<string, Record<string, unknown>>;
+    };
+    expect(sent.instruments["name:infotech"].isin).toBe("INE860A01027");
+    expect(sent.instruments["name:infotech"].name).toBeUndefined();
+    expect(sent.instruments["name:infotech"].ticker).toBeUndefined();
+  });
 });

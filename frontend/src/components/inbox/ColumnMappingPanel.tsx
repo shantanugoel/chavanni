@@ -255,15 +255,20 @@ export const ColumnMappingPanel: React.FC<{
   const setInstrumentIsin = (key: string, label: string, source: string, value: string) => {
     const current = draftRef.current ?? draft;
     const previous = current.instruments[key] ?? {};
+    const nextIsin = value.trim().toUpperCase();
+    const previousIsin = String(previous.isin ?? "").trim().toUpperCase();
+    const changedInstrument = Boolean(nextIsin) && nextIsin !== previousIsin;
     const instruments = {
       ...current.instruments,
-      [key]: {
-        ...previous,
-        isin: value.trim().toUpperCase(),
-        name: previous.name || label,
-        ticker: previous.ticker ?? (source === "ticker" ? label : null),
-        kind: current.kind,
-      },
+      [key]: changedInstrument
+        ? { isin: nextIsin, kind: current.kind }
+        : {
+            ...previous,
+            isin: nextIsin,
+            name: previous.name || label,
+            ticker: previous.ticker ?? (source === "ticker" ? label : null),
+            kind: current.kind,
+          },
     };
     refresh({ ...current, instruments }, 400);
   };
@@ -599,7 +604,7 @@ export const ColumnMappingPanel: React.FC<{
                     className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] space-y-1.5"
                   >
                     <label className="block">
-                      <span className="text-[12px] font-semibold">
+                      <span className="block text-[12px] font-semibold">
                         What does “{w.word}” mean? ({w.count} row
                         {w.count === 1 ? "" : "s"})
                       </span>
@@ -614,7 +619,7 @@ export const ColumnMappingPanel: React.FC<{
                           else delete words[w.word];
                           refresh({ ...current, words });
                         }}
-                        className="mt-2 w-full max-w-[420px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                        className="block mt-2 w-full max-w-[420px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
                       >
                         {!w.restricted && <option value="">Choose a meaning…</option>}
                         {w.allowed.includes("buy") && <option value="buy">Buy</option>}
@@ -642,7 +647,7 @@ export const ColumnMappingPanel: React.FC<{
                   <div className="text-[12px] font-semibold">{col.column}</div>
                   {col.words.map((w) => (
                     <label key={w.word} className="block">
-                      <span className="text-[12px]">
+                      <span className="block text-[12px]">
                         What does “{w.word}” mean in {col.column}? ({w.count} row
                         {w.count === 1 ? "" : "s"})
                       </span>
@@ -652,7 +657,7 @@ export const ColumnMappingPanel: React.FC<{
                         onChange={(e) =>
                           setStatusMeaning(col.column, w.word, e.target.value)
                         }
-                        className="mt-2 w-full max-w-[420px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                        className="block mt-2 w-full max-w-[420px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
                       >
                         <option value="">Choose a meaning…</option>
                         <option value="use">Use these rows</option>
@@ -700,7 +705,7 @@ export const ColumnMappingPanel: React.FC<{
                       </div>
                       {q.candidates.length > 0 && (
                         <label className="block">
-                          <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                          <span className="block text-[11px] text-[var(--cv-ink-muted)]">
                             Closest matches in your catalogue
                           </span>
                           <select
@@ -745,7 +750,7 @@ export const ColumnMappingPanel: React.FC<{
                               }
                               refresh({ ...currentDraft, instruments });
                             }}
-                            className="mt-2 w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                            className="block mt-2 w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
                           >
                             <option value="">Choose an instrument…</option>
                             {q.candidates.map((c) => (
@@ -760,7 +765,7 @@ export const ColumnMappingPanel: React.FC<{
                         </label>
                       )}
                       <label className="block">
-                        <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">
                           {q.candidates.length > 0
                             ? "Or enter its ISIN"
                             : "Enter its ISIN (a new instrument is saved with that ISIN)"}
@@ -773,7 +778,7 @@ export const ColumnMappingPanel: React.FC<{
                             setInstrumentIsin(q.key, q.label, q.source, e.target.value)
                           }
                           placeholder="For example INF123A01010"
-                          className="mt-2 w-full max-w-[260px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] font-mono-code text-[12px]"
+                          className="block mt-2 w-full max-w-[260px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] font-mono-code text-[12px]"
                         />
                       </label>
                     </div>
