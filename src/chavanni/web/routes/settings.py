@@ -127,7 +127,7 @@ def get_settings_summary(request: Request, conn: DbDep) -> SettingsSummaryRespon
     scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
     host = request.headers.get("host") or f"{cfg.hostname}:8765"
     mcp_url = f"{scheme}://{host}/mcp"
-    repo_root = Path(__file__).resolve().parents[3]
+    repo_root = Path(__file__).resolve().parents[4]
     stdio_cmd = f"uv run --directory {repo_root} chavanni mcp"
 
     return SettingsSummaryResponse(
