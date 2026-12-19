@@ -104,6 +104,8 @@ class RereadContext:
 class _LedgerView:
     units: dict[tuple[int, int], Decimal]
     events: dict[tuple[int, int], tuple[tuple[object, ...], ...]]
+    # What the rows add up to: purchases still held, then purchases sold.
+    lots: dict[tuple[int, int], tuple[tuple[object, ...], ...]]
     snapshots: tuple[tuple[object, ...], ...]
     account_lists: tuple[tuple[object, ...], ...]
     accounts: dict[int, tuple[str | None, str, str, str]]
@@ -113,6 +115,7 @@ class _LedgerView:
     def semantic(self) -> tuple[object, ...]:
         return (
             tuple(sorted((k, v) for k, v in self.events.items())),
+            tuple(sorted((k, v) for k, v in self.lots.items())),
             self.snapshots,
             self.account_lists,
             tuple(sorted(self.units.items())),
@@ -229,8 +232,38 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
     pan_labels = {
         str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
     }
+    # Two equal rows can be paired with different partners, which no comparison of rows shows, so
+    # compare the cost and dates of the replay too.
+    lots: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
+    for lot in rep.open_lots:
+        lots[(lot.account_id, lot.instrument_id)].append(
+            (
+                "held",
+                str(lot.acq_date),
+                "",
+                plain_units(lot.remaining_units),
+                plain_units(lot.remaining_cost),
+                plain_units(lot.remaining_fees),
+                lot.cost_known,
+                lot.acquired_known,
+            )
+        )
+    for sold in rep.closed_matches:
+        lots[(sold.account_id, sold.instrument_id)].append(
+            (
+                "sold",
+                str(sold.acq_date),
+                str(sold.sell_date),
+                plain_units(sold.units),
+                plain_units(sold.cost_amount),
+                plain_units(sold.allocated_acq_fees),
+                sold.cost_known,
+                sold.acquired_known,
+            )
+        )
     return _LedgerView(
         units=dict(rep.units_by_acc_inst),
+        lots={k: tuple(sorted(v)) for k, v in lots.items()},
         # Sorted: the ids of the rows, and so their order, change with every re-read.
         events={k: tuple(sorted(v)) for k, v in events.items()},
         snapshots=snapshots,
@@ -332,7 +365,9 @@ def _rows(view: _LedgerView) -> Counter[tuple[object, ...]]:
 
 
 def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingChange, ...]:
-    keys = set(before.units) | set(after.units) | set(before.events) | set(after.events)
+    keys: set[tuple[int, int]] = set()
+    for view in (before, after):
+        keys |= view.units.keys() | view.events.keys() | view.lots.keys()
     changes: list[HoldingChange] = []
     for account_id, instrument_id in keys:
         units_before = before.units.get((account_id, instrument_id), Decimal("0"))
@@ -341,6 +376,8 @@ def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingCh
             units_before == units_after
             and before.events.get((account_id, instrument_id), ())
             == after.events.get((account_id, instrument_id), ())
+            and before.lots.get((account_id, instrument_id), ())
+            == after.lots.get((account_id, instrument_id), ())
         ):
             continue
         meta = after.accounts.get(account_id) or before.accounts.get(account_id)

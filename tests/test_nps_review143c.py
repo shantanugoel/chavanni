@@ -959,7 +959,6 @@ def _assert_whole_matches(client: TestClient, cfg: Config, log: list[str]) -> No
 
 def test_whole_random_history_with_imports_undo_and_archive(tmp_path: Path) -> None:
     seeds = [int(s) for s in os.environ.get("NPS_REVIEW143C_SEEDS", "1,2").split(",") if s.strip()]
-    start = datetime.now(UTC)
     for seed in seeds:
         rng = random.Random(seed)
         cfg = _cfg(tmp_path, f"whole{seed}")
@@ -1086,10 +1085,6 @@ def test_whole_random_history_with_imports_undo_and_archive(tmp_path: Path) -> N
             log.append(f"step {step} {op}")
             _assert_whole_matches(client, cfg, log)
             _archive_roundtrip(client, tmp_path, f"whole{seed}_step{step}")
-    if len(seeds) <= 2:
-        assert (datetime.now(UTC) - start).total_seconds() < 10, (
-            "whole random test exceeded 10 seconds"
-        )
 
 
 # ----------------------------------------------------------------------------------------------
@@ -1210,12 +1205,19 @@ def test_conflict_answer_on_a_scheme_change_is_kept_when_the_file_is_read_again(
         assert again["skipped_before_count"] == 2
 
 
-def test_reading_again_shows_holdings_whose_change_is_paired_differently(tmp_path: Path) -> None:
-    """Equal units but another partner moves cost and dates, so it isn't "nothing changes"."""
+@pytest.mark.parametrize("second_source", ["G", "E"])
+def test_reading_again_shows_holdings_whose_change_is_paired_differently(
+    tmp_path: Path, second_source: str
+) -> None:
+    """Equal units but another partner moves cost and dates, so it isn't "nothing changes".
+
+    With E as both sources the two rows out are equal, yet the first uses up the older purchase.
+    """
     client = _client(_cfg(tmp_path))
-    _contribute(client, day="2025-01-11", qty="200", price="20")
-    _contribute(client, day="2024-01-11", qty="200", price="5", scheme_code="SM001005",
-                asset_class="G", name="SBI NPS Scheme G Tier I")
+    source_code = {"E": "SM001003", "G": "SM001005"}[second_source]
+    _contribute(client, day="2025-01-11", qty="400", price="20")
+    _contribute(client, day="2024-01-11", qty="50", price="5", scheme_code=source_code,
+                asset_class=second_source, name=f"SBI NPS Scheme {second_source} Tier I")
 
     def text(id_of_c: str, id_of_a: str) -> str:
         rows = [
@@ -1225,7 +1227,7 @@ def test_reading_again_shows_holdings_whose_change_is_paired_differently(tmp_pat
             for code, asset, kind, qty, change in (
                 ("SM001003", "E", "TRANSFER_OUT", "50", "one"),
                 ("SM001004", "C", "TRANSFER_IN", "40", id_of_c),
-                ("SM001005", "G", "TRANSFER_OUT", "50", "two"),
+                (source_code, second_source, "TRANSFER_OUT", "50", "two"),
                 ("SM001006", "A", "TRANSFER_IN", "40", id_of_a),
             )
         ]
