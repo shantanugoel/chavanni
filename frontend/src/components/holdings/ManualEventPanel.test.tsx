@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ApiError } from "../../lib/api";
 import { describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { ManualEventPanel } from "./ManualEventPanel";
@@ -179,5 +180,46 @@ describe("ManualEventPanel save key lifecycle", () => {
     await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(3));
     const thirdKey = (onAddManualEvent.mock.calls[2] as unknown as [Record<string, unknown>])[0].save_key;
     expect(thirdKey).toBe(firstKey);
+  });
+});
+
+
+describe("ManualEventPanel shared folio confirmation", () => {
+  it("asks before saving into a folio another person already holds", async () => {
+    const message =
+      "Folio Mutual Fund · 12345678 is already there for PAN ••••••234F. A joint folio is entered once: save this entry under that folio only after you confirm.";
+    const onAddManualEvent = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(409, message, { code: "shared_folio", message }, {})
+      )
+      .mockResolvedValueOnce({ account_label: "Mutual Fund · 12345678" });
+    const onSaved = vi.fn();
+    render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onSaved={onSaved}
+        onAddManualEvent={onAddManualEvent}
+      />
+    );
+    fireEvent.change(screen.getByLabelText("Instrument name"), {
+      target: { value: "Made Up Fund" },
+    });
+    fireEvent.change(screen.getByLabelText("Asset kind"), { target: { value: "mutual_fund" } });
+    fireEvent.change(screen.getByLabelText("Price / NAV"), { target: { value: "100" } });
+    fireEvent.change(screen.getByLabelText("Account name (optional)"), {
+      target: { value: "12345678" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(onAddManualEvent).toHaveBeenCalledTimes(1);
+    expect(onAddManualEvent.mock.calls[0][0].confirm_shared_folio).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Save in the joint folio" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(onAddManualEvent).toHaveBeenCalledTimes(2);
+    expect(onAddManualEvent.mock.calls[1][0]).toMatchObject({ confirm_shared_folio: true });
   });
 });

@@ -187,5 +187,13 @@ def test_a_merger_entered_with_an_older_isin_of_the_new_company_still_exports(
     ).fetchone()
     assert (row["new_instrument_id"], json.loads(row["detail"])["new_isin"]) == (world.third, NEW)
     if unlink:
+        with pytest.raises(CorporateActionError, match="Delete that action first"):
+            delete_action(world.conn, link)
+        merger_id = int(
+            world.conn.execute(
+                "SELECT id FROM corporate_actions WHERE action_kind = 'MERGER'"
+            ).fetchone()["id"]
+        )
+        delete_action(world.conn, merger_id)
         delete_action(world.conn, link)
     _roundtrip(world, tmp_path)

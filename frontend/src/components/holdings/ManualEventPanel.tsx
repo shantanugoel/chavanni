@@ -55,6 +55,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     shortfalls: Shortfall[];
     message: string;
   } | null>(null);
+  const [sharedFolio, setSharedFolio] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<InstrumentSearchDto[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -119,6 +120,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   // always sends the values currently in the form.
   useEffect(() => {
     setManualShortfall(null);
+    setSharedFolio(null);
   }, [mForm]);
 
   // A new key only when this entry really changed (person cleared/changed, fields edited) or
@@ -197,6 +199,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       const accountLabel = result?.account_label?.trim();
       if (accountLabel) onSaved?.(`Saved in ${accountLabel}`);
       setManualShortfall(null);
+      setSharedFolio(null);
       setMForm((prev) => ({
         ...prev,
         name: "",
@@ -210,7 +213,21 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       }));
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
+      const detail = err instanceof ApiError ? err.detail : null;
+      const shared =
+        err instanceof ApiError &&
+        err.status === 409 &&
+        detail !== null &&
+        typeof detail === "object" &&
+        (detail as { code?: unknown }).code === "shared_folio" &&
+        typeof (detail as { message?: unknown }).message === "string"
+          ? (detail as { message: string }).message
+          : null;
+      if (shared) {
+        setSharedFolio(shared);
+        setFormErr(null);
+        setManualShortfall(null);
+      } else if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
         setManualShortfall({
           shortfalls: err.shortfalls,
           message: err.message,
@@ -226,6 +243,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const submitManual = async (e: React.FormEvent) => {
     e.preventDefault();
     setManualShortfall(null);
+    setSharedFolio(null);
     await sendManual(buildManualPayload());
   };
 
@@ -316,6 +334,35 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
             }
             onCancel={() => setManualShortfall(null)}
           />
+        )}
+
+        {sharedFolio && (
+          <div
+            role="alert"
+            className="p-2.5 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12px] space-y-2"
+          >
+            <div className="font-semibold text-[var(--cv-warning)]">{sharedFolio}</div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  sendManual({ ...buildManualPayload(), confirm_shared_folio: true })
+                }
+                className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-warning)] text-[var(--cv-warning-ink)] font-semibold disabled:opacity-50"
+              >
+                {busy ? "Saving…" : "Save in the joint folio"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setSharedFolio(null)}
+                className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         )}
 
         {formErr && (

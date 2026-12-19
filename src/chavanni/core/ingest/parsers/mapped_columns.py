@@ -262,14 +262,18 @@ def _read_xlsx_local(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
     wb = checked.workbook
     assert found is not None and wb is not None
     formula_count = checked.formula_count
+    used_col = int((checked.used_columns or {}).get(chosen, 0))
     try:
         if chosen not in wb.sheetnames:
-            raise IngestionError(f'The sheet "{chosen}" was not found in this workbook.')
+            raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
         ws = wb[chosen]
         if hasattr(ws, "reset_dimensions"):
             ws.reset_dimensions()
         raw_rows: list[RawRow] = []
-        for row_number, values in enumerate(ws.iter_rows(values_only=True), start=1):
+        max_used = max(used_col, 1)
+        for row_number, values in enumerate(
+            ws.iter_rows(min_col=1, max_col=max_used, values_only=True), start=1
+        ):
             cells = [_cell_text(v) for v in values]
             if not any(c.strip() for c in cells):
                 continue

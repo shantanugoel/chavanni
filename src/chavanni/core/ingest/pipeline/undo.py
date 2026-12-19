@@ -597,6 +597,7 @@ class _Replay:
                     raise IngestionError(
                         f"Import #{c.import_file_id} would have to be imported again for this undo, "
                         f"and {inst.name} is no longer the same instrument it was filed to. "
+                        f"Undo import #{c.import_file_id} first, then undo this one. "
                         "Nothing was changed."
                     )
         self._restore_accounts(c.account_states)
@@ -760,7 +761,8 @@ class _Replay:
             # account, so with the other imports gone it can disagree with the commit.
             raise IngestionError(
                 f"Import #{c.import_file_id} would have to be imported again for this undo, and it "
-                f"can no longer be imported the way it was: {_sentence(exc)} Nothing was changed."
+                f"can no longer be imported the way it was: {_sentence(exc)} "
+                f"Undo import #{c.import_file_id} first, then undo this one. Nothing was changed."
             ) from exc
         if c.statement.source_kind in REAL_STATEMENT_SOURCES:
             for key, target in c.account_ids.items():

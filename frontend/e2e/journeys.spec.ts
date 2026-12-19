@@ -675,7 +675,7 @@ test("saves, edits and deletes a share merger from either company's page", async
   let panel = page.getByRole("complementary", { name: HOLDING.name });
   await expect(panel).toBeVisible();
 
-  await panel.getByRole("button", { name: "Add split / bonus" }).click();
+  await panel.getByRole("button", { name: "Add corporate action" }).click();
   const addForm = panel.getByRole("form", { name: "Add corporate action" });
   await expect(addForm).toBeVisible();
   await addForm.getByLabel("What happened").selectOption("MERGER");

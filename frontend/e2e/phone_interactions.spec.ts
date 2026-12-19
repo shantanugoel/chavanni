@@ -400,6 +400,7 @@ test("keyboard focus is visible and not hidden under fixed bars; popup notes are
     await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))
   ).toBe(targetLabel);
   const tooltip = page.locator('[role="tooltip"]');
+  await expect(tooltip).toHaveCount(1);
   await expect(tooltip).toBeVisible();
   await page.waitForTimeout(250);
   await expect(tooltip).toBeVisible();
@@ -589,7 +590,7 @@ test("open panels, dialogs, menus, popups and forms fit and pass axe", async ({ 
     const panel = p.getByRole("complementary", { name: HOLDING.name });
     await expect(panel).toBeVisible();
     await check(`holding panel ${theme}`);
-    await panel.getByRole("button", { name: "Add split / bonus" }).click();
+    await panel.getByRole("button", { name: "Add corporate action" }).click();
     await expect(panel.getByRole("form", { name: "Add corporate action" })).toBeVisible();
     await check(`corporate action form ${theme}`);
     await p.keyboard.press("Escape");

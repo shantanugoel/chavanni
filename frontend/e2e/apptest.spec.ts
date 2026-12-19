@@ -162,12 +162,12 @@ test("Commit is inactive while typing a PAN re-previews, then commits on a click
   await panInput.focus();
   await page.keyboard.press("Control+a");
   await page.keyboard.type("QQQQQ1111Q");
-  // Leaving the field starts the re-preview; Commit says Checking… and is disabled until the
-  // preview it would commit is current. Nothing is remembered from a click while it is busy.
+  // Leaving the field starts the re-preview; Commit is disabled, says there is nothing to
+  // commit yet and the page says why until the preview it would commit is current.
   await page.keyboard.press("Tab");
-  const checking = page.getByRole("button", { name: "Checking…" });
-  await expect(checking).toBeVisible();
-  await expect(checking).toBeDisabled();
+  await expect(page.getByText("Waiting for the preview to finish.")).toBeVisible();
+  const blocked = page.getByRole("button", { name: "Nothing to commit yet" });
+  await expect(blocked).toBeDisabled();
   const commit = page.getByRole("button", { name: /Commit 1 transaction/ });
   await expect(commit).toBeEnabled();
   await commit.click();

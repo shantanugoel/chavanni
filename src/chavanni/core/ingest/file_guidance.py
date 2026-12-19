@@ -21,6 +21,7 @@ MAX_GUIDANCE_ROWS = 50
 XLSX_MAX_UNPACKED_BYTES = 100 * 1024 * 1024
 XLSX_MAX_ROWS = 200_000
 XLSX_MAX_COLUMNS = 16_384
+XLSX_MAX_USED_COLUMNS = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,71 +413,95 @@ def _xlsx_col_number(letters: str) -> int:
     return col
 
 
-def _xlsx_cell_has_content(cell: ET.Element) -> bool:
+_XLSX_CELL_REF_RE = re.compile(r"^([A-Za-z]+)([0-9]+)$")
+_XLSX_ROW_REF_RE = re.compile(r"^[0-9]+$")
+
+
+def _xlsx_has_value(cell: ET.Element) -> bool:
     for child in cell:
         tag = _local(child.tag)
-        if tag in ("v", "f", "is"):
-            if tag == "is":
-                if any((t.text or "").strip() for t in child.iter() if _local(t.tag) == "t"):
-                    return True
-            elif tag == "f":
-                return True
-            elif (child.text or "").strip():
+        if tag == "v" and (child.text or "").strip():
+            return True
+        if tag == "is":
+            if any((t.text or "").strip() for t in child.iter() if _local(t.tag) == "t"):
                 return True
     return False
 
 
-def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int]:
-    """Return (highest used row, highest column reference, uncached formulas) for one sheet XML.
+def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int, int]:
+    """Return (highest used row, highest column ref, highest used column, uncached formulas).
 
-    A formatted empty cell in the last spreadsheet row (1,048,576) does not count as a used row:
-    main reads such tradebooks. Cells with values or formulas do count, so a real row 200,001 or
-    column 16,385 is still refused before openpyxl reads anything.
+    Row and column limits are checked from the references as the XML is read. A row or cell
+    reference that is not a plain row/column address (for example 2e7) is refused with a clear
+    message. Cells without an address are counted left to right as the format defines. A
+    formatted empty cell in the last spreadsheet row (1,048,576) does not count as a used row;
+    cells with values, formulas or inline text do. ``used_col`` counts only cells that have a
+    value, including formatted inline text runs, so a sheet with a blank styled cell far to the
+    right still reads only its real columns. Invalid XML raises ElementTree.ParseError so the
+    caller can turn it into one plain read error.
     """
     if not sheet_path:
-        return 0, 0, 0
+        return 0, 0, 0, 0
     max_row = 0
     max_col = 0
+    used_col = 0
     row_seen = 0
     current_row = 0
+    col_cursor = 0
     formulas = 0
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf, zf.open(sheet_path) as fh:
-        for _, elem in ET.iterparse(fh, events=("end",)):
+        for event, elem in ET.iterparse(fh, events=("start", "end")):
             name = _local(elem.tag)
+            if event == "start":
+                if name == "row":
+                    row_seen += 1
+                    ref = elem.attrib.get("r", "")
+                    if ref:
+                        if not _XLSX_ROW_REF_RE.fullmatch(ref):
+                            raise IngestionError(
+                                "Could not read the Excel file: the sheet has an invalid row "
+                                f"number {ref!r}."
+                            )
+                        current_row = int(ref)
+                    else:
+                        current_row = row_seen
+                    col_cursor = 0
+                continue
             if name == "c":
                 ref = elem.attrib.get("r", "")
-                letters = "".join(ch for ch in ref if ch.isalpha())
-                digits = "".join(ch for ch in ref if ch.isdigit())
-                if letters:
-                    max_col = max(max_col, _xlsx_col_number(letters))
-                has_content = _xlsx_cell_has_content(elem)
+                if ref:
+                    match = _XLSX_CELL_REF_RE.fullmatch(ref)
+                    if match is None:
+                        raise IngestionError(
+                            "Could not read the Excel file: the sheet has an invalid cell "
+                            f"reference {ref!r}."
+                        )
+                    letters, digits = match.group(1), match.group(2)
+                    col_number = _xlsx_col_number(letters)
+                    max_col = max(max_col, col_number)
+                    col_cursor = col_number
+                    cell_row = int(digits)
+                else:
+                    col_cursor += 1
+                    col_number = col_cursor
+                    max_col = max(max_col, col_number)
+                    cell_row = current_row
+                has_value = _xlsx_has_value(elem)
+                if has_value:
+                    used_col = max(used_col, col_number)
                 has_formula = any(_local(ch.tag) == "f" for ch in elem)
                 if has_formula:
                     values = [ch for ch in elem if _local(ch.tag) == "v"]
                     if not any((ch.text or "").strip() for ch in values):
                         formulas += 1
-                if has_content:
-                    row_number = current_row
-                    if digits:
-                        try:
-                            row_number = int(digits)
-                        except ValueError:
-                            pass
-                    max_row = max(max_row, row_number)
+                if has_value or has_formula:
+                    max_row = max(max_row, cell_row)
                 elem.clear()
             elif name == "row":
-                row_seen += 1
-                ref = elem.attrib.get("r", "")
-                try:
-                    current_row = int(ref) if ref else row_seen
-                except ValueError:
-                    current_row = row_seen
-                elem.clear()
-            else:
                 elem.clear()
             if max_row > XLSX_MAX_ROWS or max_col > XLSX_MAX_COLUMNS:
-                return max_row, max_col, formulas
-    return max_row, max_col, formulas
+                return max_row, max_col, used_col, formulas
+    return max_row, max_col, used_col, formulas
 
 
 def _csv_rows_for(text: str, delimiter: str) -> list[list[str]]:
@@ -541,6 +566,7 @@ def _xlsx_rows(raw_bytes: bytes, limit: int = MAX_GUIDANCE_ROWS) -> list[list[st
                     if _local(elem.tag) != "row":
                         continue
                     cells: list[tuple[int, tuple[str, object]]] = []
+                    col_cursor = 0
                     for c in elem:
                         if _local(c.tag) != "c":
                             continue
@@ -550,7 +576,10 @@ def _xlsx_rows(raw_bytes: bytes, limit: int = MAX_GUIDANCE_ROWS) -> list[list[st
                         for ch in letters:
                             col = col * 26 + (ord(ch) - 64)
                         if col <= 0:
-                            col = len(cells) + 1
+                            col_cursor += 1
+                            col = col_cursor
+                        else:
+                            col_cursor = col
                         cell_type = c.attrib.get("t", "")
                         value: object = ""
                         if cell_type == "inlineStr":
@@ -769,6 +798,7 @@ __all__ = [
     "XLSX_MAX_COLUMNS",
     "XLSX_MAX_ROWS",
     "XLSX_MAX_UNPACKED_BYTES",
+    "XLSX_MAX_USED_COLUMNS",
     "build_unknown_file_info",
     "decode_csv_text",
     "detect_csv_delimiter",

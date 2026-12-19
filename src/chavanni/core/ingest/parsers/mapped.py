@@ -632,9 +632,23 @@ def _evaluate(
         else None
     )
     basis_supplied = bool(mapping.get("_amount_basis_supplied")) and amount_basis is not None
-    basis_needed = amount_col is not None and has_charge_columns
-    basis_error = False
     charges_are_credits = _as_bool(mapping.get("charges_are_credits"))
+
+    def _any_nonzero_charge() -> bool:
+        for row, _forced, _q, _b in active_rows:
+            for charge_col in (*fee_cols, *((stt_col,) if stt_col is not None else ())):
+                raw_charge = _cell(row, charge_col)
+                if not raw_charge:
+                    continue
+                value, _err = _number_lookup(raw_charge, number_cache)
+                if value is None or value != 0:
+                    return True
+        return False
+
+    basis_needed = (
+        amount_col is not None and has_charge_columns and _any_nonzero_charge()
+    )
+    basis_error = False
 
     def _tolerance(qty_v: Decimal, price_v: Decimal) -> Decimal:
         return qty_v * Decimal("0.00005") + price_v * Decimal("0.0005") + Decimal("0.01")
@@ -646,17 +660,62 @@ def _evaluate(
         step = Decimal(1).scaleb(exponent)
         return qty_v * (step / 2) + Decimal("0.01")
 
+    def _negative_sales_convention(
+        rows: list[dict[str, Any]],
+    ) -> bool:
+        """Whether this file proves its negative sale amounts are gross, not net below zero.
+
+        A minus is the normal sign for sales only when there are at least two sales, every sale
+        with an amount is negative, and at least one sale has an amount bigger than its charges
+        (so it cannot be a net amount that went below zero). Otherwise each row is read as main
+        does. With a price column the price decides between the two readings anyway.
+        """
+        sales = [
+            r
+            for r in rows
+            if r["event_type"] == "SELL" and r.get("amount") is not None
+        ]
+        return (
+            len(sales) >= 2
+            and all(r["amount"] < 0 for r in sales)
+            and any(abs(r["amount"]) > Decimal(str(r.get("charges", 0))) for r in sales)
+        )
+
     def _trade_for_basis(
-        event_type: str, amount_v: Decimal, charges_v: Decimal, basis: str
+        event_type: str,
+        amount_v: Decimal,
+        charges_v: Decimal,
+        basis: str,
+        *,
+        sales_negative: bool = False,
     ) -> Decimal:
         """The trade value. Many files show purchases (or sales) as negative amounts, so the sign
-        only counts for a sale whose charges were more than its value.
+        only counts for a sale whose charges were more than its value, or when another sale in the
+        file shows the negative-sales convention.
         """
         if basis != "after_charges":
             return abs(amount_v)
         if event_type == "BUY":
             return abs(amount_v) - charges_v
+        if sales_negative and amount_v < 0:
+            return abs(amount_v) + charges_v
         return amount_v + charges_v if amount_v + charges_v > 0 else abs(amount_v) + charges_v
+
+    def _trade_matches_price(
+        event_type: str,
+        qty_v: Decimal,
+        price_v: Decimal,
+        trade: Decimal,
+        tol: Decimal,
+    ) -> bool:
+        expected = qty_v * price_v
+        if abs(trade - expected) <= tol:
+            return True
+        return bool(
+            requested_kind == "mutual_fund"
+            and event_type == "BUY"
+            and expected <= trade <= expected + (expected * Decimal("0.00005")) + tol
+        )
 
     def _fits_basis_row(
         event_type: str,
@@ -665,16 +724,21 @@ def _evaluate(
         amount_v: Decimal,
         charges_v: Decimal,
         basis: str,
+        *,
+        sales_negative: bool = False,
     ) -> bool:
-        trade = _trade_for_basis(event_type, amount_v, charges_v, basis)
-        expected = qty_v * price_v
         tol = _rounding_tolerance(qty_v, price_v)
-        if abs(trade - expected) <= tol:
-            return True
-        return bool(
-            requested_kind == "mutual_fund"
-            and event_type == "BUY"
-            and expected <= trade <= expected + (expected * Decimal("0.00005")) + tol
+        readings = {
+            _trade_for_basis(
+                event_type, amount_v, charges_v, basis, sales_negative=False
+            ),
+            _trade_for_basis(
+                event_type, amount_v, charges_v, basis, sales_negative=sales_negative
+            ),
+        }
+        return any(
+            _trade_matches_price(event_type, qty_v, price_v, trade, tol)
+            for trade in readings
         )
 
     qty_heading_for_col = columns[quantity_col] if quantity_col is not None else "Quantity"
@@ -772,14 +836,17 @@ def _evaluate(
                 }
             )
         if fit_rows:
+            fit_sales_negative = _negative_sales_convention(fit_rows)
             row_fits = [
                 (
                     r,
                     _fits_basis_row(
-                        r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "before_charges"
+                        r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "before_charges",
+                        sales_negative=fit_sales_negative,
                     ),
                     _fits_basis_row(
-                        r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "after_charges"
+                        r["event_type"], r["qty"], r["price"], r["amount"], r["charges"], "after_charges",
+                        sales_negative=fit_sales_negative,
                     ),
                 )
                 for r in fit_rows
@@ -821,6 +888,7 @@ def _evaluate(
                     bad_row["amount"],
                     bad_row["charges"],
                     "after_charges",
+                    sales_negative=fit_sales_negative,
                 )
                 expected = bad_row["qty"] * bad_row["price"]
                 raw_amount = _cell(bad_row["row"], bad_row["amount_col"])
@@ -1322,6 +1390,16 @@ def _evaluate(
     sample_rows: list[dict[str, Any]] = []
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)
     can_finalize = not basis_error and (not basis_needed or amount_basis is not None)
+    records_sales_negative = _negative_sales_convention(
+        [
+            {
+                "event_type": rec["event_type"],
+                "amount": rec["amount_value"],
+                "charges": rec["fees_total"] + rec["stt_value"],
+            }
+            for rec in records
+        ]
+    )
     if can_finalize:
         for rec in records:
             row = rec["row"]
@@ -1340,12 +1418,41 @@ def _evaluate(
             amount_final: Decimal
             stamp_accepted = False
             if amount_value is not None:
-                trade_amount = _trade_for_basis(
+                chosen_basis = (
+                    "after_charges" if basis_needed and amount_basis == "after_charges" else ""
+                )
+                trade_main = _trade_for_basis(
                     event_type,
                     amount_value,
                     charges,
-                    "after_charges" if basis_needed and amount_basis == "after_charges" else "",
+                    chosen_basis,
+                    sales_negative=False,
                 )
+                trade_negative = _trade_for_basis(
+                    event_type,
+                    amount_value,
+                    charges,
+                    chosen_basis,
+                    sales_negative=True,
+                )
+                if price is not None:
+                    tol = _tolerance(qty, price)
+                    main_ok = _trade_matches_price(event_type, qty, price, trade_main, tol)
+                    negative_ok = _trade_matches_price(
+                        event_type, qty, price, trade_negative, tol
+                    )
+                    if negative_ok and not main_ok:
+                        trade_amount = trade_negative
+                    elif main_ok and not negative_ok:
+                        trade_amount = trade_main
+                    else:
+                        trade_amount = (
+                            trade_negative if records_sales_negative else trade_main
+                        )
+                else:
+                    trade_amount = (
+                        trade_negative if records_sales_negative else trade_main
+                    )
                 if trade_amount < 0:
                     errors.add(
                         f"Row {row_number}, {amount_heading}: "
@@ -1365,7 +1472,11 @@ def _evaluate(
                     if not stamp_ok and abs(trade_amount - expected) > tol:
                         before_v = abs(amount_value)
                         after_v = _trade_for_basis(
-                            event_type, amount_value, charges, "after_charges"
+                            event_type,
+                            amount_value,
+                            charges,
+                            "after_charges",
+                            sales_negative=records_sales_negative,
                         )
                         raw_amount = _cell(row, rec["amount_heading_idx"])
                         extra = (

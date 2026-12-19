@@ -77,10 +77,13 @@ test("a Commit click during Preview diff is never remembered after a PAN change"
   });
   await page.getByRole("button", { name: "Preview diff" }).click();
   await expect(page.getByRole("heading", { name: /Diff preview: review-two-tabs\.csv/ })).toBeVisible();
-  // Press Preview diff again, then try the button while it reads. It is disabled and says Checking….
+  // Press Preview diff again, then try the button while it reads. It is disabled and says
+  // there is nothing to commit yet, with the reason on screen.
   await page.getByRole("button", { name: "Preview diff" }).click();
-  await expect(page.getByRole("button", { name: "Checking…" })).toBeDisabled();
-  await page.getByRole("button", { name: "Checking…" }).evaluate((el) => (el as HTMLButtonElement).click());
+  const blocked = page.getByRole("button", { name: "Nothing to commit yet" });
+  await expect(blocked).toBeDisabled();
+  await expect(page.getByText("Waiting for the preview to finish.")).toBeVisible();
+  await blocked.evaluate((el) => (el as HTMLButtonElement).click());
   await expect(page.getByRole("button", { name: /Commit 1 transaction/ })).toBeEnabled();
   // Change the PAN and leave it; the re-preview must never commit by itself.
   const panInput = page.getByLabel(/^PAN for /).first();
@@ -88,7 +91,7 @@ test("a Commit click during Preview diff is never remembered after a PAN change"
   await page.keyboard.press("Control+a");
   await page.keyboard.type("AAAAA1111A");
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: /Commit 1 transaction|Checking…/ })).toBeVisible();
+  await expect(page.getByText("Waiting for the preview to finish.")).toBeVisible();
   await page.waitForTimeout(1200);
   expect(commits).toEqual([]);
   await expect(page.getByText(/Committed \d+ file/)).toHaveCount(0);

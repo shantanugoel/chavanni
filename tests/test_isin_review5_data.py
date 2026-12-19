@@ -18,6 +18,7 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.corporate_actions import (
+    CorporateActionError,
     create_action,
     delete_action,
     edit_action,
@@ -538,12 +539,17 @@ def test_review5_3a_later_isin_change_after_two_mergers_into_one_company(
     _, _, held = _holdings(world)
     assert held[a2].units == D(150)
     _export_ok(world, tmp_path, f"merger-link-{link_before_second}")
-    # Delete the link and enter it again: accepted both times.
-    delete_action(world.conn, link_id)
-    assert _holdings(world)[2][a].units == D(150)
-    create_action(world.conn, link_draft)
-    assert _holdings(world)[2][a2].units == D(150)
-    _export_ok(world, tmp_path, f"merger-relink-{link_before_second}")
+    if link_before_second:
+        # The second merger was entered after the link, so that link cannot be deleted first.
+        with pytest.raises(CorporateActionError, match="Delete that action first"):
+            delete_action(world.conn, link_id)
+    else:
+        # Delete the link and enter it again: accepted both times.
+        delete_action(world.conn, link_id)
+        assert _holdings(world)[2][a].units == D(150)
+        create_action(world.conn, link_draft)
+        assert _holdings(world)[2][a2].units == D(150)
+        _export_ok(world, tmp_path, f"merger-relink-{link_before_second}")
 
 
 # ---------------------------------------------------------------------------------------

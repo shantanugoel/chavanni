@@ -170,11 +170,10 @@ def _canonical_headers(cells: list[object]) -> list[str]:
 
 def _is_tradebook_header(canon: list[str]) -> bool:
     cols = {c for c in canon if c}
-    if "symbol" not in cols:
-        return False
-    if "trade_date" in cols or "order_execution_time" in cols:
-        return True
-    return "trade_type" in cols and "quantity" in cols and "price" in cols
+    return (
+        {"symbol", "trade_type", "quantity", "price"} <= cols
+        and bool({"trade_date", "order_execution_time"} & cols)
+    )
 
 
 def _detect_client_id_in_cells(cells: list[object]) -> str | None:
@@ -232,7 +231,12 @@ def _rows_from_csv(data: bytes) -> tuple[list[dict[str, str]], str | None, bool,
     return out, detected_client_id, headers is not None, sample_rows
 
 
-def _scan_workbook(wb: openpyxl.Workbook, *, read_only: bool) -> tuple[list[dict[str, Any]], str | None, bool, list[str], set[str]]:
+def _scan_workbook(
+    wb: openpyxl.Workbook,
+    *,
+    read_only: bool,
+    used_columns: dict[str, int] | None = None,
+) -> tuple[list[dict[str, Any]], str | None, bool, list[str], set[str]]:
     out: list[dict[str, Any]] = []
     detected_client_id: str | None = None
     found_header = False
@@ -243,7 +247,8 @@ def _scan_workbook(wb: openpyxl.Workbook, *, read_only: bool) -> tuple[list[dict
         if read_only and hasattr(ws, "reset_dimensions"):
             ws.reset_dimensions()
         headers: list[str] | None = None
-        for raw in ws.iter_rows(values_only=True):
+        max_col = max((used_columns or {}).get(ws.title, 0), 1)
+        for raw in ws.iter_rows(min_col=1, max_col=max_col, values_only=True):
             cells = list(raw)
             if headers is None:
                 if detected_client_id is None:
@@ -273,10 +278,13 @@ def _rows_from_xlsx_local(data: bytes) -> tuple[list[dict[str, Any]], str | None
     checked = open_xlsx_checked(data, all_sheets=True, read_only=True)
     wb = checked.workbook
     assert wb is not None
+    used_columns = checked.used_columns or {}
 
     try:
         sheet_names = list(wb.sheetnames)
-        out, detected_client_id, found_header, sample_rows, seen_tokens = _scan_workbook(wb, read_only=True)
+        out, detected_client_id, found_header, sample_rows, seen_tokens = _scan_workbook(
+            wb, read_only=True, used_columns=used_columns
+        )
     except IngestionError:
         raise
     except MemoryError:
@@ -289,15 +297,20 @@ def _rows_from_xlsx_local(data: bytes) -> tuple[list[dict[str, Any]], str | None
     if not found_header:
         # Fallback to standard workbook mode in case sparse/custom Console XLSX XML breaks read_only streaming.
         try:
-            wb_full = open_xlsx_checked(data, all_sheets=True, read_only=False).workbook
+            checked_full = open_xlsx_checked(data, all_sheets=True, read_only=False)
+            wb_full = checked_full.workbook
+            full_used = checked_full.used_columns or used_columns
         except MemoryError:
             raise
         except Exception:  # noqa: BLE001 - fallback workbook also unreadable
             wb_full = None
+            full_used = used_columns
         if wb_full is not None:
             try:
                 sheet_names = sheet_names or list(wb_full.sheetnames)
-                out2, cid2, found2, samples2, tokens2 = _scan_workbook(wb_full, read_only=False)
+                out2, cid2, found2, samples2, tokens2 = _scan_workbook(
+                    wb_full, read_only=False, used_columns=full_used
+                )
                 if found2:
                     return out2, cid2 or detected_client_id, True, samples2
                 sample_rows = samples2 or sample_rows
@@ -598,9 +611,9 @@ def _is_tradebook_csv_head(head: str) -> bool:
             "trade_type" in head
             or "trade type" in head
             or "buy/sell" in head
-            or "trade_id" in head
-            or "trade id" in head
         )
+        and ("quantity" in head or "qty" in head)
+        and "price" in head
     )
 
 

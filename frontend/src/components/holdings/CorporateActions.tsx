@@ -120,7 +120,8 @@ export const PreviewTable: React.FC<{
   privacy: boolean;
   heading: string;
   wholeUnits?: boolean;
-}> = ({ preview, privacy, heading, wholeUnits = true }) => (
+  actionKind?: string;
+}> = ({ preview, privacy, heading, wholeUnits = true, actionKind }) => (
   <div className="space-y-2" aria-live="polite">
     <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">{heading}</div>
     {preview.accounts.length > 0 && (
@@ -149,7 +150,13 @@ export const PreviewTable: React.FC<{
             className="p-2 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] space-y-1"
           >
             <div className="font-semibold">
-              {c.role === "old" ? "Old company" : "New company"}
+              {actionKind === "ISIN_CHANGE"
+                ? c.role === "old"
+                  ? "Old ISIN"
+                  : "New ISIN"
+                : c.role === "old"
+                  ? "Old company"
+                  : "New company"}
             </div>
             <div className="text-[var(--cv-ink-muted)] break-words">
               {c.name}
@@ -591,7 +598,13 @@ const ActionForm: React.FC<FormProps> = ({
         </div>
       )}
       {preview && (
-        <PreviewTable preview={preview} privacy={privacy} heading="What this will do" wholeUnits={wholeUnits} />
+        <PreviewTable
+          preview={preview}
+          privacy={privacy}
+          heading="What this will do"
+          wholeUnits={wholeUnits}
+          actionKind={form.kind}
+        />
       )}
       {previewing && !preview && <p className="text-[11.5px] text-[var(--cv-ink-muted)]">Working out the effect…</p>}
 
@@ -856,7 +869,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
             className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
           >
             <Plus className="w-3 h-3" aria-hidden />
-            Add split / bonus
+            Add corporate action
           </button>
         )}
       </div>
@@ -968,6 +981,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
                     privacy={privacy}
                     heading="After deleting"
                     wholeUnits={wholeUnits}
+                    actionKind={deleting.action_kind}
                   />
                 ) : (
                   !deleteError && <p className="text-[var(--cv-ink-muted)]">Working out the effect…</p>

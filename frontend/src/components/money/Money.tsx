@@ -92,7 +92,7 @@ export const Money: React.FC<MoneyProps> = ({
   const join = (amount: string): React.ReactNode =>
     wrapPct ? (
       <>
-        <span className="whitespace-nowrap">{amount}</span>
+        <span className="whitespace-nowrap">{amount}</span>{" "}
         {pctStr && <span className="whitespace-nowrap">{pctStr.trim()}</span>}
       </>
     ) : (

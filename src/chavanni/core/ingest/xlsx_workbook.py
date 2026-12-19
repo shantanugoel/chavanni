@@ -17,6 +17,7 @@ from chavanni.core.ingest.file_guidance import (
     XLSX_MAX_COLUMNS,
     XLSX_MAX_ROWS,
     XLSX_MAX_UNPACKED_BYTES,
+    XLSX_MAX_USED_COLUMNS,
     xlsx_sheet_info,
     xlsx_sheet_scan,
     xlsx_unpacked_size,
@@ -32,12 +33,15 @@ class CheckedWorkbook:
     selected: str | None
     found: dict[str, object] | None
     formula_count: int
+    used_columns: dict[str, int] | None = None
     needs_sheet_choice: bool = False
 
 
-def _check_sheet(raw_bytes: bytes, path: str) -> tuple[int, int, int]:
+def _check_sheet(raw_bytes: bytes, path: str) -> tuple[int, int, int, int]:
     try:
-        max_row, max_col, formula_count = xlsx_sheet_scan(raw_bytes, path)
+        max_row, max_col, used_col, formula_count = xlsx_sheet_scan(raw_bytes, path)
+    except IngestionError:
+        raise
     except MemoryError as exc:
         raise IngestionError(XLSX_REFUSAL) from exc
     except Exception as exc:  # noqa: BLE001
@@ -52,7 +56,13 @@ def _check_sheet(raw_bytes: bytes, path: str) -> tuple[int, int, int]:
         raise IngestionError(
             f"This sheet has more than {XLSX_MAX_COLUMNS:,} columns; it was refused before reading."
         )
-    return max_row, max_col, formula_count
+    if used_col > XLSX_MAX_USED_COLUMNS:
+        raise IngestionError(
+            f"This sheet uses more than {XLSX_MAX_USED_COLUMNS} columns "
+            f"({used_col:,} columns have values); it was refused before reading. "
+            "Delete the unused columns or save only the table."
+        )
+    return max_row, max_col, used_col, formula_count
 
 
 def open_xlsx_checked(
@@ -97,11 +107,13 @@ def open_xlsx_checked(
             raise IngestionError(f'The sheet "{chosen}" was not found in this workbook.')
         targets = [found]
     total_formulas = 0
+    used_columns: dict[str, int] = {}
     for info in targets:
         path = str(info.get("path") or "")
         if path:
-            _max_row, _max_col, formulas = _check_sheet(raw_bytes, path)
+            _max_row, _max_col, used_col, formulas = _check_sheet(raw_bytes, path)
             total_formulas += formulas
+            used_columns[str(info.get("name") or "")] = used_col
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=read_only, data_only=True)
     except MemoryError as exc:
@@ -119,6 +131,7 @@ def open_xlsx_checked(
         selected=chosen_name,
         found=chosen_found,
         formula_count=total_formulas,
+        used_columns=used_columns,
     )
 
 

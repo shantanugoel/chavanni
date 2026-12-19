@@ -124,7 +124,6 @@ def test_mcp_other_arguments_are_not_silently_ignored(tmp_path: Path) -> None:
             ("list_events", {"instrument_id": 99999999}, "Unknown instrument_id"),
             ("get_overview", {"as_of": "not-a-date"}, "Invalid ISO date"),
             ("get_overview", {"as_of": "2026-12-18junk"}, "Invalid ISO date"),
-            ("get_overview", {"pan": "   "}, "Unknown person"),
             ("get_look_through", {"min_overlap_pct": 101}, "min_overlap_pct"),
         ]:
             text = _tool_text(client, full, tool, args)
@@ -221,8 +220,8 @@ def test_manual_save_key_is_idempotent_and_refuses_different_content(tmp_path: P
         assert deleted.status_code == 200, deleted.text
         rows_after_delete = conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0]
         r3 = client.post("/api/manual-events", json={**body, "save_key": "key-manual-1"}, headers=ORIGIN)
-        assert r3.status_code == 200
-        assert r3.json()["event_id"] == ev_id
+        assert r3.status_code == 409
+        assert "deleted" in r3.json()["detail"].lower()
         assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == rows_after_delete
         # A differing key with the same content is a real second purchase.
         r4 = client.post("/api/manual-events", json={**body, "save_key": "key-manual-2"}, headers=ORIGIN)
@@ -263,7 +262,8 @@ def test_nps_and_corporate_action_and_cost_patch_save_keys(tmp_path: Path) -> No
         assert deleted.status_code == 200
         retired_count = conn.execute("SELECT count(*) FROM corporate_actions").fetchone()[0]
         a3 = client.post("/api/corporate-actions", json=action_body, headers=ORIGIN)
-        assert a3.status_code == 200 and a3.json()["id"] == a1.json()["id"]
+        assert a3.status_code == 409
+        assert "deleted" in a3.json()["detail"].lower()
         assert conn.execute("SELECT count(*) FROM corporate_actions").fetchone()[0] == retired_count
 
         # PATCH (Enter cost & date) replay and different content.

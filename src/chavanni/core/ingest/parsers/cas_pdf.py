@@ -316,6 +316,13 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 if owners and owners[0].get("PAN")
                 else None
             )
+            owner_pans = tuple(
+                dict.fromkeys(
+                    pan
+                    for pan in (clean_pan(o.get("PAN")) for o in owners)
+                    if pan
+                )
+            )
             holding_pattern = "joint" if len(owners) > 1 else "single"
 
             is_mf_folios_pseudo = (
@@ -371,6 +378,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                             detected_pan=first_pan,
                             holding_pattern=holding_pattern,
                             holder_names=holder_names,
+                            holder_pans=owner_pans,
                             coverage_start=cov_start,
                             coverage_end=cov_end,
                         )
@@ -452,6 +460,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                     detected_pan=first_pan,
                     holding_pattern=holding_pattern,
                     holder_names=holder_names,
+                    holder_pans=owner_pans,
                     coverage_start=cov_start,
                     coverage_end=cov_end,
                     listing_complete=listing_complete,
@@ -808,6 +817,21 @@ def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedS
             pan = clean_pan(folio.get("PAN"), warnings)
             folio_holder = str(folio.get("name") or inv_name or "").strip()
             holder_names = (folio_holder,) if folio_holder else ()
+            raw_folio_owners = folio.get("owners") or []
+            folio_pans = tuple(
+                dict.fromkeys(
+                    p
+                    for p in [
+                        pan,
+                        *(
+                            clean_pan(o.get("PAN"))
+                            for o in raw_folio_owners
+                            if isinstance(o, dict)
+                        ),
+                    ]
+                    if p
+                )
+            )
             joint_hint = (
                 "joint"
                 if (
@@ -828,6 +852,7 @@ def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedS
                     detected_pan=pan,
                     holding_pattern=joint_hint,
                     holder_names=holder_names,
+                    holder_pans=folio_pans,
                     coverage_start=cov_start,
                     coverage_end=cov_end,
                 )
@@ -837,6 +862,7 @@ def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedS
                     detected_pan=pan,
                     holding_pattern=joint_hint,
                     holder_names=holder_names,
+                    holder_pans=folio_pans,
                     coverage_start=cov_start,
                     coverage_end=cov_end,
                 )

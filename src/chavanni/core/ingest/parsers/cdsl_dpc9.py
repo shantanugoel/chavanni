@@ -892,6 +892,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
             external_id=row_bo,
             detected_pan=pan_by_bo.get(row_bo),
             holder_names=(holder_by_bo[row_bo],) if holder_by_bo.get(row_bo) else (),
+            holder_pans=(pan_by_bo[row_bo],) if pan_by_bo.get(row_bo) else (),
             coverage_start=cov_start_by_bo.get(row_bo),
             coverage_end=cov_end_by_bo.get(row_bo) or today_ist(),
         )
