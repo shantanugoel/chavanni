@@ -14,6 +14,7 @@ import pytest
 from ca_world import PAN_A, PAN_B, World
 from chavanni.core import clock
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ledger.account_links import set_account_link
 from chavanni.core.ledger.corporate_actions import create_action, parse_draft
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.tax.gains import realized_gains
@@ -191,3 +192,47 @@ def test_a_circle_of_saved_actions_does_not_loop_forever(world: World) -> None:
     rep = realized_gains(load_ledger(world.conn, as_of=TODAY), FY, PAN_A)
     assert len(rep.rows) == 1
     assert "speculative_same_day" in rep.rows[0].rule_ids
+
+
+def _two_demats(world: World) -> tuple[int, int]:
+    one = world.account(PAN_A, "CDSL-1")
+    two = world.account(PAN_A, "CDSL-2")
+    with write_tx(world.conn):
+        for account in (one, two):
+            world.conn.execute("UPDATE accounts SET institution = 'CDSL' WHERE id = ?", (account,))
+    return one, two
+
+
+def test_same_day_match_in_a_separate_demat_does_not_mark_other_demat_sale(world: World) -> None:
+    inst = world.instrument(name="Share Ltd", isin="INE000A01011")
+    one, two = _two_demats(world)
+    world.buy(one, inst, "2020-01-15", "100", "50000")
+    world.buy(two, inst, "2020-01-15", "100", "50000")
+    _same_day_trade(world, one, inst, "2024-08-01")
+    world.sell(two, inst, "2024-08-05", "100", "200000")
+    _rep, row = _sale_row(world, inst, "2024-08-05")
+    assert row.gain == D("150000.00")
+    assert "speculative_same_day" not in row.rule_ids
+    assert row.rule_evidence == "verified"
+
+
+def test_same_day_match_in_linked_broker_marks_linked_demat_only(world: World) -> None:
+    inst = world.instrument(name="Share Ltd", isin="INE000A01011")
+    one, two = _two_demats(world)
+    broker = world.account(PAN_A, "ZERODHA-1")
+    with write_tx(world.conn):
+        world.conn.execute(
+            "UPDATE accounts SET kind = 'broker', institution = 'Zerodha' WHERE id = ?", (broker,)
+        )
+    set_account_link(world.conn, broker, one)
+    world.buy(one, inst, "2020-01-15", "100", "50000")
+    world.buy(two, inst, "2020-01-15", "100", "50000")
+    _same_day_trade(world, broker, inst, "2024-08-01")
+    world.sell(one, inst, "2024-08-05", "100", "200000")
+    world.sell(two, inst, "2024-08-05", "100", "200000")
+    rep = realized_gains(load_ledger(world.conn, as_of=TODAY), FY, PAN_A)
+    by_account = {r.account_id: r for r in rep.rows if r.instrument_id == inst}
+    assert "speculative_same_day" in by_account[one].rule_ids
+    assert by_account[one].rule_evidence == "unverified"
+    assert "speculative_same_day" not in by_account[two].rule_ids
+    assert by_account[two].rule_evidence == "verified"

@@ -529,6 +529,9 @@ def test_tax_page_api_csv_mcp_and_data_health_mark_and_resolve_the_sale(tmp_path
                 f"/api/gains/schedule-112a.csv?fy=2025-26&pan_id={pid}"
             ).text
             assert "Complete, not verified" in csv_text
+            assert client.get(f"/api/gains?fy=2025-26&pan_id={pid}&bucket=mutual_funds").json()["rows"] == []
+            stock_rows = client.get(f"/api/gains?fy=2025-26&pan_id={pid}&bucket=stocks").json()["rows"]
+            assert stock_rows and stock_rows[0]["rule_evidence"] == "unverified"
             health = client.get(f"/api/data-health?pan_id={pid}").json()
             item = next(
                 i for i in health["items"] if i["code"] == "demat_link_unverified"
@@ -538,6 +541,22 @@ def test_tax_page_api_csv_mcp_and_data_health_mark_and_resolve_the_sale(tmp_path
             assert item["link_path"].startswith("/settings")
             assert f"account={broker}" in item["link_path"]
             assert item["link_label"] == "Choose the demat"
+            family_gains = _mcp_call(
+                w.cfg, "get_realized_gains", {"pan": None, "fy": "2025-26", "include_rows": True}
+            )
+            assert family_gains["rows"] and all(
+                "This sale may have used shares from another demat"
+                in (row["rule_note"] or "")
+                for row in family_gains["rows"]
+            )
+            family_health = _mcp_call(
+                w.cfg,
+                "get_data_health",
+                {"pan": None, "bucket": "stocks", "as_of": "2025-12-31"},
+            )
+            assert any(
+                i["code"] == "demat_link_unverified" for i in family_health["items"]
+            )
             # Fixing the link resolves the sale, the CSV and the Data Health question.
             client.put(
                 f"/api/settings/accounts/{broker}/link",
@@ -560,6 +579,15 @@ def test_tax_page_api_csv_mcp_and_data_health_mark_and_resolve_the_sale(tmp_path
         assert mcp_gains["rows"]
         assert mcp_gains["rows"][0]["gain"] == "750.00"
         assert mcp_gains["rows"][0]["rule_note"] is None
+        family_gains = _mcp_call(
+            w.cfg, "get_realized_gains", {"pan": None, "fy": "2025-26", "include_rows": True}
+        )
+        assert family_gains["rows"][0]["gain"] == "750.00"
+        assert family_gains["rows"][0]["rule_note"] is None
+        family_health = _mcp_call(w.cfg, "get_data_health", {"pan": None})
+        assert not any(
+            i["code"] == "demat_link_unverified" for i in family_health["items"]
+        )
     finally:
         w.conn.close()
 
