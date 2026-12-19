@@ -25,18 +25,36 @@ PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 ACCOUNT_NAME_MAX_LENGTH = 100
 
 
+_INVISIBLE_EXACT = frozenset({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0})
+
+
+def _is_invisible_char(ch: str) -> bool:
+    category = unicodedata.category(ch)
+    if category == "Cf":
+        return True
+    cp = ord(ch)
+    if cp in _INVISIBLE_EXACT:
+        return True
+    if 0x180B <= cp <= 0x180D or 0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF:
+        return True
+    return 0xFFF0 <= cp <= 0xFFF8
+
+
 def normalize_account_name(value: object, *, field: str = "Account name") -> str:
     """The one account-name rule for the manual form, Chavanni CSV and the API.
 
-    Invisible format characters (zero-width spaces/joiners, BOM, bidi controls) are removed so
-    names that differ only by them are one account. Control characters are refused with a clear
-    message, whitespace is collapsed, and the result is at most 100 characters.
+    Leading and trailing whitespace (including a trailing tab, as in a CSV cell) is trimmed.
+    Invisible characters (zero-width spaces/joiners, BOM, bidi controls, variation selectors,
+    combining grapheme joiner and Hangul fillers) are removed so names that differ only by them
+    are one account. Control characters are refused with a clear message, a name made only of
+    invisible characters is refused, whitespace is collapsed, and the result is at most 100
+    characters.
     """
-    raw = str(value or "")
+    raw = str(value or "").strip()
     out: list[str] = []
     for ch in raw:
         category = unicodedata.category(ch)
-        if category == "Cf":
+        if _is_invisible_char(ch):
             continue
         if category == "Cc":
             raise IngestionError(f"{field} can't contain control characters.")
@@ -44,6 +62,10 @@ def normalize_account_name(value: object, *, field: str = "Account name") -> str
             raise IngestionError(f"{field} can't contain control characters.")
         out.append(ch)
     text = " ".join("".join(out).split())
+    if not text:
+        if raw:
+            raise IngestionError(f"{field} can't contain only invisible characters.")
+        return ""
     if len(text) > ACCOUNT_NAME_MAX_LENGTH:
         raise IngestionError(
             f"{field} is too long (max {ACCOUNT_NAME_MAX_LENGTH} characters)."

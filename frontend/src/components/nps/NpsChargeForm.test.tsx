@@ -71,7 +71,10 @@ describe("NpsChargeForm accounts", () => {
 
     fireEvent.change(select, { target: { value: "2" } });
     expect(save.disabled).toBe(false);
-    fireEvent.submit(save.closest("form") as HTMLFormElement);
+    const form = select.closest("form") as HTMLFormElement;
+    const fields = Array.from(form.querySelectorAll("select, input, button"));
+    expect(fields.indexOf(select)).toBeLessThan(fields.indexOf(save));
+    fireEvent.submit(form);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/api/nps/charges");

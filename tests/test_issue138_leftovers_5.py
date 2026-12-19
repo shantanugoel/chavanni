@@ -5,6 +5,7 @@ All PANs, names and statements here are made up.
 
 from __future__ import annotations
 
+import random
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -57,23 +58,55 @@ def test_invisible_characters_in_account_names_are_removed_and_match_one_account
     with t153.client_for(cfg, conn) as client:
         first = t153.manual(client)
         assert first.status_code == 200, first.text
-        # Zero-width space, zero-width joiner and a BOM all disappear, so this is HOME-1.
+        # Zero-width space/joiner, BOM, Hangul filler, variation selector and combining grapheme
+        # joiner all disappear, so this is HOME-1.
         second = t153.manual(
             client,
-            account_external_id="HOME\u200b-\u200d1\ufeff",
+            account_external_id="HOME\u200b-\u200d1\ufeff\u3164\ufe0f\u034f",
             trade_date="2026-04-11",
         )
         assert second.status_code == 200, second.text
+        # A trailing tab is trimmed in the form as it is in a CSV cell.
+        tabbed = t153.manual(
+            client,
+            account_external_id="HOME-1\t",
+            trade_date="2026-04-12",
+        )
+        assert tabbed.status_code == 200, tabbed.text
         # The same rule applies in a Chavanni CSV: it finds the account and never makes a new one.
         raw = t153.chavanni(
-            t153.equity_row("HOME\u200b-1", PAN, "4", "2026-04-12"),
+            t153.equity_row("HOME\u200b-1\u3164\ufe0f\u034f", PAN, "4", "2026-04-13"),
         )
         t153.import_file(conn, cfg, raw, "invisible.csv", pan=PAN)
     accounts = t153.active_accounts(conn)
     assert len(accounts) == 1
     assert accounts[0][3] == "HOME-1"
-    assert first.json()["account_id"] == second.json()["account_id"] == accounts[0][0]
-    assert t153.units(conn, HDFC, PAN) == Decimal("24")
+    assert (
+        first.json()["account_id"]
+        == second.json()["account_id"]
+        == tabbed.json()["account_id"]
+        == accounts[0][0]
+    )
+    assert t153.units(conn, HDFC, PAN) == Decimal("34")
+    conn.close()
+
+
+def test_account_name_of_only_invisible_characters_is_refused(tmp_path: Path) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    before = t153.counts(conn)
+    with t153.client_for(cfg, conn) as client:
+        refused = t153.manual(client, account_external_id="\u200b\u3164\ufe0f\u034f")
+        assert refused.status_code == 400, refused.text
+        detail = refused.json()["detail"]
+        assert "account name" in detail.lower()
+        assert "invisible" in detail.lower()
+        assert t153.counts(conn) == before
+    raw = t153.chavanni(t153.equity_row("\u200b\u3164", PAN, "4", "2026-04-12"))
+    with pytest.raises(IngestionError) as exc:
+        preview_import(conn, raw, "invisible-only.csv")
+    msg = str(exc.value)
+    assert "row 2" in msg and "invisible" in msg.lower()
+    assert t153.counts(conn) == before
     conn.close()
 
 
@@ -112,10 +145,19 @@ def test_mapped_imports_use_the_same_account_name_rule(tmp_path: Path) -> None:
     mapping = t40.unique_mapping(plan, kind="shares_etf", account_name="HOME\u200b-1")
     prev = t40.preview_mapped(conn, raw, "broker.csv", mapping)
     assert all(u.external_id == "HOME-1" for u in prev.accounts)
+    tabbed = t40.unique_mapping(plan, kind="shares_etf", account_name="HOME-1\t")
+    assert all(
+        u.external_id == "HOME-1"
+        for u in t40.preview_mapped(conn, raw, "broker.csv", tabbed).accounts
+    )
     bad = t40.unique_mapping(plan, kind="shares_etf", account_name="HOME\x00-1")
     with pytest.raises(IngestionError) as exc:
         t40.preview_mapped(conn, raw, "broker.csv", bad)
     assert "account name" in str(exc.value).lower() and "control" in str(exc.value).lower()
+    invisible = t40.unique_mapping(plan, kind="shares_etf", account_name="\u200b\u3164\ufe0f")
+    with pytest.raises(IngestionError) as exc:
+        t40.preview_mapped(conn, raw, "broker.csv", invisible)
+    assert "account name" in str(exc.value).lower() and "invisible" in str(exc.value).lower()
     too_long = t40.unique_mapping(plan, kind="shares_etf", account_name="A" * 101)
     with pytest.raises(IngestionError) as exc:
         t40.preview_mapped(conn, raw, "broker.csv", too_long)
@@ -204,7 +246,10 @@ def test_sample_mode_refuses_foreign_marker_and_temp_files_naming_the_file(
 
     with pytest.raises(DataModeError) as exc:
         ensure_sample_database(cfg, fresh=True)
-    assert str(marker) in str(exc.value)
+    text = str(exc.value)
+    assert str(marker) in text
+    assert "was not created by Chavanni" not in text
+    assert "can't tell" in text
     assert marker.read_text(encoding="utf-8") == "not chavanni's marker\n"
     marker.unlink()
 
@@ -212,7 +257,10 @@ def test_sample_mode_refuses_foreign_marker_and_temp_files_naming_the_file(
     leftover.write_text("someone else's file\n", encoding="utf-8")
     with pytest.raises(DataModeError) as exc:
         ensure_sample_database(cfg, fresh=True)
-    assert str(leftover) in str(exc.value)
+    text = str(exc.value)
+    assert str(leftover) in text
+    assert "was not created by Chavanni" not in text
+    assert "can't tell" in text
     assert leftover.read_text(encoding="utf-8") == "someone else's file\n"
     assert not marker.exists()
 
@@ -455,6 +503,124 @@ def test_extra_new_rows_beyond_the_old_rows_are_new(tmp_path: Path) -> None:
     )
     assert _buys(conn) == [Decimal("10"), Decimal("10"), Decimal("11")]
     conn.close()
+
+
+def _replace_all(conn, cfg, raw: bytes, name: str):
+    prev = _preview(conn, raw, name)
+    conflicts = [d for d in prev.diff_events if d.status == "conflict"]
+    done = commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={d.row_index: "replace_existing" for d in conflicts},
+    )
+    return prev, done
+
+
+@pytest.mark.parametrize("order", [(10, 11, 11), (11, 11, 10)])
+def test_duplicate_row_uses_the_old_copy_before_any_replace_question(
+    tmp_path: Path, order: tuple[int, ...]
+) -> None:
+    cfg, conn = undo._setup_ledger(tmp_path)
+    undo._import(conn, cfg, _old_two_buys(), "old.csv")
+    raw = undo.tradebook(
+        *[
+            f"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,{qty},1600.00,\n".encode()
+            for qty in order
+        ]
+    )
+    prev, done = _replace_all(conn, cfg, raw, "new.csv")
+    statuses = [d.status for d in prev.diff_events]
+    assert statuses.count("duplicate") == 1
+    assert statuses.count("conflict") == 1
+    assert statuses.count("new") == 1
+    assert sum(_buys(conn)) == Decimal("32")
+    assert _buys(conn) == sorted(Decimal(str(x)) for x in order)
+    reverse_import(conn, done.import_file_id)
+    assert _buys(conn) == [Decimal("10"), Decimal("10")]
+    conn.close()
+
+
+def test_conflict_never_offers_an_old_row_the_file_confirms(tmp_path: Path) -> None:
+    cfg, conn = undo._setup_ledger(tmp_path)
+    old_raw = undo.tradebook(
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,10,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,10,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,50,1600.00,\n",
+    )
+    undo._import(conn, cfg, old_raw, "old.csv")
+    old_50 = int(
+        conn.execute(
+            "SELECT id FROM ledger_events WHERE event_type = 'BUY' AND quantity = '50'"
+        ).fetchone()[0]
+    )
+    raw = undo.tradebook(
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,50,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,11,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,11,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,11,1600.00,\n",
+    )
+    prev, done = _replace_all(conn, cfg, raw, "new.csv")
+    conflicts = [d for d in prev.diff_events if d.status == "conflict"]
+    assert len(conflicts) == 2
+    assert all(d.conflicting_event_id != old_50 for d in conflicts)
+    assert sum(_buys(conn)) == Decimal("83")
+    reverse_import(conn, done.import_file_id)
+    assert _buys(conn) == [Decimal("10"), Decimal("10"), Decimal("50")]
+    conn.close()
+
+
+def test_random_equal_or_confirmed_old_rows_replace_to_file_units(tmp_path: Path) -> None:
+    rng = random.Random(138005)
+    for case in range(16):
+        cfg, conn = undo._setup_ledger(tmp_path / f"case{case}")
+        old_count = rng.randint(1, 4)
+        equal_case = rng.random() < 0.5
+        if equal_case:
+            old_quantities = [rng.choice([10, 12, 50])] * old_count
+        else:
+            old_quantities = [rng.choice([10, 12, 50]) for _ in range(old_count)]
+        old_raw = undo.tradebook(
+            *[
+                f"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,{qty},1600.00,\n".encode()
+                for qty in old_quantities
+            ]
+        )
+        undo._import(conn, cfg, old_raw, "old.csv")
+        if equal_case:
+            base = old_quantities[0]
+            new_quantities = [
+                rng.choice([base, base + 1, base + 2])
+                for _ in range(rng.randint(old_count, old_count + 3))
+            ]
+        else:
+            new_quantities = list(old_quantities) + [
+                rng.choice([10, 12, 50, 11, 13])
+                for _ in range(rng.randint(0, 3))
+            ]
+            rng.shuffle(new_quantities)
+        new_raw = (
+            undo.tradebook(
+                *[
+                    f"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,{qty},1600.00,\n".encode()
+                    for qty in new_quantities
+                ]
+            )
+            + b"\n"
+        )
+        prev, done = _replace_all(conn, cfg, new_raw, "new.csv")
+        expected = sum(Decimal(str(qty)) for qty in new_quantities)
+        assert sum(_buys(conn)) == expected, (
+            case,
+            old_quantities,
+            new_quantities,
+            [d.status for d in prev.diff_events],
+        )
+        reverse_import(conn, done.import_file_id)
+        assert _buys(conn) == sorted(Decimal(str(qty)) for qty in old_quantities)
+        conn.close()
 
 
 def test_cli_import_preview_shows_the_extra_new_row_and_two_conflicts(

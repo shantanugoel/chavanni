@@ -140,7 +140,7 @@ export const HoldingDetailTransactions: React.FC<{
                         </td>
                         <td className="text-[10.5px] sm:text-[11px]">
                           <span className="break-words">{ev.event_type}</span>
-                          <span className="block sm:hidden text-[10px] text-[var(--cv-ink-muted)] break-words">
+                          <span className="block sm:hidden text-[10px] text-[var(--cv-ink-muted)] break-all">
                             {accountNameWithOwner(ev.account_label, ev.owner_pan)}
                           </span>
                         </td>
@@ -209,7 +209,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(ev.id);
                                 setEvDraft(eventFormValues(ev));
                               }}
-                              className="inline-flex items-center justify-center min-w-5 min-h-5 sm:min-w-6 sm:min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -221,7 +221,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(null);
                                 setConfirmDeleteEvId(ev.id);
                               }}
-                              className="inline-flex items-center justify-center min-w-5 min-h-5 sm:min-w-6 sm:min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
+                              className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

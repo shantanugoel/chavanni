@@ -67,6 +67,9 @@ test("NPS charge form asks which account when two hold the scheme", async ({ pag
   await expect(save).toBeDisabled();
   await select.selectOption({ index: 1 });
   await expect(save).toBeEnabled();
+  await select.focus();
+  await page.keyboard.press("Tab");
+  await expect(save).toBeFocused();
 });
 
 test("at 390px the holding Transactions delete button stays in view without sideways scroll", async ({
@@ -101,6 +104,53 @@ test("at 390px the holding Transactions delete button stays in view without side
     expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(box.x + box.width + 1);
     expect(buttonBox.y).toBeGreaterThanOrEqual(box.y - 1);
     expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(box.y + box.height + 1);
+  }
+  const edit = panel.getByRole("button", { name: /^Edit transaction/ }).first();
+  for (const button of [edit, del]) {
+    const size = await button.boundingBox();
+    expect(size).not.toBeNull();
+    if (size) {
+      expect(size.width).toBeGreaterThanOrEqual(24);
+      expect(size.height).toBeGreaterThanOrEqual(24);
+    }
+  }
+});
+
+test("Transactions fit at 390px for every sample holding", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page, "/holdings");
+  await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
+  const holdings = (await page.evaluate(async () => {
+    const res = await fetch("/api/holdings");
+    return (await res.json()) as Array<{ instrument_id: number; name: string }>;
+  })).slice(0, 30);
+  expect(holdings.length).toBeGreaterThanOrEqual(5);
+  for (const h of holdings) {
+    const cardButton = page
+      .getByTestId("holdings-cards")
+      .getByRole("button", { name: `View details for ${h.name}` })
+      .first();
+    await cardButton.click();
+    const panel = page.getByRole("complementary", { name: h.name });
+    await expect(panel).toBeVisible();
+    const table = panel.locator('table:has(thead th:has-text("Action"))').first();
+    if (await table.count()) {
+      await table.getByRole("columnheader", { name: "Action" }).scrollIntoViewIfNeeded();
+      const dims = await table.locator("xpath=..").evaluate((el) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        cells: Array.from(el.querySelectorAll("thead th")).map((th) => ({
+          text: th.textContent,
+          width: Math.round(th.getBoundingClientRect().width),
+        })),
+      }));
+      expect(dims.scrollWidth, JSON.stringify({ name: h.name, ...dims })).toBeLessThanOrEqual(
+        dims.clientWidth + 1
+      );
+    }
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
   }
 });
 

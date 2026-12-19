@@ -213,8 +213,16 @@
 @media (max-width: 639px) {
   .cv-ledger-table.cv-transactions-table th,
   .cv-ledger-table.cv-transactions-table td {
-    padding-left: 3px;
-    padding-right: 3px;
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .cv-transactions-table .cv-quality-badge-label {
+    display: inline-block;
+    max-width: 58px;
+    white-space: normal;
+    line-height: 1.1;
+    text-align: right;
   }
 }
 

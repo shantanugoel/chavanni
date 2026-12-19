@@ -71,5 +71,9 @@ describe("ManualEventPanel", () => {
     fireEvent.change(eventType, { target: { value: "SELL" } });
     fireEvent.change(kind, { target: { value: "etf" } });
     expect(eventType.value).toBe("SELL");
+    // Going to SGB always selects its issue event, never a stock BUY.
+    fireEvent.change(eventType, { target: { value: "BUY" } });
+    fireEvent.change(kind, { target: { value: "sgb" } });
+    expect(eventType.value).toBe("SGB_ISSUE");
   });
 });

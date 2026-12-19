@@ -152,53 +152,53 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
             className={field}
           />
         </label>
-        <div className="flex min-w-0 gap-2 items-end">
-          <label className="block flex-1 min-w-0">
-            <span className={labelCls}>Date</span>
-            <input
-              required
-              type="date"
-              value={form.trade_date}
-              onChange={(e) => setForm({ ...form, trade_date: e.target.value })}
-              className={field}
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={busy || holdings.length === 0 || !selectedAccount}
-            className="px-3 py-2 rounded-[6px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50"
-          >
-            Save
-          </button>
-        </div>
-      </div>
-      {matchingAccounts.length > 1 ? (
-        <label className="block max-w-sm">
-          <span className={labelCls}>Account</span>
-          <select
+        <label className="block">
+          <span className={labelCls}>Date</span>
+          <input
             required
-            value={form.account_id}
-            onChange={(e) => setForm({ ...form, account_id: e.target.value })}
+            type="date"
+            value={form.trade_date}
+            onChange={(e) => setForm({ ...form, trade_date: e.target.value })}
             className={field}
-          >
-            <option value="">Select account…</option>
-            {matchingAccounts.map((a) => (
-              <option key={a.id} value={String(a.id)}>
-                {accountNameWithOwner(a.label, a.owner_pan)}
-              </option>
-            ))}
-          </select>
+          />
         </label>
-      ) : (
-        selectedAccount && (
-          <p className="text-[11px] text-[var(--cv-ink-muted)]">
-            Account:{" "}
-            <span className="font-semibold text-[var(--cv-ink)]">
-              {accountNameWithOwner(selectedAccount.label, selectedAccount.owner_pan)}
-            </span>
-          </p>
-        )
-      )}
+        {matchingAccounts.length > 1 ? (
+          <label className="block sm:col-span-3">
+            <span className={labelCls}>Account</span>
+            <select
+              required
+              value={form.account_id}
+              onChange={(e) => setForm({ ...form, account_id: e.target.value })}
+              className={field}
+            >
+              <option value="">Select account…</option>
+              {matchingAccounts.map((a) => (
+                <option key={a.id} value={String(a.id)}>
+                  {accountNameWithOwner(a.label, a.owner_pan)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <div className="sm:col-span-3 self-center text-[11px] text-[var(--cv-ink-muted)]">
+            {selectedAccount && (
+              <>
+                Account:{" "}
+                <span className="font-semibold text-[var(--cv-ink)]">
+                  {accountNameWithOwner(selectedAccount.label, selectedAccount.owner_pan)}
+                </span>
+              </>
+            )}
+          </div>
+        )}
+        <button
+          type="submit"
+          disabled={busy || holdings.length === 0 || !selectedAccount}
+          className="px-3 py-2 rounded-[6px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50"
+        >
+          Save
+        </button>
+      </div>
       <p className="text-[11px] text-[var(--cv-ink-muted)]">
         A charge (for example, a scheme charge taken by cancelling units) removes units without
         recording a sale or a taxable gain, and keeps their cost on the remaining units.

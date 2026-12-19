@@ -205,17 +205,6 @@ def _folder_is_empty(path: Path) -> bool:
         return False
 
 
-def _only_own_marker_temps(path: Path) -> bool:
-    """True when the folder holds only marker temp files this app wrote (no other entries)."""
-    try:
-        if not path.is_dir() or path.is_symlink():
-            return False
-        entries = list(path.iterdir())
-    except OSError:
-        return False
-    return bool(entries) and all(_is_own_marker_temp(entry) for entry in entries)
-
-
 def _sample_folder_is_ours(sdir: Path) -> bool:
     """Whether the sample folder is safe to rebuild/delete as this app's own.
 
@@ -304,8 +293,9 @@ def _check_sample_folder_for_creation(config: Config) -> Path:
     offending = _offending_sample_entry(sdir)
     raise DataModeError(
         f"Cannot enter sample mode: {sdir} already exists and has no Chavanni sample marker "
-        f"({SAMPLE_MARKER_FILENAME}) for {offending}; that file was not created by Chavanni. "
-        "Move it aside; nothing was deleted."
+        f"it can use ({SAMPLE_MARKER_FILENAME}); {offending} is in the way. Chavanni can't tell "
+        "whether that file is its own, so it left everything as it was. Move it aside yourself "
+        "if you no longer need it."
     )
 
 
@@ -330,9 +320,10 @@ def _drop_sample_folder(config: Config) -> None:
     if not _sample_folder_is_ours(sdir) and not _folder_is_empty(sdir):
         offending = _offending_sample_entry(sdir)
         raise DataModeError(
-            f"Refusing to delete {sdir}: it has no Chavanni sample marker "
-            f"({SAMPLE_MARKER_FILENAME}) for {offending}; that file was not created by "
-            "Chavanni. Move it aside if you no longer need it."
+            f"Refusing to delete {sdir}: it has no Chavanni sample marker it can use "
+            f"({SAMPLE_MARKER_FILENAME}); {offending} is in the way. Chavanni can't tell "
+            "whether that file is its own, so it left everything as it was. Move it aside if "
+            "you no longer need it."
         )
     shutil.rmtree(sdir)
 

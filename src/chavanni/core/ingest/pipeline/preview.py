@@ -470,22 +470,115 @@ def preview_statement(
         if not ordered:
             return None, False, []
         keys = [_conflict_row_key(int(row["id"])) for row, _kind in ordered]
-        has_equal_old_rows = len(set(keys)) < len(keys)
-        if has_equal_old_rows:
+        counts: dict[tuple[object, ...], int] = {}
+        for key in keys:
+            counts[key] = counts.get(key, 0) + 1
+        equal_rows = [
+            (row, kind)
+            for (row, kind), key in zip(ordered, keys, strict=True)
+            if counts[key] > 1
+        ]
+        if equal_rows:
+            # Only copies of equal old rows are offered; another row that merely falls on the
+            # same day is never a replacement candidate for them.
             chosen = next(
-                ((row, kind) for row, kind in ordered if int(row["id"]) not in used_conflict_ids),
+                (
+                    pair
+                    for pair in equal_rows
+                    if int(pair[0]["id"]) not in used_conflict_ids
+                ),
                 None,
             )
             if chosen is None:
                 return None, False, []
+            used_conflict_ids.add(int(chosen[0]["id"]))
         else:
-            chosen = ordered[0]
+            chosen = next(
+                (
+                    pair
+                    for pair in ordered
+                    if int(pair[0]["id"]) not in used_conflict_ids
+                ),
+                None,
+            )
+            if chosen is None:
+                return None, False, []
         chosen_row, from_same_day = chosen
         chosen_id = int(chosen_row["id"])
         clashing_ids = [chosen_id] + [
             int(row["id"]) for row, _kind in ordered if int(row["id"]) != chosen_id
         ]
         return chosen_row, from_same_day, clashing_ids
+
+    # Old rows that this file already confirms as duplicates are used up before any question
+    # is picked. The pass runs over the whole file first because a duplicate may come after
+    # the rows that clash with it.
+    cover_rows_cache: dict[int, list[sqlite3.Row]] = {}
+    for row_idx, ev in enumerate(parsed.events):
+        acc = acc_by_key[ev.account_key]
+        inst = parsed.instruments[ev.instrument_key]
+        if ev.account_key in secondary_joint_keys:
+            continue
+        acc_id = existing_acc_ids.get(ev.account_key)
+        eff_pan = effective_pan_by_key.get(ev.account_key)
+        inst_row = _cached_inst_row(inst)
+        if ignored_list and (
+            match_ignored_instrument(
+                ignored_list,
+                existing_instrument_id=int(inst_row["id"]) if inst_row is not None else None,
+                isin=inst.isin,
+                amfi_code=inst.amfi_code,
+                ticker=inst.ticker,
+                kind=inst.kind,
+            )
+            is not None
+        ):
+            continue
+        if acc_id is not None:
+            all_key = (acc_id, ev.dedup_key)
+            if all_key not in dedup_cache:
+                dedup_cache[all_key] = _active_events_for_dedup_all_sources(
+                    conn, acc_id, ev.dedup_key
+                )
+            all_matches = dedup_cache[all_key]
+            active_matches = [
+                r for r in all_matches if r["source_kind"] == parsed.source_kind
+            ]
+            if ev.occurrence_index < len(active_matches):
+                used_conflict_ids.add(int(active_matches[ev.occurrence_index]["id"]))
+                continue
+            ckey = (parsed.source_kind, acc_id, ev.dedup_key)
+            if ckey not in suppressed_cache:
+                suppressed_cache[ckey] = _user_suppressed_count_for_dedup(
+                    conn, parsed.source_kind, acc_id, ev.dedup_key
+                )
+            if ev.occurrence_index < len(active_matches) + suppressed_cache[ckey]:
+                continue
+            matched_other = _same_dedup_conflict_from_other_source(
+                parsed.source_kind, ev, all_matches
+            )
+            if matched_other is not None and not ev.detail.get(
+                "cdsl_depository_txn"
+            ) and not (
+                ev.detail.get("opening_balance_only")
+                or ev.detail.get("demat_opening_balance")
+            ):
+                continue
+        is_opening_only = bool(
+            ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
+        )
+        if eff_pan and inst_row is not None and not is_opening_only:
+            cover_rows = _covering_folio_duplicates(
+                conn,
+                eff_pan,
+                int(inst_row["id"]),
+                acc,
+                ev,
+                existing_acc_ids.get(ev.account_key),
+            )
+            cover_rows_cache[row_idx] = cover_rows
+            if cover_rows:
+                used_conflict_ids.add(int(cover_rows[0]["id"]))
 
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
@@ -621,14 +714,16 @@ def preview_statement(
             and inst_row is not None
             and not is_opening_only
         ):
-            cover_rows = _covering_folio_duplicates(
-                conn,
-                eff_pan,
-                int(inst_row["id"]),
-                acc,
-                ev,
-                existing_acc_ids.get(ev.account_key),
-            )
+            cover_rows = cover_rows_cache.get(row_idx)
+            if cover_rows is None:
+                cover_rows = _covering_folio_duplicates(
+                    conn,
+                    eff_pan,
+                    int(inst_row["id"]),
+                    acc,
+                    ev,
+                    existing_acc_ids.get(ev.account_key),
+                )
             if cover_rows:
                 crow = cover_rows[0]
                 status = "duplicate"
@@ -665,7 +760,6 @@ def preview_statement(
             if chosen is not None:
                 status = "conflict"
                 conflicting_id = int(chosen["id"])
-                used_conflict_ids.add(conflicting_id)
                 if from_same_day:
                     reason = (
                         f"Same-day {ev.event_type} exists (#{chosen['id']}: "
