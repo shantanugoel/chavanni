@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from chavanni.core.ingest.models import (
@@ -155,7 +155,24 @@ def clean_confirmations(pan_confirmations: Mapping[str, str] | None) -> dict[str
     return confirmations
 
 
+def _prefer_owner(
+    candidates: list[sqlite3.Row], detected_pan: str | None
+) -> sqlite3.Row | None:
+    """Choose the candidate of the named PAN first; lookup itself spans all people."""
+    if not candidates:
+        return None
+    if detected_pan:
+        for cand in candidates:
+            if cand["owner_pan"] == detected_pan:
+                return cand
+    return candidates[0]
+
+
 def find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlite3.Row | None:
+    """The active account with this kind, institution and number/name, whoever owns it.
+
+    Resolving what to do when it belongs to another person is `resolve_account`'s job.
+    """
     row = conn.execute(
         """
         SELECT * FROM accounts
@@ -169,14 +186,18 @@ def find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlit
     if acc.kind in ("demat", "broker") and acc.institution in ("CDSL", "NSDL"):
         wanted = normalize_demat_id(acc.external_id)
         if wanted:
-            for cand in conn.execute(
-                "SELECT * FROM accounts WHERE kind = ? AND status = 'active'", (acc.kind,)
-            ).fetchall():
-                if cand["institution"] in ("CDSL", "NSDL") and normalize_demat_id(cand["external_id"]) == wanted:
-                    if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
-                        if acc.holding_pattern != "joint":
-                            continue
-                    return cand
+            matches = [
+                cand
+                for cand in conn.execute(
+                    "SELECT * FROM accounts WHERE kind = ? AND status = 'active' ORDER BY id",
+                    (acc.kind,),
+                ).fetchall()
+                if cand["institution"] in ("CDSL", "NSDL")
+                and normalize_demat_id(cand["external_id"]) == wanted
+            ]
+            found = _prefer_owner(matches, acc.detected_pan)
+            if found is not None:
+                return found
 
     if acc.kind == "mf_folio":
         parts = folio_parts(acc.external_id)
@@ -190,22 +211,23 @@ def find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlit
         for cand in candidates:
             cand_tok = amc_first_token(cand["institution"])
             is_cand_generic = cand["institution"].strip().lower() in generic_amcs
-            if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
-                if acc.holding_pattern != "joint":
-                    continue
             if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
                 continue
             eligible.append((cand, folio_parts(cand["external_id"])))
         if parts is None:
-            for cand, cand_parts in eligible:
-                if cand_parts is None:
-                    return cand
-            return None
+            found = _prefer_owner(
+                [cand for cand, cand_parts in eligible if cand_parts is None],
+                acc.detected_pan,
+            )
+            return found
         # A folio number is its own account: no-suffix and suffixed numbers stay apart at import.
         # The replay compares and moves lots between covering folios (fix122d point 3).
-        for cand, cand_parts in eligible:
-            if cand_parts == parts:
-                return cand
+        found = _prefer_owner(
+            [cand for cand, cand_parts in eligible if cand_parts == parts],
+            acc.detected_pan,
+        )
+        if found is not None:
+            return found
     return None
 
 
@@ -277,39 +299,78 @@ def validate_linked_account_pans(
                 )
 
 
+MADE_UP_ACCOUNT_SOURCES = frozenset({"chavanni_csv", "zerodha_tradebook"})
+
+
+def _made_up_account_name(acc: ParsedAccount, source_kind: str | None) -> bool:
+    """Whether the account name is a person's own label, not a real folio or depository number."""
+    return source_kind in MADE_UP_ACCOUNT_SOURCES
+
+
+def _real_account_number(acc: ParsedAccount, source_kind: str | None) -> bool:
+    if _made_up_account_name(acc, source_kind):
+        return False
+    return acc.kind in ("mf_folio", "demat")
+
+
+def _own_account_for_pan(
+    conn: sqlite3.Connection, acc: ParsedAccount, person_pan: str
+) -> tuple[ParsedAccount, sqlite3.Row | None]:
+    """The next free account name for this person, built from the existing ZERODHA-<last 4> rule.
+
+    The second person's account is `<name>-<last 4 of the PAN>` (the Zerodha fallback is
+    ZERODHA-<last 4>, as before). If a third person has the same last four characters, the next
+    free number is added after it. A later file of the same person finds that account again.
+    """
+    base = acc.external_id
+    if (
+        acc.kind == "demat"
+        and acc.institution == "Zerodha"
+        and base == "ZERODHA-PRIMARY"
+    ):
+        base = "ZERODHA"
+    suffix = person_pan[-4:]
+    number = 1
+    while True:
+        candidate = f"{base}-{suffix}" if number == 1 else f"{base}-{suffix}-{number}"
+        candidate_acc = replace(acc, external_id=candidate)
+        row = find_existing_account(conn, candidate_acc)
+        if row is None or not row["owner_pan"] or row["owner_pan"] == person_pan:
+            return candidate_acc, row
+        number += 1
+
+
 def resolve_account(
-    conn: sqlite3.Connection, acc: ParsedAccount, confirmed_pan: str | None
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    confirmed_pan: str | None,
+    *,
+    source_kind: str | None = None,
 ) -> tuple[ParsedAccount, sqlite3.Row | None]:
     """The account a statement account is filed under, and its row if it exists yet.
 
     The one place that chooses: the preview shows the rows of this account and the commit
-    writes to it. A Zerodha file with no PAN of its own whose name is already held by another
-    PAN goes to an account of its own (`ZERODHA-<last 4 of the PAN>`).
+    writes to it. A made-up account name held by another PAN goes to an account of this person.
+    A real folio or depository number held by another person is refused for a single holder;
+    a joint statement keeps working as before.
     """
     row = find_existing_account(conn, acc)
-    if (
-        row is not None
-        and acc.external_id == "ZERODHA-PRIMARY"
-        and confirmed_pan
-        and row["owner_pan"]
-        and row["owner_pan"] != confirmed_pan
-    ):
-        disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
-        return resolve_account(
-            conn,
-            ParsedAccount(
-                account_key=account_key("demat", "Zerodha", disambig_ext),
-                kind=acc.kind,
-                institution=acc.institution,
-                external_id=disambig_ext,
-                detected_pan=confirmed_pan,
-                holding_pattern=acc.holding_pattern,
-                holder_names=acc.holder_names,
-                coverage_start=acc.coverage_start,
-                coverage_end=acc.coverage_end,
-            ),
-            confirmed_pan,
-        )
+    person_pan = confirmed_pan.strip().upper() if confirmed_pan else None
+    if row is not None and row["owner_pan"] and person_pan:
+        owner_pan = str(row["owner_pan"]).strip().upper()
+        if owner_pan != person_pan:
+            if _made_up_account_name(acc, source_kind):
+                return _own_account_for_pan(conn, acc, person_pan)
+            if _real_account_number(acc, source_kind):
+                if not (
+                    acc.holding_pattern == "joint"
+                    or row["holding_pattern"] == "joint"
+                ):
+                    raise IngestionError(
+                        f"Account {row['institution']} · {row['external_id']} belongs to PAN "
+                        f"{mask_pan(owner_pan)}, but the file names PAN {mask_pan(person_pan)}. "
+                        "You can change the account's owner in Settings, or choose the right file."
+                    )
     return acc, row
 
 
@@ -375,9 +436,12 @@ def match_accounts(
                 )
             )
             continue
-        row = resolve_account(
-            conn, acc, confirmations.get(acc.account_key) or acc.detected_pan
-        )[1]
+        resolved_acc, row = resolve_account(
+            conn,
+            acc,
+            confirmations.get(acc.account_key) or acc.detected_pan,
+            source_kind=parsed.source_kind,
+        )
         existing_pan = row["owner_pan"] if row else None
         if row:
             existing_acc_ids[acc.account_key] = int(row["id"])
@@ -388,9 +452,9 @@ def match_accounts(
             )
         else:
             account_identities[acc.account_key] = (
-                acc.kind,
-                acc.institution,
-                acc.external_id,
+                resolved_acc.kind,
+                resolved_acc.institution,
+                resolved_acc.external_id,
             )
 
         is_secondary = False

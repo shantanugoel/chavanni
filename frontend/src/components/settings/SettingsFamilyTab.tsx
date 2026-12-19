@@ -1,7 +1,7 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { PanText } from "../common/PanText";
-import { maskPan, maskPanText } from "../../lib/pan";
+import { accountNameWithOwner, maskPan, maskPanText } from "../../lib/pan";
 
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
@@ -150,7 +150,9 @@ export const SettingsFamilyTab: React.FC<{
                     <tr key={a.id}>
                       <td>{a.kind}</td>
                       <td className="font-semibold">{a.institution}</td>
-                      <td className="font-mono-code text-[12px]">{a.external_id}</td>
+                      <td className="font-mono-code text-[12px]">
+                        {accountNameWithOwner(a.external_id, a.owner_pan)}
+                      </td>
                       <td className="text-[12px]">
                         <PanText pan={a.owner_pan} privacy={privacy} empty="Unassigned" />
                       </td>

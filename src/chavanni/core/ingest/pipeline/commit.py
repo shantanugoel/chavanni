@@ -105,8 +105,9 @@ def _upsert_account(
     acc: ParsedAccount,
     confirmed_pan: str | None,
     now: str,
+    source_kind: str | None = None,
 ) -> int:
-    acc, row = resolve_account(conn, acc, confirmed_pan)
+    acc, row = resolve_account(conn, acc, confirmed_pan, source_kind=source_kind)
     if row is not None:
         acc_id = int(row["id"])
         if acc.kind == "mf_folio":
@@ -559,7 +560,7 @@ def _import_transaction(
                     (pan, now, acc_id),
                 )
         else:
-            acc_id = _upsert_account(conn, acc, pan, now)
+            acc_id = _upsert_account(conn, acc, pan, now, preview.source_kind)
         acc_row = conn.execute(
             "SELECT owner_pan, kind, institution, external_id FROM accounts WHERE id = ?",
             (acc_id,),
