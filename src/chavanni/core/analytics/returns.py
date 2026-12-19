@@ -862,9 +862,16 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
 
     For units whose cost is unknown (a zero-cost transfer, an opening balance) the stored amount is
     not what they were worth, so use their market value on the day when a price exists (decision 7;
-    an arrival that cannot be valued is left out of TWR in returns_left_out).
+    an arrival that cannot be valued is left out of TWR in returns_left_out). A statement arrival
+    whose entered purchase date is earlier than the row's own date (an opening balance or transfer
+    credit) is also valued at market on the day it arrives, not at the old cost, which would
+    create a made-up gain when the cost is entered (#164).
     """
-    if not event_facts(ledger, ev).cost_known:
+    old_date_arrival = (
+        ev.event_type in ("OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER")
+        and acquisition_date(ev) < ev.trade_date
+    )
+    if not event_facts(ledger, ev).cost_known or old_date_arrival:
         pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
         if pt is not None:
             return abs(ev.quantity) * pt.price

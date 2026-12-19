@@ -41,7 +41,7 @@ QUALITY_REASONS_DESC = (
     "`sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, "
     "`fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, "
     "`holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, "
-    "`provident_invested_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts "
+    "`provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified` and `sgb_price_estimated`. The `quality` object carries the state, counts "
     "and affected value; see core/ledger/quality.py (issue #17)."
 )
 
@@ -335,7 +335,7 @@ class RecentEventDto(BaseModel):
     acquired_known: bool = True
     acquired_on: str | None = Field(
         default=None,
-        description="Purchase date entered for an opening balance, transfer in or merger allotment, if it differs from trade_date.",
+        description="Purchase date entered for an opening balance, transfer in, merger allotment or segregation, if it differs from trade_date.",
     )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
@@ -2222,6 +2222,14 @@ class ManualEventRequest(BaseModel):
     price: str = "1"
     amount: str
     fees: str = "0"
+    cost_known: StrictBool | None = Field(
+        default=None,
+        description=(
+            "True says the amount is the cost paid, including an entered zero cost; False leaves "
+            "it unknown. Omitted uses the acquisition rule (zero or missing amount is unknown "
+            "unless the acquisition is a bonus)."
+        ),
+    )
     employee_amount: str | None = Field(
         default=None,
         description="Optional employee share of an EPF CONTRIBUTION; with employer_amount it must add up to amount.",
@@ -2653,8 +2661,10 @@ class EventUpdateRequest(BaseModel):
       above, and a PATCH checks that when quantity, price or amount changes or event_type changes;
     - REDEMPTION, SWITCH_IN, SWITCH_OUT, DIVIDEND_REINVEST, SGB_ISSUE and RSU_VEST carry the cash
       value in the amount: a positive price with a zero amount is refused on add, CSV and a PATCH
-      that sends quantity, price, amount or event_type (OPENING_LOT, TRANSFER_IN, SWITCH_IN_MERGER
-      and TRANSFER_OUT still allow a zero amount for an unknown cost or no cash flow).
+      that sends quantity, price, amount or event_type; a zero or missing amount on a costly
+      acquisition (OPENING_LOT, SWITCH_IN, SWITCH_IN_MERGER, DIVIDEND_REINVEST, SGB_ISSUE,
+      RSU_VEST, SEGREGATION) means cost unknown unless cost_known is explicitly true, while
+      bonus rows keep nil cost by rule and TRANSFER_OUT still allows zero for no cash flow.
 
     Numbers sent by the client (quantity, price, amount, fees) are plain ASCII decimals with an
     optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
@@ -2662,7 +2672,7 @@ class EventUpdateRequest(BaseModel):
     returned as zero. trade_date and acquired_on must be strict YYYY-MM-DD, and trade_date cannot be
     after today in IST. An edit that would create new unmatched disposal units is refused with
     HTTP 409 unless confirm_shortfall is true, writing nothing. acquired_on applies only to
-    OPENING_LOT, TRANSFER_IN and SWITCH_IN_MERGER; only an explicit
+    OPENING_LOT, TRANSFER_IN, SWITCH_IN_MERGER and SEGREGATION; only an explicit
     empty string clears it (whitespace-only is refused as an invalid date), and it is refused on any
     other event type, even when empty. A BUY's acquisition date is its trade date: switching to BUY
     or changing a BUY's trade date sets acquired_known true and drops any stale original_acq_date.
@@ -2739,8 +2749,8 @@ class EventUpdateRequest(BaseModel):
     acquired_on: str | None = Field(
         default=None,
         description=(
-            "Real purchase date (strict YYYY-MM-DD) of an opening balance, transfer in or merger "
-            "allotment; the trade date stays the date the units were recorded. Only an explicit "
+            "Real purchase date (strict YYYY-MM-DD) of an opening balance, transfer in, merger "
+            "allotment or segregation; the trade date stays the date the units were recorded. Only an explicit "
             "empty string clears it; "
             "whitespace-only is rejected as an invalid date. Left out: unchanged. Refused on any "
             "other event type, even when empty."

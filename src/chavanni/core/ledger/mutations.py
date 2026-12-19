@@ -65,6 +65,7 @@ ALLOWED_EDIT_EVENT_TYPES = frozenset(
         "TRANSFER_OUT",
         "SGB_ISSUE",
         "RSU_VEST",
+        "SEGREGATION",
     }
 )
 
@@ -327,7 +328,7 @@ def delete_events(
 
 
 # Acquisitions whose purchase date can differ from the trade date the statement recorded.
-ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER"})
+ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER", "SEGREGATION"})
 # Acquisitions dated by their own trade date (a BUY, switch-in, reinvestment, etc.): no separate
 # purchase date is carried, so switching to one clears any unknown purchase date.
 TRADE_DATE_ACQUISITION_EVENT_TYPES = ACQUISITION_EVENT_TYPES - ACQUIRED_ON_EVENT_TYPES

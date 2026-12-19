@@ -220,13 +220,26 @@ def _create_account(
     elif kind == "ppf":
         inst_kind = "ppf"
     elif kind == "other":
-        # The app has no "other" account kind.  A gold bond held outside demat is entered through
-        # the manual SGB account path; the tax rule decides listed/not listed from the event type
-        # (SGB_ISSUE/REDEMPTION), not from the account kind.
-        inst_kind = "sgb"
+        # A gold bond held outside demat (an RBI certificate, or form of holding not known) is
+        # stored under a non-demat account, so the holding-period rule treats it as not listed.
+        inst_kind = "other"
     else:
         inst_kind = "custom"
     with write_tx(conn):
+        if inst_kind == "other":
+            row = conn.execute(
+                """
+                INSERT INTO accounts (
+                    kind, institution, external_id, owner_pan, holding_pattern,
+                    owner_confirmed_at, status, created_at
+                ) VALUES ('manual', ?, ?, ?, 'single', ?, 'active', ?)
+                """,
+                (institution, number, pan, NOW, NOW),
+            )
+            row = conn.execute(
+                "SELECT * FROM accounts WHERE id = ?", (int(row.lastrowid),)
+            ).fetchone()
+            return int(row["id"])
         _resolved, row = resolve_manual_account(
             conn,
             pan=pan,

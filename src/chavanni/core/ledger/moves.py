@@ -22,6 +22,7 @@ from chavanni.core.ledger.models import (
     OpenLot,
 )
 from chavanni.core.ledger.quality import (
+    USER_ENTERED_COST_KEY,
     AcquisitionFacts,
     is_bonus_credit,
     normalize_demat_id,
@@ -133,6 +134,8 @@ class EventPairMatches:
 
 def row_words(ev: LedgerEvent) -> str:
     detail = ev.detail if isinstance(ev.detail, dict) else {}
+    if not detail:
+        return ""
     return " ".join(
         str(detail.get(key) or "") for key in ("description", "narration", "transfer_reason")
     ).strip()
@@ -369,7 +372,7 @@ def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairM
         elif _is_merger_in(ev, ledger):
             ins.append((ev, acc))
 
-    def accepts(
+    def accepts_base(
         lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account
     ) -> bool:
         if not lacc.owner_pan or lacc.owner_pan != racc.owner_pan:
@@ -387,12 +390,45 @@ def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairM
             rev.trade_date,
         ):
             return False
+        return True
+
+    def accepts(
+        lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account
+    ) -> bool:
+        if not accepts_base(lev, lacc, rev, racc):
+            return False
         a, b = abs(lev.amount), abs(rev.amount)
         if a > ZERO and b > ZERO and abs(a - b) > max(a, b) * Decimal("0.01"):
             return False
         return True
 
     pairs = mutual_unique(outs, ins, accepts)
+    # A one-row merger whose incoming cost was entered by the user: the entered cost can differ
+    # from the old fund's statement value, and must not unlink the pair (#138). Multi-row
+    # mergers keep main's stricter matching.
+    paired_out = set(pairs)
+    paired_in = set(pairs.values())
+    unpaired_outs = [(ev, acc) for ev, acc in outs if ev.id not in paired_out]
+    for lev, lacc in unpaired_outs:
+        out_cands = [
+            (rev, racc) for rev, racc in ins if accepts_base(lev, lacc, rev, racc)
+        ]
+        if len(out_cands) != 1:
+            continue
+        rev, racc = out_cands[0]
+        if rev.id in paired_in:
+            continue
+        in_cands = [
+            (oev, oacc) for oev, oacc in outs if accepts_base(oev, oacc, rev, racc)
+        ]
+        if len(in_cands) != 1:
+            continue
+        detail = rev.detail if isinstance(rev.detail, dict) else {}
+        if detail.get(USER_ENTERED_COST_KEY) is not True:
+            continue
+        pairs[lev.id] = rev.id
+        paired_out.add(lev.id)
+        paired_in.add(rev.id)
     pairs = _drop_cycle_mergers(pairs, events_by_id)
     result = EventPairMatches(
         out_to_in=pairs,
@@ -479,12 +515,17 @@ _GIFT_WORDS_RE = re.compile(r"\b(?:gift|transmission)\b", re.IGNORECASE)
 def acquisition_transfer_rules(ev: LedgerEvent) -> tuple[str, ...]:
     """Tax rules that explain how an acquisition row's units arrived."""
     detail = ev.detail if isinstance(ev.detail, dict) else {}
+    if not detail:
+        return ()
     reason = detail.get("transfer_reason")
-    if reason in ("gift", "transmission") or _GIFT_WORDS_RE.search(row_words(ev)):
+    if reason in ("gift", "transmission"):
+        return ("gift_or_inheritance",)
+    text = row_words(ev)
+    if _GIFT_WORDS_RE.search(text):
         return ("gift_or_inheritance",)
     if ev.event_type == "SWITCH_IN_MERGER" or (
         ev.event_type == "TRANSFER_IN"
-        and (detail.get("merger") or _MERGER_TEXT_RE.search(row_words(ev)))
+        and (detail.get("merger") or _MERGER_TEXT_RE.search(text))
     ):
         return ("fund_scheme_merger",)
     if ev.event_type == "TRANSFER_IN":
@@ -665,9 +706,12 @@ def carried_incoming_lots(
         weights.append(effective_out_qty - consumed_units)
     target_units = _split_units(qty, weights)
     entries: list[tuple[CarriedSlice | None, Decimal]] = []
+    dropped: list[CarriedSlice] = []
     for idx, sl in enumerate(slices):
         if idx < len(target_units) and target_units[idx] > ZERO:
             entries.append((sl, target_units[idx]))
+        else:
+            dropped.append(sl)
     if has_remainder and len(target_units) > len(slices):
         rem = target_units[len(slices)]
         if rem > ZERO:
@@ -745,10 +789,30 @@ def carried_incoming_lots(
                 note_parts.append(facts.note if sl.acquired_known else sl.quality_note or facts.note)
         else:
             note_parts.append(facts.note)
-        quality_note = _join_notes_local(*note_parts) if any(note_parts) else None
 
         adjustment = sl.bonus_stripping_adjustment if sl is not None else ZERO
         bonus_note = sl.bonus_stripping_note if sl is not None else None
+        if idx == len(entries) - 1 and dropped and not row_cost_known:
+            # A slice whose share of the arriving units rounded to zero keeps its money and its
+            # unknown marks on the remaining units; nothing is lost to 8-decimal rounding (#138).
+            for gone in dropped:
+                cost += gone.cost_amount
+                acq_fee += gone.fees
+                adjustment += gone.bonus_stripping_adjustment
+                gone_note = gone.quality_note or facts.note
+                if not gone.cost_known:
+                    cost_known = False
+                    if gone_note not in note_parts:
+                        note_parts.append(gone_note)
+                if not gone.acquired_known:
+                    acquired_known = False
+                    if gone_note not in note_parts:
+                        note_parts.append(gone_note)
+                if gone.quality_note and gone.quality_note not in note_parts:
+                    note_parts.append(gone.quality_note)
+                if gone.bonus_stripping_note:
+                    bonus_note = _join_notes_local(bonus_note, gone.bonus_stripping_note)
+        quality_note = _join_notes_local(*note_parts) if any(note_parts) else None
         if match_kind == "fund_merger" and sl is not None:
             old_fmv = (
                 sl.fmv_2018_per_unit if sl.fmv_2018_carried else ledger.nav_2018.get(out_ev.instrument_id)

@@ -411,6 +411,19 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 )
                 if row.get("voluntary_amount") or row.get("nps_charge") or row.get("nps_scheme_change"):
                     raise ValueError("NPS columns apply only to kind 'nps'.")
+                for optional_key in ("original_acq_date", "cost_known", "acquired_known"):
+                    if row.get(optional_key):
+                        detail[optional_key] = row[optional_key].strip()
+                        if optional_key == "original_acq_date":
+                            try:
+                                date.fromisoformat(detail[optional_key])
+                            except ValueError as exc:
+                                raise ValueError("original_acq_date must be YYYY-MM-DD.") from exc
+                        else:
+                            low = str(detail[optional_key]).strip().lower()
+                            if low not in ("true", "false"):
+                                raise ValueError(f"{optional_key} must be true or false.")
+                            detail[optional_key] = low == "true"
         except ValueError as exc:
             raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
 

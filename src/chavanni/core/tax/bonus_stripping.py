@@ -62,6 +62,7 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.rounding import PAISE, to_paisa, without_noise
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
+    account_holds_in_demat,
     add_months,
     classify_disposal,
     grandfathering_applies,
@@ -285,11 +286,39 @@ def statement_bonus_credit_action(
         candidates.append((order, action))
     if not candidates:
         return None, ZERO, credit_units, {}
-    _, action = max(candidates, key=lambda item: item[0])
-    credited_on = action.allotment_date or action.ex_date
-    at_credit = _split_factor(action, actions, credit_date)
-    at_effect = _split_factor(action, actions, min(credit_date, credited_on))
-    final = _split_factor(action, actions, credited_on)
+    # Match credits to bonuses so that the units fit: prefer the bonus whose open units equal
+    # this credit (after splits), then the oldest bonus still open. A bonus already fully
+    # explained by earlier credits is not open. (#138)
+    open_candidates: list[
+        tuple[tuple[date, date, date, int], CorporateAction, Fraction, Fraction, Fraction, Fraction]
+    ] = []
+    credit_fraction = Fraction(credit_units)
+    for order, action in candidates:
+        credited_on = action.allotment_date or action.ex_date
+        at_credit = _split_factor(action, actions, credit_date)
+        at_effect = _split_factor(action, actions, min(credit_date, credited_on))
+        final = _split_factor(action, actions, credited_on)
+        open_units = Fraction(0)
+        seen_account = False
+        for aid in (account_id, *broker_accounts):
+            key = (action.id, aid)
+            units = Fraction(effect_units.get(key, ZERO)) / at_effect
+            if units <= 0:
+                continue
+            seen_account = True
+            used = explained.get(key, Fraction(0))
+            if units > used:
+                open_units += units - used
+        if not seen_account or open_units <= 0:
+            continue
+        capacity = open_units * at_credit
+        open_candidates.append((order, action, at_credit, at_effect, final, capacity))
+    if not open_candidates:
+        return None, ZERO, credit_units, {}
+    tolerance = Fraction(1, 10**8)
+    exact = [c for c in open_candidates if abs(c[5] - credit_fraction) <= tolerance]
+    pool = exact or open_candidates
+    _, action, at_credit, at_effect, final, _capacity = min(pool, key=lambda item: item[0])
     linked, remaining, compared = _claim_statement_credit(
         action=action,
         credit_units=credit_units,
@@ -317,9 +346,14 @@ def unlinked_statement_bonus_credits(
 
         replay = replay_lots(ledger)
     remaining_map = getattr(replay, "statement_bonus_credit_remaining_units", {}) or {}
+    allowed_instruments: set[int] | None = None
+    if instrument_id is not None:
+        from chavanni.core.ledger.engine import connected_shares
+
+        allowed_instruments = connected_shares(ledger, {instrument_id})
     out: list[StatementBonusCredit] = []
     for ev in ledger.events:
-        if instrument_id is not None and ev.instrument_id != instrument_id:
+        if allowed_instruments is not None and ev.instrument_id not in allowed_instruments:
             continue
         if not is_statement_bonus_credit_event(ev):
             continue
@@ -386,6 +420,7 @@ def match_tax_outcome(
         split_date=match.split_date,
         gain=is_gain,
         guessed=guessed,
+        in_demat=account_holds_in_demat(ledger.accounts.get(match.account_id)),
     )
     cost_of_acq = actual_cost
     fmv_total: Decimal | None = None
@@ -1270,6 +1305,10 @@ def apply_bonus_stripping_day(
 
     # Statement bonus credits with no saved bonus action (#125): the loss figure stays as it is,
     # but the sale is marked "not settled" with the fix to save the bonus with its record date.
+    # A credit of a share joined by a merger or demerger counts on the resulting share too (#138).
+    from chavanni.core.ledger.engine import connected_shares
+
+    credit_instruments = connected_shares(ledger, {instrument_id})
     if unlinked_credits:
         ordered_credits = sorted(
             unlinked_credits, key=lambda c: (c.credit_date, c.event_id)
@@ -1292,7 +1331,7 @@ def apply_bonus_stripping_day(
             loss_q = -outcome.gain
             chosen_credit = None
             for credit in ordered_credits:
-                if credit.instrument_id != instrument_id:
+                if credit.instrument_id not in credit_instruments:
                     continue
                 window_start = credit.credit_date - timedelta(
                     days=STATEMENT_BONUS_CREDIT_WARNING_LOOKBACK_DAYS
@@ -1364,7 +1403,7 @@ def apply_bonus_stripping_day(
             for credit in sorted(
                 same_day_unlinked, key=lambda c: (c.credit_date, c.event_id)
             ):
-                if credit.instrument_id != instrument_id:
+                if credit.instrument_id not in credit_instruments:
                     continue
                 window_start = credit.credit_date - timedelta(
                     days=STATEMENT_BONUS_CREDIT_WARNING_LOOKBACK_DAYS

@@ -1,0 +1,814 @@
+"""Issue #138 batch 7: figures (bonus stripping, SGB demat, NPS rounding/chains, returns).
+
+All PANs, PRANs, names and figures here are made up and worked out by hand from
+docs/tax-rules.md.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from ca_world import PAN_A, World
+from chavanni.core import clock
+from chavanni.core.analytics.returns import portfolio_cashflows, returns_left_out, twr_and_series, xirr
+from chavanni.core.db.connect import write_tx
+from chavanni.core.ledger.engine import (
+    compute_holdings,
+    load_ledger,
+    match_fund_mergers,
+    replay_lots,
+)
+from chavanni.core.ledger.models import (
+    Account,
+    CorporateAction,
+    Instrument,
+    Ledger,
+    LedgerEvent,
+    PanInfo,
+    SchemeClassRow,
+)
+from chavanni.core.tax.bonus_stripping import unlinked_statement_bonus_credits
+from chavanni.core.tax.gains import realized_gains, tax_harvesting
+from chavanni.core.tax.rules import SGB_LISTED_NOTE, classify_disposal
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
+
+PAN = PAN_A
+D = Decimal
+FY = "2025-26"
+TODAY = date(2026, 12, 18)
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
+
+
+def _bonus(w, inst: int, *, ex: str, allotted: str | None = None, num: str = "1", den: str = "1") -> int:
+    with write_tx(w.conn):
+        return int(
+            w.conn.execute(
+                "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, record_date, "
+                "allotment_date, ratio_num, ratio_den, source, created_at) "
+                "VALUES (?, 'BONUS', ?, ?, ?, ?, ?, 'manual', '2026-01-01')",
+                (inst, ex, ex, allotted, num, den),
+            ).lastrowid
+        )
+
+
+def _bonus_credit(w, acc: int, inst: int, on: str, qty: str) -> int:
+    return w.event(
+        acc,
+        inst,
+        "TRANSFER_IN",
+        on,
+        qty,
+        "0",
+        detail={
+            "cdsl_depository_txn": True,
+            "narration": "Bonus Issue",
+            "description": "Bonus Issue",
+            "cost_known": True,
+            "acquired_known": True,
+        },
+    )
+
+
+@pytest.fixture
+def world(tmp_path: Path):
+    w = World(tmp_path)
+    yield w
+    w.conn.close()
+
+
+# ----------------------------------------------------------------------------------------------
+# 1. A sale whose cost or date becomes unknown after a later statement is not used for stripping
+# ----------------------------------------------------------------------------------------------
+
+
+def test_bonus_stripping_does_not_use_the_loss_of_a_sale_marked_unknown_by_a_later_statement(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-01", "100", "20000")
+    _bonus(world, inst, ex="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")
+    # The statement shows 100 extra units not in the records: the sale above could have used
+    # undated units instead of the known May lot, so its cost and date become unknown.
+    world.event(
+        world.acc_a,
+        inst,
+        "OPENING_LOT",
+        "2025-08-31",
+        "200",
+        "0",
+        detail={
+            "opening_balance_only": True,
+            "demat_opening_balance": True,
+            "cost_known": False,
+            "acquired_known": False,
+        },
+    )
+    ledger = load_ledger(world.conn, as_of=date(2025, 9, 1))
+    rep = replay_lots(ledger)
+    (sale,) = rep.closed_matches
+    assert sale.cost_known is False and sale.acquired_known is False
+    assert sale.bonus_stripping_loss_ignored == D("0")
+    assert sale.bonus_stripping_note is not None
+    assert "unknown" in sale.bonus_stripping_note.lower()
+    (bonus_lot,) = [lot for lot in rep.open_lots if lot.event_type == "BONUS"]
+    assert bonus_lot.cost_known is False
+    assert bonus_lot.remaining_cost == D("0")
+    assert bonus_lot.bonus_stripping_adjustment == D("0")
+    assert bonus_lot.bonus_stripping_note is not None
+    gains = realized_gains(ledger, FY, PAN)
+    assert gains.rows == []
+    (incomplete,) = gains.incomplete_rows
+    assert "bonus-stripping" in (incomplete.note or "").lower()
+
+
+# ----------------------------------------------------------------------------------------------
+# 2. Statement bonus credit survives a merger/demerger for the warning and harvesting
+# ----------------------------------------------------------------------------------------------
+
+
+def test_statement_bonus_credit_warning_survives_a_merger_within_nine_months(world: World) -> None:
+    old = world.instrument(name="Old Company", isin="INE000A01011")
+    new = world.instrument(name="New Company", isin="INE000A01012")
+    world.buy(world.acc_a, old, "2026-04-01", "200", "40000")
+    credit_id = _bonus_credit(world, world.acc_a, old, "2026-05-01", "100")
+    with write_tx(world.conn):
+        world.conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, new_instrument_id, source, created_at) "
+            "VALUES (?, 'MERGER', '2026-06-01', '1', '1', ?, 'manual', '2026-01-01')",
+            (old, new),
+        )
+    world.price(new, "100", on="2026-12-18")
+    world.sell(world.acc_a, new, "2026-08-01", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=TODAY)
+    rep = replay_lots(ledger)
+    row = next(
+        r for r in realized_gains(ledger, "2026-27", PAN, replay=rep).rows
+        if r.sell_date == date(2026, 8, 1)
+    )
+    assert row.bonus_stripping_pending is True
+    assert row.bonus_stripping_note and "may apply" in row.bonus_stripping_note
+    credits = unlinked_statement_bonus_credits(ledger, rep, instrument_id=new)
+    assert [(c.event_id, c.instrument_id) for c in credits] == [(credit_id, old)]
+    harvest = tax_harvesting(ledger, "2026-27", PAN, replay=rep)
+    assert any(
+        x.code == "bonus_stripping" and "credited by a statement" in x.message
+        for entry in harvest.left_out
+        for x in entry.reasons
+    )
+
+
+# ----------------------------------------------------------------------------------------------
+# 3. Statement bonus credits match saved bonuses by units, then oldest still open
+# ----------------------------------------------------------------------------------------------
+
+
+def _total_units(w: World, inst: int) -> Decimal:
+    return sum(
+        (lot.remaining_units for lot in replay_lots(load_ledger(w.conn, as_of=date(2025, 12, 31))).open_lots if lot.instrument_id == inst),
+        D("0"),
+    )
+
+
+def test_two_bonuses_where_first_credited_after_second_ex_date_count_units_once(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-01-01", "100", "20000")
+    _bonus(world, inst, ex="2025-02-01", allotted="2025-03-01")
+    _bonus(world, inst, ex="2025-02-10", allotted="2025-02-20")
+    # Statement credits: the second bonus on 20 Feb and the first on 1 Mar, 100 each.
+    _bonus_credit(world, world.acc_a, inst, "2025-02-20", "100")
+    _bonus_credit(world, world.acc_a, inst, "2025-03-01", "100")
+    ledger = load_ledger(world.conn, as_of=date(2025, 3, 2))
+    rep = replay_lots(ledger)
+    assert _total_units(world, inst) == D("300")
+    assert len(rep.matched_statement_bonus_credits) == 2
+    assert rep.statement_bonus_credit_remaining_units == {
+        eid: D("0") for eid in rep.matched_statement_bonus_credits
+    }
+    assert unlinked_statement_bonus_credits(ledger, rep, instrument_id=inst) == []
+
+
+def test_three_bonuses_and_two_demats_match_credits_by_units_then_oldest_open(world: World) -> None:
+    inst = world.instrument()
+    other = world.account(PAN, "A2")
+    _bonus(world, inst, ex="2025-02-01", allotted="2025-03-01")
+    _bonus(world, inst, ex="2025-02-10", allotted="2025-02-20")
+    _bonus(world, inst, ex="2025-02-15", allotted="2025-02-25")
+    for acc in (world.acc_a, other):
+        world.buy(acc, inst, "2025-01-01", "100", "20000")
+        _bonus_credit(world, acc, inst, "2025-02-20", "100")
+        _bonus_credit(world, acc, inst, "2025-02-25", "100")
+        _bonus_credit(world, acc, inst, "2025-03-01", "100")
+    ledger = load_ledger(world.conn, as_of=date(2025, 3, 2))
+    rep = replay_lots(ledger)
+    # Each account: 100 bought + 300 bonus units (3 bonuses of 100), never the statement credits
+    # added on top. Both accounts together = 800 units.
+    assert _total_units(world, inst) == D("800")
+    assert len(rep.matched_statement_bonus_credits) == 6
+    assert rep.statement_bonus_credit_remaining_units == {
+        eid: D("0") for eid in rep.matched_statement_bonus_credits
+    }
+    assert unlinked_statement_bonus_credits(ledger, rep, instrument_id=inst) == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_bonus_credit_matching_is_the_same_in_both_import_orders(tmp_path: Path, reverse: bool) -> None:
+    w = World(tmp_path)
+    try:
+        inst = w.instrument()
+        other = w.account(PAN, "A2")
+        _bonus(w, inst, ex="2025-02-01", allotted="2025-03-01")
+        _bonus(w, inst, ex="2025-02-10", allotted="2025-02-20")
+        _bonus(w, inst, ex="2025-02-15", allotted="2025-02-25")
+        rows = []
+        for acc in (w.acc_a, other):
+            rows.append((acc, "2025-01-01", "100", "20000"))
+            rows.append((acc, "2025-02-20", "100", None))
+            rows.append((acc, "2025-02-25", "100", None))
+            rows.append((acc, "2025-03-01", "100", None))
+        if reverse:
+            rows.reverse()
+        for acc, day, qty, price in rows:
+            if price is not None:
+                w.buy(acc, inst, day, qty, price)
+            else:
+                _bonus_credit(w, acc, inst, day, qty)
+        ledger = load_ledger(w.conn, as_of=date(2025, 3, 2))
+        rep = replay_lots(ledger)
+        assert _total_units(w, inst) == D("800")
+        assert len(rep.matched_statement_bonus_credits) == 6
+        assert unlinked_statement_bonus_credits(ledger, rep, instrument_id=inst) == []
+    finally:
+        w.conn.close()
+
+
+def test_bonus_and_split_between_them_matches_credit_units_after_split(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-01-01", "100", "20000")
+    _bonus(world, inst, ex="2025-01-10", allotted="2025-03-01")
+    with write_tx(world.conn):
+        world.conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, source, created_at) VALUES (?, 'SPLIT', '2025-02-01', '2', '1', 'manual', '2026-01-01')",
+            (inst,),
+        )
+    _bonus(world, inst, ex="2025-02-15", allotted="2025-02-20")
+    _bonus_credit(world, world.acc_a, inst, "2025-02-20", "200")
+    _bonus_credit(world, world.acc_a, inst, "2025-03-01", "200")
+    ledger = load_ledger(world.conn, as_of=date(2025, 3, 2))
+    rep = replay_lots(ledger)
+    # 100 original -> split 200; bonus A pending 100 -> split 200; bonus B on 200 -> 200.
+    assert _total_units(world, inst) == D("600")
+    assert len(rep.matched_statement_bonus_credits) == 2
+    assert unlinked_statement_bonus_credits(ledger, rep, instrument_id=inst) == []
+
+
+# ----------------------------------------------------------------------------------------------
+# 4. Opening balance with an entered date before a bonus split into bought and bonus units
+# ----------------------------------------------------------------------------------------------
+
+
+def test_entered_opening_balance_splits_bought_and_bonus_units(world: World) -> None:
+    inst = world.instrument()
+    world.event(
+        world.acc_a,
+        inst,
+        "OPENING_LOT",
+        "2025-06-30",
+        "200",
+        "10000",
+        detail={
+            "opening_balance_only": True,
+            "demat_opening_balance": True,
+            "cost_known": True,
+            "acquired_known": True,
+            "original_acq_date": "2025-01-01",
+            "cost_entered_by_user": True,
+            "entered_for_units": "200",
+        },
+    )
+    action_id = _bonus(world, inst, ex="2025-03-01", allotted="2025-03-05")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 1))
+    rep = replay_lots(ledger)
+    lots = sorted(rep.open_lots, key=lambda l: (l.acq_date, l.event_type))
+    assert [(l.event_type, l.remaining_units, l.remaining_cost, l.acq_date) for l in lots] == [
+        ("OPENING_LOT", D("100"), D("10000"), date(2025, 1, 1)),
+        ("BONUS", D("100"), D("0"), date(2025, 3, 5)),
+    ]
+    assert lots[1].bonus_action_id == action_id
+    assert all(l.cost_known and l.acquired_known for l in lots)
+
+
+def test_entered_opening_balance_keeps_unknown_when_bonus_units_cannot_be_told(world: World) -> None:
+    inst = world.instrument()
+    world.event(
+        world.acc_a,
+        inst,
+        "OPENING_LOT",
+        "2025-06-30",
+        "151",
+        "10000",
+        detail={
+            "opening_balance_only": True,
+            "demat_opening_balance": True,
+            "cost_known": True,
+            "acquired_known": True,
+            "original_acq_date": "2025-01-01",
+            "cost_entered_by_user": True,
+            "entered_for_units": "151",
+        },
+    )
+    _bonus(world, inst, ex="2025-03-01")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 1))
+    rep = replay_lots(ledger)
+    (lot,) = rep.open_lots
+    assert lot.remaining_units == D("151")
+    assert lot.cost_known is False and lot.acquired_known is False
+    assert lot.quality_note and "cannot be worked out" in lot.quality_note
+
+
+# ----------------------------------------------------------------------------------------------
+# 5. SGB bought at issue and held in demat is listed
+# ----------------------------------------------------------------------------------------------
+
+
+def test_sgb_bought_at_issue_in_a_demat_account_is_listed(world: World) -> None:
+    inst = world.instrument("sgb", "Sovereign Gold Bond", "IN0020999999")
+    world.event(world.acc_a, inst, "SGB_ISSUE", "2021-01-10", "10", "50000")
+    world.event(world.acc_a, inst, "REDEMPTION", "2023-06-01", "10", "60000")
+    ledger = load_ledger(world.conn, as_of=date(2023, 7, 1))
+    report = realized_gains(ledger, "2023-24", PAN)
+    (row,) = report.rows
+    assert (row.term, row.section) == ("LTCG", "112")
+    assert row.rule_note is not None and SGB_LISTED_NOTE in row.rule_note
+    # The same bond whose form of holding is unknown (not a demat account) stays not listed.
+    d = classify_disposal(
+        kind="sgb",
+        scheme_basis="other",
+        acq_date=date(2021, 1, 10),
+        sell_date=date(2023, 6, 1),
+        sell_event_type="REDEMPTION",
+        lot_event_type="SGB_ISSUE",
+    )
+    assert (d.term, d.section) == ("STCG", "SLAB")
+
+
+# ----------------------------------------------------------------------------------------------
+# 6. NPS units that round to zero keep their cost or unknown mark
+# ----------------------------------------------------------------------------------------------
+
+
+def _nps_ledger(contributions, changes, *, unknown_tiny: bool = False) -> tuple[Ledger, int, int]:
+    pan = PAN
+    accounts = {
+        1: Account(1, "nps", "NPS Tier I", "110000000041", pan, "single", None, "active", None),
+    }
+    instruments = {
+        i: Instrument(
+            i, "nps", None, None, f"SM{i:06d}", None, f"Scheme {i}", "Test Manager",
+            "NPS", "Tier I", None, None, None, None, None, "INR",
+            {"scheme_code": f"SM{i:06d}", "pension_fund_manager": "Test Manager", "asset_class": "E", "tier": "I"},
+        )
+        for i in (1, 2, 3)
+    }
+    events: list[LedgerEvent] = []
+    eid = 1
+
+    def add(etype, iid, day, qty, amount, detail):
+        nonlocal eid
+        events.append(
+            LedgerEvent(
+                id=eid, event_type=etype, account_id=1, instrument_id=iid, trade_date=day,
+                settle_date=None, quantity=D(qty), price=(D(amount) / D(qty) if D(qty) else D("0")),
+                amount=D(amount), fees=D("0"), currency="INR", related_event_id=None,
+                source_kind="manual", import_file_id=None, dedup_key=f"n{eid}", occurrence_index=0,
+                detail=detail,
+            )
+        )
+        eid += 1
+
+    for iid, day, qty, amount, detail in contributions:
+        add("BUY", iid, day, qty, amount, detail)
+    for src, dst, day, out_u, in_u, cid in changes:
+        base = {"nps_scheme_change": True, "change_id": cid}
+        add("TRANSFER_OUT", src, day, out_u, "0", {**base, "to_instrument_id": dst})
+        add(
+            "TRANSFER_IN", dst, day, in_u, "0",
+            {**base, "from_instrument_id": src},
+        )
+    ledger = Ledger(
+        as_of=date(2026, 12, 18), pans={pan: PanInfo(pan, "Test", True, "p1")},
+        accounts=accounts, instruments=instruments, events=events, corporate_actions={},
+        prices_by_inst={}, scheme_classes={}, nav_2018={}, snapshots=[], mf_holdings={},
+        import_latest_dates={},
+    )
+    return ledger, 1, 2
+
+
+def test_nps_zero_target_slice_keeps_known_cost_and_unknown_mark() -> None:
+    # Three source lots: a big one, a 0.00000001-unit lot, and a last lot; the incoming 100
+    # units split by weights so the tiny middle slice rounds to 0 units at 8 decimals.
+    contributions = [
+        (1, date(2025, 1, 1), "100000", "100000", {"nps_contribution": True}),
+        (1, date(2025, 1, 2), "0.00000001", "500", {"nps_contribution": True}),
+        (1, date(2025, 1, 3), "100", "100", {"nps_contribution": True}),
+    ]
+    changes = [(1, 2, date(2026, 1, 1), "100100.00000001", "100", "c1")]
+    ledger, _a, b = _nps_ledger(contributions, changes)
+    rep = replay_lots(ledger)
+    lots = [lot for lot in rep.open_lots if lot.instrument_id == b]
+    assert sum((lot.remaining_units for lot in lots), D("0")) == D("100")
+    assert all(lot.cost_known and lot.acquired_known for lot in lots)
+    # All the money paid (100000 + 500 + 100) is on the remaining units, to the paisa.
+    assert sum((lot.remaining_cost for lot in lots), D("0")) == D("100600")
+
+    # If the tiny slice's source cost is unknown, the unknown mark stays on the holding.
+    unknown_tiny = [
+        (1, date(2025, 1, 1), "100000", "100000", {"nps_contribution": True}),
+        (
+            1, date(2025, 1, 2), "0.00000001", "500",
+            {"nps_contribution": True, "cost_known": False},
+        ),
+        (1, date(2025, 1, 3), "100", "100", {"nps_contribution": True}),
+    ]
+    ledger2, _a2, b2 = _nps_ledger(unknown_tiny, changes)
+    rep2 = replay_lots(ledger2)
+    lots2 = [lot for lot in rep2.open_lots if lot.instrument_id == b2]
+    assert sum((lot.remaining_units for lot in lots2), D("0")) == D("100")
+    assert any(not lot.cost_known for lot in lots2)
+
+
+# ----------------------------------------------------------------------------------------------
+# 7. NPS whole-holding changes replay in date order in one pass
+# ----------------------------------------------------------------------------------------------
+
+
+def _nps_chain_ledger(n_changes: int) -> tuple[Ledger, date]:
+    pan = PAN
+    accounts = {
+        1: Account(1, "nps", "NPS Tier I", "110000000041", pan, "single", None, "active", None),
+    }
+    instruments = {
+        i: Instrument(
+            i, "nps", None, None, f"SM{i:06d}", None, f"Scheme {i}", "Test Manager",
+            "NPS", "Tier I", None, None, None, None, None, "INR",
+            {"scheme_code": f"SM{i:06d}", "pension_fund_manager": "Test Manager", "asset_class": "E", "tier": "I"},
+        )
+        for i in (1, 2)
+    }
+    events: list[LedgerEvent] = []
+    start = date(2025, 1, 1)
+    events.append(
+        LedgerEvent(
+            id=1, event_type="BUY", account_id=1, instrument_id=1, trade_date=start,
+            settle_date=None, quantity=D("100"), price=D("100"), amount=D("10000"),
+            fees=D("0"), currency="INR", related_event_id=None, source_kind="manual",
+            import_file_id=None, dedup_key="buy", occurrence_index=0,
+            detail={"nps_contribution": True},
+        )
+    )
+    current = 1
+    eid = 2
+    for step in range(n_changes):
+        dest = 2 if current == 1 else 1
+        day = start + timedelta(days=step + 1)
+        cid = f"c{step}"
+        base = {"nps_scheme_change": True, "change_id": cid}
+        events.append(
+            LedgerEvent(
+                id=eid, event_type="TRANSFER_OUT", account_id=1, instrument_id=current,
+                trade_date=day, settle_date=None, quantity=D("100"), price=D("0"), amount=D("0"),
+                fees=D("0"), currency="INR", related_event_id=None, source_kind="manual",
+                import_file_id=None, dedup_key=f"{cid}o", occurrence_index=0,
+                detail={**base, "to_instrument_id": dest},
+            )
+        )
+        eid += 1
+        events.append(
+            LedgerEvent(
+                id=eid, event_type="TRANSFER_IN", account_id=1, instrument_id=dest,
+                trade_date=day, settle_date=None, quantity=D("100"), price=D("0"), amount=D("0"),
+                fees=D("0"), currency="INR", related_event_id=None, source_kind="manual",
+                import_file_id=None, dedup_key=f"{cid}i", occurrence_index=0,
+                detail={**base, "from_instrument_id": current},
+            )
+        )
+        eid += 1
+        current = dest
+    ledger = Ledger(
+        as_of=date(2026, 12, 18), pans={pan: PanInfo(pan, "Test", True, "p1")},
+        accounts=accounts, instruments=instruments, events=events, corporate_actions={},
+        prices_by_inst={}, scheme_classes={}, nav_2018={}, snapshots=[], mf_holdings={},
+        import_latest_dates={},
+    )
+    return ledger, current
+
+
+def test_130_nps_changes_between_two_schemes_keep_cost_and_date() -> None:
+    ledger, final_iid = _nps_chain_ledger(130)
+    rep = replay_lots(ledger)
+    lots = [lot for lot in rep.open_lots if lot.remaining_units > 0]
+    assert len(lots) == 1
+    (lot,) = lots
+    assert lot.instrument_id == final_iid
+    assert lot.remaining_units == D("100")
+    assert lot.remaining_cost == D("10000")
+    assert lot.acq_date == date(2025, 1, 1)
+    assert lot.cost_known and lot.acquired_known
+
+
+# ----------------------------------------------------------------------------------------------
+# 8. Entered cost of a one-row fund merger keeps the pair linked for XIRR
+# ----------------------------------------------------------------------------------------------
+
+
+def _merger_ledger_with_entered_cost() -> tuple[Ledger, int, int, int]:
+    def d(text: str) -> date:
+        return date.fromisoformat(text)
+
+    accounts = {
+        1: Account(1, "mf_folio", "CAMS", "F1", PAN, "single", None, "active", None),
+    }
+    instruments = {
+        1: Instrument(
+            1, "mutual_fund", "INF000T09340", None, "OLD", None, "Old Fund", "AMC",
+            "Equity Scheme", "Flexi Cap", "direct", "growth", None, None, None, "INR", {},
+        ),
+        2: Instrument(
+            2, "mutual_fund", "INF000T09341", None, "NEW", None, "New Fund", "AMC",
+            "Equity Scheme", "Flexi Cap", "direct", "growth", None, None, None, "INR", {},
+        ),
+    }
+    events = [
+        LedgerEvent(
+            id=1, event_type="BUY", account_id=1, instrument_id=1, trade_date=d("2020-01-01"),
+            settle_date=None, quantity=D("100"), price=D("10"), amount=D("1000"), fees=D("0"),
+            currency="INR", related_event_id=None, source_kind="manual", import_file_id=None,
+            dedup_key="buy", occurrence_index=0, detail={},
+        ),
+        LedgerEvent(
+            id=2, event_type="SWITCH_OUT_MERGER", account_id=1, instrument_id=1,
+            trade_date=d("2021-06-01"), settle_date=None, quantity=D("100"), price=D("18"),
+            amount=D("1800"), fees=D("0"), currency="INR", related_event_id=None,
+            source_kind="manual", import_file_id=None, dedup_key="out", occurrence_index=0,
+            detail={},
+        ),
+        LedgerEvent(
+            id=3, event_type="SWITCH_IN_MERGER", account_id=1, instrument_id=2,
+            trade_date=d("2021-06-01"), settle_date=None, quantity=D("100"), price=D("10"),
+            amount=D("1000"), fees=D("0"), currency="INR", related_event_id=None,
+            source_kind="manual", import_file_id=None, dedup_key="in", occurrence_index=0,
+            detail={
+                "cost_known": True,
+                "acquired_known": True,
+                "original_acq_date": "2020-01-01",
+                "cost_entered_by_user": True,
+                "description": "Scheme merger allotment",
+            },
+        ),
+    ]
+    ledger = Ledger(
+        as_of=date(2026, 12, 19),
+        pans={PAN: PanInfo(PAN, "Test", True, "p1")},
+        accounts=accounts,
+        instruments=instruments,
+        events=events,
+        corporate_actions={},
+        prices_by_inst={},
+        scheme_classes={
+            1: [SchemeClassRow(1, d("1990-01-01"), None, "equity_oriented", "user")],
+            2: [SchemeClassRow(2, d("1990-01-01"), None, "equity_oriented", "user")],
+        },
+        nav_2018={},
+        snapshots=[],
+        mf_holdings={},
+        import_latest_dates={},
+    )
+    from chavanni.core.ledger.models import PricePoint
+
+    ledger.prices_by_inst = {
+        2: [PricePoint(2, d("2026-12-19"), "manual", D("18"), None, "INR")],
+    }
+    return ledger, 1, 2, 3
+
+
+def test_entering_cost_of_one_row_fund_merger_keeps_pair_and_uses_old_purchases() -> None:
+    ledger, old, new, in_event = _merger_ledger_with_entered_cost()
+    matches = match_fund_mergers(ledger)
+    assert matches.out_to_in == {2: 3}
+    left = returns_left_out(ledger)
+    assert old not in left.reasons and new not in left.reasons
+    flows = portfolio_cashflows(ledger, current_value=D("1800"))
+    assert [flow for flow in flows if flow[0] == date(2020, 1, 1)] == [(date(2020, 1, 1), D("-1000"))]
+    assert not any(flow[0] == date(2021, 6, 1) for flow in flows)
+    result = xirr(flows)
+    assert result.rate_pct is not None
+
+
+# ----------------------------------------------------------------------------------------------
+# 10. A statement arrival with an entered old cost is valued at market in TWR and in its month
+# ----------------------------------------------------------------------------------------------
+
+
+def test_statement_arrival_with_entered_old_cost_values_twr_at_market_and_uses_purchase_month(
+    world: World,
+) -> None:
+    hdfc = world.instrument(name="HDFC Bank Ltd", isin="INE040A01034")
+    infy = world.instrument(name="Infosys Ltd", isin="INE009A01021")
+    world.buy(world.acc_a, hdfc, "2025-12-01", "100", "100000")
+    credit_id = world.event(
+        world.acc_a,
+        infy,
+        "TRANSFER_IN",
+        "2026-06-10",
+        "50",
+        "0",
+        detail={
+            "cdsl_depository_txn": True,
+            "narration": "Off Market Credit",
+            "description": "Off Market Credit",
+            "cost_known": False,
+            "acquired_known": False,
+        },
+    )
+    for inst in (hdfc, infy):
+        for day in ("2025-12-01", "2026-06-09", "2026-06-10", "2026-12-18"):
+            world.price(inst, "1000", on=day)
+    ledger = load_ledger(world.conn, as_of=TODAY)
+    before = twr_and_series(ledger, date(2025, 12, 1), TODAY, pan=PAN)
+    assert before.twr_pct == D("0.0")
+    from chavanni.core.ledger.mutations import edit_event
+
+    edit_event(world.conn, credit_id, amount="5000", cost_known=True, acquired_on="2019-06-01")
+    ledger = load_ledger(world.conn, as_of=TODAY)
+    after = twr_and_series(ledger, date(2025, 12, 1), TODAY, pan=PAN)
+    assert after.twr_pct == D("0.0")
+    with world.client() as client:
+        ov = client.get(f"/api/overview?pan_id={world.pan_id(PAN)}").json()
+    june = next(m for m in ov["monthly_cashflows"] if m["month_key"] == "2026-06")
+    assert june["inflow"] == "0.00"
+
+
+# ----------------------------------------------------------------------------------------------
+# 11. Zero/missing acquisition amount is unknown cost; segregation keeps parent date and note
+# ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    ["OPENING_LOT", "SWITCH_IN", "SWITCH_IN_MERGER", "DIVIDEND_REINVEST", "SGB_ISSUE", "RSU_VEST", "SEGREGATION"],
+)
+def test_chavanni_csv_zero_or_missing_amount_is_cost_unknown_for_costly_acquisitions(
+    tmp_path: Path, event_type: str
+) -> None:
+    from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
+    from chavanni.core.ingest.pipeline import commit_import, preview_import
+
+    w = World(tmp_path)
+    try:
+        raw = (
+            "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+            f"A,{PAN},equity,INE467B01029,TCS,TCS,{event_type},2024-06-01,10,,,0\n"
+        ).encode()
+        parsed = parse_chavanni_csv(raw)
+        assert parsed.events[0].amount == D("0")
+        prev = preview_import(w.conn, raw, "zero.csv")
+        commit_import(w.conn, w.cfg, prev, raw)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        lots = [lot for lot in replay_lots(ledger).open_lots if lot.remaining_units > 0]
+        assert lots
+        assert all(lot.cost_known is False for lot in lots)
+    finally:
+        w.conn.close()
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    ["OPENING_LOT", "SWITCH_IN", "SWITCH_IN_MERGER", "DIVIDEND_REINVEST", "SGB_ISSUE", "RSU_VEST", "SEGREGATION"],
+)
+def test_manual_api_zero_amount_is_cost_unknown_for_costly_acquisitions(
+    tmp_path: Path, event_type: str
+) -> None:
+    w = World(tmp_path)
+    try:
+        with w.client() as client:
+            r = client.post(
+                "/api/manual-events",
+                json={
+                    "pan": PAN,
+                    "kind": "mutual_fund",
+                    "name": "Zero Cost Fund",
+                    "event_type": event_type,
+                    "trade_date": "2024-06-01",
+                    "quantity": "10",
+                    "price": "0",
+                    "amount": "0",
+                },
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        lots = [lot for lot in replay_lots(ledger).open_lots if lot.remaining_units > 0]
+        assert lots and all(lot.cost_known is False for lot in lots)
+    finally:
+        w.conn.close()
+
+
+def test_chavanni_csv_explicit_zero_cost_known_is_kept(tmp_path: Path) -> None:
+    from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
+    from chavanni.core.ingest.pipeline import commit_import, preview_import
+
+    w = World(tmp_path)
+    try:
+        raw = (
+            "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,cost_known\n"
+            f"A,{PAN},equity,INE467B01029,TCS,TCS,OPENING_LOT,2024-06-01,10,,0,0,true\n"
+        ).encode()
+        assert parse_chavanni_csv(raw).events[0].detail["cost_known"] is True
+        prev = preview_import(w.conn, raw, "known-zero.csv")
+        commit_import(w.conn, w.cfg, prev, raw)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        (lot,) = [lot for lot in replay_lots(ledger).open_lots if lot.remaining_units > 0]
+        assert lot.cost_known is True and lot.remaining_cost == D("0")
+    finally:
+        w.conn.close()
+
+
+def test_opening_balance_without_price_or_amount_is_not_a_free_gain(tmp_path: Path) -> None:
+    from chavanni.core.ingest.pipeline import commit_import, preview_import
+
+    w = World(tmp_path)
+    try:
+        raw = (
+            "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+            f"A,{PAN},equity,INE467B01029,TCS,TCS,OPENING_LOT,2024-06-01,10,,,\n"
+            f"A,{PAN},equity,INE467B01029,TCS,TCS,SELL,2025-08-01,10,3000,30000,0\n"
+        ).encode()
+        prev = preview_import(w.conn, raw, "free.csv")
+        commit_import(w.conn, w.cfg, prev, raw)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        rep = realized_gains(ledger, "2025-26", PAN)
+        assert rep.rows == []
+        (incomplete,) = rep.incomplete_rows
+        assert incomplete.status == "needs_cost"
+        assert incomplete.actual_cost is None
+        assert rep.estimated_ltcg_112a_tax == D("0")
+    finally:
+        w.conn.close()
+
+
+def test_segregated_units_keep_parent_date_and_cost_unknown_and_parent_cost_not_verified(
+    tmp_path: Path,
+) -> None:
+    from chavanni.core.ingest.pipeline import commit_import, preview_import
+
+    w = World(tmp_path)
+    try:
+        main_isin = "INF000A01AA1"
+        seg_isin = "INF000A01BB9"
+        raw = (
+            "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+            f"F1,{PAN},mutual_fund,{main_isin},,Bala Credit Risk Fund - Direct Growth,BUY,2022-01-10,1000,10,10000,0\n"
+            f"F1,{PAN},mutual_fund,{seg_isin},,Bala Credit Risk Fund Segregated Portfolio 1 - Direct Growth,SEGREGATION,2022-06-10,1000,,,\n"
+            f"F1,{PAN},mutual_fund,{seg_isin},,Bala Credit Risk Fund Segregated Portfolio 1 - Direct Growth,REDEMPTION,2025-09-10,1000,1,1000,0\n"
+        ).encode()
+        prev = preview_import(w.conn, raw, "seg.csv")
+        commit_import(w.conn, w.cfg, prev, raw)
+        main_inst = w.conn.execute("SELECT id FROM instruments WHERE isin = ?", (main_isin,)).fetchone()["id"]
+        w.price(int(main_inst), "10", on="2026-12-18")
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        rep = replay_lots(ledger)
+        main_inst = next(i.id for i in ledger.instruments.values() if i.isin == main_isin)
+        seg_inst = next(i.id for i in ledger.instruments.values() if i.isin == seg_isin)
+        (seg_sale,) = [m for m in rep.closed_matches if m.instrument_id == seg_inst]
+        assert seg_sale.cost_known is False
+        assert seg_sale.acquired_known is True
+        assert seg_sale.acq_date == date(2022, 1, 10)
+        seg_gains = realized_gains(ledger, "2025-26", PAN)
+        seg_inc = next(r for r in seg_gains.incomplete_rows if r.instrument_id == seg_inst)
+        assert seg_inc.status == "needs_cost"
+        with w.client() as client:
+            holdings = {h["instrument_id"]: h for h in client.get("/api/holdings").json()}
+        main_h = holdings[main_inst]
+        assert main_h["cost_basis"] == "10000.00"
+        assert main_h["cost_known"] is True
+        assert main_h["quality"]["state"] == "estimated"
+        assert any(
+            r["code"] == "segregation_cost_unverified" and "segregated" in r["note"].lower()
+            for r in main_h["quality"]["reasons"]
+        )
+    finally:
+        w.conn.close()

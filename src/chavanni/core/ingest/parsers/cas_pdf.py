@@ -987,6 +987,13 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                         detail["merger"] = True
                     if raw_type_str == "SWITCH_IN_MERGER":
                         detail.update(cost_known=False, acquired_known=False)
+                    if raw_type_str == "SEGREGATION":
+                        # The old cost is split between the main and segregated units by NAV, which
+                        # the app does not do yet; without an amount the cost is unknown, and the
+                        # purchase date is inherited from the main fund in replay when it is known.
+                        detail["acquired_known"] = False
+                        if amt <= Decimal("0"):
+                            detail["cost_known"] = False
                     if raw_type_str in ("GIFT_IN", "GIFT_OUT"):
                         detail["transfer_reason"] = "gift"
                     elif raw_type_str in ("TRANSMISSION_IN", "TRANSMISSION_OUT"):

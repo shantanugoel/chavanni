@@ -180,6 +180,8 @@ _ALLOWED_MANUAL_EVENTS = frozenset(
         "TRANSFER_OUT",
         "SGB_ISSUE",
         "RSU_VEST",
+        "SWITCH_IN_MERGER",
+        "SEGREGATION",
     }
 )
 
@@ -1074,6 +1076,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             )
             if ev_type == "BUY":
                 detail["nps_contribution"] = True
+            if body.cost_known is not None:
+                detail["cost_known"] = bool(body.cost_known)
             epf_detail = detail
         else:
             nps_meta = None
@@ -1093,6 +1097,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     taxable_corpus=body.taxable_corpus,
                 )
             )
+            if body.cost_known is not None:
+                epf_detail["cost_known"] = bool(body.cost_known)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

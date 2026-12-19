@@ -751,8 +751,13 @@ def compute_overview(
         mk: {"in": ZERO, "out": ZERO} for _, _, mk, _ in month_keys
     }
     first_month_start = date(month_keys[0][0], month_keys[0][1], 1)
+    from chavanni.core.ledger.engine import acquisition_date
+
     for ev in ledger.events:
-        if ev.trade_date < first_month_start or ev.trade_date > today:
+        flow_date = (
+            acquisition_date(ev) if ev.event_type in INFLOW_TYPES else ev.trade_date
+        )
+        if flow_date < first_month_start or flow_date > today:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
@@ -766,7 +771,7 @@ def compute_overview(
 
         if is_nps_internal_move(ev.detail):
             continue
-        mk = f"{ev.trade_date.year:04d}-{ev.trade_date.month:02d}"
+        mk = f"{flow_date.year:04d}-{flow_date.month:02d}"
         if mk not in cf_map:
             continue
         if ev.event_type in INFLOW_TYPES:
