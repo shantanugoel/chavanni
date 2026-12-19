@@ -76,6 +76,7 @@ def test_each_passkey_remove_button_has_its_own_accessible_name() -> None:
 # --- 4. Percent decoding is linear on large invalid input ---------------------------------------
 
 
+@pytest.mark.speed
 def test_a_large_line_of_invalid_percent_escapes_is_fast() -> None:
     line = "GET /?x=" + "%80" * (500_000 // 3)
     out = redact_pans(line)

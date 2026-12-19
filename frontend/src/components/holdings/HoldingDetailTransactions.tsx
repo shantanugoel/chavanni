@@ -7,6 +7,7 @@ import { needsCostOrDate, showsEventAmount } from "../../lib/holdingsPanel";
 import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Money } from "../money/Money";
+import { accountNameWithOwner } from "../../lib/pan";
 import { HoldingEventEditForm } from "./HoldingEventEditForm";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
@@ -124,6 +125,7 @@ export const HoldingDetailTransactions: React.FC<{
                   <tr>
                     <th>Date</th>
                     <th>Type</th>
+                    <th>Account</th>
                     <th className="num">Qty</th>
                     <th className="num">Amount</th>
                     <th>Action</th>
@@ -135,6 +137,9 @@ export const HoldingDetailTransactions: React.FC<{
                       <tr>
                         <td className="font-mono-code text-[11px]">{ev.trade_date}</td>
                         <td className="text-[11px]">{ev.event_type}</td>
+                        <td className="text-[11px]">
+                          {accountNameWithOwner(ev.account_label, ev.owner_pan)}
+                        </td>
                         <td className="num">
                           <span className="inline-flex flex-col items-end">
                             <span>

@@ -1,6 +1,6 @@
 import { Lock } from "lucide-react";
 import React from "react";
-import { maskPan } from "../../lib/pan";
+import { accountNameWithOwner } from "../../lib/pan";
 import { showsEventAmount } from "../../lib/holdingsPanel";
 import { Money, ReturnBadge } from "../money/Money";
 import { ToggleSwitch } from "../common/ToggleSwitch";
@@ -64,8 +64,9 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
             key={a.id}
             className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] whitespace-nowrap"
           >
-            <span className="font-semibold whitespace-nowrap">{a.label}</span>
-            <span className="text-[var(--cv-ink-muted)]">{maskPan(a.owner_pan)}</span>
+            <span className="font-semibold whitespace-nowrap">
+              {accountNameWithOwner(a.label, a.owner_pan)}
+            </span>
             {a.locked && (
               <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-[3px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[10px] font-semibold text-[var(--cv-ink-muted)] whitespace-nowrap">
                 <Lock className="w-2.5 h-2.5" aria-hidden /> Locked

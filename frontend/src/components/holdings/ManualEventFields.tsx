@@ -1,9 +1,11 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { beforeEpfTaxableStart } from "../../lib/eventEdit";
+import { chosenAccountId, manualAccountChoices } from "../../lib/manualAccounts";
 import { panOptionLabel } from "../../lib/pan";
 
 type PanDto = components["schemas"]["PanDto"];
+type AccountDto = components["schemas"]["AccountDto"];
 
 export interface ManualFormState {
   pan: string;
@@ -20,11 +22,13 @@ export interface ManualFormState {
   employee_amount: string;
   employer_amount: string;
   taxable_corpus: string;
-  account_institution: string;
+  account_id: string;
+  account_external_id: string;
 }
 
 export const ManualEventFields: React.FC<{
   pans: PanDto[];
+  accounts?: AccountDto[];
   mForm: ManualFormState;
   setMForm: React.Dispatch<React.SetStateAction<ManualFormState>>;
   customPanMode: boolean;
@@ -33,13 +37,16 @@ export const ManualEventFields: React.FC<{
   privacy: boolean;
 }> = ({
   pans,
+  accounts = [],
   mForm,
   setMForm,
   customPanMode,
   setCustomPanMode,
   computedAmount,
   privacy,
-}) => (
+}) => {
+  const choices = manualAccountChoices(accounts, mForm.pan, mForm.kind);
+  return (
   <>
         <label className="block">
           <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">Owner PAN</span>
@@ -88,6 +95,38 @@ export const ManualEventFields: React.FC<{
             </div>
           )}
         </label>
+
+        {choices.length > 0 && (
+          <label className="block">
+            <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">Account</span>
+            <select
+              value={chosenAccountId(accounts, mForm)}
+              onChange={(e) => setMForm({ ...mForm, account_id: e.target.value })}
+              className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px]"
+            >
+              <option value="">Account by name, or a new one</option>
+              {choices.map((a) => (
+                <option key={a.id} value={String(a.id)}>
+                  {a.institution} · {a.external_id}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        {mForm.kind !== "nps" && !chosenAccountId(accounts, mForm) && (
+          <label className="block">
+            <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
+              Account name (optional)
+            </span>
+            <input
+              value={mForm.account_external_id}
+              onChange={(e) => setMForm({ ...mForm, account_external_id: e.target.value })}
+              placeholder="e.g. HOME-1; blank uses MANUAL-<last 4 of PAN>"
+              className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+            />
+          </label>
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
@@ -302,3 +341,4 @@ export const ManualEventFields: React.FC<{
         )}
   </>
   );
+};

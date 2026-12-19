@@ -7,6 +7,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from chavanni.core.db.connect import connect_ro, connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import replay_lots
@@ -14,6 +16,7 @@ from chavanni.core.ledger.models import ZERO, Account, Instrument, Ledger, Ledge
 from speed import fastest
 
 
+@pytest.mark.speed
 def test_spike1_50k_event_decimal_replay_under_budget() -> None:
     """Pure-Python Decimal FIFO replay over 50,000 events completes quickly with zero fee/unit drift."""
     pans = {"ABCDE1234F": PanInfo("ABCDE1234F", "Primary", True)}

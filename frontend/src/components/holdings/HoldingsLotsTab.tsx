@@ -5,6 +5,7 @@ import { EmptyState } from "../common/EmptyState";
 import { LedgerTable } from "../common/LedgerTable";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
+import { accountNameWithOwner } from "../../lib/pan";
 
 type LotDto = components["schemas"]["LotDto"];
 
@@ -45,7 +46,13 @@ export const HoldingsLotsTab: React.FC<{
           </span>
         ),
       },
-      { accessorKey: "account_label", header: "Account" },
+      {
+        accessorKey: "account_label",
+        header: "Account",
+        cell: ({ row }) => (
+          <span>{accountNameWithOwner(row.original.account_label, row.original.owner_pan)}</span>
+        ),
+      },
       {
         id: "remaining_units",
         accessorFn: (r) => Number(r.remaining_units),

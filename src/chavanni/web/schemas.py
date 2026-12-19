@@ -2149,8 +2149,15 @@ class ReverseImportDto(BaseModel):
 
 class ManualEventRequest(BaseModel):
     pan: str
-    account_institution: str = "Manual"
+    account_institution: str = ""
     account_external_id: str | None = None
+    account_id: SqliteId | None = Field(
+        default=None,
+        description=(
+            "An account of the chosen PAN picked from the list; used instead of the name. "
+            "NPS entries name their account by PRAN."
+        ),
+    )
     kind: str
     isin: str | None = None
     ticker: str | None = None

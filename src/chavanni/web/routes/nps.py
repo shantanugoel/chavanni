@@ -87,7 +87,7 @@ def _resolve_nps_account(
     row = conn.execute("SELECT * FROM accounts WHERE id = ?", (int(account_id),)).fetchone()
     if row is None or str(row["kind"]) != "nps" or row["status"] != "active":
         raise HTTPException(status_code=404, detail="NPS account not found.")
-    if str(row["owner_pan"] or "").upper() != pan:
+    if row["owner_pan"] and str(row["owner_pan"]).upper() != pan:
         raise HTTPException(status_code=400, detail="That NPS account belongs to another PAN.")
     tier = "I" if str(row["institution"]).strip().lower().endswith("tier i") else "II"
     return str(row["external_id"]), tier
