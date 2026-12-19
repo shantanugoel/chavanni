@@ -90,7 +90,7 @@ def dividend_period_basis(fy: str) -> str:
         f"{base} The notified Form ITR-2 for FY {clean} was not checked; the periods follow the "
         "checked AY 2023-24 and AY 2026-27 forms and are not verified for this year."
     )
-EQUITY_LTCG_EXEMPTION_NEW = Decimal("125000")
+
 
 _FY_RE = re.compile(r"^(\d{4})-(\d{2})$")
 

@@ -41,6 +41,7 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.log_redaction import (
     contains_pan_like,
+    mask_pans_in_label,
     mask_pans_in_text,
 )
 from chavanni.core.rounding import to_paisa
@@ -402,7 +403,7 @@ def _yes_no(value: bool) -> str:
 
 def _masked_label(label: str) -> str:
     """NFKC-normalised then the app's PAN masker; empty when PAN-like text still remains."""
-    masked = mask_pans_in_text(label or "")
+    masked = mask_pans_in_label(label or "")
     if contains_pan_like(masked):
         return ""
     return masked

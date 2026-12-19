@@ -98,11 +98,13 @@ from chavanni.core.tax.gains import (
     IncompleteGainRow,
     SpeculativeGainRow,
     TaxHarvestReport,
+    gains_unknown_figures,
     harvest_decimal_text,
     loss_set_off_note,
     merge_estimate_leaves_out,
     realized_gains,
     tax_harvesting,
+    unknown_figures,
 )
 from chavanni.core.tax.rules import RULES_DISCLAIMER, rule_evidence_for, rules_payload
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
@@ -351,6 +353,14 @@ def _join_notes(*notes: str | None) -> str | None:
     return " ".join(kept) if kept else None
 
 
+def _leave_out_unknown_figures(out: dict[str, Any], unknown: tuple[str, ...]) -> None:
+    """An unknown figure is null and named in `unknown_figures`; it is never sent as 0.00."""
+    out["unknown_figures"] = list(unknown)
+    for key in unknown:
+        if key in out:
+            out[key] = None
+
+
 def _format_gains_report(
     rep: GainsReport,
     *,
@@ -407,13 +417,15 @@ def _format_gains_report(
     }
     if ledger is not None:
         src = full_rep or rep
-        out["gains_quality"] = quality_payload(
-            gains_report_quality(ledger, src, pan_id=pan_id, tax=False),
-            pan_id=pan_id,
-        )
-        out["tax_quality"] = quality_payload(
-            gains_report_quality(ledger, src, pan_id=pan_id, tax=True),
-            pan_id=pan_id,
+        gains_q = gains_report_quality(ledger, src, pan_id=pan_id, tax=False)
+        tax_q = gains_report_quality(ledger, src, pan_id=pan_id, tax=True)
+        out["gains_quality"] = quality_payload(gains_q, pan_id=pan_id)
+        out["tax_quality"] = quality_payload(tax_q, pan_id=pan_id)
+        _leave_out_unknown_figures(
+            out,
+            gains_unknown_figures(
+                src, gains_quality_state=gains_q.state, tax_quality_state=tax_q.state
+            ),
         )
     if not rep.totals_complete:
         out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
@@ -1531,6 +1543,14 @@ def create_mcp_server(
                 for r in reps
             ],
         }
+        _leave_out_unknown_figures(
+            out,
+            unknown_figures(
+                gains_quality_state=fam_gains_q.state,
+                tax_quality_state=fam_tax_q.state,
+                headroom_known=all(r.totals_complete for r in reps),
+            ),
+        )
         if not out["totals_complete"]:
             out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
         if include_rows:

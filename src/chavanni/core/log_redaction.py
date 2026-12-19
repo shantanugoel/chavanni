@@ -442,22 +442,37 @@ def _separator_pan_spans(text: str) -> list[tuple[int, int, str]]:
     return out
 
 
-def mask_pans_in_text(value: object) -> str:
-    """App's one text PAN masker: NFKC first, then PANs even across spaces/separators.
+# The shape of a PAN typed with one kind of separator. `redact_text` knows space, plus and dash.
+_JOINED_PAN = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]{5}([_./])[0-9]{4}\1([A-Za-z])(?![A-Za-z0-9])"
+)
 
-    Ordinary PAN-shaped text (compact, spaced or dashed) uses `redact_text`'s own rule. A run
-    that only becomes PAN-shaped after removing separators (for example ``ABCDE_1234_F`` or
-    ``ＡＢＣＤＥ１２３４Ｆ`` after NFKC) is masked too so names and account numbers in files never
-    carry a full PAN.
+
+def mask_pans_in_text(value: object) -> str:
+    """The PAN masker for texts in a file: names, account numbers, rule sentences and dates.
+
+    It masks only what is written like a PAN. "April 2030 - Direct" and "Top 1000 Fund" are
+    ordinary words, so nothing is joined across them.
     """
     text = unicodedata.normalize("NFKC", "" if value is None else str(value))
-    text = redact_text(text)
-    spans = _separator_pan_spans(text)
-    if not spans:
-        return text
+
+    def mask(match: re.Match[str]) -> str:
+        joined = match.group(0).replace(match.group(1), "")
+        return "******" + joined[-4:].upper()
+
+    return _JOINED_PAN.sub(mask, redact_text(text))
+
+
+def mask_pans_in_label(value: object) -> str:
+    """The stricter masker for a person's label, which also becomes part of a file name.
+
+    Every run that gives a PAN once spaces and separators are gone is masked. That can hit
+    ordinary words, so it is only for labels.
+    """
+    text = mask_pans_in_text(value)
     parts: list[str] = []
     last = 0
-    for start, end, compact in spans:
+    for start, end, compact in _separator_pan_spans(text):
         parts.append(text[last:start])
         parts.append("******" + compact[-4:].upper())
         last = end

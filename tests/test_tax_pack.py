@@ -737,6 +737,51 @@ def test_formula_cells_are_protected_in_pack_csvs(tmp_path: Path) -> None:
         assert "'=cmd|calc" in text or "=cmd" not in text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "HDFC Top 1000 Fund",
+        "Aditya Birla Sun Life Nifty SDL Apr 2027 Index Fund",
+        "Aditya Birla Sun Life Nifty SDL Sep 2027 Index Fund",
+        "BHARAT Bond FOF - April 2030 - Direct",
+        "16 December 2025 to 15 March 2026",
+        "received on or after 1 April 2020 are taxable at slab rates",
+    ],
+)
+def test_ordinary_names_and_dates_are_not_masked(text: str) -> None:
+    from chavanni.core.log_redaction import mask_pans_in_text
+
+    assert mask_pans_in_text(text) == text
+
+
+def test_summary_keeps_names_periods_and_rule_dates(tmp_path: Path) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+
+    names = [f"Aditya Birla Sun Life Nifty SDL {m} 2027 Index Fund" for m in ("Apr", "Sep")]
+    world = World(tmp_path)
+    try:
+        for n, name in enumerate(names):
+            inst = world.instrument(kind="equity", name=name, isin=f"INE000A0107{n}")
+            world.buy(world.acc_a, inst, "2024-05-01", "10", "1000")
+            world.sell(world.acc_a, inst, "2025-06-01", "10", "1500")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2025-26", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2025-26", pan=WORLD_PAN, replay=rep)
+        zf = _open_zip(build_tax_pack(ledger=ledger, gains=gains, income=income).zip_bytes)
+    finally:
+        world.conn.close()
+    summary = zf.read("summary.html").decode("utf-8")
+    for text in (*names, "16 December 2025 to 15 March 2026"):
+        assert text in summary
+    # The only masked text is the person's own PAN.
+    assert set(re.findall(r"\*{6}\w{4}", summary)) == {mask_pan(WORLD_PAN)}
+    for name in names:
+        assert name in zf.read("capital_gains.csv").decode("utf-8")
+
+
 def test_pack_filename_is_ascii_safe_and_never_has_the_full_pan() -> None:
     name = tax_pack_filename(
         "2025-26",

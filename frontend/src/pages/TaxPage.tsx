@@ -142,7 +142,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         let message = `Could not download the tax pack (HTTP ${response.status}).`;
         try {
           const body = await response.json();
-          if (typeof body?.detail === "string" && body.detail.trim()) message = body.detail;
+          if (typeof body?.detail === "string" && body.detail.trim()) {
+            message = `Could not download the tax pack: ${body.detail}`;
+          }
         } catch {
           // keep the status message for non-JSON errors
         }
@@ -361,7 +363,15 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   Tax-free room left: <Money value={null} privacy={privacy} />
                 </span>
                 <span className="ml-2">
-                  Exemption left: <Money value={null} privacy={privacy} />
+                  Exemption left:{" "}
+                  <Money
+                    value={
+                      figureUnknown("ltcg_112a_exemption_left")
+                        ? null
+                        : gains.ltcg_112a_exemption_left
+                    }
+                    privacy={privacy}
+                  />
                 </span>
                 <QualityBadge
                   quality={gains.tax_quality}

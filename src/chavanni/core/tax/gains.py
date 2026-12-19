@@ -348,7 +348,18 @@ GAINS_DISPLAY_FIGURES = (
 def gains_unknown_figures(
     report: GainsReport, *, gains_quality_state: str, tax_quality_state: str
 ) -> tuple[str, ...]:
-    """The one decision on which figures are unknown / shown as "—" (API, page and pack)."""
+    """The one decision on which figures are unknown / shown as "—" (API, page, pack, MCP)."""
+    return unknown_figures(
+        gains_quality_state=gains_quality_state,
+        tax_quality_state=tax_quality_state,
+        headroom_known=report.totals_complete and report.ltcg_112a_headroom is not None,
+    )
+
+
+def unknown_figures(
+    *, gains_quality_state: str, tax_quality_state: str, headroom_known: bool
+) -> tuple[str, ...]:
+    """`gains_unknown_figures` for one report or for a family's added-up figures."""
     gains_unknown = gains_quality_state == "unknown"
     tax_unknown = tax_quality_state == "unknown"
     unknown: set[str] = set()
@@ -375,7 +386,7 @@ def gains_unknown_figures(
                 "estimated_total_tax",
             }
         )
-    if not report.totals_complete or report.ltcg_112a_headroom is None:
+    if not headroom_known:
         unknown.add("ltcg_112a_headroom")
     return tuple(key for key in GAINS_DISPLAY_FIGURES if key in unknown)
 

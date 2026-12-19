@@ -52,8 +52,12 @@ function gainsWithExemptionOrder(shown: boolean): GainsResponse {
   } as unknown as GainsResponse;
 }
 
-function renderPage(shown: boolean, pack?: { complete: boolean; count: number }) {
-  const gains = gainsWithExemptionOrder(shown);
+function renderPage(
+  shown: boolean,
+  pack?: { complete: boolean; count: number },
+  changed: Partial<GainsResponse> = {}
+) {
+  const gains = { ...gainsWithExemptionOrder(shown), ...changed };
   if (pack) {
     gains.tax_pack_complete = pack.complete;
     gains.tax_pack_missing_count = pack.count;
@@ -98,6 +102,19 @@ describe("TaxPage split-year exemption-order note", () => {
     renderPage(false);
     expect(screen.queryByTestId("exemption-order-exemption")).toBeNull();
     expect(screen.queryByTestId("exemption-order-estimated-tax")).toBeNull();
+  });
+});
+
+describe("TaxPage exemption left", () => {
+  it("stays a figure when only the tax-free room is unknown", () => {
+    renderPage(false, undefined, {
+      ltcg_112a_exemption_left: "31700.00",
+      ltcg_112a_headroom: "31700.00",
+      totals_complete: false,
+      unknown_figures: ["ltcg_112a_headroom"],
+    });
+    expect(screen.getByText(/Exemption left:/).textContent).toContain("31,700");
+    expect(screen.getByText(/Tax-free room left:/).textContent).toContain("—");
   });
 });
 
