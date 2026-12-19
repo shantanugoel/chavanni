@@ -116,9 +116,9 @@ test("at 390px the holding Transactions delete button stays in view without side
   }
 });
 
-test("Transactions fit at 390px for every sample holding", async ({ page }) => {
+for (const width of [390, 1280]) test(`Transactions fit at ${width}px for every sample holding`, async ({ page }) => {
   test.setTimeout(180_000);
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width, height: 844 });
   await openApp(page, "/holdings");
   await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
   const holdings = (await page.evaluate(async () => {
@@ -127,11 +127,16 @@ test("Transactions fit at 390px for every sample holding", async ({ page }) => {
   })).slice(0, 30);
   expect(holdings.length).toBeGreaterThanOrEqual(5);
   for (const h of holdings) {
-    const cardButton = page
-      .getByTestId("holdings-cards")
-      .getByRole("button", { name: `View details for ${h.name}` })
-      .first();
-    await cardButton.click();
+    if (width < 1024) {
+      await page.getByRole("button", { name: `View details for ${h.name}` }).first().click();
+    } else {
+      const row = page
+        .locator("table.cv-ledger-table tbody tr[tabindex]")
+        .filter({ hasText: h.name })
+        .first();
+      await row.focus();
+      await page.keyboard.press("Enter");
+    }
     const panel = page.getByRole("complementary", { name: h.name });
     await expect(panel).toBeVisible();
     const table = panel.locator('table:has(thead th:has-text("Action"))').first();

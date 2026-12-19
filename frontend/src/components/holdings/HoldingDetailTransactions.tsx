@@ -124,7 +124,7 @@ export const HoldingDetailTransactions: React.FC<{
                 <thead>
                   <tr>
                     <th>Date</th>
-                    <th>Type, account</th>
+                    <th>Type</th>
                     <th className="num">Qty</th>
                     <th className="num">Amount</th>
                     <th>Action</th>
