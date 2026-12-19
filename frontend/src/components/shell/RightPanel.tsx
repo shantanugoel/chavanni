@@ -25,6 +25,7 @@ export interface RightPanelProps {
   title: string;
   subtitle?: string;
   onClose: () => void;
+  returnFocusKey?: unknown;
   children: React.ReactNode;
 }
 
@@ -33,11 +34,12 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   title,
   subtitle,
   onClose,
+  returnFocusKey,
   children,
 }) => {
   const panelRef = useRef<HTMLElement | null>(null);
   const nonModal = useNonModalWidth();
-  useFocusTrap(open, panelRef, onClose, { nonModal });
+  useFocusTrap(open, panelRef, onClose, { nonModal, returnFocusKey });
 
   if (!open) return null;
 

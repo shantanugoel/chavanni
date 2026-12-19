@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -21,6 +22,33 @@ from chavanni.core.ledger.quality import folio_parts, normalize_demat_id
 from chavanni.core.secrets import mask_pan
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
+ACCOUNT_NAME_MAX_LENGTH = 100
+
+
+def normalize_account_name(value: object, *, field: str = "Account name") -> str:
+    """The one account-name rule for the manual form, Chavanni CSV and the API.
+
+    Invisible format characters (zero-width spaces/joiners, BOM, bidi controls) are removed so
+    names that differ only by them are one account. Control characters are refused with a clear
+    message, whitespace is collapsed, and the result is at most 100 characters.
+    """
+    raw = str(value or "")
+    out: list[str] = []
+    for ch in raw:
+        category = unicodedata.category(ch)
+        if category == "Cf":
+            continue
+        if category == "Cc":
+            raise IngestionError(f"{field} can't contain control characters.")
+        if category == "Cs":
+            raise IngestionError(f"{field} can't contain control characters.")
+        out.append(ch)
+    text = " ".join("".join(out).split())
+    if len(text) > ACCOUNT_NAME_MAX_LENGTH:
+        raise IngestionError(
+            f"{field} is too long (max {ACCOUNT_NAME_MAX_LENGTH} characters)."
+        )
+    return text
 
 
 def account_key(kind: str, institution: str, external_id: str) -> str:
@@ -81,7 +109,8 @@ def manual_account_identity(
         return "nps", inst, pran
     if nps_tier:
         raise IngestionError("NPS tier applies only to kind 'nps'.")
-    ext_acc = account or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
+    account_name = normalize_account_name(account) if str(account or "").strip() else ""
+    ext_acc = account_name or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
     inst = institution or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
     acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"
     ext_acc = normalize_reported_account(acc_kind, ext_acc)
@@ -100,7 +129,7 @@ def manual_entry_account(
     clean_pan = str(pan or "").strip().upper()
     acc_kind, inst, ext = manual_account_identity(
         pan=clean_pan or None,
-        account=" ".join(str(external_id or "").split()),
+        account=str(external_id or ""),
         inst_kind=inst_kind,
         institution=" ".join(institution.split()),
         nps_tier=nps_tier,
@@ -745,7 +774,9 @@ def _account_named_by_earlier_import(
     return False
 
 
-def _owner_refusal_message(row: object, person_pan: str, *, manual: bool = False) -> str:
+def _owner_refusal_message(
+    row: object, person_pan: str, *, manual: bool = False, user_chosen: bool = False
+) -> str:
     owner = mask_pan(str(row["owner_pan"] or "").strip().upper())
     label = account_label(row["institution"], row["external_id"], row["kind"])
     if manual:
@@ -754,8 +785,9 @@ def _owner_refusal_message(row: object, person_pan: str, *, manual: bool = False
             f"{mask_pan(person_pan)}. Choose the other PAN or another account, or change the "
             "account's owner in Settings."
         )
+    source = "you chose" if user_chosen else "the file names"
     return (
-        f"Account {label} belongs to PAN {owner}, but the file names PAN "
+        f"Account {label} belongs to PAN {owner}, but {source} PAN "
         f"{mask_pan(person_pan)}. You can change the account's owner in Settings, "
         "or choose the right file."
     )
@@ -832,7 +864,9 @@ def resolve_account(
     """
     manual = source_kind == "manual"
     chosen = confirmed_pan.strip().upper() if confirmed_pan else None
-    person_pan = chosen or (acc.detected_pan.strip().upper() if acc.detected_pan else None)
+    detected = acc.detected_pan.strip().upper() if acc.detected_pan else None
+    person_pan = chosen or detected
+    user_chosen = bool(chosen and chosen != (detected or ""))
     row = find_existing_account(
         conn,
         acc,
@@ -850,7 +884,9 @@ def resolve_account(
                     conn, int(row["id"]), person_pan
                 ):
                     return acc, row
-                message = _owner_refusal_message(row, person_pan, manual=manual)
+                message = _owner_refusal_message(
+                    row, person_pan, manual=manual, user_chosen=user_chosen
+                )
                 if (preview and chosen is None) or allow_conflict:
                     if preview and account_warnings is not None:
                         account_warnings.append(
@@ -883,7 +919,9 @@ def resolve_account(
         ]
         if others:
             other = others[0]
-            message = _owner_refusal_message(other, person_pan, manual=manual)
+            message = _owner_refusal_message(
+                other, person_pan, manual=manual, user_chosen=user_chosen
+            )
             if (preview and chosen is None) or allow_conflict:
                 if preview and account_warnings is not None:
                     owner_pan = str(other["owner_pan"] or "").strip().upper()

@@ -1,0 +1,459 @@
+"""Batch 5 of issue #138 leftovers: account names, sample marker, refusal wording, conflicts.
+
+All PANs, names and statements here are made up.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+import test_import_undo_origins as undo
+import test_issue153_manual_account_person as t153
+from chavanni.core import clock
+from chavanni.core.config import Config
+from chavanni.core.data_mode import (
+    SAMPLE_MARKER_CONTENT,
+    SAMPLE_MARKER_FILENAME,
+    DataModeError,
+    ensure_sample_database,
+)
+from chavanni.core.db.connect import write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ingest.pipeline import (
+    commit_import,
+    commit_reread_import,
+    preview_import,
+    reread_import_preview,
+    reverse_import,
+)
+
+PAN = "ABCDE1234F"
+OTHER_PAN = "QQQQQ1111Q"
+HDFC = "INE040A01034"
+ORIGIN = {"Origin": "https://localhost"}
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
+
+
+# --------------------------------------------------------------------------------------
+# Point 4: one account-name helper for the form, CSV and API
+# --------------------------------------------------------------------------------------
+
+
+def test_invisible_characters_in_account_names_are_removed_and_match_one_account(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    with t153.client_for(cfg, conn) as client:
+        first = t153.manual(client)
+        assert first.status_code == 200, first.text
+        # Zero-width space, zero-width joiner and a BOM all disappear, so this is HOME-1.
+        second = t153.manual(
+            client,
+            account_external_id="HOME\u200b-\u200d1\ufeff",
+            trade_date="2026-04-11",
+        )
+        assert second.status_code == 200, second.text
+        # The same rule applies in a Chavanni CSV: it finds the account and never makes a new one.
+        raw = t153.chavanni(
+            t153.equity_row("HOME\u200b-1", PAN, "4", "2026-04-12"),
+        )
+        t153.import_file(conn, cfg, raw, "invisible.csv", pan=PAN)
+    accounts = t153.active_accounts(conn)
+    assert len(accounts) == 1
+    assert accounts[0][3] == "HOME-1"
+    assert first.json()["account_id"] == second.json()["account_id"] == accounts[0][0]
+    assert t153.units(conn, HDFC, PAN) == Decimal("24")
+    conn.close()
+
+
+def test_control_characters_in_account_names_are_refused_with_a_clear_message(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    before = t153.counts(conn)
+    with t153.client_for(cfg, conn) as client:
+        refused = t153.manual(client, account_external_id="HOME\x00-1")
+        assert refused.status_code == 400, refused.text
+        detail = refused.json()["detail"]
+        assert "account name" in detail.lower()
+        assert "control" in detail.lower()
+    assert t153.counts(conn) == before
+    # CSV refuses the row with its row number and the same clear message.
+    raw = t153.chavanni(
+        t153.equity_row("HOME\x00-1", PAN, "4", "2026-04-12"),
+    )
+    with pytest.raises(IngestionError) as exc:
+        preview_import(conn, raw, "control.csv")
+    msg = str(exc.value)
+    assert "row 2" in msg
+    assert "account name" in msg.lower() and "control" in msg.lower()
+    assert t153.counts(conn) == before
+    conn.close()
+
+
+def test_too_long_account_name_is_refused_in_form_and_csv(tmp_path: Path) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    with t153.client_for(cfg, conn) as client:
+        ok = t153.manual(client, account_external_id="A" * 100)
+        assert ok.status_code == 200, ok.text
+        after_ok = t153.counts(conn)
+        refused = t153.manual(
+            client,
+            account_external_id="A" * 101,
+            trade_date="2026-04-11",
+        )
+        assert refused.status_code == 400, refused.text
+        detail = refused.json()["detail"]
+        assert "account name" in detail.lower()
+        assert "100" in detail
+        assert t153.counts(conn) == after_ok
+    raw = t153.chavanni(t153.equity_row("B" * 101, PAN, "4", "2026-04-12"))
+    with pytest.raises(IngestionError) as exc:
+        preview_import(conn, raw, "long.csv")
+    msg = str(exc.value)
+    assert "row 2" in msg
+    assert "account name" in msg.lower() and "100" in msg
+    assert t153.counts(conn) == after_ok
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Point 8: empty or half-written marker files the app made itself
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("content", ["", SAMPLE_MARKER_CONTENT[:12]])
+def test_sample_mode_rebuilds_over_an_empty_or_half_written_marker(
+    tmp_path: Path, content: str
+) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    sample_dir = cfg.data_dir / "sample"
+    sample_dir.mkdir(parents=True)
+    marker = sample_dir / SAMPLE_MARKER_FILENAME
+    marker.write_text(content, encoding="ascii")
+
+    rebuilt = ensure_sample_database(cfg, fresh=True)
+    assert rebuilt.db_path.is_file()
+    assert marker.read_text(encoding="utf-8") == SAMPLE_MARKER_CONTENT
+    assert rebuilt.db_path.is_file()
+    assert (sample_dir / "chavanni.db").is_file()
+
+
+@pytest.mark.parametrize("content", ["", SAMPLE_MARKER_CONTENT[:12]])
+def test_sample_mode_ignores_an_empty_or_half_written_leftover_temp(
+    tmp_path: Path, content: str
+) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    sample_dir = cfg.data_dir / "sample"
+    sample_dir.mkdir(parents=True)
+    leftover = sample_dir / f".{SAMPLE_MARKER_FILENAME}.12345.67890.tmp"
+    leftover.write_text(content, encoding="ascii")
+
+    rebuilt = ensure_sample_database(cfg, fresh=True)
+    assert rebuilt.db_path.is_file()
+    assert not leftover.exists()
+    assert (sample_dir / SAMPLE_MARKER_FILENAME).read_text(encoding="utf-8") == SAMPLE_MARKER_CONTENT
+
+
+def test_sample_mode_refuses_foreign_marker_and_temp_files_naming_the_file(
+    tmp_path: Path,
+) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    sample_dir = cfg.data_dir / "sample"
+    sample_dir.mkdir(parents=True)
+    marker = sample_dir / SAMPLE_MARKER_FILENAME
+    marker.write_text("not chavanni's marker\n", encoding="utf-8")
+
+    with pytest.raises(DataModeError) as exc:
+        ensure_sample_database(cfg, fresh=True)
+    assert str(marker) in str(exc.value)
+    assert marker.read_text(encoding="utf-8") == "not chavanni's marker\n"
+    marker.unlink()
+
+    leftover = sample_dir / f".{SAMPLE_MARKER_FILENAME}.1.2.tmp"
+    leftover.write_text("someone else's file\n", encoding="utf-8")
+    with pytest.raises(DataModeError) as exc:
+        ensure_sample_database(cfg, fresh=True)
+    assert str(leftover) in str(exc.value)
+    assert leftover.read_text(encoding="utf-8") == "someone else's file\n"
+    assert not marker.exists()
+
+
+# --------------------------------------------------------------------------------------
+# Point 10: refused PAN wording says whether the file named it or the user chose it
+# --------------------------------------------------------------------------------------
+
+
+def test_refused_pan_says_the_user_chose_it_when_it_came_from_the_picker(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Primary', 1, '2026-01-01')",
+            (PAN,),
+        )
+        conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, "
+            "owner_confirmed_at, status, created_at) VALUES "
+            "('demat', 'Broker', '1208160012345678', ?, 'single', '2026-01-01', 'active', '2026-01-01')",
+            (PAN,),
+        )
+    before = t153.counts(conn)
+    raw = t153.chavanni(t153.equity_row("1208160012345678", "", "4", "2026-04-10"))
+    prev = preview_import(conn, raw, "chosen.csv")
+    key = next(u.account_key for u in prev.unconfirmed_accounts if u.external_id == "1208160012345678")
+    with pytest.raises(IngestionError) as exc:
+        preview_import(conn, raw, "chosen.csv", pan_confirmations={key: OTHER_PAN})
+    assert t153.counts(conn) == before
+    msg = str(exc.value)
+    assert "belongs to PAN ******234F" in msg
+    assert "you chose PAN ******111Q" in msg
+    assert "the file names PAN" not in msg
+
+    # The same through the API preview answer.
+    with t153.client_for(cfg, conn) as client:
+        first = client.post(
+            "/api/imports/preview",
+            files={"file": ("chosen.csv", raw, "text/csv")},
+            headers=ORIGIN,
+        )
+        assert first.status_code == 200, first.text
+        key = next(
+            u["account_key"]
+            for u in first.json()["unconfirmed_accounts"]
+            if u["external_id"] == "1208160012345678"
+        )
+        import json
+
+        refused = client.post(
+            "/api/imports/preview",
+            files={"file": ("chosen.csv", raw, "text/csv")},
+            data={"pan_confirmations": json.dumps({key: OTHER_PAN})},
+            headers=ORIGIN,
+        )
+        assert refused.status_code == 400, refused.text
+        detail = refused.json()["detail"]
+        assert "you chose PAN ******111Q" in detail["message"]
+        assert "the file names PAN" not in detail["message"]
+        assert t153.counts(conn) == before
+    conn.close()
+
+
+def test_refused_pan_still_says_the_file_names_it_when_the_file_named_it(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Primary', 1, '2026-01-01')",
+            (PAN,),
+        )
+        conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, "
+            "owner_confirmed_at, status, created_at) VALUES "
+            "('demat', 'Broker', '1208160012345678', ?, 'single', '2026-01-01', 'active', '2026-01-01')",
+            (PAN,),
+        )
+    raw = t153.chavanni(t153.equity_row("1208160012345678", OTHER_PAN, "4", "2026-04-10"))
+    prev = preview_import(conn, raw, "named.csv")
+    assert any("the file names PAN ******111Q" in w for w in prev.warnings)
+    assert all("you chose PAN" not in w for w in prev.warnings)
+    with pytest.raises(IngestionError) as exc:
+        commit_import(conn, cfg, prev, raw)
+    msg = str(exc.value)
+    assert "the file names PAN ******111Q" in msg
+    assert "you chose PAN" not in msg
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Point 11: several new rows against several equal old rows
+# --------------------------------------------------------------------------------------
+
+
+def _buys(conn) -> list[Decimal]:
+    return sorted(
+        Decimal(r["quantity"])
+        for r in conn.execute(
+            "SELECT le.quantity FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+            "WHERE i.isin = ? AND le.event_type = 'BUY' AND le.event_type != 'REVERSAL' "
+            "AND NOT EXISTS (SELECT 1 FROM ledger_events v WHERE v.event_type = 'REVERSAL' "
+            "AND v.related_event_id = le.id)",
+            (undo.INFY,),
+        )
+    )
+
+
+def _old_two_buys() -> bytes:
+    return undo.tradebook(
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,10,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,10,1600.00,\n",
+    )
+
+
+def _new_two_buys() -> bytes:
+    return undo.tradebook(
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,11,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,11,1600.00,\n",
+    )
+
+
+def _preview(conn, raw: bytes, name: str, **kwargs):
+    prev = preview_import(conn, raw, name, **kwargs)
+    if prev.unconfirmed_accounts and not kwargs.get("pan_confirmations"):
+        prev = preview_import(
+            conn,
+            raw,
+            name,
+            pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+            **kwargs,
+        )
+    return prev
+
+
+def test_two_equal_old_buys_replaced_by_two_new_buys_names_each_old_row_and_gives_22(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = undo._setup_ledger(tmp_path)
+    old_id = undo._import(conn, cfg, _old_two_buys(), "old.csv")
+    old_rows = [
+        int(r["id"])
+        for r in conn.execute(
+            "SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+            "WHERE i.isin = ? AND le.event_type = 'BUY'",
+            (undo.INFY,),
+        )
+    ]
+    assert len(old_rows) == 2
+    new_raw = _new_two_buys()
+    prev = _preview(conn, new_raw, "new.csv")
+    conflicts = [d for d in prev.diff_events if d.status == "conflict"]
+    assert len(conflicts) == 2
+    named = [d.conflicting_event_id for d in conflicts]
+    assert len(set(named)) == 2
+    assert set(named) == set(old_rows)
+    done = commit_import(
+        conn,
+        cfg,
+        prev,
+        new_raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={d.row_index: "replace_existing" for d in conflicts},
+    )
+    assert _buys(conn) == [Decimal("11"), Decimal("11")]
+    assert sum(_buys(conn)) == Decimal("22")
+    # The old file is still live; undoing the new one puts both old rows back.
+    reverse_import(conn, done.import_file_id)
+    assert _buys(conn) == [Decimal("10"), Decimal("10")]
+    assert _buys(conn) == [Decimal("10"), Decimal("10")]
+    assert old_id
+    # Re-importing the new file, then reading it again, still replaces the two rows.
+    again = _preview(conn, new_raw, "new-again.csv")
+    conflicts2 = [d for d in again.diff_events if d.status == "conflict"]
+    assert len({d.conflicting_event_id for d in conflicts2}) == 2
+    done2 = commit_import(
+        conn,
+        cfg,
+        again,
+        new_raw,
+        pan_confirmations={u.account_key: PAN for u in again.unconfirmed_accounts},
+        conflict_resolutions={d.row_index: "replace_existing" for d in conflicts2},
+    )
+    assert _buys(conn) == [Decimal("11"), Decimal("11")]
+    reread_prev, saved, context = reread_import_preview(conn, cfg, done2.import_file_id)
+    assert context.nothing_changes is True
+    commit_reread_import(conn, cfg, reread_prev, saved, context)
+    assert _buys(conn) == [Decimal("11"), Decimal("11")]
+    reverse_import(conn, done2.import_file_id)
+    assert _buys(conn) == [Decimal("10"), Decimal("10")]
+    conn.close()
+
+
+def test_extra_new_rows_beyond_the_old_rows_are_new(tmp_path: Path) -> None:
+    cfg, conn = undo._setup_ledger(tmp_path)
+    undo._import(conn, cfg, _old_two_buys(), "old.csv")
+    old_rows = [
+        int(r["id"])
+        for r in conn.execute(
+            "SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+            "WHERE i.isin = ? AND le.event_type = 'BUY' ORDER BY le.id",
+            (undo.INFY,),
+        )
+    ]
+    new_raw = undo.tradebook(
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,11,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,11,1600.00,\n",
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,11,1600.00,\n",
+    )
+    prev = _preview(conn, new_raw, "extra.csv")
+    conflicts = [d for d in prev.diff_events if d.status == "conflict"]
+    news = [d for d in prev.diff_events if d.status == "new"]
+    assert len(conflicts) == 2 and len(news) == 1
+    assert {d.conflicting_event_id for d in conflicts} == set(old_rows)
+    # Replace the named rows: all three new rows are inserted (two replaced, one new), giving 33.
+    done = commit_import(
+        conn,
+        cfg,
+        prev,
+        new_raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={d.row_index: "replace_existing" for d in conflicts},
+    )
+    assert _buys(conn) == [Decimal("11"), Decimal("11"), Decimal("11")]
+    reverse_import(conn, done.import_file_id)
+    assert _buys(conn) == [Decimal("10"), Decimal("10")]
+    # Skipping the questions still adds the extra (new) row.
+    prev2 = _preview(conn, new_raw, "extra2.csv")
+    conflicts2 = [d for d in prev2.diff_events if d.status == "conflict"]
+    assert len(conflicts2) == 2
+    commit_import(
+        conn,
+        cfg,
+        prev2,
+        new_raw,
+        pan_confirmations={u.account_key: PAN for u in prev2.unconfirmed_accounts},
+        conflict_resolutions={d.row_index: "skip" for d in conflicts2},
+    )
+    assert _buys(conn) == [Decimal("10"), Decimal("10"), Decimal("11")]
+    conn.close()
+
+
+def test_cli_import_preview_shows_the_extra_new_row_and_two_conflicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    row = t153.equity_row(
+        "HOME-1", PAN, "10", "2026-04-10", isin=undo.INFY, ticker="INFY", name="Infosys Ltd"
+    )
+    t153.import_file(conn, cfg, t153.chavanni(row, row), "old.csv", pan=PAN)
+    new_row = t153.equity_row(
+        "HOME-1", PAN, "11", "2026-04-10", isin=undo.INFY, ticker="INFY", name="Infosys Ltd"
+    )
+    new_raw = t153.chavanni(new_row, new_row, new_row)
+    csv_path = tmp_path / "new.csv"
+    csv_path.write_bytes(new_raw)
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
+    from chavanni.cli.main import main as cli_main
+
+    cli_main(["import", str(csv_path)])
+    out = capsys.readouterr().out
+    assert "+1 new" in out and "!2 conflict" in out
+    conn.close()

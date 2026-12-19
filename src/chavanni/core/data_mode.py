@@ -154,14 +154,28 @@ def guard_sample_write(config: Config, path: Path) -> Path:
     return target
 
 
-def _sample_marker_ok(sdir: Path) -> bool:
+def _sample_marker_state(sdir: Path) -> str:
+    """The app's marker file: complete, partial (empty/half-written by the app) or foreign."""
     marker = sdir / SAMPLE_MARKER_FILENAME
     try:
-        if marker.is_symlink() or not marker.is_file():
-            return False
-        return marker.read_text(encoding="utf-8") == SAMPLE_MARKER_CONTENT
+        if marker.is_symlink():
+            return "foreign"
+        if not marker.exists():
+            return "missing"
+        if not marker.is_file():
+            return "foreign"
+        text = marker.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
-        return False
+        return "foreign"
+    if text == SAMPLE_MARKER_CONTENT:
+        return "complete"
+    if SAMPLE_MARKER_CONTENT.startswith(text):
+        return "partial"
+    return "foreign"
+
+
+def _sample_marker_ok(sdir: Path) -> bool:
+    return _sample_marker_state(sdir) == "complete"
 
 
 _SAMPLE_MARKER_TMP_RE = re.compile(
@@ -170,13 +184,18 @@ _SAMPLE_MARKER_TMP_RE = re.compile(
 
 
 def _is_own_marker_temp(path: Path) -> bool:
-    """A marker temp file this app wrote before an interrupted replace, never a stranger's file."""
+    """A marker temp file this app wrote before an interrupted write.
+
+    Its name is the app's temp pattern and its content is empty or a prefix of the marker, so a
+    write that stopped halfway is still recognised. A file with any other content is foreign.
+    """
     try:
         if path.is_symlink() or not path.is_file() or not _SAMPLE_MARKER_TMP_RE.match(path.name):
             return False
-        return path.read_text(encoding="utf-8") == SAMPLE_MARKER_CONTENT
+        text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return False
+    return SAMPLE_MARKER_CONTENT.startswith(text)
 
 
 def _folder_is_empty(path: Path) -> bool:
@@ -195,6 +214,48 @@ def _only_own_marker_temps(path: Path) -> bool:
     except OSError:
         return False
     return bool(entries) and all(_is_own_marker_temp(entry) for entry in entries)
+
+
+def _sample_folder_is_ours(sdir: Path) -> bool:
+    """Whether the sample folder is safe to rebuild/delete as this app's own.
+
+    A complete marker owns the folder as before. An empty or half-written marker owns it only
+    when nothing else is there except this app's own marker temp files: if anything else is
+    present we cannot be certain the app made it, so it is refused and never touched.
+    """
+    state = _sample_marker_state(sdir)
+    if state == "complete":
+        return True
+    try:
+        entries = list(sdir.iterdir())
+    except OSError:
+        return False
+    if not entries:
+        return True
+    if state == "partial":
+        return all(
+            entry.name == SAMPLE_MARKER_FILENAME or _is_own_marker_temp(entry)
+            for entry in entries
+        )
+    return all(_is_own_marker_temp(entry) for entry in entries)
+
+
+def _offending_sample_entry(sdir: Path) -> Path:
+    """The file that made us refuse a sample folder, to name it in the message."""
+    if _sample_marker_state(sdir) == "foreign":
+        return sdir / SAMPLE_MARKER_FILENAME
+    try:
+        entries = sorted(sdir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return sdir
+    for entry in entries:
+        if entry.name == SAMPLE_MARKER_FILENAME:
+            continue
+        if _is_own_marker_temp(entry):
+            continue
+        return entry
+    marker = sdir / SAMPLE_MARKER_FILENAME
+    return marker if marker.exists() or marker.is_symlink() else entries[0]
 
 
 def _write_sample_marker(sdir: Path) -> None:
@@ -238,11 +299,13 @@ def _check_sample_folder_for_creation(config: Config) -> Path:
             f"Cannot enter sample mode: {sdir} is in the way and was not created by Chavanni. "
             "Move it aside; nothing was deleted."
         )
-    if _sample_marker_ok(sdir) or _folder_is_empty(sdir) or _only_own_marker_temps(sdir):
+    if _sample_folder_is_ours(sdir) or _folder_is_empty(sdir):
         return sdir
+    offending = _offending_sample_entry(sdir)
     raise DataModeError(
         f"Cannot enter sample mode: {sdir} already exists and has no Chavanni sample marker "
-        f"({SAMPLE_MARKER_FILENAME}). Move it aside or use an empty folder; nothing was deleted."
+        f"({SAMPLE_MARKER_FILENAME}) for {offending}; that file was not created by Chavanni. "
+        "Move it aside; nothing was deleted."
     )
 
 
@@ -264,14 +327,12 @@ def _drop_sample_folder(config: Config) -> None:
         return
     if not sdir.is_dir():
         raise DataModeError(f"Refusing to remove {sdir}: it is not a sample data folder.")
-    if (
-        not _sample_marker_ok(sdir)
-        and not _folder_is_empty(sdir)
-        and not _only_own_marker_temps(sdir)
-    ):
+    if not _sample_folder_is_ours(sdir) and not _folder_is_empty(sdir):
+        offending = _offending_sample_entry(sdir)
         raise DataModeError(
             f"Refusing to delete {sdir}: it has no Chavanni sample marker "
-            f"({SAMPLE_MARKER_FILENAME}). Move it aside if you no longer need it."
+            f"({SAMPLE_MARKER_FILENAME}) for {offending}; that file was not created by "
+            "Chavanni. Move it aside if you no longer need it."
         )
     shutil.rmtree(sdir)
 

@@ -367,6 +367,73 @@ def preview_statement(
     ignored_ev_counts: dict[str, int] = {}
     ignored_inst_keys: set[str] = set()
     event_partners = parsed_event_partners(parsed.events)
+    used_conflict_ids: set[int] = set()
+
+    def _conflict_row_key(event_id: int) -> tuple[object, ...]:
+        row = conn.execute(
+            "SELECT event_type, trade_date, settle_date, quantity, price, amount, fees, currency "
+            "FROM ledger_events WHERE id = ?",
+            (int(event_id),),
+        ).fetchone()
+        if row is None:
+            return ("missing", int(event_id))
+
+        def dec(value: object) -> str:
+            try:
+                return format(Decimal(str(value)).normalize(), "f")
+            except Exception:  # noqa: BLE001
+                return str(value)
+
+        return (
+            str(row["event_type"]),
+            str(row["trade_date"]),
+            str(row["settle_date"] or ""),
+            dec(row["quantity"]),
+            dec(row["price"]),
+            dec(row["amount"]),
+            dec(row["fees"]),
+            str(row["currency"]),
+        )
+
+    def _pick_conflict_row(
+        same_day: list[sqlite3.Row], cross: list[sqlite3.Row]
+    ) -> tuple[sqlite3.Row | None, bool, list[int]]:
+        """The clashing old row this question should name.
+
+        When the old rows are equal copies of one another, each new row in this file names a
+        different copy, and any rows beyond the copies are new. With distinct old rows the
+        first clashing row is named as before (so one answer never touches an unrelated row).
+        """
+        candidates: list[tuple[sqlite3.Row, bool]] = [
+            (row, True) for row in same_day
+        ] + [(row, False) for row in cross]
+        seen: set[int] = set()
+        ordered: list[tuple[sqlite3.Row, bool]] = []
+        for row, from_same_day in candidates:
+            event_id = int(row["id"])
+            if event_id in seen:
+                continue
+            seen.add(event_id)
+            ordered.append((row, from_same_day))
+        if not ordered:
+            return None, False, []
+        keys = [_conflict_row_key(int(row["id"])) for row, _kind in ordered]
+        has_equal_old_rows = len(set(keys)) < len(keys)
+        if has_equal_old_rows:
+            chosen = next(
+                ((row, kind) for row, kind in ordered if int(row["id"]) not in used_conflict_ids),
+                None,
+            )
+            if chosen is None:
+                return None, False, []
+        else:
+            chosen = ordered[0]
+        chosen_row, from_same_day = chosen
+        chosen_id = int(chosen_row["id"])
+        clashing_ids = [chosen_id] + [
+            int(row["id"]) for row, _kind in ordered if int(row["id"]) != chosen_id
+        ]
+        return chosen_row, from_same_day, clashing_ids
 
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
@@ -495,6 +562,8 @@ def preview_statement(
                     f"{crow['external_id']} (#{crow['id']})"
                 )
         clashing: list[int] = []
+        srows: list[sqlite3.Row] = []
+        crows: list[sqlite3.Row] = []
         if (
             status == "new"
             and acc_id is not None
@@ -503,36 +572,35 @@ def preview_statement(
             and not ev.detail.get("cdsl_depository_txn")
         ):
             srows = _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev)
-            if srows:
-                srow = srows[0]
-                status = "conflict"
-                clashing = [int(r["id"]) for r in srows]
-                conflicting_id = int(srow["id"])
-                reason = (
-                    f"Same-day {ev.event_type} exists (#{srow['id']}: "
-                    f"{srow['quantity']} units, ₹{srow['amount']})"
-                )
 
         # Depository rows are settled against broker trades by the settlement rule, not matched
         # row by row here (issue #14).
         if (
-            status in ("new", "conflict")
+            status == "new"
             and eff_pan
             and inst_row is not None
             and not is_opening_only
             and not ev.detail.get("cdsl_depository_txn")
         ):
             crows = _cross_source_conflicts(conn, eff_pan, int(inst_row["id"]), acc_id, ev)
-            clashing += [int(r["id"]) for r in crows]
-            if crows and status == "new":
-                crow = crows[0]
+
+        if status == "new" and (srows or crows):
+            chosen, from_same_day, clashing = _pick_conflict_row(srows, crows)
+            if chosen is not None:
                 status = "conflict"
-                conflicting_id = int(crow["id"])
-                other_lbl = redact_text(f"{crow['institution']} · {crow['external_id']}")
-                reason = (
-                    f"Cross-source match in {other_lbl} (#{crow['id']} on {crow['trade_date']}: "
-                    f"{crow['quantity']} units, ₹{crow['amount']})"
-                )
+                conflicting_id = int(chosen["id"])
+                used_conflict_ids.add(conflicting_id)
+                if from_same_day:
+                    reason = (
+                        f"Same-day {ev.event_type} exists (#{chosen['id']}: "
+                        f"{chosen['quantity']} units, ₹{chosen['amount']})"
+                    )
+                else:
+                    other_lbl = redact_text(f"{chosen['institution']} · {chosen['external_id']}")
+                    reason = (
+                        f"Cross-source match in {other_lbl} (#{chosen['id']} on {chosen['trade_date']}: "
+                        f"{chosen['quantity']} units, ₹{chosen['amount']})"
+                    )
 
         if status == "conflict" and clashing:
             decision_pan = account_pans.get(ev.account_key) or ""

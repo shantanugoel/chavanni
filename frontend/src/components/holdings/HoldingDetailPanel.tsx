@@ -48,6 +48,7 @@ export interface HoldingDetailPanelProps {
   onFmvChanged: () => Promise<void>;
   pans?: PanDto[];
   accounts?: AccountDto[];
+  returnFocusKey?: unknown;
 }
 
 
@@ -74,6 +75,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onFmvChanged,
   pans,
   accounts = [],
+  returnFocusKey,
 }) => {
   const ownerByAccount = useMemo(
     () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
@@ -286,6 +288,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
           : undefined
       }
       onClose={onClose}
+      returnFocusKey={returnFocusKey}
     >
       {detail && (
         <div className="space-y-4 text-[13px]">

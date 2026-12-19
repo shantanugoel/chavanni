@@ -35,6 +35,7 @@ export interface HoldingsPageProps {
   summary?: HoldingsSummaryResponse | null;
   accounts?: AccountDto[];
   onDataChanged?: () => Promise<void>;
+  notice?: string | null;
 }
 
 export const HoldingsPage: React.FC<HoldingsPageProps> = ({
@@ -55,6 +56,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   summary = null,
   accounts = [],
   onDataChanged,
+  notice = null,
 }) => {
   const ownerByAccount = useMemo(
     () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
@@ -149,6 +151,14 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         </div>
       </div>
 
+      {notice && (
+        <div
+          role="status"
+          className="p-2.5 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold"
+        >
+          {notice}
+        </div>
+      )}
       <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
 
       {actionMsg && (

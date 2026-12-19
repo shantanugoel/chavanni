@@ -121,7 +121,11 @@ export function LedgerTable<T>({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {renderToolbar && renderToolbar(filteredRows.map((r) => r.original))}
-          <span className="text-[12px] text-[var(--cv-ink-muted)] whitespace-nowrap">
+          <span
+            className={`text-[12px] text-[var(--cv-ink-muted)] whitespace-nowrap ${
+              renderCards ? "hidden md:inline" : ""
+            }`}
+          >
             {globalFilter
               ? `Showing ${filteredRows.length} of ${data.length}`
               : `${data.length} ${data.length === 1 ? "row" : "rows"}`}
@@ -184,7 +188,15 @@ export function LedgerTable<T>({
                     <tr
                       data-selected={isSelected ? "true" : undefined}
                       tabIndex={onRowClick ? 0 : undefined}
-                      onClick={onRowClick ? () => onRowClick(row.original) : undefined}
+                      onClick={
+                        onRowClick
+                          ? (e) => {
+                              // A focused row is the place Esc returns to when its panel closes.
+                              e.currentTarget.focus({ preventScroll: true });
+                              onRowClick(row.original);
+                            }
+                          : undefined
+                      }
                       onKeyDown={
                         onRowClick
                           ? (e) => {

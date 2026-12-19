@@ -210,6 +210,14 @@
   padding: 5px 8px;
 }
 
+@media (max-width: 639px) {
+  .cv-ledger-table.cv-transactions-table th,
+  .cv-ledger-table.cv-transactions-table td {
+    padding-left: 3px;
+    padding-right: 3px;
+  }
+}
+
 .cv-ledger-table tbody tr {
   transition: background-color 110ms ease-out;
 }

@@ -32,13 +32,16 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
     () => holdings.find((h) => String(h.instrument_id) === form.instrument_id),
     [holdings, form.instrument_id]
   );
-  const selectedAccount = useMemo(() => {
-    const matching = accountsForHolding(accounts, holding);
-    return matching.find((a) => String(a.id) === form.account_id) || matching[0];
-  }, [accounts, holding, form.account_id]);
+  const matchingAccounts = useMemo(
+    () => accountsForHolding(accounts, holding),
+    [accounts, holding]
+  );
+  const selectedAccount = useMemo(
+    () => matchingAccounts.find((a) => String(a.id) === form.account_id) || null,
+    [matchingAccounts, form.account_id]
+  );
   const submit = async (confirmShortfall: boolean) => {
-    const matching = accountsForHolding(accounts, holding);
-    const account = matching.find((a) => String(a.id) === form.account_id) || matching[0];
+    const account = selectedAccount;
     if (!account) return;
     setBusy(true);
     try {
@@ -69,10 +72,17 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
   };
   useEffect(() => {
     if (!form.instrument_id && holdings.length > 0) {
+      const first = holdings[0];
+      const matching = accountsForHolding(accounts, first);
       setForm((prev) => ({
         ...prev,
-        instrument_id: String(holdings[0].instrument_id),
-        account_id: prev.account_id || (accounts[0] ? String(accounts[0].id) : ""),
+        instrument_id: String(first.instrument_id),
+        account_id:
+          matching.length === 1
+            ? String(matching[0].id)
+            : matching.some((a) => String(a.id) === prev.account_id)
+            ? prev.account_id
+            : "",
       }));
     }
   }, [accounts, holdings, form.instrument_id]);
@@ -114,7 +124,12 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
               setForm({
                 ...form,
                 instrument_id: inst,
-                account_id: matching[0] ? String(matching[0].id) : form.account_id,
+                account_id:
+                  matching.length === 1
+                    ? String(matching[0].id)
+                    : matching.some((a) => String(a.id) === form.account_id)
+                    ? form.account_id
+                    : "",
               });
             }}
             className={field}
@@ -150,20 +165,39 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
           </label>
           <button
             type="submit"
-            disabled={busy || holdings.length === 0}
+            disabled={busy || holdings.length === 0 || !selectedAccount}
             className="px-3 py-2 rounded-[6px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50"
           >
             Save
           </button>
         </div>
       </div>
-      {selectedAccount && (
-        <p className="text-[11px] text-[var(--cv-ink-muted)]">
-          Account:{" "}
-          <span className="font-semibold text-[var(--cv-ink)]">
-            {accountNameWithOwner(selectedAccount.label, selectedAccount.owner_pan)}
-          </span>
-        </p>
+      {matchingAccounts.length > 1 ? (
+        <label className="block max-w-sm">
+          <span className={labelCls}>Account</span>
+          <select
+            required
+            value={form.account_id}
+            onChange={(e) => setForm({ ...form, account_id: e.target.value })}
+            className={field}
+          >
+            <option value="">Select account…</option>
+            {matchingAccounts.map((a) => (
+              <option key={a.id} value={String(a.id)}>
+                {accountNameWithOwner(a.label, a.owner_pan)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        selectedAccount && (
+          <p className="text-[11px] text-[var(--cv-ink-muted)]">
+            Account:{" "}
+            <span className="font-semibold text-[var(--cv-ink)]">
+              {accountNameWithOwner(selectedAccount.label, selectedAccount.owner_pan)}
+            </span>
+          </p>
+        )
       )}
       <p className="text-[11px] text-[var(--cv-ink-muted)]">
         A charge (for example, a scheme charge taken by cancelling units) removes units without
