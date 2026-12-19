@@ -41,10 +41,11 @@ def export_ledger_csv(
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
+    filename = "chavanni_sample_ledger.csv" if cfg.sample_mode else "chavanni_ledger.csv"
     return PlainTextResponse(
         content=build_ledger_csv(conn, pan),
         media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="chavanni_ledger.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
@@ -61,8 +62,9 @@ def export_ledger_zip(
             status_code=400,
             detail="A complete ledger archive covers the whole household; clear the person filter to export it.",
         )
+    filename = "chavanni_sample_ledger.zip" if cfg.sample_mode else "chavanni_ledger.zip"
     return Response(
         content=export_ledger_archive(conn),
         media_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="chavanni_ledger.zip"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

@@ -140,6 +140,8 @@ def configure_second_backup_folder(
     """Validate a setting save and mark the folder only when the user explicitly confirms it."""
     from pathlib import Path as _Path
 
+    if config.sample_mode:
+        raise SecondBackupError("Not available with sample data.")
     text = str(value).strip()
     if not text:
         return "", None
@@ -340,6 +342,8 @@ def write_second_copy(
     writer: Callable[..., int],
 ) -> Path:
     """Write one checked copy to the second folder under a name this app owns."""
+    if config.sample_mode:
+        raise SecondBackupError("Not available with sample data.")
     ensure_second_folder_ready(folder, config)
     subdir = ensure_second_subdir(folder, kind, config)
     dest = _choose_dest_path(subdir, date_label, install_id)

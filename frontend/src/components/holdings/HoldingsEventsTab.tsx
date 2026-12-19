@@ -1,6 +1,7 @@
 import { Trash2 } from "lucide-react";
 import React from "react";
 import { ApiError } from "../../lib/api";
+import { EmptyState } from "../common/EmptyState";
 import { LedgerTable } from "../common/LedgerTable";
 import { HoldingsEventEditForm } from "./HoldingsEventEditForm";
 import type { HoldingsEventsState } from "../../hooks/useHoldingsEvents";
@@ -31,12 +32,31 @@ export const HoldingsEventsTab: React.FC<{
     setConfirmDeleteEvId,
     onDeleteEvent,
   } = ev;
+  if (ev.evFilter === "all" && filteredEvents.length === 0) {
+    return (
+      <EmptyState title="No transactions yet">
+        <p>
+          Imported statements and manual entries will be listed here as buys, sells, dividends,
+          interest, contributions and transfers, with their dates, amounts and quality checks.
+        </p>
+        <p className="mt-2">
+          Import a statement or add a transaction from Holdings to get started.
+        </p>
+      </EmptyState>
+    );
+  }
+
   return (
     <div className="space-y-3">
       <HoldingsEventEditForm ev={ev} onEditEvent={onEditEvent} />
           <LedgerTable
             data={filteredEvents}
             columns={eventColumns}
+            emptyMessage={
+              evFilter === "all"
+                ? "No transactions yet. Imported statements and manual entries will be listed here as buys, sells, dividends and contributions."
+                : "No transactions match this filter."
+            }
             getRowId={(r) => r.id}
             numericColumnIds={["quantity", "price", "amount"]}
             onRowClick={(e) => onSelectInstrument(e.instrument_id)}

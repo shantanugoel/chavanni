@@ -89,7 +89,7 @@ SOURCE_LABELS: dict[str, str] = {
     "cas_nsdl": "NSDL Demat CAS",
     "cas_cdsl": "CDSL Demat CAS",
     "zerodha_tradebook": "Zerodha tradebook",
-    "cdsl_dpc9": "CDSL Easi DPC9",
+    "cdsl_dpc9": "CDSL Easi transaction file",
     "chavanni_csv": "Chavanni CSV",
 }
 
@@ -645,7 +645,7 @@ def second_backup_status(
         "last_attempt_status": None,
         "same_device": None,
     }
-    if not configured:
+    if cfg.sample_mode or not configured:
         return out
     folder = Path(configured)
     out["configured_path"] = str(folder)

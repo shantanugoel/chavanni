@@ -664,7 +664,18 @@ def create_mcp_server(
     config: Config | None = None, *, ledger_cache: LedgerCache | None = None
 ) -> MCPServer:
     cfg = config or Config.load()
-    mcp = MCPServer("Chavanni")
+    source = "sample" if cfg.sample_mode else "real"
+    mcp = MCPServer(
+        "Chavanni",
+        instructions=(
+            f"Read-only access to the {source} Chavanni data set. "
+            + (
+                "The CLI and MCP use the real installation unless --sample is passed."
+                if not cfg.sample_mode
+                else "Sample data only; the real installation is not read or changed."
+            )
+        ),
+    )
     # Over HTTP every request carries a token scope, set by the middleware. `create_http_mcp_asgi`
     # turns this on; a request that reaches a tool without one is refused rather than served in full.
     mcp.chavanni_require_token_scope = False  # type: ignore[attr-defined]
@@ -1819,6 +1830,18 @@ class BearerTokenMcpMiddleware:
                 await send({"type": "websocket.close", "code": 1008})
             return
 
+        source = b"sample" if self.config.sample_mode else b"real"
+        original_send = send
+
+        async def send_with_source(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                hdrs = list(message.get("headers", []))
+                if not any(k.lower() == b"x-chavanni-data-source" for k, _ in hdrs):
+                    hdrs.append((b"x-chavanni-data-source", source))
+                message = {**message, "headers": hdrs}
+            await original_send(message)
+
+        send = send_with_source
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
         auth_hdr = headers.get(b"authorization", b"").decode("latin1")
         token = ""
@@ -1912,8 +1935,24 @@ def _recover_mcp_config(config: Config | None) -> Config:
     return cfg
 
 
+def _say_data_source(config: Config) -> None:
+    if config.sample_mode:
+        print(
+            f"Chavanni MCP: using sample data ({config.db_path}); real data is not read.",
+            file=sys.stderr,
+            flush=True,
+        )
+    else:
+        print(
+            f"Chavanni MCP: using real data ({config.db_path}); pass --sample to use sample data.",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def run_mcp_stdio(config: Config | None = None) -> None:
     cfg = _recover_mcp_config(config)
+    _say_data_source(cfg)
     server = create_mcp_server(cfg)
     server.run(transport="stdio")
 
@@ -1966,6 +2005,7 @@ def run_mcp_http(
     TLS-terminating reverse proxy in front, or use the `/mcp` route of `chavanni web`.
     """
     cfg = _recover_mcp_config(config)
+    _say_data_source(cfg)
     _warn_if_exposed(host, port)
     # Mask PAN-shaped text and tokens in access and error logs, like `chavanni web` (issue #30, #31).
     uvicorn.run(

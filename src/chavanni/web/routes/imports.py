@@ -63,7 +63,7 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_PREVIEW_CACHE: dict[str, tuple[ImportPreview, bytes, datetime]] = {}
+_PREVIEW_CACHE: dict[str, tuple[ImportPreview, bytes, datetime, str, int]] = {}
 _PREVIEW_LOCK = Lock()
 _MAX_PREVIEW_CACHE = 128
 _MAX_IMPORT_BYTES = 50 * 1024 * 1024
@@ -170,15 +170,26 @@ def api_import_preview(
     for key in account_keys - set(public_accounts):
         public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
     token = secrets.token_urlsafe(18)
+    data_ctx = getattr(request.state, "data_context", None)
+    preview_mode = data_ctx.mode if data_ctx is not None else "real"
+    preview_generation = data_ctx.generation if data_ctx is not None else 0
     with _PREVIEW_LOCK:
         now = datetime.now(UTC)
-        expired = [k for k, (_, _, ts) in _PREVIEW_CACHE.items() if now - ts > timedelta(minutes=30)]
+        expired = [
+            k for k, (_, _, ts, _, _) in _PREVIEW_CACHE.items() if now - ts > timedelta(minutes=30)
+        ]
         for k in expired:
             _PREVIEW_CACHE.pop(k, None)
         while len(_PREVIEW_CACHE) >= _MAX_PREVIEW_CACHE:
             oldest_tok = min(_PREVIEW_CACHE, key=lambda k: _PREVIEW_CACHE[k][2])
             _PREVIEW_CACHE.pop(oldest_tok, None)
-        _PREVIEW_CACHE[token] = (prev, raw, now)
+        _PREVIEW_CACHE[token] = (
+            prev,
+            raw,
+            now,
+            preview_mode,
+            preview_generation,
+        )
 
     return ImportPreviewResponse(
         preview_token=token,
@@ -287,7 +298,15 @@ def api_import_commit(
         entry = _PREVIEW_CACHE.get(body.preview_token)
     if entry is None:
         raise HTTPException(status_code=400, detail="Import preview expired. Please upload the file again.")
-    prev, raw, _ = entry
+    prev, raw, _ts, preview_mode, preview_generation = entry
+    data_ctx = getattr(request.state, "data_context", None)
+    current_mode = data_ctx.mode if data_ctx is not None else "real"
+    current_generation = data_ctx.generation if data_ctx is not None else 0
+    if preview_mode != current_mode or preview_generation != current_generation:
+        raise HTTPException(
+            status_code=400,
+            detail="The data changed since this preview was made. Please upload the file again.",
+        )
     _public_by_internal, internal_by_public = _public_depository_group_keys(
         prev.depository_groups
     )

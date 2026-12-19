@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from chavanni.core.config import Config
+from chavanni.core.data_mode import DataModeController
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.permissions import (
     ensure_private_dir,
@@ -32,6 +33,7 @@ from chavanni.web.routes import (
     nps,
     portfolio,
     reconcile,
+    sample,
     settings,
     spa,
     tax,
@@ -140,6 +142,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             cfg = Config.load(data_dir=cfg.data_dir, config_dir=cfg.config_dir)
         _tighten_data_permissions(cfg)
     ledger_cache = LedgerCache(cfg.db_path)
+    # The real cache also serves MCP (which always reads the real installation). The controller
+    # owns a separate cache for sample data.
+    data_mode = DataModeController(
+        cfg, ledger_cache, prepare_sample=tighten_permissions
+    )
     mcp_server = create_mcp_server(cfg, ledger_cache=ledger_cache)
     mcp_asgi = create_http_mcp_asgi(cfg, mcp_server)
 
@@ -148,6 +155,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         with _single_web_process_lock(cfg):
             async with mcp_server.session_manager.run():
                 yield
+            data_mode.close()
             _app.state.ledger_cache.close()
 
     # No interactive API docs and no public schema: Swagger UI and ReDoc load scripts from a CDN,
@@ -173,6 +181,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         )
 
     app.state.config = cfg
+    app.state.real_config = cfg
+    app.state.data_mode = data_mode
     app.state.auth_limits = AuthRateLimits()
     app.state.ledger_cache = ledger_cache
 
@@ -190,6 +200,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     # --- Routers ---
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(sample.router)
     app.include_router(portfolio.router)
     app.include_router(nps.router)
     app.include_router(tax.instrument_router)

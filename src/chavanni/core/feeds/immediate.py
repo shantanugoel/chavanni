@@ -153,7 +153,8 @@ def refresh_instruments(
     Every feed is best-effort: a network failure is returned under `errors` and never raised, so
     this is safe to run after an import or in a background thread. Tests pass a mock `http` client.
     """
-    del config  # kept for callers that only have the app config; no files are needed here
+    if config.sample_mode:
+        return {"instruments": [], "results": {}, "errors": {}}
     ids = sorted({int(i) for i in instrument_ids})
     empty: dict[str, Any] = {"instruments": [], "results": {}, "errors": {}}
     if not ids:
@@ -287,12 +288,18 @@ def _has_work(config: Config) -> bool:
 
 def _worker_loop(config: Config) -> None:
     global _running, _pending, _worker_thread
+    from chavanni.core.data_mode import read_active_mode
+
     while True:
         conn: sqlite3.Connection | None = None
         try:
-            config.ensure_dirs()
-            conn = connect_rw(config.db_path)
-            result = refresh_missing_prices(conn, config)
+            if config.sample_mode or read_active_mode(config) == "sample":
+                # A switch to sample data stops network work; the next real action can ask again.
+                result = {"instruments": [], "results": {}, "errors": {}}
+            else:
+                config.ensure_dirs()
+                conn = connect_rw(config.db_path)
+                result = refresh_missing_prices(conn, config)
             if result["errors"]:
                 log.warning("Immediate price refresh had errors: %s", result["errors"])
         except Exception:
@@ -312,6 +319,8 @@ def _worker_loop(config: Config) -> None:
 def schedule_price_refresh(config: Config) -> threading.Thread | None:
     """Start one background refresh if something is left to ask for; queue one more run if busy."""
     global _running, _pending, _worker_thread
+    if config.sample_mode:
+        return None
     with _state_lock:
         if _running:
             if _has_work(config):

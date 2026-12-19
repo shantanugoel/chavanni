@@ -23,6 +23,7 @@ export interface HoldingsPageProps {
   selectedPan?: string;
   selectedInstrumentId?: number | null;
   privacy: boolean;
+  sampleMode?: boolean;
   onSelectInstrument: (id: number | null) => void;
   onOpenManualPanel: () => void;
   onOpenInbox: () => void;
@@ -42,6 +43,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   selectedPan,
   selectedInstrumentId = null,
   privacy,
+  sampleMode = false,
   onSelectInstrument,
   onOpenManualPanel,
   onOpenInbox,
@@ -111,7 +113,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           </button>
           <a
             href="/api/export/ledger.zip"
-            download="chavanni_ledger.zip"
+            download={sampleMode ? "chavanni_sample_ledger.zip" : "chavanni_ledger.zip"}
             title="Complete importable ledger archive: portfolio, history, corporate actions, tax-class choices and settings"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
           >
@@ -124,7 +126,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 ? `/api/export/ledger.csv?pan_id=${encodeURIComponent(selectedPan)}`
                 : "/api/export/ledger.csv"
             }
-            download="chavanni_ledger.csv"
+            download={sampleMode ? "chavanni_sample_ledger.csv" : "chavanni_ledger.csv"}
             title="Current ledger events as CSV"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
           >

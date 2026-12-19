@@ -192,7 +192,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     <RightPanel
       open={open}
       title="Add manual transaction or asset"
-      subtitle="Appends an immutable ledger event"
+      subtitle="Adds a dated transaction you can edit or reverse later"
       onClose={onClose}
     >
       <form onSubmit={submitManual} className="space-y-3 text-[13px]">
@@ -290,7 +290,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           disabled={busy}
           className="w-full py-2 px-3 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] font-semibold transition-colors"
         >
-          {busy ? "Recording event…" : "Append ledger event"}
+          {busy ? "Saving…" : "Save transaction"}
         </button>
       </form>
     </RightPanel>
