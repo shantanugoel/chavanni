@@ -1114,6 +1114,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     inst_kind=kind,
                     institution=body.account_institution,
                     external_id=body.account_external_id,
+                    account_id=body.account_id,
                     file_isins=(body.isin,) if body.isin else None,
                     now=now,
                 )

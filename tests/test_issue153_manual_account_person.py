@@ -155,7 +155,6 @@ def counts(conn) -> tuple[int, int, int]:
 def manual(client: TestClient, **overrides: object):
     body: dict[str, object] = {
         "pan": PAN,
-        "account_institution": "Manual",
         "account_external_id": "HOME-1",
         "kind": "equity",
         "isin": HDFC,
@@ -384,8 +383,6 @@ def test_each_manual_kind_uses_resolve_account(tmp_path: Path, kind: str, extra:
     cfg, conn = setup(tmp_path)
     with client_for(cfg, conn) as client:
         base = {"kind": kind, **extra}
-        if kind in ("epf", "ppf", "custom"):
-            base["account_institution"] = "Manual"
         r1 = manual(client, **{**base, "pan": PAN, "quantity": extra["quantity"], "amount": extra["amount"]})
         assert r1.status_code == 200, r1.text
         r2 = manual(
@@ -717,6 +714,94 @@ def test_depository_number_is_recognised_without_the_depository(
     conn.close()
 
 
+@pytest.mark.parametrize("institution", [None, "Made Up Broking"])
+def test_typed_name_finds_this_persons_account_of_a_file(
+    tmp_path: Path, institution: str | None
+) -> None:
+    """Review of PR #157: the entry went to a new account and the gain was wrong."""
+    cfg, conn = setup(tmp_path)
+    raw = chavanni(
+        equity_row("HOME-1", PAN, "10", "2024-04-10", institution=institution),
+        equity_row("HOME-1", PAN, "10", "2025-06-10", institution=institution, event_type="SELL"),
+        header=csv_header(institution=institution is not None),
+    )
+    import_file(conn, cfg, raw, "a.csv", pan=PAN)
+    accounts = active_accounts(conn)
+    with client_for(cfg, conn) as client:
+        r = manual(
+            client, account_external_id="home-1", price="50", amount="500", trade_date="2023-04-10"
+        )
+        assert r.status_code == 200, r.text
+    assert active_accounts(conn) == accounts
+    rep = replay_lots(load_ledger(conn))
+    assert [lot.acq_date.isoformat() for lot in rep.open_lots] == ["2024-04-10"]
+    conn.close()
+
+
+def test_file_after_manual_entry_uses_the_same_account(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with client_for(cfg, conn) as client:
+        assert manual(client).status_code == 200
+        assert manual(client, pan=OTHER_PAN, quantity="4", amount="400").status_code == 200
+    accounts = active_accounts(conn)
+    raw = chavanni(
+        equity_row("HOME-1", PAN, "2", "2026-05-10"),
+        equity_row("HOME-1", OTHER_PAN, "3", "2026-05-10"),
+    )
+    import_file(conn, cfg, raw, "both.csv")
+    assert active_accounts(conn) == accounts
+    assert units(conn, HDFC, PAN) == Decimal("12")
+    assert units(conn, HDFC, OTHER_PAN) == Decimal("7")
+    conn.close()
+
+
+def test_two_own_accounts_with_one_name_are_chosen_from_the_list(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    for number, institution in enumerate(("Broking A", "Broking B"), start=1):
+        raw = chavanni(
+            equity_row("HOME-1", PAN, "10", f"2026-04-1{number}", institution=institution),
+            header=csv_header(institution=True),
+        )
+        import_file(conn, cfg, raw, f"{number}.csv", pan=PAN)
+    accounts, before = active_accounts(conn), counts(conn)
+    with client_for(cfg, conn) as client:
+        unclear = manual(client, quantity="4", amount="400", trade_date="2026-05-10")
+        assert unclear.status_code == 400, unclear.text
+        assert "Broking A · HOME-1, Broking B · HOME-1" in unclear.json()["detail"]
+        assert PAN not in unclear.json()["detail"]
+        assert counts(conn) == before
+        picked = manual(
+            client, quantity="4", amount="400", trade_date="2026-05-10",
+            account_external_id=None, account_id=str(accounts[1][0]),
+        )
+        assert picked.status_code == 200, picked.text
+        assert picked.json()["account_id"] == accounts[1][0]
+    assert active_accounts(conn) == accounts
+    conn.close()
+
+
+def test_picked_account_must_fit_the_person_and_the_asset(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    epf = {
+        "kind": "epf", "event_type": "CONTRIBUTION", "isin": None, "ticker": None,
+        "name": "Employees Provident Fund", "quantity": "1", "price": "1", "amount": "1000",
+    }
+    with client_for(cfg, conn) as client:
+        shares = manual(client).json()["account_id"]
+        fund = manual(client, **epf).json()["account_id"]
+        accounts, before = active_accounts(conn), counts(conn)
+        for pan, account_id, extra in (
+            (OTHER_PAN, shares, {}),
+            (PAN, fund, {}),
+            (PAN, shares, epf),
+            (PAN, 9999, {}),
+        ):
+            r = manual(client, pan=pan, account_id=account_id, **extra)
+            assert r.status_code == 400, r.text
+            assert counts(conn) == before and active_accounts(conn) == accounts
+    conn.close()
+
+
 def test_spaces_around_an_account_name_do_not_make_a_second_account(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     with client_for(cfg, conn) as client:
@@ -742,7 +827,6 @@ def test_manual_folio_with_default_institution_still_refuses_other_pan(tmp_path:
             isin=FUND_ISIN,
             ticker="PPFAS",
             name="Made Up Fund",
-            account_institution="Manual",
             account_external_id="12345678/90",
             quantity="4",
             amount="400",

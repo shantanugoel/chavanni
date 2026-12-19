@@ -5,6 +5,7 @@ import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { RightPanel } from "../shell/RightPanel";
+import { chosenAccountId } from "../../lib/manualAccounts";
 import { ManualEventFields } from "./ManualEventFields";
 
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
@@ -65,7 +66,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     employee_amount: "",
     employer_amount: "",
     taxable_corpus: "",
-    account_institution: "Manual",
+    account_id: "",
     account_external_id: "",
   });
 
@@ -144,7 +145,11 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       mForm.amount ||
       (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
     const payload: Record<string, string> = { ...mForm, amount: amt };
-    if (!payload.account_external_id.trim()) delete payload.account_external_id;
+    // The picked account counts; a name is sent only without one.
+    const accountId = chosenAccountId(accounts, mForm);
+    if (accountId) payload.account_id = accountId;
+    else delete payload.account_id;
+    if (accountId || !payload.account_external_id.trim()) delete payload.account_external_id;
     if (!(mForm.kind === "epf" && mForm.event_type === "CONTRIBUTION")) {
       delete payload.employee_amount;
       delete payload.employer_amount;
