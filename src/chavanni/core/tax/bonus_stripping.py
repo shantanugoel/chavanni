@@ -38,7 +38,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -55,7 +55,11 @@ from chavanni.core.ledger.models import (
     OpenLot,
     ReplayResult,
 )
-from chavanni.core.ledger.quality import BONUS_CREDIT_KEY, is_bonus_credit
+from chavanni.core.ledger.quality import (
+    BONUS_CREDIT_KEY,
+    effective_fmv_2018_per_unit,
+    is_bonus_credit,
+)
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
     add_months,
@@ -354,12 +358,18 @@ def match_tax_outcome(
     cost_of_acq = actual_cost
     fmv_total: Decimal | None = None
     grandfathered = False
+    fmv_unit = effective_fmv_2018_per_unit(
+        ledger,
+        match.instrument_id,
+        fmv_2018_per_unit=getattr(match, "fmv_2018_per_unit", None),
+        fmv_2018_carried=getattr(match, "fmv_2018_carried", False),
+    )
     if (
         decision.section == "112A"
         and grandfathering_applies(match.acq_date, match.split_date)
-        and match.instrument_id in ledger.nav_2018
+        and fmv_unit is not None
     ):
-        fmv_total = ledger.nav_2018[match.instrument_id] * match.units
+        fmv_total = fmv_unit * match.units
         deemed = max(actual_cost, min(fmv_total, match.sale_amount))
         if deemed > actual_cost:
             grandfathered = True
@@ -859,9 +869,11 @@ def apply_bonus_stripping_day(
     pending_effects: list[BonusEffect],
     tracker: BonusTransferTracker,
     transfer_in_events: list[tuple[date, int, Decimal]],
+    all_transfer_in_events: list[tuple[date, int, Decimal]] | None = None,
     scheme_class_fn,
     statement_credits: list[StatementBonusCredit] = (),
     statement_credit_remaining: Mapping[int, Decimal] | None = None,
+    matched_out_event_ids: Collection[int] = (),
 ) -> list[PendingBonusUpdate]:
     """Apply s.94(8) / s.175(9)-(10) at the end of one replay day (issue #62), and warn on
     statement bonus credits with no saved bonus action (#125)."""
@@ -875,6 +887,7 @@ def apply_bonus_stripping_day(
         if (
             m.sell_event_type == "TRANSFER_OUT"
             and m.sale_price_known
+            and m.sell_event_id not in matched_out_event_ids
             and m.bonus_action_id is not None
             and m.units > ZERO
         ):
@@ -887,6 +900,7 @@ def apply_bonus_stripping_day(
         if (
             m.sell_event_type == "TRANSFER_OUT"
             and m.sale_price_known
+            and m.sell_event_id not in matched_out_event_ids
             and m.statement_bonus_credit_id is not None
             and m.units > ZERO
         ):
@@ -980,9 +994,21 @@ def apply_bonus_stripping_day(
         return _units_as_on(tracker.left.get(action_id, ()), day, actions)
 
     def moved_counts(rec: date, tracked: Decimal, left: Decimal) -> tuple[Decimal, Decimal, Decimal]:
-        """(tracked, moved, incoming_units) for one bonus at the end of this day."""
+        """(tracked, moved, any_incoming_units) for one bonus at the end of this day.
+
+        `moved` uses only unmatched incoming transfer rows; matched rows already carried their
+        own lots (and bonus action), so they never cover unmatched outgoing units twice. The
+        third result keeps the old "had an incoming transfer" wording for the gone note.
+        """
+        all_events = all_transfer_in_events if all_transfer_in_events is not None else transfer_in_events
+        all_incoming = [
+            (d, units)
+            for d, _aid, units in all_events
+            if rec <= d <= day and units > ZERO
+        ]
+        any_incoming_units = _units_as_on(all_incoming, day, actions)
         if left <= ZERO:
-            return tracked, ZERO, ZERO
+            return tracked, ZERO, any_incoming_units
         incoming = [
             (d, aid, units)
             for d, aid, units in transfer_in_events
@@ -1001,7 +1027,7 @@ def apply_bonus_stripping_day(
             ZERO,
         )
         moved = min(left, incoming_units, held_in_incoming_accounts)
-        return tracked, moved, incoming_units
+        return tracked, moved, any_incoming_units
 
     def transfer_counts(ca: CorporateAction) -> tuple[Decimal, Decimal, Decimal]:
         """(tracked, moved, incoming_units) for one bonus action at the end of this day."""
@@ -1628,6 +1654,12 @@ def harvest_loss_ignored_note(
     if lot_owner is None:
         return None
     pan_accounts = {a.id for a in ledger.accounts.values() if a.owner_pan == lot_owner}
+    matched_out_ids = {
+        mv.out_event_id for mv in (getattr(replay, "matched_moves", ()) or ())
+    }
+    matched_in_ids = {
+        mv.in_event_id for mv in (getattr(replay, "matched_moves", ()) or ())
+    }
     for ca in actions:
         rec, used_ex = effective_record_date(ca)
         if not _in_sale_window(on_date, rec):
@@ -1661,6 +1693,7 @@ def harvest_loss_ignored_note(
                 if match.instrument_id == lot.instrument_id
                 and match.sell_event_type == "TRANSFER_OUT"
                 and match.sale_price_known
+                and match.sell_event_id not in matched_out_ids
                 and match.bonus_action_id == ca.id
                 and match.sell_date <= on_date
                 and match.units > ZERO
@@ -1673,6 +1706,7 @@ def harvest_loss_ignored_note(
             for ev in ledger.events
             if ev.instrument_id == lot.instrument_id
             and ev.event_type == "TRANSFER_IN"
+            and ev.id not in matched_in_ids
             and ev.account_id in pan_accounts
             and rec <= ev.trade_date <= on_date
             and abs(ev.quantity) > ZERO

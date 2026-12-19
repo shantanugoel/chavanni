@@ -435,7 +435,9 @@ def get_holding_detail(
             for s in compute_unmatched_sales(ledger, rep, pan=pan or None)
             if s.instrument_id == instrument_id
         ]
-        left_out = returns_left_out(ledger, rep, pan=pan or None).reasons.get(instrument_id, ())
+        left_out = returns_left_out(
+            ledger, rep, pan=pan or None, instrument_id=instrument_id
+        ).reasons.get(instrument_id, ())
         if sales:
             h = _sold_out_holding(
                 ledger, instrument_id, sales, pan=pan, left_out_reasons=left_out

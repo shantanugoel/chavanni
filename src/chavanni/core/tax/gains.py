@@ -42,6 +42,7 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_DISPOSAL,
     UNMATCHED_SALE_NOTE,
     USER_ENTERED_COST_KEY,
+    effective_fmv_2018_per_unit,
     is_bonus_credit,
 )
 from chavanni.core.sgb import effective_sgb_details
@@ -140,6 +141,10 @@ class RealizedGainRow:
     split_date: date | None = None
     # Source of the 31-Jan-2018 value used for this row, when one was considered.
     fmv_2018_source: str | None = None
+    # Carried 31-Jan-2018 value facts (set across a fund merger; see OpenLot).
+    fmv_2018_per_unit: Decimal | None = None
+    fmv_2018_carried: bool = False
+    fmv_2018_source_instrument_id: int | None = None
 
 
 def _note_with_guess(note: str | None, source: str) -> str | None:
@@ -365,8 +370,8 @@ class HarvestSuggestion:
     rule_notes: tuple[str, ...] = ()
     bonus_stripping_adjustment: Decimal = ZERO
     bonus_stripping_note: str | None = None
-    # (acquisition date, latest split date) of the sold lots, for the shared data-quality model.
-    sold_lots: tuple[tuple[date, date | None], ...] = ()
+    # (acquisition date, split date, carried FMV/unit, carried flag, source fund) of sold lots.
+    sold_lots: tuple[tuple[date, date | None, Decimal | None, bool, int | None], ...] = ()
     rule_ids: tuple[str, ...] = ()
     rule_evidence: str | None = None
     assumptions: tuple[str, ...] = ()
@@ -845,6 +850,18 @@ def _assumptions_for(
     return tuple(out)
 
 
+def _origin_event(m, events_by_id):
+    """The acquisition event that opened this lot (before any transfer or merger move)."""
+    event_id = getattr(m, "origin_event_id", None)
+    if event_id is None:
+        event_id = m.lot_id
+    return events_by_id.get(event_id)
+
+
+def _transfer_rule_ids(m) -> tuple[str, ...]:
+    return tuple(getattr(m, "transfer_rule_ids", ()) or ())
+
+
 def _cost_source_for_match(m, *, grandfathered: bool = False, event=None) -> str:
     """Where a row's acquisition cost came from (#23 fix round)."""
     # Unknown first: a bonus lot whose cost cannot be worked out is unknown, never nil.
@@ -1076,16 +1093,15 @@ def realized_gains(
                 )
                 if missing
             )
-            sp_rule_ids = (
-                ("bonus_stripping",)
-                if (
-                    m.bonus_stripping_note
-                    or m.bonus_stripping_loss_ignored > ZERO
-                    or m.bonus_stripping_adjustment > ZERO
-                    or m.bonus_stripping_unallocated_loss > ZERO
-                )
-                else ()
-            )
+            sp_rules_list = list(_transfer_rule_ids(m))
+            if (
+                m.bonus_stripping_note
+                or m.bonus_stripping_loss_ignored > ZERO
+                or m.bonus_stripping_adjustment > ZERO
+                or m.bonus_stripping_unallocated_loss > ZERO
+            ) and "bonus_stripping" not in sp_rules_list:
+                sp_rules_list.append("bonus_stripping")
+            sp_rule_ids = tuple(dict.fromkeys(sp_rules_list))
             incomplete.append(
                 IncompleteGainRow(
                     sell_event_id=m.sell_event_id,
@@ -1120,10 +1136,10 @@ def realized_gains(
                     bonus_stripping_pending=m.bonus_stripping_pending,
                     bonus_stripping_credit_date=m.bonus_stripping_credit_date,
                     rule_ids=sp_rule_ids,
-                    cost_source=_cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                    cost_source=_cost_source_for_match(m, event=_origin_event(m, events_by_id)),
                     assumptions=_assumptions_for(
                         sp_rule_ids,
-                        _cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                        _cost_source_for_match(m, event=_origin_event(m, events_by_id)),
                         (
                             "Sale price is unknown, so the gain is left out of every total.",
                             *(
@@ -1177,6 +1193,9 @@ def realized_gains(
                 else None
             )
             incomplete_rule_ids_list = list(known_decision.rule_ids) if known_decision else []
+            for rid in _transfer_rule_ids(m):
+                if rid not in incomplete_rule_ids_list:
+                    incomplete_rule_ids_list.append(rid)
             if (
                 m.bonus_stripping_note
                 or m.bonus_stripping_loss_ignored > ZERO
@@ -1184,7 +1203,7 @@ def realized_gains(
                 or m.bonus_stripping_unallocated_loss > ZERO
             ) and "bonus_stripping" not in incomplete_rule_ids_list:
                 incomplete_rule_ids_list.append("bonus_stripping")
-            incomplete_rule_ids = tuple(incomplete_rule_ids_list)
+            incomplete_rule_ids = tuple(dict.fromkeys(incomplete_rule_ids_list))
             incomplete.append(
                 IncompleteGainRow(
                     sell_event_id=m.sell_event_id,
@@ -1226,10 +1245,10 @@ def realized_gains(
                     section_label=(
                         section_label(decision_terminal.section, fy) if decision_terminal else None
                     ),
-                    cost_source=_cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                    cost_source=_cost_source_for_match(m, event=_origin_event(m, events_by_id)),
                     assumptions=_assumptions_for(
                         incomplete_rule_ids,
-                        _cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                        _cost_source_for_match(m, event=_origin_event(m, events_by_id)),
                         (
                             "This sale is left out of every total until its cost, purchase date or sale price is known.",
                             *(
@@ -1256,6 +1275,12 @@ def realized_gains(
         fmv_source = ledger.nav_2018_source.get(m.instrument_id)
         dual_listing_note: str | None = None
         user_value_note: str | None = None
+        fmv_unit = effective_fmv_2018_per_unit(
+            ledger,
+            m.instrument_id,
+            fmv_2018_per_unit=getattr(m, "fmv_2018_per_unit", None),
+            fmv_2018_carried=getattr(m, "fmv_2018_carried", False),
+        )
 
         # Split shares: is this row a gain? (docs/tax-rules.md#corporate-actions-and-transfers,
         # decision 1.) The gain decides the date, and the date decides whether the 31-Jan-2018
@@ -1312,16 +1337,18 @@ def realized_gains(
                     reasons=(decision.incomplete_reason,),
                     note=_join_notes(decision.incomplete_note, m.bonus_stripping_note),
                     bonus_stripping_note=m.bonus_stripping_note,
-                    rule_ids=decision.rule_ids,
-                    cost_source=_cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                    rule_ids=tuple(dict.fromkeys((*decision.rule_ids, *_transfer_rule_ids(m)))),
+                    cost_source=_cost_source_for_match(m, event=_origin_event(m, events_by_id)),
                     assumptions=_assumptions_for(
-                        decision.rule_ids,
-                        _cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                        tuple(dict.fromkeys((*decision.rule_ids, *_transfer_rule_ids(m)))),
+                        _cost_source_for_match(m, event=_origin_event(m, events_by_id)),
                         (
                             "The sale is left out of every total until the missing SGB details are entered.",
                         ),
                     ),
-                    rule_evidence=rule_evidence_for(decision.rule_ids),
+                    rule_evidence=rule_evidence_for(
+                        tuple(dict.fromkeys((*decision.rule_ids, *_transfer_rule_ids(m))))
+                    ),
                     unsupported=decision.unsupported,
                     upper_limit=decision.upper_limit,
                     unsupported_note=decision.unsupported_note,
@@ -1335,9 +1362,9 @@ def realized_gains(
         if (
             decision.section == "112A"
             and grandfathering_applies(m.acq_date, m.split_date)
-            and m.instrument_id in ledger.nav_2018
+            and fmv_unit is not None
         ):
-            fmv_total = ledger.nav_2018[m.instrument_id] * m.units
+            fmv_total = fmv_unit * m.units
             deemed = max(actual_cost, min(fmv_total, m.sale_amount))
             if deemed > actual_cost:
                 grandfathered = True
@@ -1360,6 +1387,9 @@ def realized_gains(
             row_rule_ids.append("grandfathering_112a_dual_listing")
         if cls.guessed and "holding_guessed_class" not in row_rule_ids:
             row_rule_ids.append("holding_guessed_class")
+        for rid in _transfer_rule_ids(m):
+            if rid not in row_rule_ids:
+                row_rule_ids.append(rid)
         if (
             m.bonus_stripping_loss_ignored > ZERO
             or m.bonus_stripping_adjustment > ZERO
@@ -1369,7 +1399,7 @@ def realized_gains(
             row_rule_ids.append("bonus_stripping")
         row_rule_ids_tuple = tuple(dict.fromkeys(row_rule_ids))
         row_cost_source = _cost_source_for_match(
-            m, grandfathered=grandfathered, event=events_by_id.get(m.lot_id)
+            m, grandfathered=grandfathered, event=_origin_event(m, events_by_id)
         )
         used_sale_cap = (
             grandfathered and fmv_total is not None and m.sale_amount < fmv_total
@@ -1435,6 +1465,11 @@ def realized_gains(
                 bonus_stripping_pending=m.bonus_stripping_pending,
                 bonus_stripping_credit_date=m.bonus_stripping_credit_date,
                 fmv_2018_source=fmv_source if fmv_total is not None else None,
+                fmv_2018_per_unit=getattr(m, "fmv_2018_per_unit", None),
+                fmv_2018_carried=getattr(m, "fmv_2018_carried", False),
+                fmv_2018_source_instrument_id=getattr(
+                    m, "fmv_2018_source_instrument_id", None
+                ),
             )
         )
 
@@ -2461,13 +2496,14 @@ class _SliceData:
         slice_sale = total_sale * take / q if q > ZERO else ZERO
         actual_cost = cost_amt + acq_fee
         cost_of_acq = actual_cost
+        nav = row.fmv_2018_per_unit if row.fmv_2018_carried else self.nav_2018
         if (
             row.section == "112A"
-            and self.nav_2018 is not None
+            and nav is not None
             and row.acq_date is not None
             and grandfathering_applies(row.acq_date, row.split_date)
         ):
-            fmv_total = self.nav_2018 * take
+            fmv_total = nav * take
             cost_of_acq = max(actual_cost, min(fmv_total, slice_sale))
         return _q2(slice_sale) - _q2(cost_of_acq)
 
@@ -2835,11 +2871,14 @@ def _harvest_ignored_loss_note(
         return None
     market_value = lot.remaining_units * price
     cost = lot.cost_with_fees
-    if (
-        grandfathering_applies(lot.acq_date, lot.split_date)
-        and lot.instrument_id in ledger.nav_2018
-    ):
-        cost = max(cost, min(ledger.nav_2018[lot.instrument_id] * lot.remaining_units, market_value))
+    fmv_unit = effective_fmv_2018_per_unit(
+        ledger,
+        lot.instrument_id,
+        fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
+        fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
+    )
+    if grandfathering_applies(lot.acq_date, lot.split_date) and fmv_unit is not None:
+        cost = max(cost, min(fmv_unit * lot.remaining_units, market_value))
     return harvest_loss_ignored_note(
         ledger,
         rep,
@@ -3617,7 +3656,14 @@ def tax_harvesting(
                 " ".join(dict.fromkeys(bonus_notes)) if bonus_notes else None
             ),
             sold_lots=tuple(
-                (r.acq_date, split_by_lot.get(r.lot_id)) for r in rows
+                (
+                    r.acq_date,
+                    r.split_date if r.split_date is not None else split_by_lot.get(r.lot_id),
+                    r.fmv_2018_per_unit,
+                    r.fmv_2018_carried,
+                    r.fmv_2018_source_instrument_id,
+                )
+                for r in rows
             ),
             rule_ids=tuple(rule_ids),
             rule_evidence=rule_evidence_for(tuple(rule_ids)),

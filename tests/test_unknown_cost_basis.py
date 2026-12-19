@@ -1021,7 +1021,10 @@ def test_patch_quantity_only_recomputes_price(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("txn_type", ["GIFT_IN", "TRANSMISSION_IN"])
-def test_zero_cost_cas_gift_and_transmission_are_unknown(tmp_path: Path, txn_type: str) -> None:
+@pytest.mark.parametrize("amount", ["0", "5000"])
+def test_cas_gift_and_transmission_are_unknown_even_with_a_statement_amount(
+    tmp_path: Path, txn_type: str, amount: str
+) -> None:
     cfg, conn = _setup(tmp_path)
     cas = {
         "file_type": "CAMS",
@@ -1043,7 +1046,7 @@ def test_zero_cost_cas_gift_and_transmission_are_unknown(tmp_path: Path, txn_typ
                         "description": "Transfer credit",
                         "units": "10",
                         "nav": "80",
-                        "amount": "0",
+                        "amount": amount,
                         "balance": "10",
                     }],
                 }],
