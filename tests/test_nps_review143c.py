@@ -1208,3 +1208,47 @@ def test_conflict_answer_on_a_scheme_change_is_kept_when_the_file_is_read_again(
             headers=ORIGIN,
         ).json()
         assert again["skipped_before_count"] == 2
+
+
+def test_reading_again_shows_holdings_whose_change_is_paired_differently(tmp_path: Path) -> None:
+    """Equal units but another partner moves cost and dates, so it isn't "nothing changes"."""
+    client = _client(_cfg(tmp_path))
+    _contribute(client, day="2025-01-11", qty="200", price="20")
+    _contribute(client, day="2024-01-11", qty="200", price="5", scheme_code="SM001005",
+                asset_class="G", name="SBI NPS Scheme G Tier I")
+
+    def text(id_of_c: str, id_of_a: str) -> str:
+        rows = [
+            _csv_row(scheme_code=code, name=f"SBI NPS Scheme {asset} Tier I", manager="SBI Pension Funds",
+                     asset_class=asset, event_type=kind, day="2025-09-01", qty=qty, price="0",
+                     amount="0").rstrip("\n") + f",{change}\n"
+            for code, asset, kind, qty, change in (
+                ("SM001003", "E", "TRANSFER_OUT", "50", "one"),
+                ("SM001004", "C", "TRANSFER_IN", "40", id_of_c),
+                ("SM001005", "G", "TRANSFER_OUT", "50", "two"),
+                ("SM001006", "A", "TRANSFER_IN", "40", id_of_a),
+            )
+        ]
+        return NPS_CSV_HEADER.rstrip("\n") + ",change_id\n" + "".join(rows)
+
+    def costs() -> dict[str, str]:
+        return {h["name"]: h["cost_basis"] for h in _holdings(client).values()}
+
+    first, _ = _csv_import(client, text("one", "two"), "first.csv")
+    # The same pairing again: nothing changes.
+    unchanged = client.post(f"/api/imports/{first['import_file_id']}/reread", headers=ORIGIN).json()
+    assert unchanged["reread"]["nothing_changes"] is True
+    before = costs()
+    _csv_import(client, text("two", "one"), "swapped.csv")
+    assert costs() == before
+
+    body = client.post(f"/api/imports/{first['import_file_id']}/reread", headers=ORIGIN).json()
+    assert body["reread"]["nothing_changes"] is False
+    done = client.post(
+        "/api/imports/commit", json={"preview_token": body["preview_token"]}, headers=ORIGIN
+    )
+    assert done.status_code == 200, done.text
+    after = costs()
+    moved = {name for name in after if after[name] != before[name]}
+    assert moved == {"SBI NPS Scheme C Tier I", "SBI NPS Scheme A Tier I"}
+    assert moved <= {h["name"] for h in body["reread"]["holding_changes"]}

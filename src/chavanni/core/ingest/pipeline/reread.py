@@ -44,6 +44,7 @@ from chavanni.core.ingest.pipeline.undo import (
 )
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.quality import plain_units
+from chavanni.core.nps import nps_change_id
 from chavanni.core.secrets import mask_pan
 
 _FINGERPRINT_TABLES = (
@@ -157,11 +158,18 @@ def _event_sig(row: sqlite3.Row) -> tuple[object, ...]:
     )
 
 
+def _change_id(row: sqlite3.Row) -> str:
+    try:
+        return nps_change_id(json.loads(str(row["detail"] or "{}")))
+    except (json.JSONDecodeError, TypeError):
+        return ""
+
+
 def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
     ledger = load_ledger(conn)
     rep = replay_lots(ledger)
     events: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
-    for row in conn.execute(
+    rows = conn.execute(
         """
         SELECT * FROM ledger_events le
         WHERE le.event_type != 'REVERSAL'
@@ -170,8 +178,17 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
         """
-    ):
-        events[(int(row["account_id"]), int(row["instrument_id"]))].append(_event_sig(row))
+    ).fetchall()
+    signed = [((int(row["account_id"]), int(row["instrument_id"])), _event_sig(row)) for row in rows]
+    # The id of a scheme change may be new after a re-read, but which rows it pairs decides where
+    # cost and dates go: compare the paired rows instead of the id.
+    paired: dict[str, list[int]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        if cid := _change_id(row):
+            paired[cid].append(i)
+    for i, (key, sig) in enumerate(signed):
+        partners = tuple(sorted(signed[j] for j in paired.get(_change_id(rows[i]), []) if j != i))
+        events[key].append((*sig, partners))
     snapshots = tuple(
         sorted(
             (
@@ -311,7 +328,7 @@ def _deletions_at_risk(
 
 def _rows(view: _LedgerView) -> Counter[tuple[object, ...]]:
     """The active rows without their details, which a newer parser can add to."""
-    return Counter((*key, *row[:-1]) for key, rows in view.events.items() for row in rows)
+    return Counter((*key, *row[:-2]) for key, rows in view.events.items() for row in rows)
 
 
 def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingChange, ...]:
