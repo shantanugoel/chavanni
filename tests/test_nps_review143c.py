@@ -1090,3 +1090,70 @@ def test_whole_random_history_with_imports_undo_and_archive(tmp_path: Path) -> N
         assert (datetime.now(UTC) - start).total_seconds() < 10, (
             "whole random test exceeded 10 seconds"
         )
+
+
+# ----------------------------------------------------------------------------------------------
+# With "Read this file again" from #144
+# ----------------------------------------------------------------------------------------------
+
+
+def test_reading_an_nps_file_again_keeps_the_scheme_change_and_never_shows_the_pran(
+    tmp_path: Path,
+) -> None:
+    cfg = _cfg(tmp_path)
+    client = _client(cfg)
+    text = NPS_CSV_HEADER + _csv_row(
+        scheme_code="SM001003", name="SBI NPS Scheme E Tier I", manager="SBI Pension Funds",
+        asset_class="E", event_type="BUY", day="2025-08-11", qty="100", price="20", amount="2000",
+    )
+    res, preview = _csv_import(client, text, "nps.csv")
+    (inst_e,) = _holdings(client)
+    change = _change(client, from_instrument_id=inst_e, units_out="60", units_in="75", day="2025-09-01")
+    assert change.status_code == 200, change.text
+    before = {k: (h["units"], h["cost_basis"]) for k, h in _holdings(client).items()}
+    assert sorted(before.values()) == [("40.0000", "800.00"), ("75.0000", "1200.00")]
+
+    # The keys from the first answer are sent back, as the Inbox does after a choice.
+    (card,) = preview["unconfirmed_accounts"]
+    conn = connect_rw(cfg.db_path)
+    (account,) = [int(r[0]) for r in conn.execute("SELECT id FROM accounts")]
+    conn.close()
+    again = client.post(
+        f"/api/imports/{res['import_file_id']}/reread",
+        data={
+            "pan_confirmations": json.dumps({card["account_key"]: PAN}),
+            "account_overrides": json.dumps({card["account_key"]: account}),
+        },
+        headers=ORIGIN,
+    )
+    assert again.status_code == 200, again.text
+    body = again.json()
+    assert PRAN not in again.text
+    assert body["reread"]["nothing_changes"] is True
+    assert body["reread"]["starting_pan_confirmations"] == {card["account_key"]: PAN}
+    assert body["reread"]["starting_account_overrides"] == {card["account_key"]: account}
+    done = client.post(
+        "/api/imports/commit", json={"preview_token": body["preview_token"]}, headers=ORIGIN
+    )
+    assert done.status_code == 200, done.text
+    assert {k: (h["units"], h["cost_basis"]) for k, h in _holdings(client).items()} == before
+    _archive_roundtrip(client, tmp_path, "after_reread")
+
+
+def test_missing_pan_message_masks_the_pran(tmp_path: Path) -> None:
+    client = _client(_cfg(tmp_path))
+    row = _csv_row(
+        scheme_code="SM001003", name="SBI NPS Scheme E Tier I", manager="SBI Pension Funds",
+        asset_class="E", event_type="BUY", day="2025-08-11", qty="100", price="20", amount="2000",
+    ).replace(PAN, "")
+    r = client.post(
+        "/api/imports/preview",
+        files={"file": ("nps.csv", (NPS_CSV_HEADER + row).encode(), "text/csv")},
+        headers=ORIGIN,
+    )
+    if r.status_code == 200:
+        r = client.post(
+            "/api/imports/commit", json={"preview_token": r.json()["preview_token"]}, headers=ORIGIN
+        )
+    assert r.status_code == 400, r.text
+    assert PRAN not in r.text

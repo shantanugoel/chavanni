@@ -2,7 +2,7 @@ import { CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-rea
 import React from "react";
 import { maskPan, panOptionLabel } from "../../lib/pan";
 import type { InboxImportState } from "../../hooks/useInboxImport";
-import type { AccountDto, PanDto } from "../../lib/inbox";
+import { cardKey, type AccountDto, type PanDto } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
 import { sourceKindLabel } from "../../lib/sourceLabels";
 
@@ -12,14 +12,14 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountOverrides, batchItems, committableItems, committing, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, mergedAccounts, panIdFor, panMap, previewing, repreviewWithPanMap, revealedPanInputs, setAccountOverrides, setBatchItems, setCustomPanAccounts, setDiffFilter, setExpandedIds, setPanMap, setRevealedPanInputs, totalCommitCount, totalConflicts, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps, unansweredTotal } = s;
+  const { accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
   return (
             <div className="cv-card p-4 sm:p-5 space-y-4 border-[var(--cv-rule-strong)]">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--cv-rule)]">
                 <div>
                   <h2 className="text-[16px] font-semibold">
                     {batchItems.length === 1
-                      ? `Diff preview: ${batchItems[0].file.name}`
+                      ? `Diff preview: ${batchItems[0].fileName ?? batchItems[0].file.name}`
                       : `Batch diff preview: ${batchItems.length} files`}
                   </h2>
                   <p className="text-[12px] text-[var(--cv-ink-muted)]">
@@ -44,16 +44,61 @@ export const InboxPreview: React.FC<{
                     <span className={totalConflicts > 0 ? "text-[var(--cv-warning)] font-semibold" : ""}>
                       ! {totalConflicts} conflict
                     </span>
+                    {totalConflicts > 0 ? " (skip preselected)" : ""}
+                    {totalSkippedBefore > 0 ? (
+                      <>
+                        , <span className="font-semibold">↺ {totalSkippedBefore} skipped before</span>
+                      </>
+                    ) : null}
                     , {totalSnaps} closing snapshots
+                    {rereadNothingChanges
+                      ? " · Nothing changes"
+                      : rereadHasChanges
+                      ? " · holdings change"
+                      : ""}
                     {failedPreviewCount > 0 ? ` · ${failedPreviewCount} failed to parse` : ""}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-start justify-end gap-3">
+                  {missingPoints.length > 0 && (
+                    <div
+                      role="alert"
+                      className="max-w-[360px] p-2.5 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12px] space-y-1"
+                    >
+                      <div className="font-semibold text-[var(--cv-warning)]">
+                        Before you can commit:
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {missingPoints.map((point, idx) => (
+                          <li key={idx}>{point}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {lostEditMessages.length > 0 && (
+                    <label className="max-w-[260px] flex items-start gap-2 text-[12px] p-2 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)]">
+                      <input
+                        type="checkbox"
+                        checked={confirmLostEdits}
+                        onChange={(e) => setConfirmLostEdits(e.target.checked)}
+                        aria-label="Confirm that the listed hand edits or deletions will be lost"
+                        className="mt-0.5"
+                      />
+                      <span>
+                        I understand {lostEditMessages.length} change
+                        {lostEditMessages.length === 1 ? "" : "s"} I made by hand will be lost
+                      </span>
+                    </label>
+                  )}
                   <button
                     type="button"
                     disabled={
-                      committableItems.length === 0 || committing || previewing || unansweredTotal > 0
+                      committableItems.length === 0 ||
+                      committing ||
+                      previewing ||
+                      missingPoints.length > 0 ||
+                      needsLostEditConfirmation
                     }
                     onClick={handleCommit}
                     className="px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold disabled:opacity-50 transition-colors"
@@ -62,10 +107,16 @@ export const InboxPreview: React.FC<{
                       ? batchItems.some((it) => it.preview?.already_imported)
                         ? "Already imported"
                         : "Nothing to commit"
-                      : unansweredTotal > 0
-                      ? `Answer ${unansweredTotal} question${unansweredTotal === 1 ? "" : "s"} first`
+                      : missingPoints.length > 0
+                      ? `Fix ${missingPoints.length} missing point${missingPoints.length === 1 ? "" : "s"} first`
+                      : needsLostEditConfirmation
+                      ? `Confirm ${lostEditMessages.length} lost change${lostEditMessages.length === 1 ? "" : "s"} first`
                       : committing
                       ? "Committing…"
+                      : rereadNothingChanges
+                      ? "Commit re-read (nothing changes)"
+                      : rereadHasChanges && totalCommitCount === 0
+                      ? "Commit changes"
                       : committableItems.length > 1
                       ? `Commit ${committableItems.length} files (${totalCommitCount} txns)`
                       : `Commit ${totalCommitCount} transaction${totalCommitCount === 1 ? "" : "s"}`}
@@ -78,10 +129,11 @@ export const InboxPreview: React.FC<{
                   <h3 className="text-[13px] font-semibold">Whose account is this?</h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {mergedAccounts.map((acc) => {
-                      const isCustom = !!customPanAccounts[acc.account_key] || pans.length === 0;
+                      const key = cardKey(acc);
+                      const isCustom = !!customPanAccounts[key] || pans.length === 0;
                       return (
                         <div
-                          key={acc.account_key}
+                          key={key}
                           className="p-3 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -100,26 +152,21 @@ export const InboxPreview: React.FC<{
                             {!isCustom ? (
                               <select
                                 aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
-                                value={panIdFor(panMap[acc.account_key] || "")}
+                                value={panIdFor(panMap[key] || "")}
                                 onChange={(e) => {
                                   if (e.target.value === "__custom__") {
                                     setCustomPanAccounts((p) => ({
                                       ...p,
-                                      [acc.account_key]: true,
+                                      [key]: true,
                                     }));
-                                    const nextMap = { ...panMap, [acc.account_key]: "" };
-                                    setPanMap(nextMap);
-                                    void repreviewWithPanMap(nextMap);
+                                    void repreviewWithPanMap(choosePan(key, ""));
                                   } else {
                                     const chosen = pans.find(
                                       (p) => p.pan_id === e.target.value
                                     );
-                                    const nextMap = {
-                                      ...panMap,
-                                      [acc.account_key]: chosen?.pan ?? "",
-                                    };
-                                    setPanMap(nextMap);
-                                    void repreviewWithPanMap(nextMap);
+                                    void repreviewWithPanMap(
+                                      choosePan(key, chosen?.pan ?? "")
+                                    );
                                   }
                                 }}
                                 className="max-w-[165px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
@@ -136,30 +183,27 @@ export const InboxPreview: React.FC<{
                               <div className="flex items-center gap-1">
                                 <input
                                   type={
-                                    !privacy && revealedPanInputs[acc.account_key]
+                                    !privacy && revealedPanInputs[key]
                                       ? "text"
                                       : "password"
                                   }
                                   aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
                                   autoComplete="off"
-                                  value={panMap[acc.account_key] || ""}
+                                  value={panMap[key] || ""}
                                   onChange={(e) =>
-                                    setPanMap({
-                                      ...panMap,
-                                      [acc.account_key]: e.target.value.toUpperCase(),
-                                    })
+                                    choosePan(key, e.target.value.toUpperCase())
                                   }
                                   onBlur={() => void repreviewWithPanMap(panMap)}
                                   placeholder="ABCDE1234F"
                                   className="w-28 px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
                                 />
-                                {(privacy || !revealedPanInputs[acc.account_key]) &&
-                                  (panMap[acc.account_key] || "").length >= 4 && (
+                                {(privacy || !revealedPanInputs[key]) &&
+                                  (panMap[key] || "").length >= 4 && (
                                     <span
                                       className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]"
                                       aria-label="PAN hidden"
                                     >
-                                      {maskPan(panMap[acc.account_key])}
+                                      {maskPan(panMap[key])}
                                     </span>
                                   )}
                                 {!privacy && (
@@ -168,17 +212,17 @@ export const InboxPreview: React.FC<{
                                     onClick={() =>
                                       setRevealedPanInputs((r) => ({
                                         ...r,
-                                        [acc.account_key]: !r[acc.account_key],
+                                        [key]: !r[key],
                                       }))
                                     }
                                     className="inline-flex items-center justify-center w-5 h-5 rounded-[4px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)]"
                                     aria-label={
-                                      revealedPanInputs[acc.account_key] ? "Hide PAN" : "Reveal PAN"
+                                      revealedPanInputs[key] ? "Hide PAN" : "Reveal PAN"
                                     }
-                                    aria-pressed={!!revealedPanInputs[acc.account_key]}
-                                    title={revealedPanInputs[acc.account_key] ? "Hide PAN" : "Reveal PAN"}
+                                    aria-pressed={!!revealedPanInputs[key]}
+                                    title={revealedPanInputs[key] ? "Hide PAN" : "Reveal PAN"}
                                   >
-                                    {revealedPanInputs[acc.account_key] ? (
+                                    {revealedPanInputs[key] ? (
                                       <EyeOff size={12} aria-hidden />
                                     ) : (
                                       <Eye size={12} aria-hidden />
@@ -191,7 +235,7 @@ export const InboxPreview: React.FC<{
                                     onClick={() =>
                                       setCustomPanAccounts((p) => ({
                                         ...p,
-                                        [acc.account_key]: false,
+                                        [key]: false,
                                       }))
                                     }
                                     className="text-[11px] text-[var(--cv-accent)] hover:underline"
@@ -207,30 +251,13 @@ export const InboxPreview: React.FC<{
                             <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--cv-ink-muted)]">
                               <span>Link to existing account</span>
                               <select
-                                value={accountOverrides[acc.account_key] ?? ""}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  if (!val) {
-                                    const next = { ...accountOverrides };
-                                    delete next[acc.account_key];
-                                    setAccountOverrides(next);
-                                    return;
-                                  }
-                                  const id = Number(val);
-                                  setAccountOverrides({
-                                    ...accountOverrides,
-                                    [acc.account_key]: id,
-                                  });
-                                  const matched = accounts.find((a) => a.id === id);
-                                  if (matched?.owner_pan) {
-                                    const nextMap = {
-                                      ...panMap,
-                                      [acc.account_key]: matched.owner_pan,
-                                    };
-                                    setPanMap(nextMap);
-                                    void repreviewWithPanMap(nextMap);
-                                  }
-                                }}
+                                value={accountOverrides[key] ?? ""}
+                                onChange={(e) =>
+                                  linkAccount(
+                                    key,
+                                    accounts.find((a) => a.id === Number(e.target.value)) ?? null
+                                  )
+                                }
                                 className="max-w-[210px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
                               >
                                 <option value="">Auto (create or match)</option>
@@ -273,13 +300,16 @@ export const InboxPreview: React.FC<{
                             <ChevronRight className="w-4 h-4 shrink-0 text-[var(--cv-ink-muted)]" />
                           )}
                           <span className="font-semibold text-[13px] truncate">
-                            {item.file.name}
+                            {item.fileName ?? item.file.name}
                           </span>
                           {prev && (
                             <span className="text-[11px] text-[var(--cv-ink-muted)]">
                               {sourceKindLabel(prev.source_kind)} · +{prev.new_count} new
                               {prev.settles_count > 0 ? `, ≈ ${prev.settles_count} settle trades` : ""}
-                              {prev.question_count > 0 ? `, ? ${prev.question_count} to answer` : ""}, ={" "}
+                              {prev.question_count > 0 ? `, ? ${prev.question_count} to answer` : ""}
+                              {(prev.skipped_before_count ?? 0) > 0
+                                ? `, ↺ ${prev.skipped_before_count} skipped before`
+                                : ""}, ={" "}
                               {prev.duplicate_count} dup, ! {prev.conflict_count} conflict
                             </span>
                           )}
@@ -319,7 +349,7 @@ export const InboxPreview: React.FC<{
                         <InboxPreviewItem
                           item={item}
                           privacy={privacy}
-                          setBatchItems={setBatchItems}
+                          setAnswers={setAnswers}
                           setDiffFilter={setDiffFilter}
                           diffFilter={diffFilter}
                         />

@@ -339,6 +339,18 @@ def redact_pans(text: str) -> str:
     )
 
 
+_PAN_EXAMPLE = re.compile(
+    r"(?i)((?:for example|e\.g\.|expected e\.g\.|example)\s+)ABCDE1234F"
+)
+
+
+def redact_text_keep_example(text: str) -> str:
+    """`redact_text`, but keep the made-up example PAN in validation messages."""
+    marker = "\x00CHAVANNI_PAN_EXAMPLE\x00"
+    protected = _PAN_EXAMPLE.sub(lambda m: m.group(1) + marker, text)
+    return redact_text(protected).replace(marker, "ABCDE1234F")
+
+
 def redact_secrets(text: str) -> str:
     """Replace MCP Bearer tokens (`chv_...`) with `chv_***`, also when percent-encoded.
 

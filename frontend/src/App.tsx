@@ -936,6 +936,12 @@ export const App: React.FC = () => {
                   body: fd,
                 })
               }
+              onRereadImport={async (id, fd) =>
+                apiJson<ImportPreviewResponse>(`/api/imports/${id}/reread`, {
+                  method: "POST",
+                  body: fd,
+                })
+              }
               onCommit={async (
                 token,
                 panConfirmations,
@@ -943,6 +949,7 @@ export const App: React.FC = () => {
                 conflictResolutions,
                 depositoryAnswers,
                 accountOverrides,
+                confirmLostEdits,
                 skipRefresh
               ) => {
                 const res = await apiJson<{
@@ -961,6 +968,7 @@ export const App: React.FC = () => {
                     conflict_resolutions: conflictResolutions,
                     depository_answers: depositoryAnswers,
                     account_overrides: accountOverrides,
+                    confirm_lost_edits: confirmLostEdits ?? false,
                   }),
                 });
                 if (!skipRefresh) {
@@ -976,7 +984,7 @@ export const App: React.FC = () => {
                   method: "POST",
                 });
                 await refreshAfterWrite();
-                return res.decisions;
+                return res;
               }}
               onRunJob={async (jobName) => {
                 await apiJson(`/api/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST" });

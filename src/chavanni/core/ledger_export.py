@@ -73,6 +73,7 @@ _TABLE_ORDER: dict[str, str] = {
     "instruments": "id",
     "import_files": "id",
     "import_file_coverage": "import_file_id, account_id",
+    "skipped_conflicts": "id",
     "statement_snapshots": "id",
     "statement_account_lists": "id",
     "prices": "instrument_id, as_of, source",
@@ -97,6 +98,10 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     "import_file_coverage": (
         "import_file_coverage.csv",
         TABLE_COLUMNS["import_file_coverage.csv"],
+    ),
+    "skipped_conflicts": (
+        "skipped_conflicts.csv",
+        TABLE_COLUMNS["skipped_conflicts.csv"],
     ),
     "statement_snapshots": (
         "statement_snapshots.csv",
@@ -736,6 +741,19 @@ def _convert_table(
                 "coverage_start": d("coverage_start", nullable=True),
                 "coverage_end": d("coverage_end", nullable=True),
             }
+        elif table == "skipped_conflicts":
+            rec = {
+                "id": i("id"),
+                "import_file_id": i("import_file_id"),
+                "pan": row["pan"],
+                "account_kind": row["account_kind"],
+                "account_institution": row["account_institution"],
+                "account_external_id": row["account_external_id"],
+                "incoming_fingerprint": row["incoming_fingerprint"],
+                "ledger_fingerprint": row["ledger_fingerprint"],
+                "ledger_origin": _opt(row["ledger_origin"]),
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
+            }
         elif table == "statement_snapshots":
             rec = {
                 "id": i("id"),
@@ -1114,6 +1132,15 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: a reversal names an unknown related_event_id."
             )
+    for row in tables["skipped_conflicts"]:
+        if row["import_file_id"] not in import_files:
+            raise IngestionError(
+                "The ledger archive is damaged: a skipped conflict names an unknown import_file_id."
+            )
+        if row["pan"] and row["pan"] not in pans:
+            raise IngestionError(
+                "The ledger archive is damaged: a skipped conflict names an unknown PAN."
+            )
     for snap in tables["statement_snapshots"]:
         if (
             snap["account_id"] not in accounts
@@ -1319,6 +1346,7 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
         ("scheme_classification", "WHERE source = 'user'"),
         ("import_files", ""),
         ("import_file_coverage", ""),
+        ("skipped_conflicts", ""),
         ("dismissed_notes", ""),
         ("import_commits", ""),
         ("user_actions", ""),
@@ -1408,6 +1436,12 @@ def commit_ledger_export(
                 "import_file_coverage",
                 TABLE_COLUMNS["import_file_coverage.csv"],
                 tables["import_file_coverage"],
+            )
+            _insert_rows(
+                conn,
+                "skipped_conflicts",
+                TABLE_COLUMNS["skipped_conflicts.csv"],
+                tables["skipped_conflicts"],
             )
             _insert_rows(conn, "ledger_events", _DB_COLUMNS_EVENTS, tables["ledger_events"])
             _insert_rows(

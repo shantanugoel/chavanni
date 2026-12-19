@@ -229,6 +229,7 @@ class _StoredCommit:
     held: dict[int, str]  # statement row -> origin of the row that already held it
     ignored: list[dict[str, Any]]
     force_reparse: bool
+    account_overrides: dict[str, int] = dataclasses.field(default_factory=dict)
 
 
 def _parse_states(saved: dict[str, Any]) -> dict[int, tuple[str | None, str, int | None]]:
@@ -336,6 +337,9 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
             held={int(k): str(v) for k, v in content["held"].items()},
             ignored=content["ignored"],
             force_reparse=content["force_reparse"],
+            account_overrides={
+                str(k): int(v) for k, v in (content.get("account_overrides") or {}).items()
+            },
         )
     except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
         raise _damaged_commit(file_id) from None
@@ -1171,7 +1175,15 @@ def _linked_change_scope(conn: sqlite3.Connection, scope: set[int]) -> set[int]:
 def _reverse_import(
     conn: sqlite3.Connection, import_file_id: int, tx: Any
 ) -> ReverseImportResult:
-    """Undo an import in one transaction: the ledger ends up as if the file had never been imported.
+    """Undo an import in one transaction: the ledger ends up as if the file had never been imported."""
+    with tx(conn):
+        return reverse_import_in_transaction(conn, import_file_id)
+
+
+def reverse_import_in_transaction(
+    conn: sqlite3.Connection, import_file_id: int, *, now: str | None = None
+) -> ReverseImportResult:
+    """Undo an import inside the caller's transaction or savepoint (no nested transaction).
 
     The imports that are still committed, and the user's manual entries, edits and deletes, are
     run again on a scratch copy for the instruments the file touches, and the live ledger is
@@ -1179,104 +1191,104 @@ def _reverse_import(
     An import saved before Chavanni kept what each import contained is refused. Undoing an undone
     import writes nothing.
     """
-    now = datetime.now(UTC).isoformat()
-    with tx(conn):
-        file_row = conn.execute(
-            "SELECT status FROM import_files WHERE id = ?", (import_file_id,)
-        ).fetchone()
-        if file_row is None or file_row["status"] == "reversed":
-            return ReverseImportResult(import_file_id=import_file_id, reversed_events=0, restored_events=0)
-        _check_saved_records(conn)
-        commits = conn.execute(
-            """
-            SELECT c.seq, c.import_file_id, c.instruments, c.content_sha
-            FROM import_commits c JOIN import_files f ON f.id = c.import_file_id
-            WHERE f.status = 'committed' ORDER BY c.seq
-            """
-        ).fetchall()
-        own = [c for c in commits if c["import_file_id"] == import_file_id]
-        if not own:
-            raise IngestionError(_no_copy_message(conn, import_file_id))
-        touches = {int(c["seq"]): _stored_instruments(c) for c in commits}
-        scope = {i for c in own for i in touches[int(c["seq"])]}
-        scope |= {
-            int(r[0])
-            for q in (
-                "SELECT DISTINCT instrument_id FROM ledger_events WHERE import_file_id = ?",
-                "SELECT DISTINCT instrument_id FROM statement_snapshots WHERE import_file_id = ?",
-                "SELECT DISTINCT le.instrument_id FROM ledger_events le "
-                "JOIN statement_account_lists l ON l.account_id = le.account_id "
-                "WHERE l.import_file_id = ?",
-                "SELECT DISTINCT s.instrument_id FROM statement_snapshots s "
-                "JOIN statement_account_lists l ON l.account_id = s.account_id "
-                "WHERE l.import_file_id = ?",
-            )
-            for r in conn.execute(q, (import_file_id,))
-        }
-        scope = _linked_change_scope(conn, scope)
-        ids = sorted(scope)
-        saved = {int(c["import_file_id"]) for c in commits}
-        # A file with no rows at all (every row was a duplicate) is on no instrument to look at,
-        # so one that has lost its saved copy is found here.
+    now = now or datetime.now(UTC).isoformat()
+    file_row = conn.execute(
+        "SELECT status FROM import_files WHERE id = ?", (import_file_id,)
+    ).fetchone()
+    if file_row is None or file_row["status"] == "reversed":
+        return ReverseImportResult(import_file_id=import_file_id, reversed_events=0, restored_events=0)
+    _check_saved_records(conn)
+    commits = conn.execute(
+        """
+        SELECT c.seq, c.import_file_id, c.instruments, c.content_sha
+        FROM import_commits c JOIN import_files f ON f.id = c.import_file_id
+        WHERE f.status = 'committed' ORDER BY c.seq
+        """
+    ).fetchall()
+    own = [c for c in commits if c["import_file_id"] == import_file_id]
+    if not own:
+        raise IngestionError(_no_copy_message(conn, import_file_id))
+    touches = {int(c["seq"]): _stored_instruments(c) for c in commits}
+    scope = {i for c in own for i in touches[int(c["seq"])]}
+    scope |= {
+        int(r[0])
+        for q in (
+            "SELECT DISTINCT instrument_id FROM ledger_events WHERE import_file_id = ?",
+            "SELECT DISTINCT instrument_id FROM statement_snapshots WHERE import_file_id = ?",
+            "SELECT DISTINCT le.instrument_id FROM ledger_events le "
+            "JOIN statement_account_lists l ON l.account_id = le.account_id "
+            "WHERE l.import_file_id = ?",
+            "SELECT DISTINCT s.instrument_id FROM statement_snapshots s "
+            "JOIN statement_account_lists l ON l.account_id = s.account_id "
+            "WHERE l.import_file_id = ?",
+        )
+        for r in conn.execute(q, (import_file_id,))
+    }
+    scope = _linked_change_scope(conn, scope)
+    ids = sorted(scope)
+    saved = {int(c["import_file_id"]) for c in commits}
+    # A file with no rows at all (every row was a duplicate) is on no instrument to look at,
+    # so one that has lost its saved copy is found here.
+    for r in conn.execute(
+        """
+        SELECT f.id FROM import_files f
+        WHERE f.status = 'committed'
+          AND NOT EXISTS (SELECT 1 FROM import_commits c WHERE c.import_file_id = f.id)
+          AND NOT EXISTS (SELECT 1 FROM ledger_events e WHERE e.import_file_id = f.id)
+          AND NOT EXISTS (SELECT 1 FROM statement_snapshots s WHERE s.import_file_id = f.id)
+          AND COALESCE(json_extract(f.summary, '$.demo'), 0) = 0
+        """
+    ):
+        raise IngestionError(
+            f"Import #{r[0]} has no saved copy of what it contained, so no undo can be done "
+            "safely. Nothing was changed."
+        )
+    for part in _chunks(ids):
+        marks = ",".join("?" * len(part))
         for r in conn.execute(
-            """
-            SELECT f.id FROM import_files f
-            WHERE f.status = 'committed'
-              AND NOT EXISTS (SELECT 1 FROM import_commits c WHERE c.import_file_id = f.id)
-              AND NOT EXISTS (SELECT 1 FROM ledger_events e WHERE e.import_file_id = f.id)
-              AND NOT EXISTS (SELECT 1 FROM statement_snapshots s WHERE s.import_file_id = f.id)
-              AND COALESCE(json_extract(f.summary, '$.demo'), 0) = 0
-            """
+            f"""
+            SELECT DISTINCT x.import_file_id FROM (
+                SELECT import_file_id, instrument_id FROM ledger_events
+                UNION ALL SELECT import_file_id, instrument_id FROM statement_snapshots
+            ) x JOIN import_files f ON f.id = x.import_file_id
+            WHERE x.instrument_id IN ({marks}) AND f.status = 'committed'
+            """,
+            part,
         ):
+            if int(r[0]) not in saved:
+                raise IngestionError(_no_copy_message(conn, int(r[0]), shared_with=import_file_id))
+    others = [
+        _load_commit(conn, c)
+        for c in commits
+        if c["import_file_id"] != import_file_id and scope & touches[int(c["seq"])]
+    ]
+    actions = _load_actions(conn, ids)
+    # A row with no origin was written before Chavanni kept where rows came from.
+    for part in _chunks(ids):
+        if conn.execute(
+            "SELECT 1 FROM ledger_events WHERE origin IS NULL AND event_type != 'REVERSAL' "
+            f"AND instrument_id IN ({','.join('?' * len(part))}) LIMIT 1",
+            part,
+        ).fetchone():
             raise IngestionError(
-                f"Import #{r[0]} has no saved copy of what it contained, so no undo can be done "
-                "safely. Nothing was changed."
+                "A row on one of this import's instruments was entered before Chavanni kept a "
+                "copy of what you did, so this undo can't be done safely. Nothing was changed."
             )
-        for part in _chunks(ids):
-            marks = ",".join("?" * len(part))
-            for r in conn.execute(
-                f"""
-                SELECT DISTINCT x.import_file_id FROM (
-                    SELECT import_file_id, instrument_id FROM ledger_events
-                    UNION ALL SELECT import_file_id, instrument_id FROM statement_snapshots
-                ) x JOIN import_files f ON f.id = x.import_file_id
-                WHERE x.instrument_id IN ({marks}) AND f.status = 'committed'
-                """,
-                part,
-            ):
-                if int(r[0]) not in saved:
-                    raise IngestionError(_no_copy_message(conn, int(r[0]), shared_with=import_file_id))
-        others = [
-            _load_commit(conn, c)
-            for c in commits
-            if c["import_file_id"] != import_file_id and scope & touches[int(c["seq"])]
-        ]
-        actions = _load_actions(conn, ids)
-        # A row with no origin was written before Chavanni kept where rows came from.
-        for part in _chunks(ids):
-            if conn.execute(
-                "SELECT 1 FROM ledger_events WHERE origin IS NULL AND event_type != 'REVERSAL' "
-                f"AND instrument_id IN ({','.join('?' * len(part))}) LIMIT 1",
-                part,
-            ).fetchone():
-                raise IngestionError(
-                    "A row on one of this import's instruments was entered before Chavanni kept a "
-                    "copy of what you did, so this undo can't be done safely. Nothing was changed."
-                )
-        replay = _Replay(conn, import_file_id, ids, now)
-        try:
-            replay.run(others, actions)
-            replay.account_list_files = {import_file_id} | {
-                c["import_file_id"] for c in commits if c["import_file_id"] != import_file_id
-                and scope & touches[int(c["seq"])]
-            }
-            reversed_count, restored = _apply_replay(conn, replay, ids, now)
-            _save_answers(conn, replay.revised)
-        finally:
-            replay.db.close()
-        conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
-        forget_saved(conn, commits_scope(import_file_id))
-        conn.execute("UPDATE import_files SET status = 'reversed' WHERE id = ?", (import_file_id,))
+    replay = _Replay(conn, import_file_id, ids, now)
+    try:
+        replay.run(others, actions)
+        replay.account_list_files = {import_file_id} | {
+            c["import_file_id"] for c in commits if c["import_file_id"] != import_file_id
+            and scope & touches[int(c["seq"])]
+        }
+        reversed_count, restored = _apply_replay(conn, replay, ids, now)
+        _save_answers(conn, replay.revised)
+    finally:
+        replay.db.close()
+    conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
+    conn.execute("DELETE FROM skipped_conflicts WHERE import_file_id = ?", (import_file_id,))
+    forget_saved(conn, commits_scope(import_file_id))
+    conn.execute("UPDATE import_files SET status = 'reversed' WHERE id = ?", (import_file_id,))
     return ReverseImportResult(
         import_file_id=import_file_id,
         reversed_events=reversed_count,
