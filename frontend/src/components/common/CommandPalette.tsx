@@ -94,8 +94,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const paletteRef = useRef<HTMLDivElement | null>(null);
   const shortcutsRef = useRef<HTMLDivElement | null>(null);
-  useFocusTrap(open, paletteRef, onClose, { initialFocusRef: inputRef });
-  useFocusTrap(shortcutsOpen, shortcutsRef, onCloseShortcuts);
+  useFocusTrap(open, paletteRef, onClose, { initialFocusRef: inputRef, priority: 1 });
+  useFocusTrap(shortcutsOpen, shortcutsRef, onCloseShortcuts, { priority: 1 });
 
   useEffect(() => {
     if (open) {

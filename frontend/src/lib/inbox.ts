@@ -119,13 +119,19 @@ export function choicesForFile<T>(
 export function commitMissingPoints(
   item: BatchItem,
   panMap: Record<string, string>,
-  accountOverrides: Record<string, number>
+  accountOverrides: Record<string, number>,
+  accountErrors: Record<string, string> = {}
 ): string[] {
   const prev = item.preview;
   if (!prev || prev.already_imported || item.commitResult) return [];
   const missing: string[] = [];
   for (const acc of prev.unconfirmed_accounts) {
     if (acc.is_secondary_joint_copy) continue;
+    const conflict = accountErrors[cardKey(acc)];
+    if (conflict) {
+      missing.push(conflict);
+      continue;
+    }
     const val = (panMap[cardKey(acc)] || "").trim().toUpperCase();
     if (val) {
       if (!PAN_PATTERN.test(val)) {
@@ -160,12 +166,13 @@ export function commitMissingPoints(
 export function batchMissingPoints(
   batchItems: BatchItem[],
   panMap: Record<string, string>,
-  accountOverrides: Record<string, number>
+  accountOverrides: Record<string, number>,
+  accountErrors: Record<string, string> = {}
 ): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of batchItems) {
-    for (const point of commitMissingPoints(item, panMap, accountOverrides)) {
+    for (const point of commitMissingPoints(item, panMap, accountOverrides, accountErrors)) {
       if (!seen.has(point)) {
         seen.add(point);
         out.push(point);

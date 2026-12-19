@@ -1,6 +1,24 @@
 import { X } from "lucide-react";
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
+
+const NON_MODAL_QUERY = "(min-width: 1500px)";
+
+function useNonModalWidth(): boolean {
+  const [matches, setMatches] = useState(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia(NON_MODAL_QUERY).matches;
+  });
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(NON_MODAL_QUERY);
+    const update = () => setMatches(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, []);
+  return matches;
+}
 
 export interface RightPanelProps {
   open: boolean;
@@ -18,7 +36,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   children,
 }) => {
   const panelRef = useRef<HTMLElement | null>(null);
-  useFocusTrap(open, panelRef, onClose);
+  const nonModal = useNonModalWidth();
+  useFocusTrap(open, panelRef, onClose, { nonModal });
 
   if (!open) return null;
 

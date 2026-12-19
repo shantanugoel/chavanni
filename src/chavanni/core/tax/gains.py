@@ -47,7 +47,7 @@ from chavanni.core.ledger.quality import (
     fmv_2018_value_for_instrument,
     is_bonus_credit,
 )
-from chavanni.core.rounding import to_paisa
+from chavanni.core.rounding import to_paisa, without_noise
 from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.bonus_stripping import (
     bonus_stripping_applies,
@@ -1382,7 +1382,7 @@ def realized_gains(
         ):
             fmv_total = fmv_unit * m.units
             deemed = max(actual_cost, min(fmv_total, m.sale_amount))
-            if deemed > actual_cost:
+            if without_noise(deemed) > without_noise(actual_cost):
                 grandfathered = True
             cost_of_acq = deemed
             if grandfathered and fmv_source == "nse_bse_low":
@@ -1418,7 +1418,9 @@ def realized_gains(
             m, grandfathered=grandfathered, event=_origin_event(m, events_by_id)
         )
         used_sale_cap = (
-            grandfathered and fmv_total is not None and m.sale_amount < fmv_total
+            grandfathered
+            and fmv_total is not None
+            and without_noise(m.sale_amount) < without_noise(fmv_total)
         )
         cost_assumption = None
         if row_cost_source == "31-Jan-2018 value":
