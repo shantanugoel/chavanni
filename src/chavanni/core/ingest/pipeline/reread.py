@@ -13,7 +13,7 @@ import hashlib
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -35,7 +35,6 @@ from chavanni.core.ingest.pipeline.common import VALID_QUESTION_ANSWERS
 from chavanni.core.ingest.pipeline.preview import preview_import_with_auto_unlock
 from chavanni.core.ingest.pipeline.undo import (
     _load_commit,
-    _StoredCommit,
     reverse_import_in_transaction,
 )
 from chavanni.core.ledger.engine import load_ledger, replay_lots
@@ -263,7 +262,7 @@ def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
 
 
 def _deletions_at_risk(
-    conn: sqlite3.Connection, commits: Sequence[_StoredCommit]
+    conn: sqlite3.Connection, import_file_id: int
 ) -> tuple[LostEdit, ...]:
     """Rows deleted by hand (one by one or with the whole holding) that the file can bring back.
 
@@ -279,9 +278,12 @@ def _deletions_at_risk(
             "WHERE kind = 'edit'"
         )
     }
-    own = {f"c{c.seq}" for c in commits}
+    own = {f"c{r['seq']}" for r in _saved_commit_rows(conn, import_file_id)}
     kept_instead = {
-        origin for c in commits for row, origin in c.partners.items() if c.resolutions.get(row) == "skip"
+        r[0]
+        for r in conn.execute(
+            "SELECT ledger_origin FROM skipped_conflicts WHERE import_file_id = ?", (import_file_id,)
+        )
     }
     found: dict[str, LostEdit] = {}
     for row in conn.execute(
@@ -517,7 +519,7 @@ def reread_import_preview(
 
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
-        deletions = _deletions_at_risk(conn, saved_commits)
+        deletions = _deletions_at_risk(conn, import_file_id)
         undo_result = reverse_import_in_transaction(conn, import_file_id, now=now)
 
         preview = preview_import_with_auto_unlock(
@@ -661,10 +663,7 @@ def commit_reread_import(
             )
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
-        deletions = _deletions_at_risk(
-            conn,
-            [_load_commit(conn, r) for r in _saved_commit_rows(conn, context.import_file_id)],
-        )
+        deletions = _deletions_at_risk(conn, context.import_file_id)
         reverse_import_in_transaction(conn, context.import_file_id, now=now)
         outcome = _import_transaction(
             conn,

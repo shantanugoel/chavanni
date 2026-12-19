@@ -408,7 +408,7 @@ def test_deleted_row_of_another_file_stays_deleted_unless_this_file_skipped_its_
     _expect_tick(conn, cfg, other_id, "8", "18")
 
 
-@pytest.mark.parametrize("seed", range(12))
+@pytest.mark.parametrize("seed", [*range(10), 2418, 1888])
 def test_no_deleted_row_comes_back_without_being_listed(tmp_path: Path, seed: int) -> None:
     """Random edits and deletions on two overlapping files; the test follows each row itself."""
     rng = random.Random(seed)
