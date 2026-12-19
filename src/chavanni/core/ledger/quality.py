@@ -1803,7 +1803,13 @@ def holding_quality(
 
     left = left_out if left_out is not None else returns_left_out(ledger, rep, pan=pan, bucket=bucket)
     event_codes = set(left.reasons.get(h.instrument_id, ()))
-    event_codes.update(getattr(h, "xirr_left_out_reasons", ()))
+    # A linked merger leaves one fund's own XIRR out, although the cost it carried is known: that is
+    # no reason to call the holding's cost or date unknown.
+    event_codes.update(
+        code
+        for code in getattr(h, "xirr_left_out_reasons", ())
+        if code not in (COST_UNKNOWN, PURCHASE_DATE_UNKNOWN)
+    )
     if price is not None:
         event_codes.discard(PRICE_MISSING)
     event_details = _event_reason_breakdown_for_instrument(

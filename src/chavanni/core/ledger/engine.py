@@ -3464,7 +3464,12 @@ def _replay_core(
                                 transfer_rule_ids=lot.transfer_rule_ids,
                             )
                             closed_matches.append(match_obj)
-                            if ev.id in matched_out_ids:
+                            # Units that a short sender takes from another demat (as main does) are
+                            # not the ones that moved: their cost and date stay behind.
+                            if ev.id in matched_out_ids and (
+                                source_aid == aid
+                                or _account_role(ledger.accounts[source_aid]) != "demat"
+                            ):
                                 carried_slices[matches.out_to_in[ev.id]].append(
                                     CarriedSlice.from_match(
                                         match_obj,

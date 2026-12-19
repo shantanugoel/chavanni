@@ -496,6 +496,59 @@ def test_same_day_own_move_never_takes_receiving_account_units(
     )
 
 
+@pytest.mark.parametrize("on_record", [0, 4])
+def test_short_sender_does_not_pass_on_the_cost_of_another_demat(on_record: int) -> None:
+    # C's shares never move. A's purchases are not (all) imported, so what A sends to B has an
+    # unknown cost, not C's.
+    b = LedgerBook()
+    a1, a2, a3 = (b.account(n, institution="CDSL") for n in ("A", "B", "C"))
+    inst = b.instrument()
+    b.event("BUY", "2025-05-01", "10", "9000", acc=a3, inst=inst)
+    if on_record:
+        b.event("BUY", "2025-05-02", str(on_record), "400", acc=a1, inst=inst)
+    detail = {"cdsl_depository_txn": True, "description": "Off Market Transfer",
+              "narration": "Off Market Transfer"}
+    b.event("TRANSFER_OUT", "2025-06-10", "10", "0", acc=a1, inst=inst, detail=detail,
+            source="cdsl_dpc9")
+    b.event("TRANSFER_IN", "2025-06-11", "10", "0", acc=a2, inst=inst,
+            detail={**detail, "cost_known": False, "acquired_known": False}, source="cdsl_dpc9")
+    ledger = b.ledger()
+    assert match_own_transfers(ledger).out_to_in
+    rep = replay_lots(ledger)
+    lots = [lot for lot in rep.open_lots if lot.account_id == a2]
+    known = [lot for lot in lots if lot.cost_known]
+    unknown = [lot for lot in lots if not lot.cost_known]
+    assert [(lot.remaining_units, lot.remaining_cost) for lot in known] == (
+        [(D(4), D(400))] if on_record else []
+    )
+    assert [lot.remaining_units for lot in unknown] == [D(10 - on_record)]
+    assert not any(lot.acquired_known for lot in unknown)
+    off = replay_lots(ledger, carry_moves=False)
+    assert sum((x.remaining_units for x in rep.open_lots), D(0)) == sum(
+        (x.remaining_units for x in off.open_lots), D(0)
+    )
+
+
+def test_fund_merger_does_not_pass_on_the_cost_of_another_demat() -> None:
+    b = LedgerBook()
+    a1 = b.account("A", institution="CDSL")
+    a3 = b.account("C", institution="CDSL")
+    old = b.instrument("mutual_fund", "Old Fund", "INF000T00001")
+    new = b.instrument("mutual_fund", "New Fund", "INF000T00002")
+    b.event("BUY", "2024-01-01", "200", "2000", acc=a3, inst=old)
+    detail = {"cdsl_depository_txn": True, "description": "Scheme Merger",
+              "narration": "Scheme Merger"}
+    b.event("TRANSFER_OUT", "2025-06-10", "200", "0", acc=a1, inst=old, detail=detail,
+            source="cdsl_dpc9")
+    b.event("TRANSFER_IN", "2025-06-10", "100", "0", acc=a1, inst=new,
+            detail={**detail, "cost_known": False, "acquired_known": False}, source="cdsl_dpc9")
+    ledger = b.ledger()
+    assert match_fund_mergers(ledger).out_to_in
+    (lot,) = [x for x in replay_lots(ledger).open_lots if x.instrument_id == new]
+    assert lot.remaining_units == D(100)
+    assert not lot.cost_known and not lot.acquired_known
+
+
 def test_same_day_statement_opening_on_sender_blocks_carry() -> None:
     # Decision 2: any statement opening balance in either replay group on the day keeps main's
     # order and does not carry the facts.
@@ -1919,6 +1972,10 @@ def test_merger_returns_only_internal_when_both_funds_counted(tmp_path: Path) ->
     assert holding.xirr_pct is None
     assert "cost_unknown" in holding.xirr_left_out_reasons
     assert xirr_for_instrument(ledger, new, pan=PAN, current_value=D("4500")).rate_pct is None
+    # The cost itself is known, so the holding isn't labelled "Cost unknown".
+    assert holding.cost_known and holding.cost_basis == D("3000")
+    codes = {r.code for r in holding_quality(ledger, holding, pan=PAN).reasons}
+    assert not codes & {"cost_unknown", "purchase_date_unknown"}
     # When both funds are counted (overview scope), the merger legs are internal: 14.6% or unknown,
     # and main's numbers for the both-counted case are not made worse.
     totals = portfolio_totals(ledger, compute_holdings(ledger, pan=PAN), pan=PAN)
