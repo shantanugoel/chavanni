@@ -6,6 +6,13 @@ import { accountNameWithOwner, maskPan, maskPanText } from "../../lib/pan";
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
 
+function isBrokerAccount(a: AccountDto): boolean {
+  if (a.kind === "broker") return true;
+  if (a.kind !== "demat") return false;
+  const inst = (a.institution || "").trim().toUpperCase();
+  return inst !== "CDSL" && inst !== "NSDL";
+}
+
 export const SettingsFamilyTab: React.FC<{
   pans: PanDto[];
   accounts: AccountDto[];
@@ -16,6 +23,7 @@ export const SettingsFamilyTab: React.FC<{
   setAcctPanDraft: React.Dispatch<React.SetStateAction<Record<number, string>>>;
   onUpsertPan: (pan: string, label: string, isPrimary: boolean) => Promise<void>;
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
+  onSetAccountLink: (accountId: number, dematAccountId: number | null) => Promise<void>;
   setErrMsg: React.Dispatch<React.SetStateAction<string | null>>;
   setStatusMsg: React.Dispatch<React.SetStateAction<string | null>>;
 }> = ({
@@ -28,6 +36,7 @@ export const SettingsFamilyTab: React.FC<{
   setAcctPanDraft,
   onUpsertPan,
   onReassignAccountPan,
+  onSetAccountLink,
   setErrMsg,
   setStatusMsg,
 }) => (
@@ -146,6 +155,7 @@ export const SettingsFamilyTab: React.FC<{
                     <th>Institution</th>
                     <th>Account / Folio</th>
                     <th>Owner PAN</th>
+                    <th>Settles into</th>
                     <th>Reassign</th>
                   </tr>
                 </thead>
@@ -159,6 +169,54 @@ export const SettingsFamilyTab: React.FC<{
                       </td>
                       <td className="text-[12px]">
                         <PanText pan={a.owner_pan} privacy={privacy} empty="Unassigned" />
+                      </td>
+                      <td className="text-[12px]">
+                        {isBrokerAccount(a) ? (
+                          <div className="space-y-1">
+                            <div>
+                              {a.settles_into_account_id !== null && a.settles_into_label ? (
+                                <>
+                                  Settles into: <span className="font-semibold">{a.settles_into_label}</span>{" "}
+                                  ({a.settles_into_source === "user" ? "your choice" : "from your files"})
+                                </>
+                              ) : (
+                                <>Settles into: not known</>
+                              )}
+                            </div>
+                            <select
+                              aria-label={`Settles into for ${a.institution} ${a.external_id}`}
+                              value={
+                                a.settles_into_source === "user" && a.settles_into_account_id !== null
+                                  ? String(a.settles_into_account_id)
+                                  : ""
+                              }
+                              onChange={async (e) => {
+                                const next = e.target.value ? Number(e.target.value) : null;
+                                setErrMsg(null);
+                                try {
+                                  await onSetAccountLink(a.id, next);
+                                  setStatusMsg(
+                                    next === null
+                                      ? `Cleared the demat choice for ${a.institution} · ${a.external_id}.`
+                                      : `Set the demat for ${a.institution} · ${a.external_id}.`
+                                  );
+                                } catch (err) {
+                                  setErrMsg(err instanceof Error ? err.message : "Failed to save the link");
+                                }
+                              }}
+                              className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                            >
+                              <option value="">Not known</option>
+                              {(a.demat_choices ?? []).map((c) => (
+                                <option key={c.account_id} value={c.account_id}>
+                                  {c.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <span className="text-[var(--cv-ink-muted)]">—</span>
+                        )}
                       </td>
                       <td>
                         <div className="flex items-center gap-1.5">

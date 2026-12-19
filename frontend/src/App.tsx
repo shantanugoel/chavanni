@@ -1103,6 +1103,14 @@ export const App: React.FC = () => {
                 });
                 await refreshData();
               }}
+              onSetAccountLink={async (accountId, holdsInAccountId) => {
+                await apiJson(`/api/settings/accounts/${accountId}/link`, {
+                  method: "PUT",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ holds_in_account_id: holdsInAccountId }),
+                });
+                await refreshData();
+              }}
               onSignOutSession={async (id) => {
                 await apiJson(`/api/settings/sessions/${id}`, { method: "DELETE" });
                 await refreshData();

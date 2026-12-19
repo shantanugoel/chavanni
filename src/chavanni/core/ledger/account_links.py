@@ -101,6 +101,8 @@ class AccountLinks:
         self._proven: dict[int, int] | None = None
         self._demats: dict[str, tuple[int, ...]] | None = None
         self._info: dict[int, LinkInfo] = {}
+        self._labels: dict[int, str] = {}
+        self._reasons: dict[int, str] = {}
 
     def _demats_for(self, pan: str | None) -> tuple[int, ...]:
         if not pan:
@@ -129,6 +131,13 @@ class AccountLinks:
         by_id = {ev.id: ev for ev in events}
         matches = self.ledger.memo.get("_settlement_matches")
         if not isinstance(matches, Mapping):
+            if not any(
+                isinstance(ev.detail, dict)
+                and ev.detail.get("cdsl_depository_txn")
+                for ev in events
+            ):
+                self._proven = {}
+                return self._proven
             matches = match_live_events(events, accounts)
         appearances: dict[int, set[int]] = defaultdict(set)
         unique: dict[int, set[int]] = defaultdict(set)
@@ -305,19 +314,26 @@ class AccountLinks:
         return None
 
     def reason_for(self, broker_id: int) -> str:
-        acc = self.ledger.accounts.get(broker_id)
-        label = (
-            format_account_label(acc.institution, acc.external_id, acc.kind)
-            if acc is not None
-            else f"account {broker_id}"
-        )
-        return "Not verified: " + LINK_UNVERIFIED_REASON.format(broker=label)
+        cached = self._reasons.get(broker_id)
+        if cached is not None:
+            return cached
+        label = self.label(broker_id) or f"account {broker_id}"
+        reason = "Not verified: " + LINK_UNVERIFIED_REASON.format(broker=self.label(broker_id))
+        self._reasons[broker_id] = reason
+        return reason
 
     def label(self, account_id: int) -> str:
+        cached = self._labels.get(account_id)
+        if cached is not None:
+            return cached
         acc = self.ledger.accounts.get(account_id)
-        if acc is None:
-            return ""
-        return format_account_label(acc.institution, acc.external_id, acc.kind)
+        text = (
+            format_account_label(acc.institution, acc.external_id, acc.kind)
+            if acc is not None
+            else ""
+        )
+        self._labels[account_id] = text
+        return text
 
 
 def account_links(
@@ -328,11 +344,17 @@ def account_links(
 ) -> AccountLinks:
     """The one link resolver for a ledger (cached when no replay assignment is forced)."""
     if forced is None and use_cache:
-        cached = ledger.memo.get("_account_links")
+        key = (
+            "_account_links",
+            tuple(sorted(ledger.account_links.items())),
+            id(ledger.events),
+            len(ledger.events),
+        )
+        cached = ledger.memo.get(key)
         if isinstance(cached, AccountLinks) and cached.ledger is ledger:
             return cached
         links = AccountLinks(ledger)
-        ledger.memo["_account_links"] = links
+        ledger.memo[key] = links
         return links
     return AccountLinks(ledger, forced)
 
@@ -391,3 +413,119 @@ def set_account_link(
         "account_id": int(account_id),
         "holds_in_account_id": None if target is None else int(target["id"]),
     }
+
+
+@dataclass(frozen=True, slots=True)
+class LinkReplayPlan:
+    """How unknown broker links are tried for one replay (issue #154)."""
+
+    # Per person PAN: the possible assignment maps (broker -> demat) to try.
+    combos_by_pan: dict[str, tuple[dict[int, int], ...]]
+    # Brokers whose combinations exceed 8: every sale of theirs is not verified.
+    unverified_brokers: frozenset[int]
+    # Unknown brokers that can matter for a person (for naming a sale's question).
+    brokers_by_pan: dict[str, tuple[int, ...]]
+
+    @property
+    def runs(self) -> int:
+        return max((len(c) for c in self.combos_by_pan.values()), default=1)
+
+    def forced_for_run(self, run: int) -> dict[int, int | None]:
+        forced: dict[int, int | None] = {b: None for b in self.unverified_brokers}
+        for combos in self.combos_by_pan.values():
+            combo = combos[run % len(combos)]
+            forced.update(combo)
+        return forced
+
+
+_DISPOSAL_TYPES = frozenset(
+    {"SELL", "REDEMPTION", "SWITCH_OUT", "SWITCH_OUT_MERGER", "TRANSFER_OUT"}
+)
+
+
+def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
+    """The possible demat choices to replay for unknown broker links, if any can matter."""
+    base = account_links(ledger)
+    # Fast path: with no person having both a broker and two demats, no link can be unknown.
+    demats_by_pan: dict[str, int] = defaultdict(int)
+    brokers_by_pan_active: set[str] = set()
+    for acc in ledger.accounts.values():
+        if not _live(acc) or not acc.owner_pan:
+            continue
+        role = account_role(acc)
+        if role == "demat":
+            demats_by_pan[acc.owner_pan] += 1
+        elif role == "broker":
+            brokers_by_pan_active.add(acc.owner_pan)
+    if not any(demats_by_pan.get(pan, 0) > 1 for pan in brokers_by_pan_active):
+        return None
+    has_events: set[tuple[int, int]] = set()
+    disposals: set[tuple[int, int]] = set()
+    for ev in ledger.events:
+        if ev.trade_date > cutoff or ev.event_type == "REVERSAL":
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        inst = ledger.instruments.get(ev.instrument_id)
+        if acc is None or inst is None or inst.kind not in POOLED_INSTRUMENT_KINDS:
+            continue
+        if not _live(acc):
+            continue
+        key = (ev.account_id, ev.instrument_id)
+        has_events.add(key)
+        if ev.event_type in _DISPOSAL_TYPES:
+            disposals.add(key)
+    unknown_by_pan: dict[str, list[int]] = defaultdict(list)
+    for acc in sorted(ledger.accounts.values(), key=_account_key):
+        if (
+            not _live(acc)
+            or account_role(acc) != "broker"
+            or not acc.owner_pan
+        ):
+            continue
+        info = base.info(acc.id)
+        if not info.unknown:
+            continue
+        demats = info.possible_demats
+        relevant = False
+        for iid in ledger.instruments:
+            key_b = (acc.id, iid)
+            if key_b not in has_events:
+                continue
+            candidate_keys = [(d, iid) for d in demats]
+            if not any(k in has_events for k in candidate_keys):
+                continue
+            if key_b in disposals or any(k in disposals for k in candidate_keys):
+                relevant = True
+                break
+        if relevant:
+            unknown_by_pan[acc.owner_pan].append(acc.id)
+    if not unknown_by_pan:
+        return None
+    combos_by_pan: dict[str, tuple[dict[int, int], ...]] = {}
+    unverified: set[int] = set()
+    brokers_by_pan: dict[str, tuple[int, ...]] = {}
+    for pan, brokers in sorted(unknown_by_pan.items()):
+        brokers = sorted(brokers, key=lambda bid: _account_key(ledger.accounts[bid]))
+        brokers_by_pan[pan] = tuple(brokers)
+        choices = [base.info(b).possible_demats for b in brokers]
+        count = 1
+        for c in choices:
+            count *= len(c)
+        if count > 8:
+            unverified.update(brokers)
+            continue
+        combos: list[dict[int, int]] = []
+        todo: list[dict[int, int]] = [{}]
+        for broker_id, cands in zip(brokers, choices, strict=True):
+            next_todo: list[dict[int, int]] = []
+            for combo in todo:
+                for demat in cands:
+                    next_todo.append({**combo, broker_id: demat})
+            todo = next_todo
+        combos = todo
+        combos_by_pan[pan] = tuple(combos)
+    return LinkReplayPlan(
+        combos_by_pan=combos_by_pan,
+        unverified_brokers=frozenset(unverified),
+        brokers_by_pan=brokers_by_pan,
+    )

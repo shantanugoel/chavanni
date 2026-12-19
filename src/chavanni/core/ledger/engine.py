@@ -22,7 +22,13 @@ from typing import cast
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import to_ist_date, today_ist
-from chavanni.core.ledger.account_links import account_links, account_role as _account_role
+from chavanni.core.ledger.account_links import (
+    AccountLinks,
+    LinkReplayPlan,
+    account_links,
+    account_role as _account_role,
+    link_replay_plan,
+)
 from chavanni.core.ledger.action_rows import ACTION_WORDS_RE, settle_replaced_share_rows
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
@@ -956,7 +962,7 @@ def load_ledger(
             nav_2018_source.pop(survivor, None)
     settle_replaced_share_rows(ledger, _units_at_day_end)
     adjustments: dict[int, tuple[Decimal, Decimal]] = {}
-    _replay(ledger, effective_as_of, None, opening_adjustments=adjustments)
+    _replay(ledger, effective_as_of, None, opening_adjustments=adjustments, verify_links=False)
     if adjustments:
         adjusted_by_id: dict[int, LedgerEvent] = {}
         new_events: list[LedgerEvent] = []
@@ -3796,7 +3802,10 @@ def _replay_core(
     preset_nps_slices: Mapping[int, Sequence[CarriedSlice]] | None = None,
     nps_slice_sink: dict[int, tuple[CarriedSlice, ...]] | None = None,
     nps_fallback_used: list[bool] | None = None,
+    links: object | None = None,
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
+    if links is None:
+        links = account_links(ledger)
     cps = checkpoints or []
     n_cps = len(cps)
     cps_set = set(cps)
@@ -4459,6 +4468,21 @@ def _replay_core(
             if _account_role(ledger.accounts[aid]) == "broker"
         ]
         next_lot_id = [-1]
+        if instrument_kind in POOLED_INSTRUMENT_KINDS:
+            demat_group_key: dict[int, tuple[str, int]] = {}
+            for aid in all_account_ids:
+                acc_role = _account_role(ledger.accounts[aid])
+                if acc_role == "demat":
+                    demat_group_key[aid] = ("demat", aid)
+                elif acc_role == "broker":
+                    demat = links.demat_of(aid)
+                    demat_group_key[aid] = (
+                        ("demat", demat) if demat is not None else ("account", aid)
+                    )
+                else:
+                    demat_group_key[aid] = ("account", aid)
+        else:
+            demat_group_key = {aid: ("account", aid) for aid in all_account_ids}
         split_credit_units: dict[tuple[int, int], Decimal] = {}
         # What sale_order.py needs to say which lots a sale used (issue #129).
         held_so_far: set[int] = set()
@@ -4476,26 +4500,9 @@ def _replay_core(
                 for m in closed_matches[_start + len(_slices) :]
             )
 
-        def _same_demat(one: int, two: int, _kind=inst.kind, _ledger=ledger) -> bool:
-            """Whether two accounts can be one demat account, or folios of one fund holding."""
-            if one == two:
-                return True
-            first, second = _ledger.accounts[one], _ledger.accounts[two]
-            roles = {_account_role(first), _account_role(second)}
-            if roles <= {"numbered_folio", "unnumbered_folio"}:
-                return folio_covers(first.external_id, second.external_id) or folio_covers(
-                    second.external_id, first.external_id
-                )
-            return (
-                "broker" in roles
-                and _kind in POOLED_INSTRUMENT_KINDS
-                and bool(first.owner_pan)
-                and first.owner_pan == second.owner_pan
-                and all(
-                    acc.kind in DEPOSITORY_ACCOUNT_KINDS and acc.status == "active"
-                    for acc in (first, second)
-                )
-            )
+        def _same_demat(one: int, two: int, _kind=inst.kind) -> bool:
+            """Whether two accounts are one demat queue (or covering folios of one fund holding)."""
+            return links.same_demat(one, two, instrument_kind=_kind)
 
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
@@ -5021,22 +5028,67 @@ def _replay_core(
                         and ev.id not in matched_out_ids
                         and not same_day_own_move
                     ):
-                        # One demat and one broker are one demat account, so FIFO runs over both.
-                        # A second demat counts from the start: the broker may be linked to it.
-                        live = [
-                            oid
-                            for oid in pool_account_ids
-                            if oid == aid
-                            or oid in held_so_far
-                            or _account_role(ledger.accounts[oid]) == "demat"
-                        ]
-                        if len(live) == 2 and {
-                            _account_role(ledger.accounts[oid]) for oid in live
-                        } == {"broker", "demat"}:
-                            twin = live[0] if live[1] == aid else live[1]
-                            lots_by_acc[aid], lots_by_acc[twin] = put_oldest_first(
-                                lots_by_acc[aid], lots_by_acc[twin], qty_to_close, next_lot_id
-                            )
+                        # Accounts that settle into one demat are one queue, oldest purchase first.
+                        # Accounts of different demats are never one queue for lots. Source order
+                        # (which account loses the units) stays as today; only lots are exchanged.
+                        groups_by_key: dict[tuple[str, int], list[int]] = {}
+                        for oid in source_aids:
+                            key = demat_group_key.get(oid, ("account", oid))
+                            if key[0] not in ("demat",):
+                                continue
+                            groups_by_key.setdefault(key, []).append(oid)
+                        groups = [g for g in groups_by_key.values() if len(g) > 1]
+                        if groups and any(
+                            any(lot.remaining_units > ZERO for lot in lots_by_acc[oid])
+                            for group in groups
+                            for oid in group
+                        ):
+                            take_caps: dict[int, Decimal] = {}
+                            left_units = qty_to_close
+                            for oid in source_aids:
+                                if left_units <= ZERO:
+                                    break
+                                cap = ZERO
+                                for lot in lots_by_acc[oid]:
+                                    if lot.remaining_units > ZERO:
+                                        cap += lot.remaining_units
+                                        if cap >= left_units:
+                                            break
+                                take = min(left_units, cap)
+                                take_caps[oid] = take
+                                left_units -= take
+                            for group in groups:
+                                anchor = next(
+                                    (
+                                        oid
+                                        for oid in group
+                                        if any(
+                                            lot.remaining_units > ZERO
+                                            for lot in lots_by_acc[oid]
+                                        )
+                                    ),
+                                    None,
+                                )
+                                if anchor is None:
+                                    continue
+                                other_queues = {
+                                    oid: lots_by_acc[oid]
+                                    for oid in group
+                                    if oid != anchor
+                                }
+                                new_own, new_others = put_oldest_first(
+                                    lots_by_acc[anchor],
+                                    other_queues,
+                                    qty_to_close,
+                                    next_lot_id,
+                                    own_id=anchor,
+                                    take_caps={
+                                        oid: take_caps.get(oid, ZERO) for oid in group
+                                    },
+                                )
+                                lots_by_acc[anchor] = new_own
+                                for oid, queue in new_others.items():
+                                    lots_by_acc[oid] = queue
                     charge_event = is_nps_charge(ev.detail)
                     nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
                     charge_carry_cost = ZERO
@@ -5434,11 +5486,12 @@ def _replay_core(
         cp_out,
     )
 
-def _replay(
+def _replay_with_links(
     ledger: Ledger,
     cutoff: date,
     checkpoints: list[date] | None,
     *,
+    links: AccountLinks,
     opening_adjustments: dict[int, tuple[Decimal, Decimal]] | None = None,
     carry_moves: bool = True,
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
@@ -5470,6 +5523,7 @@ def _replay(
                 preset_nps_slices=preset,
                 nps_slice_sink=fresh,
                 nps_fallback_used=fallback_used,
+                links=links,
             )
             if not fallback_used[0]:
                 break
@@ -5487,6 +5541,167 @@ def _replay(
     ledger.memo[("statement_assumed_unsettled", cutoff)] = plan.assumed
     ledger.memo[("statement_boundary_checkpoints", cutoff)] = post_sink
     return rep, cp
+
+
+def _sale_signatures(rep: ReplayResult) -> dict[int, tuple[object, ...]]:
+    """Each sale's lots by their dates, cost, money and flags, ignoring lot/account ids."""
+    grouped: dict[int, dict[tuple[object, ...], list[Decimal]]] = defaultdict(dict)
+    for m in rep.closed_matches:
+        if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
+            continue
+        key = (
+            m.acq_date if m.acquired_known else None,
+            m.acquired_known,
+            m.cost_known,
+            m.split_date,
+            m.lot_event_type,
+            m.bonus_action_id,
+            m.fmv_2018_per_unit,
+            m.fmv_2018_carried,
+            m.fmv_2018_source_instrument_id,
+            m.is_sgb_primary,
+            m.sale_price_known,
+            tuple(m.transfer_rule_ids),
+            m.statement_bonus_credit_id,
+            m.quality_note,
+            m.order_uncertain,
+            m.order_source_event_id,
+        )
+        sums = grouped.setdefault(m.sell_event_id, {}).setdefault(
+            key,
+            [ZERO] * 9,
+        )
+        for idx, value in enumerate(
+            (
+                m.units,
+                m.cost_amount,
+                m.allocated_acq_fees,
+                m.sale_amount,
+                m.allocated_sell_fees,
+                m.stt,
+                m.bonus_stripping_adjustment,
+                m.bonus_stripping_loss_ignored,
+                m.bonus_stripping_unallocated_loss,
+            )
+        ):
+            sums[idx] += value
+    return {
+        sale: {key: tuple(values) for key, values in lots.items()}
+        for sale, lots in grouped.items()
+    }
+
+
+def _broker_for_sale(
+    ledger: Ledger,
+    base_links: AccountLinks,
+    plan: LinkReplayPlan,
+    sale_account: int,
+    match,
+) -> int | None:
+    acc = ledger.accounts.get(sale_account)
+    pan = acc.owner_pan if acc is not None else None
+    if not pan:
+        pan = match.owner_pan
+    candidates = plan.brokers_by_pan.get(pan or "", ())
+    if account_role := _account_role(acc) if acc is not None else "":
+        if account_role == "broker" and sale_account in candidates:
+            return sale_account
+        if sale_account in plan.unverified_brokers:
+            return sale_account
+    sale_demat = base_links.demat_of(sale_account)
+    for broker_id in candidates:
+        info = base_links.info(broker_id)
+        if sale_demat is not None and sale_demat in info.possible_demats:
+            return broker_id
+    if sale_account in plan.unverified_brokers:
+        return sale_account
+    return candidates[0] if candidates else None
+
+
+def _mark_link_uncertainty(
+    ledger: Ledger,
+    cutoff: date,
+    baseline: ReplayResult,
+    runs: list[ReplayResult],
+    plan: LinkReplayPlan,
+    base_links: AccountLinks,
+) -> None:
+    """Mark each sale whose lots differ under another possible demat link (issue #154)."""
+    signatures = [_sale_signatures(rep) for rep in runs]
+    base_sig = signatures[0]
+    uncertain = {
+        sale
+        for sale, sig in base_sig.items()
+        if any(other.get(sale) != sig for other in signatures[1:])
+    }
+    if plan.unverified_brokers:
+        for m in baseline.closed_matches:
+            if m.account_id in plan.unverified_brokers:
+                uncertain.add(m.sell_event_id)
+    if not uncertain:
+        return
+    marked: list[ClosedLotMatch] = []
+    broker_cache: dict[int, int | None] = {}
+    for m in baseline.closed_matches:
+        if m.sell_event_id in uncertain and not m.order_uncertain:
+            if m.account_id not in broker_cache:
+                broker_cache[m.account_id] = _broker_for_sale(
+                    ledger, base_links, plan, m.account_id, m
+                )
+            broker = broker_cache[m.account_id]
+            if broker is not None:
+                m = replace(
+                    m,
+                    link_note=base_links.reason_for(broker),
+                    link_account_id=broker,
+                )
+        marked.append(m)
+    baseline.closed_matches = marked
+
+
+def _replay(
+    ledger: Ledger,
+    cutoff: date,
+    checkpoints: list[date] | None,
+    *,
+    opening_adjustments: dict[int, tuple[Decimal, Decimal]] | None = None,
+    carry_moves: bool = True,
+    verify_links: bool = True,
+) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
+    """Replay with statement cut points and unknown demat links (fix122d point 2, issue #154)."""
+    base_links = account_links(ledger)
+    plan = link_replay_plan(ledger, cutoff) if verify_links and checkpoints is None else None
+    if plan is None or (plan.runs <= 1 and not plan.unverified_brokers):
+        return _replay_with_links(
+            ledger,
+            cutoff,
+            checkpoints,
+            links=base_links,
+            opening_adjustments=opening_adjustments,
+            carry_moves=carry_moves,
+        )
+    runs: list[ReplayResult] = []
+    baseline: ReplayResult | None = None
+    baseline_cp: dict[tuple[int, int], list[Checkpoint]] | None = None
+    for run in range(plan.runs):
+        links = AccountLinks(ledger, plan.forced_for_run(run))
+        rep, cp = _replay_with_links(
+            ledger,
+            cutoff,
+            checkpoints,
+            links=links,
+            opening_adjustments=opening_adjustments if run == 0 else None,
+            carry_moves=carry_moves,
+        )
+        runs.append(rep)
+        if run == 0:
+            baseline = rep
+            baseline_cp = cp
+    assert baseline is not None and baseline_cp is not None
+    _mark_link_uncertainty(ledger, cutoff, baseline, runs, plan, base_links)
+    if carry_moves:
+        ledger.memo[("matched_moves", cutoff)] = baseline.matched_moves
+    return baseline, baseline_cp
 
 
 # Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older

@@ -615,6 +615,10 @@ class ClosedLotMatch:
     # undated units (also when they were sold themselves): the date is entered there.
     order_uncertain: bool = False
     order_source_event_id: int | None = None
+    # A sale whose purchases may have come from another demat while a broker's demat link is
+    # unknown (issue #154). The sale stays a counted row, marked "not verified".
+    link_note: str | None = None
+    link_account_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

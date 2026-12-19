@@ -140,6 +140,11 @@ class PanDto(BaseModel):
     is_primary: bool
 
 
+class AccountDematChoiceDto(BaseModel):
+    account_id: int
+    label: str
+
+
 class AccountDto(BaseModel):
     id: int
     kind: str
@@ -147,6 +152,32 @@ class AccountDto(BaseModel):
     external_id: str
     owner_pan: str | None
     status: str
+    settles_into_account_id: int | None = Field(
+        default=None,
+        description="For a broker account: the demat it settles into (chosen, proven by the files or only demat); null when not known.",
+    )
+    settles_into_label: str | None = None
+    settles_into_source: str | None = Field(
+        default=None,
+        description="user | files | only, or null when not known.",
+    )
+    demat_choices: list[AccountDematChoiceDto] = Field(default_factory=list)
+    stored_link_account_id: int | None = Field(
+        default=None,
+        description="The person's stored choice of demat for this broker account, or null.",
+    )
+
+
+class AccountLinkUpdateRequest(BaseModel):
+    holds_in_account_id: int | None = Field(
+        default=None, description="Demat account id, or null to remove the stored choice."
+    )
+
+
+class AccountLinkResponse(BaseModel):
+    account_id: int
+    holds_in_account_id: int | None
+    message: str
 
 
 class MetaResponse(BaseModel):

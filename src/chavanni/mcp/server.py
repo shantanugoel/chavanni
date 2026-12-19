@@ -32,6 +32,7 @@ from chavanni.core.analytics.returns import (
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
+from chavanni.core.ledger.account_links import account_links, account_role
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.corporate_actions import units_text
 from chavanni.core.ledger.engine import (
@@ -713,6 +714,7 @@ def create_mcp_server(
             ledger = _ledger(conn)
         finally:
             conn.close()
+        links = account_links(ledger)
         out = []
         for p in _ordered_pans(ledger):
             info = ledger.pans[p]
@@ -738,6 +740,24 @@ def create_mcp_server(
                             "institution": a.institution,
                             "external_id": (
                                 mask_pran(a.external_id) if a.kind == "nps" else a.external_id
+                            ),
+                            **(
+                                {
+                                    "settles_into_account_id": links.info(a.id).demat_id,
+                                    "settles_into_label": (
+                                        links.label(links.info(a.id).demat_id)
+                                        if links.info(a.id).demat_id is not None
+                                        else None
+                                    ),
+                                    "settles_into_source": links.info(a.id).source,
+                                    "demat_choices": [
+                                        {"account_id": cid, "label": links.label(cid)}
+                                        for cid in links.info(a.id).possible_demats
+                                    ],
+                                    "stored_link_account_id": ledger.account_links.get(a.id),
+                                }
+                                if account_role(a) == "broker"
+                                else {}
                             ),
                         }
                         for a in accs

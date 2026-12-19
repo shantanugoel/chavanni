@@ -148,6 +148,9 @@ class RealizedGainRow:
     # Carried 31-Jan-2018 value facts (set across a fund merger; see OpenLot).
     fmv_2018_per_unit: Decimal | None = None
     fmv_2018_carried: bool = False
+    # A sale whose purchases may be from another demat while a broker link is unknown (#154).
+    demat_link_note: str | None = None
+    demat_link_account_id: int | None = None
     fmv_2018_source_instrument_id: int | None = None
 
 
@@ -531,29 +534,41 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
             for r, base in flagged
             if "lower of the nse and bse highs" in base.lower()
         }
-        other = sales - guessed - split - dual
+        demat = {
+            r.sell_event_id
+            for r, base in flagged
+            if getattr(r, "demat_link_note", None) and "another demat" in base.lower()
+        }
+        other = sales - guessed - split - dual - demat
         n = len(sales)
         sale_word = "sale" if n == 1 else "sales"
-        if guessed and not split and not other and not dual:
+        if demat and not guessed and not split and not dual and not other:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose broker's demat is "
+                "not known (each sale has its own note). Choose the demat of the broker in Settings; "
+                "another demat can change the gain and term. "
+                "(docs/tax-rules.md#corporate-actions-and-transfers)"
+            )
+        elif guessed and not split and not other and not dual and not demat:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose fund class is a guess. "
                 "A gain uses the class with more tax; a loss after 12 months is counted under section "
                 "112. The tax-free room rests on the same reading. (docs/tax-rules.md#fund-classifier)"
             )
-        elif dual and not guessed and not split and not other:
+        elif dual and not guessed and not split and not other and not demat:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose 31-Jan-2018 value uses "
                 "the lower of the NSE and BSE highs (each sale has its own note). With the other "
                 "exchange's value the tax would be the same or lower. "
                 "(docs/tax-rules.md#grandfathering-31-jan-2018)"
             )
-        elif not guessed and not split and not dual:
+        elif not guessed and not split and not dual and not demat:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
                 "official source settles (each sale has its own note). With another reading the tax "
                 "could be higher, and any tax-free room smaller."
             )
-        elif not guessed and not dual:
+        elif not guessed and not dual and not demat:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
                 "official source settles (split shares; each sale has its own note). With another "
@@ -570,6 +585,8 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
                 bits.append(
                     f"{len(dual)} whose 31-Jan-2018 value uses the lower of the NSE and BSE highs"
                 )
+            if demat:
+                bits.append(f"{len(demat)} whose broker's demat is not known")
             if other:
                 bits.append(f"{len(other)} whose holding period no official source settles")
             parts.append(
@@ -1140,6 +1157,7 @@ def realized_gains(
                             if m.sell_event_type == "MERGER"
                             else SALE_PRICE_NOTE
                         ),
+                        getattr(m, "link_note", None),
                         SGB_MATURITY_UNKNOWN_NOTE if sgb_missing else None,
                         m.bonus_stripping_note,
                     ),
@@ -1251,6 +1269,7 @@ def realized_gains(
                     reasons=reasons,
                     note=_join_notes(
                         m.quality_note,
+                        getattr(m, "link_note", None),
                         SGB_MATURITY_UNKNOWN_NOTE if sgb_missing else None,
                         m.bonus_stripping_note,
                     ),
@@ -1420,6 +1439,9 @@ def realized_gains(
             or m.bonus_stripping_note
         ) and "bonus_stripping" not in row_rule_ids:
             row_rule_ids.append("bonus_stripping")
+        link_note = getattr(m, "link_note", None)
+        if link_note and "demat_link_unknown" not in row_rule_ids:
+            row_rule_ids.append("demat_link_unknown")
         row_rule_ids_tuple = tuple(dict.fromkeys(row_rule_ids))
         row_cost_source = _cost_source_for_match(
             m, grandfathered=grandfathered, event=_origin_event(m, events_by_id)
@@ -1482,12 +1504,15 @@ def realized_gains(
                     dual_listing_note,
                     m.bonus_stripping_note,
                     user_value_note,
+                    link_note,
                     (
                         rule_sentence("fmv_2018_merger_demerger")
                         if "fmv_2018_merger_demerger" in row_rule_ids_tuple
                         else None
                     ),
                 ),
+                demat_link_note=link_note,
+                demat_link_account_id=getattr(m, "link_account_id", None),
                 bonus_stripping_loss_ignored=to_paisa(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=to_paisa(m.bonus_stripping_adjustment),
                 bonus_stripping_unallocated_loss=to_paisa(m.bonus_stripping_unallocated_loss),

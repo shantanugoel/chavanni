@@ -380,6 +380,8 @@ FMV_2018_MISSING = "fmv_2018_missing"
 UNITS_MISMATCH = "units_mismatch"
 # A term or tax reading the docs mark "not verified" (split shares, SGB term, ...).
 HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
+# A sale whose purchases may come from another demat while a broker's demat link is unknown (#154).
+DEMAT_LINK_UNVERIFIED = "demat_link_unverified"
 # An SGB redemption whose maturity/issue date is not recorded, so exemption cannot be decided.
 SGB_MATURITY_UNKNOWN = "sgb_maturity_unknown"
 # A tax rule the app does not compute (for example indexation before 23 July 2024) (#23).
@@ -554,6 +556,15 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    DEMAT_LINK_UNVERIFIED: ReasonSpec(
+        DEMAT_LINK_UNVERIFIED,
+        "Demat link not known",
+        "This sale may have used shares from another demat because the broker's demat is not "
+        "known. Choose the demat of the broker in Settings so the right purchases are used.",
+        ESTIMATED,
+        "/settings?tab=family",
+        "Choose the demat",
+    ),
     SGB_MATURITY_UNKNOWN: ReasonSpec(
         SGB_MATURITY_UNKNOWN,
         "SGB issue or maturity date unknown",
@@ -700,6 +711,7 @@ REASON_ORDER: tuple[str, ...] = (
     PRICE_STALE,
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
+    DEMAT_LINK_UNVERIFIED,
     SGB_MATURITY_UNKNOWN,
     TAX_RULE_UNSUPPORTED,
     EPF_EMPLOYEE_AMOUNT_MISSING,
@@ -750,6 +762,7 @@ _REALIZED_CODES = frozenset(
         COST_UNKNOWN,
         PURCHASE_DATE_UNKNOWN,
         BONUS_STRIPPING,
+        DEMAT_LINK_UNVERIFIED,
         SGB_MATURITY_UNKNOWN,
         TAX_RULE_UNSUPPORTED,
         NPS_TAX_UNSUPPORTED,
@@ -2201,6 +2214,9 @@ def _split_notes(row) -> tuple[str | None, str | None]:
     """A row's note about its term or class, and its bonus-stripping note (`rule_note` joins both)."""
     bonus = getattr(row, "bonus_stripping_note", None)
     note = unverified_rule_note(getattr(row, "rule_note", None))
+    demat = getattr(row, "demat_link_note", None)
+    if note and demat:
+        note = note.replace(demat, "").strip() or None
     if note and bonus:
         note = note.removesuffix(bonus).strip() or None
     return note, bonus
@@ -2221,6 +2237,19 @@ def realized_row_quality(
     elif rule_note:
         reasons.append(
             make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
+        )
+    demat_note = getattr(row, "demat_link_note", None)
+    if demat_note:
+        account_id = getattr(row, "demat_link_account_id", None)
+        link = "/settings?tab=family" + (f"&account={account_id}" if account_id else "")
+        reasons.append(
+            make_reason(
+                DEMAT_LINK_UNVERIFIED,
+                value=value,
+                detail=demat_note,
+                link_path=link,
+                link_label="Choose the demat",
+            )
         )
     if bonus_note:
         _add_bonus_stripping(reasons, {bonus_note}, value=value)
@@ -2542,9 +2571,20 @@ def harvest_suggestion_quality(
             make_reason(CLASSIFICATION_GUESSED, value=value, detail=rule_note)
         )
     elif rule_note:
-        reasons.append(
-            make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
-        )
+        if "another demat" in rule_note.lower():
+            reasons.append(
+                make_reason(
+                    DEMAT_LINK_UNVERIFIED,
+                    value=value,
+                    detail=rule_note,
+                    link_path="/settings?tab=family",
+                    link_label="Choose the demat",
+                )
+            )
+        else:
+            reasons.append(
+                make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
+            )
     bonus_note = getattr(suggestion, "bonus_stripping_note", None)
     bonus_adjustment = getattr(suggestion, "bonus_stripping_adjustment", None)
     if bonus_note or bonus_adjustment:

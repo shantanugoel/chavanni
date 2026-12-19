@@ -1203,6 +1203,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/accounts/{account_id}/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Account Link */
+        put: operations["put_account_link_api_settings_accounts__account_id__link_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/mcp-tokens": {
         parameters: {
             query?: never;
@@ -1451,6 +1468,13 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AccountDematChoiceDto */
+        AccountDematChoiceDto: {
+            /** Account Id */
+            account_id: number;
+            /** Label */
+            label: string;
+        };
         /** AccountDto */
         AccountDto: {
             /** Id */
@@ -1465,6 +1489,42 @@ export interface components {
             owner_pan: string | null;
             /** Status */
             status: string;
+            /**
+             * Settles Into Account Id
+             * @description For a broker account: the demat it settles into (chosen, proven by the files or only demat); null when not known.
+             */
+            settles_into_account_id?: number | null;
+            /** Settles Into Label */
+            settles_into_label?: string | null;
+            /**
+             * Settles Into Source
+             * @description user | files | only, or null when not known.
+             */
+            settles_into_source?: string | null;
+            /** Demat Choices */
+            demat_choices?: components["schemas"]["AccountDematChoiceDto"][];
+            /**
+             * Stored Link Account Id
+             * @description The person's stored choice of demat for this broker account, or null.
+             */
+            stored_link_account_id?: number | null;
+        };
+        /** AccountLinkResponse */
+        AccountLinkResponse: {
+            /** Account Id */
+            account_id: number;
+            /** Holds In Account Id */
+            holds_in_account_id: number | null;
+            /** Message */
+            message: string;
+        };
+        /** AccountLinkUpdateRequest */
+        AccountLinkUpdateRequest: {
+            /**
+             * Holds In Account Id
+             * @description Demat account id, or null to remove the stored choice.
+             */
+            holds_in_account_id?: number | null;
         };
         /** AllocationRowDto */
         AllocationRowDto: {
@@ -8857,6 +8917,41 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_account_link_api_settings_accounts__account_id__link_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountLinkUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountLinkResponse"];
                 };
             };
             /** @description Validation Error */

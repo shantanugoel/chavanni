@@ -49,6 +49,7 @@ from chavanni.core.ledger.isin_history import canonical_instrument_id, instrumen
 from chavanni.core.ledger.models import ZERO, ImportCoverage, Ledger
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    DEMAT_LINK_UNVERIFIED,
     DISCLOSURE_INVALID,
     DISCLOSURE_STALE,
     DISPOSAL_VALUE_UNKNOWN,
@@ -132,7 +133,9 @@ _ITEM_RANK.update(
 BACKUP_DAILY_RE = re.compile(r"^chavanni-(\d{4}-\d{2}-\d{2})\.db$")
 BACKUP_MAX_AGE_DAYS = 7
 # Reasons that are about the sale itself: a held lot never adds to them.
-_DISPOSAL_REASONS = frozenset({UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN})
+_DISPOSAL_REASONS = frozenset(
+    {UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN, DEMAT_LINK_UNVERIFIED}
+)
 _BACKUP_CACHE_LOCK = threading.Lock()
 _BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
 
@@ -1536,6 +1539,18 @@ def build_data_health(
             category = str(bucket_data["category"])
             explanation = spec.explanation
             bucket_detail = bucket_data["detail"]
+            if code == DEMAT_LINK_UNVERIFIED and bucket_data["sales"]:
+                sale_events = {ev.id: ev for ev in ledger.events}
+                dates = sorted(
+                    {
+                        sale_events[sid].trade_date.isoformat()
+                        for sid in bucket_data["sales"]
+                        if sid in sale_events
+                    }
+                )
+                if dates:
+                    prefix = "Sales on " + ", ".join(dates) + "."
+                    bucket_detail = f"{prefix} {bucket_detail}" if bucket_detail else prefix
             if (
                 code == SALE_PRICE_UNKNOWN
                 and bucket_detail

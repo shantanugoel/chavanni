@@ -44,6 +44,7 @@ export interface SettingsPageProps {
   onRevokeMcpToken: (id: number) => Promise<void>;
   onUpsertPan: (pan: string, label: string, isPrimary: boolean) => Promise<void>;
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
+  onSetAccountLink: (accountId: number, dematAccountId: number | null) => Promise<void>;
   /** Resolves to how many other sessions were signed out with the passkey. */
   onDeletePasskey: (id: number) => Promise<number>;
   onSignOutSession: (id: number) => Promise<void>;
@@ -97,6 +98,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onRevokeMcpToken,
   onUpsertPan,
   onReassignAccountPan,
+  onSetAccountLink,
   onDeletePasskey,
   onSignOutSession,
   onSignOutOtherSessions,
@@ -370,6 +372,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           setAcctPanDraft={setAcctPanDraft}
           onUpsertPan={onUpsertPan}
           onReassignAccountPan={onReassignAccountPan}
+          onSetAccountLink={onSetAccountLink}
           setErrMsg={setErrMsg}
           setStatusMsg={setStatusMsg}
         />

@@ -30,6 +30,7 @@ from chavanni.core.db.full_backup import (
     PassphraseError,
     create_full_backup_bytes,
 )
+from chavanni.core.ledger.account_links import set_account_link
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     remove_ignored_instrument,
@@ -61,6 +62,8 @@ from chavanni.web.routes.common import (
     get_real_config,
 )
 from chavanni.web.schemas import (
+    AccountLinkResponse,
+    AccountLinkUpdateRequest,
     BackupFileDto,
     IgnoredInstrumentDto,
     McpTokenCreatedResponse,
@@ -316,6 +319,34 @@ def reassign_account_pan(
             else "Account PAN updated."
         ),
     }
+
+
+@router.put(
+    "/api/settings/accounts/{account_id}/link",
+    response_model=AccountLinkResponse,
+    tags=["settings"],
+)
+def put_account_link(
+    account_id: int,
+    body: AccountLinkUpdateRequest,
+    request: Request,
+    conn: DbDep,
+) -> AccountLinkResponse:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    try:
+        result = set_account_link(conn, account_id, body.holds_in_account_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return AccountLinkResponse(
+        account_id=int(result["account_id"]),
+        holds_in_account_id=result["holds_in_account_id"],
+        message=(
+            "Broker account link updated."
+            if result["holds_in_account_id"] is not None
+            else "Broker account link removed."
+        ),
+    )
 
 
 @router.get("/api/settings/mcp-tokens", response_model=list[McpTokenDto], tags=["settings"])
