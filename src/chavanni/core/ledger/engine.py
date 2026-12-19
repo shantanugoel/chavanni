@@ -4612,12 +4612,7 @@ def _replay_core(
                 for m in closed_matches[_start + len(_slices) :]
             )
 
-        def _same_demat(
-            one: int,
-            two: int,
-            _pools=pool_by_account,
-            _ledger=ledger,
-        ) -> bool:
+        def _same_demat(one: int, two: int, _kind=inst.kind, _ledger=ledger) -> bool:
             """Whether two accounts can be one demat account, or folios of one fund holding."""
             if one == two:
                 return True
@@ -4627,8 +4622,16 @@ def _replay_core(
                 return folio_covers(first.external_id, second.external_id) or folio_covers(
                     second.external_id, first.external_id
                 )
-            pooled, pool_aids, _dep = _pools[one]
-            return pooled and two in pool_aids and "broker" in roles
+            return (
+                "broker" in roles
+                and _kind in POOLED_INSTRUMENT_KINDS
+                and bool(first.owner_pan)
+                and first.owner_pan == second.owner_pan
+                and all(
+                    acc.kind in DEPOSITORY_ACCOUNT_KINDS and acc.status == "active"
+                    for acc in (first, second)
+                )
+            )
 
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 

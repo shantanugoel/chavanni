@@ -526,21 +526,18 @@ class _Part:
     """Units in doubt among the lots that one transfer, merger or demerger brought somewhere."""
 
     instrument_id: int
-    row: int  # the lots' `moved_in`
     account_id: int
     day: date
     units: Decimal
-    # What a transfer brought, and how many units of which purchase are in doubt themselves.
-    # None and nothing for units that may have been in the account when an action changed it.
-    purchases: frozenset[int] | None = None
+    # What a transfer brought: the lots' `moved_in`, and how many units of which purchase are in
+    # doubt themselves. None and nothing for units that an action may have brought besides: they
+    # push back every lot that came that day or later.
+    row: int | None = None
     units_of: Mapping[int, Decimal] = field(default_factory=dict)
 
     def has(self, sl: SaleSlice, same_demat: Callable[[int, int], bool]) -> bool:
-        return (
-            sl.moved_in == self.row
-            and (self.purchases is None or _purchase(sl) in self.purchases)
-            and _near(sl, self.account_id, same_demat)
-        )
+        there = sl.queued_on >= self.day if self.row is None else sl.moved_in == self.row
+        return there and _near(sl, self.account_id, same_demat)
 
 
 def _after_actions(part: _Part, companies: Companies) -> list[_Part]:
@@ -548,7 +545,7 @@ def _after_actions(part: _Part, companies: Companies) -> list[_Part]:
     out: list[_Part] = []
     for company, ca in companies.became(part.instrument_id):
         # Rows of a day come after its mergers and demergers, what another action brought before.
-        if ca.ex_date < part.day or (ca.ex_date == part.day and part.row > 0):
+        if ca.ex_date < part.day or (ca.ex_date == part.day and (part.row or 0) > 0):
             continue
         scale = companies.splits(part.instrument_id, part.day, ca.ex_date) * (
             ca.ratio_num / ca.ratio_den
@@ -557,7 +554,7 @@ def _after_actions(part: _Part, companies: Companies) -> list[_Part]:
             replace(
                 part,
                 instrument_id=company,
-                row=arrival_id(company, ca.ex_date),
+                row=None if part.row is None else arrival_id(company, ca.ex_date),
                 day=ca.ex_date,
                 units=part.units * scale,
                 units_of={lot: units * scale for lot, units in part.units_of.items()},
@@ -586,16 +583,8 @@ def _parts_of_other_companies(
             ):
                 continue
             units = extra.units * companies.back(home, extra.statement_day, way, ca.ex_date)
-            row = arrival_id(other, ca.ex_date)
-            out.append(
-                _Part(
-                    other,
-                    row,
-                    extra.account_id,
-                    ca.ex_date,
-                    units * ca.ratio_num / ca.ratio_den,
-                )
-            )
+            units = units * ca.ratio_num / ca.ratio_den
+            out.append(_Part(other, extra.account_id, ca.ex_date, units))
     return out
 
 
@@ -647,7 +636,8 @@ def mark_sales_before_statements(
                 if home == here:
                     before = position[event_id] < extra.sales_before
                 else:
-                    before = way is not None and day <= extra.statement_day
+                    # Also after the statement: it doesn't list this company's units.
+                    before = way is not None
                 if before:
                     scale = companies.back(home, extra.statement_day, way or (), day)
                     first = extra.not_before if home == here else companies.not_before(extra, here)
@@ -655,7 +645,7 @@ def mark_sales_before_statements(
                 moved = False
                 for part in in_parts.get(extra.event_id, ()):
                     factor = companies.splits(here, part.day, day)
-                    moved = moved or part.purchases is not None
+                    moved = moved or part.row is not None
                     # The units in doubt themselves, and as many at the end of the receiver's sale.
                     ways += [
                         (
@@ -689,17 +679,10 @@ def mark_sales_before_statements(
             out.extend(_mark(sale, undated, in_doubt, marked))
             if event_id in moves:
                 row, account_id = moves[event_id]
-                purchases = frozenset(_purchase(sl) for sl in sale)
                 for source, units_of in marked.items():
                     in_parts[source].append(
                         _Part(
-                            here,
-                            row,
-                            account_id,
-                            day,
-                            sum(units_of.values(), ZERO),
-                            purchases,
-                            dict(units_of),
+                            here, account_id, day, sum(units_of.values(), ZERO), row, dict(units_of)
                         )
                     )
         book.slices = out
