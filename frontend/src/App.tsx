@@ -1,59 +1,66 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "./api/schema";
 import { CommandPalette } from "./components/common/CommandPalette";
+import { PageLoadErrorBoundary } from "./components/common/PageLoadError";
 import { QualityUiContext } from "./components/common/QualityBadge";
-import {
-  HoldingDetailPanel,
-  ManualEventPanel,
-  type EventEditPayload,
-  type ManualPrefill,
-} from "./components/holdings/HoldingsPanels";
-import { AppShell, type NavBadge, type NavTab, type ThemeMode } from "./components/shell/AppShell";
-import { AuthScreen } from "./pages/AuthScreen";
-import { DataHealthPage } from "./pages/DataHealthPage";
-import { HoldingsPage } from "./pages/HoldingsPage";
-import { InboxPage, type InboxSubTab } from "./pages/InboxPage";
-import { OverlapRiskPage } from "./pages/OverlapRiskPage";
-import { OverviewPage } from "./pages/OverviewPage";
-import { ReconcilePage } from "./pages/ReconcilePage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { TaxPage } from "./pages/TaxPage";
+import type { EventEditPayload, ManualPrefill } from "./components/holdings/HoldingsPanels";
+import { AppShell, type NavBadge, type NavTab } from "./components/shell/AppShell";
+import { useAuthStatus } from "./hooks/useAuthStatus";
+import { useHoldingDetail } from "./hooks/useHoldingDetail";
+import { useLedgerData } from "./hooks/useLedgerData";
+import { useThemeMode } from "./hooks/useThemeMode";
+import type { InboxSubTab } from "./pages/InboxPage";
 import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
 import { buildSameOriginUrl } from "./lib/url";
 import { currentFyIst } from "./lib/istDate";
-import { createLatestOnly, type LatestOnly } from "./lib/dataHealth";
 import { apiJson } from "./lib/api";
 
-type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
-type MetaResponse = components["schemas"]["MetaResponse"];
-type ReverseImportDto = components["schemas"]["ReverseImportDto"];
-type OverviewResponse = components["schemas"]["OverviewResponse"];
-type HoldingDto = components["schemas"]["HoldingDto"];
-type HoldingsSummaryResponse = components["schemas"]["HoldingsSummaryResponse"];
-type LotDto = components["schemas"]["LotDto"];
-type RecentEventDto = components["schemas"]["RecentEventDto"];
-type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
-type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
-type GainsResponse = components["schemas"]["GainsResponse"];
-type TaxHarvestResponse = components["schemas"]["TaxHarvestResponse"];
-type ReconcileRowDto = components["schemas"]["ReconcileRowDto"];
-type PossibleDoubleCountDto = components["schemas"]["PossibleDoubleCountDto"];
-type LookThroughResponse = components["schemas"]["LookThroughResponse"];
-type ImportFileDto = components["schemas"]["ImportFileDto"];
-type JobRunDto = components["schemas"]["JobRunDto"];
-type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
-type IncomeResponse = components["schemas"]["IncomeResponse"];
-type TaxLabelsResponse = components["schemas"]["TaxLabelsResponse"];
-type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
-type McpTokenDto = components["schemas"]["McpTokenDto"];
-type McpTokenCreatedResponse = components["schemas"]["McpTokenCreatedResponse"];
-type PasskeyDto = components["schemas"]["PasskeyDto"];
-type SessionDto = components["schemas"]["SessionDto"];
-type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
-type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
-type DataHealthResponse = components["schemas"]["DataHealthResponse"];
+// Each page and the holding panels load only when they are first needed. ECharts loads separately
+// when a chart actually renders (see charts/echartsLoader.ts).
+const AuthScreen = React.lazy(() =>
+  import("./pages/AuthScreen").then((m) => ({ default: m.AuthScreen }))
+);
+const DataHealthPage = React.lazy(() =>
+  import("./pages/DataHealthPage").then((m) => ({ default: m.DataHealthPage }))
+);
+const HoldingsPage = React.lazy(() =>
+  import("./pages/HoldingsPage").then((m) => ({ default: m.HoldingsPage }))
+);
+const InboxPage = React.lazy(() =>
+  import("./pages/InboxPage").then((m) => ({ default: m.InboxPage }))
+);
+const OverlapRiskPage = React.lazy(() =>
+  import("./pages/OverlapRiskPage").then((m) => ({ default: m.OverlapRiskPage }))
+);
+const OverviewPage = React.lazy(() =>
+  import("./pages/OverviewPage").then((m) => ({ default: m.OverviewPage }))
+);
+const ReconcilePage = React.lazy(() =>
+  import("./pages/ReconcilePage").then((m) => ({ default: m.ReconcilePage }))
+);
+const SettingsPage = React.lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
+const TaxPage = React.lazy(() =>
+  import("./pages/TaxPage").then((m) => ({ default: m.TaxPage }))
+);
+const HoldingDetailPanel = React.lazy(() =>
+  import("./components/holdings/HoldingsPanels").then((m) => ({
+    default: m.HoldingDetailPanel,
+  }))
+);
+const ManualEventPanel = React.lazy(() =>
+  import("./components/holdings/HoldingsPanels").then((m) => ({
+    default: m.ManualEventPanel,
+  }))
+);
+
 type PreferencesUpdateResponse = components["schemas"]["PreferencesUpdateResponse"];
 
+type ReverseImportDto = components["schemas"]["ReverseImportDto"];
+type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
+type McpTokenCreatedResponse = components["schemas"]["McpTokenCreatedResponse"];
+type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
 
 const TAB_LOADING_LABELS: Record<NavTab, string> = {
   overview: "Loading portfolio & computing returns…",
@@ -130,7 +137,6 @@ function initialTab(): NavTab {
 }
 
 export const App: React.FC = () => {
-  const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
   const [tab, setTab] = useState<NavTab>(initialTab);
   // The PAN scope is held as the opaque `pan_id` from /api/meta, never the PAN, so it can go in
   // query strings without reaching access logs or browser history.
@@ -182,51 +188,59 @@ export const App: React.FC = () => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const [privacy, setPrivacy] = useState(false);
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
-    return (localStorage.getItem("chavanni_theme") as ThemeMode) || "system";
+  const [bannerError, setBannerErrorState] = useState<string | null>(null);
+  const setBannerError = useCallback((message: string | null) => setBannerErrorState(message), []);
+  const { themeMode, resolvedTheme, cycleTheme } = useThemeMode();
+  const { auth, loadAuth } = useAuthStatus(setBannerError);
+  const {
+    meta,
+    overview,
+    dataHealth,
+    holdings,
+    holdingsSummary,
+    lots,
+    events,
+    unmatchedSales,
+    gains,
+    harvest,
+    income,
+    taxLabels,
+    reconcileRows,
+    doubleCounts,
+    lookThrough,
+    imports,
+    jobs,
+    settingsSummary,
+    mcpTokens,
+    passkeys,
+    sessions,
+    recoveryKeyStatus,
+    secretNames,
+    syncing,
+    tabLoading,
+    dataEpoch,
+    loadedTabs,
+    refreshData,
+    refreshAfterWrite,
+    handleSyncAll,
+    hasPan,
+    resetData,
+  } = useLedgerData({
+    auth,
+    tab,
+    selectedPan,
+    selectedBucket,
+    selectedPeriod,
+    selectedFy,
+    setSelectedFy,
+    setBannerError,
   });
-  const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">("light");
-
-  const [meta, setMeta] = useState<MetaResponse | null>(null);
-  const [overview, setOverview] = useState<OverviewResponse | null>(null);
-  const [dataHealth, setDataHealth] = useState<DataHealthResponse | null>(null);
-  const [holdings, setHoldings] = useState<HoldingDto[]>([]);
-  const [holdingsSummary, setHoldingsSummary] = useState<HoldingsSummaryResponse | null>(null);
-  const [lots, setLots] = useState<LotDto[]>([]);
-  const [events, setEvents] = useState<RecentEventDto[]>([]);
-  const [unmatchedSales, setUnmatchedSales] = useState<UnmatchedSaleDto[]>([]);
-  const [holdingDetail, setHoldingDetail] = useState<HoldingDetailResponse | null>(null);
-  const [gains, setGains] = useState<GainsResponse | null>(null);
-  const [harvest, setHarvest] = useState<TaxHarvestResponse | null>(null);
-  const [income, setIncome] = useState<IncomeResponse | null>(null);
-  const [taxLabels, setTaxLabels] = useState<TaxLabelsResponse | null>(null);
-  const [reconcileRows, setReconcileRows] = useState<ReconcileRowDto[]>([]);
-  const [doubleCounts, setDoubleCounts] = useState<PossibleDoubleCountDto[]>([]);
-  const [lookThrough, setLookThrough] = useState<LookThroughResponse | null>(null);
-  const [imports, setImports] = useState<ImportFileDto[]>([]);
-  const [jobs, setJobs] = useState<JobRunDto[]>([]);
-  const [settingsSummary, setSettingsSummary] = useState<SettingsSummaryResponse | null>(null);
-  const [mcpTokens, setMcpTokens] = useState<McpTokenDto[]>([]);
-  const [passkeys, setPasskeys] = useState<PasskeyDto[]>([]);
-  const [sessions, setSessions] = useState<SessionDto[]>([]);
-  const [recoveryKeyStatus, setRecoveryKeyStatus] = useState<RecoveryKeyStatusDto | null>(null);
-  const [secretNames, setSecretNames] = useState<string[]>([]);
-  const [syncing, setSyncing] = useState(false);
-  const [bannerError, setBannerError] = useState<string | null>(null);
-  const [tabLoading, setTabLoading] = useState(false);
-  const [dataEpoch, setDataEpoch] = useState(0);
-  const [loadedTabs, setLoadedTabs] = useState<Partial<Record<NavTab, boolean>>>({});
-
-  const epochRef = useRef(0);
-  const metaEpochRef = useRef(-1);
-  const metaRef = useRef<MetaResponse | null>(null);
-  const tabKeyRef = useRef<Partial<Record<NavTab, string>>>({});
-  const inflightTabPromiseRef = useRef<Map<string, Promise<void>>>(new Map());
-  const healthPromiseRef = useRef<Map<string, Promise<DataHealthResponse>>>(new Map());
-  const healthAbortRef = useRef<AbortController | null>(null);
-  const liveHealthKeyRef = useRef("");
-  const healthLatestRef = useRef<LatestOnly<DataHealthResponse>>(createLatestOnly(() => {}));
-  const activeLoadCountRef = useRef(0);
+  const { holdingDetail, setHoldingDetail } = useHoldingDetail(
+    auth,
+    selectedInstrumentId,
+    selectedPan,
+    dataEpoch
+  );
   const gChordRef = useRef<number>(0);
 
   // Sync URL hash for deep-linking right panel & screen
@@ -293,20 +307,6 @@ export const App: React.FC = () => {
     if (selectedPan && !meta.pans.some((p) => p.pan_id === selectedPan)) setSelectedPan("");
   }, [meta, selectedPan, hashPanTick]);
 
-  // Apply light/dark/system theme
-  useEffect(() => {
-    localStorage.setItem("chavanni_theme", themeMode);
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      const target = themeMode === "system" ? (mq.matches ? "dark" : "light") : themeMode;
-      document.documentElement.setAttribute("data-theme", target);
-      setResolvedTheme(target);
-    };
-    apply();
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
-  }, [themeMode]);
-
   // Global keyboard shortcuts: Cmd/Ctrl+K, P privacy, ? shortcuts, g+<key> nav chords
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -366,333 +366,6 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const loadAuth = useCallback(async () => {
-    try {
-      const res = await apiJson<AuthStatusResponse>("/api/auth/status");
-      setAuth(res);
-    } catch {
-      setBannerError("Cannot reach Chavanni server.");
-    }
-  }, []);
-
-  useEffect(() => {
-    loadAuth();
-  }, [loadAuth]);
-
-  const scopeQs = useCallback(() => {
-    const p = new URLSearchParams();
-    if (selectedPan) p.set("pan_id", selectedPan);
-    if (selectedBucket && selectedBucket !== "all") p.set("bucket", selectedBucket);
-    return p.toString();
-  }, [selectedPan, selectedBucket]);
-
-  // The scope/epoch this render is showing; a response for any other key is stale even if the
-  // next effect has not started its request yet.
-  liveHealthKeyRef.current = `${dataEpoch}|${scopeQs()}`;
-
-  // One shared fetch per epoch/scope for the nav count and the Data Health page, so a fix that
-  // calls refreshData() updates both without a manual reload. Only the newest request may update
-  // the page and badge; older in-flight ones are aborted and their late answers are ignored.
-  const loadHealth = useCallback(
-    async (epoch: number): Promise<DataHealthResponse> => {
-      const qs = scopeQs();
-      const key = `${epoch}|${qs}`;
-      let p = healthPromiseRef.current.get(key);
-      if (!p) {
-        healthAbortRef.current?.abort();
-        healthPromiseRef.current.clear();
-        const controller = new AbortController();
-        healthAbortRef.current = controller;
-        const accepted = healthLatestRef.current.accept(
-          apiJson<DataHealthResponse>(`/api/data-health${qs ? `?${qs}` : ""}`, {
-            signal: controller.signal,
-          })
-        );
-        p = accepted
-          .then((data) => {
-            if (data === null || key !== liveHealthKeyRef.current) {
-              const err = new Error("Aborted");
-              err.name = "AbortError";
-              throw err;
-            }
-            setDataHealth(data);
-            return data;
-          })
-          .finally(() => {
-            healthPromiseRef.current.delete(key);
-            if (healthAbortRef.current === controller) healthAbortRef.current = null;
-          });
-        healthPromiseRef.current.set(key, p);
-      }
-      return p;
-    },
-    [scopeQs]
-  );
-
-  useEffect(() => {
-    if (!auth?.authenticated || auth.scope !== "full") return;
-    void loadHealth(dataEpoch).catch(() => {
-      // The page shows an inline error when Data Health is the active tab.
-    });
-  }, [auth, dataEpoch, loadHealth]);
-
-  useEffect(() => {
-    if (auth && (!auth.authenticated || auth.scope !== "full")) {
-      healthLatestRef.current.cancel();
-      healthAbortRef.current?.abort();
-      healthAbortRef.current = null;
-      healthPromiseRef.current.clear();
-    }
-  }, [auth]);
-
-  const fetchForTab = useCallback(
-    async (targetTab: NavTab, epoch: number, signal?: AbortSignal) => {
-      if (!auth?.authenticated || auth.scope !== "full") return;
-      const qs = scopeQs();
-      const provisionalFy = selectedFy || metaRef.current?.current_fy || currentFyIst();
-      const provisionalSig = `${targetTab}|${epoch}|${qs}|${selectedPeriod}|${provisionalFy}`;
-      if (
-        metaEpochRef.current === epoch &&
-        metaRef.current &&
-        tabKeyRef.current[targetTab] ===
-          (targetTab === "overview"
-            ? `${epoch}|${qs}|${selectedPeriod}`
-            : targetTab === "holdings" || targetTab === "overlap" || targetTab === "reconcile" || targetTab === "health"
-            ? `${epoch}|${qs}`
-            : targetTab === "tax"
-            ? `${epoch}|${qs}|${provisionalFy}`
-            : `${epoch}`)
-      ) {
-        return;
-      }
-
-      const existingPromise = inflightTabPromiseRef.current.get(provisionalSig);
-      if (existingPromise && !signal) {
-        await existingPromise;
-        return;
-      }
-
-      const run = async () => {
-        setBannerError(null);
-        activeLoadCountRef.current += 1;
-        setTabLoading(true);
-        const reqInit: RequestInit | undefined = signal ? { signal } : undefined;
-        try {
-          let m = metaRef.current;
-          if (!m || metaEpochRef.current !== epoch) {
-            m = await apiJson<MetaResponse>("/api/meta", reqInit);
-            if (signal?.aborted) return;
-            metaRef.current = m;
-            metaEpochRef.current = epoch;
-            setMeta(m);
-          }
-
-          const fyToUse = selectedFy || m.current_fy || currentFyIst();
-          if (!selectedFy) setSelectedFy(fyToUse);
-
-          const tabSig =
-            targetTab === "overview"
-              ? `${epoch}|${qs}|${selectedPeriod}`
-              : targetTab === "holdings" || targetTab === "overlap" || targetTab === "reconcile" || targetTab === "health"
-              ? `${epoch}|${qs}`
-              : targetTab === "tax"
-              ? `${epoch}|${qs}|${fyToUse}`
-              : `${epoch}`;
-
-          if (tabKeyRef.current[targetTab] !== tabSig) {
-            if (targetTab === "overview") {
-              const ovQs = new URLSearchParams(qs);
-              ovQs.set("period", selectedPeriod);
-              const ov = await apiJson<OverviewResponse>(
-                `/api/overview?${ovQs.toString()}`,
-                reqInit
-              );
-              if (signal?.aborted) return;
-              setOverview(ov);
-            } else if (targetTab === "health") {
-              await loadHealth(epoch);
-              if (signal?.aborted) return;
-            } else if (targetTab === "holdings") {
-              const [hs, ltList, evList, unmatchedList, sum] = await Promise.all([
-                apiJson<HoldingDto[]>(`/api/holdings?${qs}`, reqInit),
-                apiJson<LotDto[]>(`/api/lots?${qs}`, reqInit),
-                apiJson<RecentEventDto[]>(`/api/events?${qs}`, reqInit),
-                apiJson<UnmatchedSaleDto[]>(`/api/unmatched-sales?${qs}`, reqInit),
-                apiJson<HoldingsSummaryResponse>(`/api/holdings/summary?${qs}`, reqInit),
-              ]);
-              if (signal?.aborted) return;
-              setHoldings(hs);
-              setLots(ltList);
-              setEvents(evList);
-              setUnmatchedSales(unmatchedList);
-              setHoldingsSummary(sum);
-            } else if (targetTab === "tax") {
-              const bucketQs =
-                selectedBucket && selectedBucket !== "all"
-                  ? `&bucket=${encodeURIComponent(selectedBucket)}`
-                  : "";
-              const incPromise = apiJson<IncomeResponse>(
-                `/api/income?fy=${encodeURIComponent(fyToUse)}${
-                  selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : ""
-                }${bucketQs}`,
-                reqInit
-              );
-              const labelsPromise = apiJson<TaxLabelsResponse>(
-                `/api/tax-labels?fy=${encodeURIComponent(fyToUse)}`,
-                reqInit
-              );
-              if (selectedPan && fyToUse) {
-                const [incRes, gRes, hRes, labelsRes] = await Promise.all([
-                  incPromise,
-                  apiJson<GainsResponse>(
-                    `/api/gains?fy=${encodeURIComponent(fyToUse)}&pan_id=${encodeURIComponent(
-                      selectedPan
-                    )}${bucketQs}`,
-                    reqInit
-                  ),
-                  apiJson<TaxHarvestResponse>(
-                    `/api/gains/harvest?fy=${encodeURIComponent(fyToUse)}&pan_id=${encodeURIComponent(
-                      selectedPan
-                    )}${bucketQs}`,
-                    reqInit
-                  ),
-                  labelsPromise,
-                ]);
-                if (signal?.aborted) return;
-                setIncome(incRes);
-                setGains(gRes);
-                setHarvest(hRes);
-                setTaxLabels(labelsRes);
-              } else {
-                const [incRes, labelsRes] = await Promise.all([incPromise, labelsPromise]);
-                if (signal?.aborted) return;
-                setIncome(incRes);
-                setGains(null);
-                setHarvest(null);
-                setTaxLabels(labelsRes);
-              }
-            } else if (targetTab === "inbox") {
-              const [impList, jobList, setSum] = await Promise.all([
-                apiJson<ImportFileDto[]>("/api/imports", reqInit),
-                apiJson<JobRunDto[]>("/api/jobs", reqInit),
-                apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
-              ]);
-              if (signal?.aborted) return;
-              setImports(impList);
-              setJobs(jobList);
-              setSettingsSummary(setSum);
-            } else if (targetTab === "reconcile") {
-              const [rec, doubles] = await Promise.all([
-                apiJson<ReconcileRowDto[]>(`/api/reconcile${qs ? `?${qs}` : ""}`, reqInit),
-                apiJson<PossibleDoubleCountDto[]>(
-                  `/api/reconcile/possible-double-counts${qs ? `?${qs}` : ""}`,
-                  reqInit
-                ),
-              ]);
-              if (signal?.aborted) return;
-              setReconcileRows(rec);
-              setDoubleCounts(doubles);
-            } else if (targetTab === "overlap") {
-              const ltRes = await apiJson<LookThroughResponse>(
-                `/api/analytics/look-through?${qs}`,
-                reqInit
-              );
-              if (signal?.aborted) return;
-              setLookThrough(ltRes);
-            } else if (targetTab === "settings") {
-              const [setSum, tokList, pkList, secList, jobList, sessList, recStatus] = await Promise.all([
-                apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
-                apiJson<McpTokenDto[]>("/api/settings/mcp-tokens", reqInit),
-                apiJson<PasskeyDto[]>("/api/settings/passkeys", reqInit),
-                apiJson<string[]>("/api/settings/secrets", reqInit),
-                apiJson<JobRunDto[]>("/api/jobs", reqInit),
-                apiJson<SessionDto[]>("/api/settings/sessions", reqInit),
-                apiJson<RecoveryKeyStatusDto>("/api/settings/recovery-key", reqInit),
-              ]);
-              if (signal?.aborted) return;
-              setSessions(sessList);
-              setRecoveryKeyStatus(recStatus);
-              setSettingsSummary(setSum);
-              setMcpTokens(tokList);
-              setPasskeys(pkList);
-              setSecretNames(secList);
-              setJobs(jobList);
-            }
-
-            tabKeyRef.current[targetTab] = tabSig;
-          }
-
-          setLoadedTabs((prev) => (prev[targetTab] ? prev : { ...prev, [targetTab]: true }));
-        } catch (err) {
-          if ((err as { name?: string })?.name === "AbortError") return;
-          setBannerError(err instanceof Error ? err.message : "Failed to load portfolio data");
-        } finally {
-          inflightTabPromiseRef.current.delete(provisionalSig);
-          activeLoadCountRef.current = Math.max(0, activeLoadCountRef.current - 1);
-          setTabLoading(activeLoadCountRef.current > 0);
-        }
-      };
-
-      const p = run();
-      inflightTabPromiseRef.current.set(provisionalSig, p);
-      await p;
-    },
-    [auth, scopeQs, selectedPeriod, selectedPan, selectedBucket, selectedFy, loadHealth]
-  );
-
-  const refreshData = useCallback(async () => {
-    const nextEpoch = epochRef.current + 1;
-    epochRef.current = nextEpoch;
-    setDataEpoch(nextEpoch);
-    await fetchForTab(tab, nextEpoch);
-  }, [fetchForTab, tab]);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    fetchForTab(tab, dataEpoch, ac.signal);
-    return () => ac.abort();
-  }, [fetchForTab, tab, dataEpoch]);
-
-  useEffect(() => {
-    if (!auth?.authenticated || selectedInstrumentId === null) {
-      setHoldingDetail(null);
-      return;
-    }
-    const ac = new AbortController();
-    const qs = selectedPan ? `?pan_id=${encodeURIComponent(selectedPan)}` : "";
-    apiJson<HoldingDetailResponse>(`/api/holdings/${selectedInstrumentId}${qs}`, {
-      signal: ac.signal,
-    })
-      .then((res) => {
-        if (!ac.signal.aborted) setHoldingDetail(res);
-      })
-      .catch((err) => {
-        if ((err as { name?: string })?.name !== "AbortError") setHoldingDetail(null);
-      });
-    return () => ac.abort();
-  }, [auth, selectedInstrumentId, selectedPan, dataEpoch]);
-
-  const handleSyncAll = useCallback(async () => {
-    setSyncing(true);
-    setBannerError(null);
-    try {
-      const res = await apiJson<{ summary?: { sync_benchmark?: { error?: string } } }>(
-        "/api/jobs/sync-all/run",
-        { method: "POST" }
-      );
-      await refreshData();
-      if (res?.summary?.sync_benchmark?.error) {
-        setBannerError(
-          `AMFI & NSE synced, but Nifty 50 benchmark failed: ${res.summary.sync_benchmark.error}`
-        );
-      }
-    } catch (e) {
-      setBannerError(e instanceof Error ? e.message : "Sync failed");
-    } finally {
-      setSyncing(false);
-    }
-  }, [refreshData]);
-
   const handleEditEvent = useCallback(
     async (eventId: number, payload: EventEditPayload) => {
       await apiJson(`/api/events/${eventId}`, {
@@ -736,7 +409,7 @@ export const App: React.FC = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           // The request body (not the URL) carries the PAN itself.
-          pan: panById(metaRef.current?.pans || [], selectedPan)?.pan || null,
+          pan: panById(meta?.pans || [], selectedPan)?.pan || null,
           ignore_future_imports: ignoreFutureImports,
           clear_snapshots: true,
         }),
@@ -746,7 +419,7 @@ export const App: React.FC = () => {
       }
       await refreshData();
     },
-    [refreshData, selectedInstrumentId, selectedPan]
+    [refreshData, selectedInstrumentId, selectedPan, meta]
   );
 
   const navigateQualityPath = useCallback((path: string) => {
@@ -767,7 +440,7 @@ export const App: React.FC = () => {
     if (!target) return;
     const params = new URLSearchParams(queryPart || hashPart);
     const pid = params.get("pan_id");
-    if (pid && metaRef.current?.pans.some((p) => p.pan_id === pid)) setSelectedPan(pid);
+    if (pid && hasPan(pid)) setSelectedPan(pid);
     const tabParam = params.get("tab");
     if (target === "inbox" && (tabParam === "upload" || tabParam === "history" || tabParam === "jobs")) {
       setInboxSubTab(tabParam);
@@ -810,7 +483,7 @@ export const App: React.FC = () => {
       setBonusCreditOpen(null);
     }
     setTab(target);
-  }, []);
+  }, [hasPan]);
 
   const handleSgbDetailsChanged = useCallback(
     async (instrumentId: number, payload: Record<string, string>) => {
@@ -860,28 +533,37 @@ export const App: React.FC = () => {
 
   if (!auth.authenticated || auth.scope !== "full") {
     return (
-      <AuthScreen
-        hasPasskeys={auth.has_passkeys}
-        rpId={auth.rp_id ?? ""}
-        webauthnError={auth.webauthn_error ?? null}
-        scope={auth.scope}
-        themeMode={themeMode}
-        onCycleTheme={() =>
-          setThemeMode((m) => (m === "system" ? "light" : m === "light" ? "dark" : "system"))
-        }
-        onAuthenticated={loadAuth}
-      />
+      <PageLoadErrorBoundary resetKey="auth">
+        <React.Suspense
+          fallback={
+            <div className="min-h-screen flex items-center justify-center bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] text-[14px]">
+              Loading Chavanni…
+            </div>
+          }
+        >
+          <AuthScreen
+            hasPasskeys={auth.has_passkeys}
+            rpId={auth.rp_id ?? ""}
+            webauthnError={auth.webauthn_error ?? null}
+            scope={auth.scope}
+            themeMode={themeMode}
+            onCycleTheme={cycleTheme}
+            onAuthenticated={loadAuth}
+          />
+        </React.Suspense>
+      </PageLoadErrorBoundary>
     );
   }
 
   const pans = meta?.pans || [];
 
-  const activeRightPanel =
+  const panelContent =
     tab === "holdings" && manualPanelOpen ? (
       <ManualEventPanel
         open={true}
         pans={pans}
         prefill={manualPrefill}
+        privacy={privacy}
         onClose={() => {
           setManualPanelOpen(false);
           setManualPrefill(null);
@@ -947,6 +629,20 @@ export const App: React.FC = () => {
       />
     ) : undefined;
 
+  const activeRightPanel = panelContent ? (
+    <PageLoadErrorBoundary resetKey={`panel-${tab}-${selectedInstrumentId ?? "manual"}`}>
+      <React.Suspense
+        fallback={
+          <div role="status" className="cv-card p-4 text-[13px] text-[var(--cv-ink-muted)]">
+            Loading…
+          </div>
+        }
+      >
+        {panelContent}
+      </React.Suspense>
+    </PageLoadErrorBoundary>
+  ) : undefined;
+
   return (
     <QualityUiContext.Provider value={qualityUi}>
     <AppShell
@@ -969,9 +665,7 @@ export const App: React.FC = () => {
       privacy={privacy}
       onTogglePrivacy={() => setPrivacy((v) => !v)}
       themeMode={themeMode}
-      onCycleTheme={() =>
-        setThemeMode((m) => (m === "system" ? "light" : m === "light" ? "dark" : "system"))
-      }
+      onCycleTheme={cycleTheme}
       onOpenCommandPalette={() => {
         setShortcutsOpen(false);
         setPaletteOpen(true);
@@ -985,41 +679,9 @@ export const App: React.FC = () => {
         try {
           await fetch("/api/auth/logout", { method: "POST" });
         } finally {
-          epochRef.current = 0;
-          metaEpochRef.current = -1;
-          metaRef.current = null;
-          tabKeyRef.current = {};
-          inflightTabPromiseRef.current.clear();
-          activeLoadCountRef.current = 0;
-          setDataEpoch(0);
-          setLoadedTabs({});
-          setTabLoading(false);
-          setMeta(null);
-          setOverview(null);
-          setDataHealth(null);
-          healthLatestRef.current.cancel();
-          healthAbortRef.current?.abort();
-          healthAbortRef.current = null;
-          healthPromiseRef.current.clear();
+          resetData();
           setSettingsSubTabRequest(null);
-          setHoldings([]);
-          setHoldingsSummary(null);
-          setLots([]);
-          setEvents([]);
-          setUnmatchedSales([]);
           setHoldingDetail(null);
-          setGains(null);
-          setHarvest(null);
-          setIncome(null);
-          setReconcileRows([]);
-          setDoubleCounts([]);
-          setLookThrough(null);
-          setImports([]);
-          setJobs([]);
-          setSettingsSummary(null);
-          setMcpTokens([]);
-          setPasskeys([]);
-          setSecretNames([]);
           setBannerError(null);
           await loadAuth();
         }
@@ -1056,9 +718,7 @@ export const App: React.FC = () => {
         }}
         onSyncAll={handleSyncAll}
         onTogglePrivacy={() => setPrivacy((v) => !v)}
-        onCycleTheme={() =>
-          setThemeMode((m) => (m === "system" ? "light" : m === "light" ? "dark" : "system"))
-        }
+        onCycleTheme={cycleTheme}
       />
 
       {bannerError && (
@@ -1070,10 +730,12 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {!loadedTabs[tab] ? (
-        <LoadingCard message={TAB_LOADING_LABELS[tab]} />
-      ) : (
-        <>
+      <PageLoadErrorBoundary resetKey={tab}>
+        <React.Suspense fallback={<LoadingCard message={TAB_LOADING_LABELS[tab]} />}>
+          {!loadedTabs[tab] ? (
+            <LoadingCard message={TAB_LOADING_LABELS[tab]} />
+          ) : (
+            <>
           {tab === "overview" && overview && (
             <OverviewPage
               data={overview}
@@ -1225,27 +887,23 @@ export const App: React.FC = () => {
                   }),
                 });
                 if (!skipRefresh) {
-                  await refreshData();
-                  void fetchForTab("overview", epochRef.current);
+                  await refreshAfterWrite();
                 }
                 return res;
               }}
               onBatchComplete={async () => {
-                await refreshData();
-                void fetchForTab("overview", epochRef.current);
+                await refreshAfterWrite();
               }}
               onReverseImport={async (id) => {
                 const res = await apiJson<ReverseImportDto>(`/api/imports/${id}/reverse`, {
                   method: "POST",
                 });
-                await refreshData();
-                void fetchForTab("overview", epochRef.current);
+                await refreshAfterWrite();
                 return res.decisions;
               }}
               onRunJob={async (jobName) => {
                 await apiJson(`/api/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST" });
-                await refreshData();
-                void fetchForTab("overview", epochRef.current);
+                await refreshAfterWrite();
               }}
             />
           )}
@@ -1402,8 +1060,10 @@ export const App: React.FC = () => {
               onRefresh={refreshData}
             />
           )}
-        </>
-      )}
+            </>
+          )}
+        </React.Suspense>
+      </PageLoadErrorBoundary>
     </AppShell>
     </QualityUiContext.Provider>
   );

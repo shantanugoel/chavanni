@@ -104,8 +104,45 @@ def test_static_files_have_security_headers(client: TestClient) -> None:
         assert r.status_code == 200
         assert kind in r.headers["content-type"]
         _assert_browser_headers(r)
-        # Hashed build output may be cached; only the API must not be.
+        # Hashed build output may be cached forever; only the API must not be.
+        assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
         assert "no-store" not in r.headers.get("cache-control", "")
+
+
+def test_spa_shell_revalidates_and_missing_scripts_are_404(client: TestClient) -> None:
+    for path in ("/", "/holdings", "/tax?pan_id=p123456789012"):
+        r = client.get(path)
+        assert r.status_code == 200
+        assert "<div id=root>" in r.text
+        assert r.headers["cache-control"] == "no-cache"
+        _assert_browser_headers(r)
+    head = client.head("/")
+    assert head.status_code == 200
+    assert head.headers["cache-control"] == "no-cache"
+
+    # An old tab asking for a chunk the new build replaced gets 404, not the HTML shell.
+    for path in ("/assets/index-old.js", "/assets/missing-chunk.css", "/assets", "/old-entry.js"):
+        for method in ("GET", "HEAD"):
+            r = client.request(method, path)
+            assert r.status_code == 404, (method, path, r.status_code)
+            if method == "GET":
+                assert "<div id=root>" not in r.text
+            _assert_browser_headers(r)
+
+
+def test_missing_assets_without_a_built_assets_folder_are_still_404(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html><title>x</title><div id=root></div>")
+    monkeypatch.setattr(app_mod, "STATIC_DIR", static)
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    c = TestClient(create_app(cfg), base_url="https://localhost")
+    assert c.get("/").status_code == 200
+    missing = c.get("/assets/index-old.js")
+    assert missing.status_code == 404
+    assert "<div id=root>" not in missing.text
 
 
 def test_mcp_endpoint_responses_have_headers(client: TestClient) -> None:

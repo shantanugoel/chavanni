@@ -32,8 +32,15 @@ if ! diff -u frontend/src/api/schema.d.ts "$TMP_TYPES"; then
   exit 1
 fi
 
-echo "==> Running frontend typecheck and build..."
+echo "==> Running frontend typecheck, component tests and build..."
 pnpm --dir frontend typecheck
+pnpm --dir frontend test
 pnpm --dir frontend build
+
+echo "==> Checking first-page JavaScript size..."
+node scripts/check_frontend_size.mjs
+
+echo "==> Running browser tests..."
+pnpm --dir frontend exec playwright test
 
 echo "==> All checks passed!"

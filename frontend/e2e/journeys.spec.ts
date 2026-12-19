@@ -1,0 +1,449 @@
+import type { Locator, Page } from "@playwright/test";
+import { expect, signInWithCreateSession, test } from "./fixtures";
+import {
+  ADD_BUY_CSV,
+  HOLDING,
+  TAX_FY,
+  TAX_PEOPLE,
+  UNKNOWN_TAX_PERSON,
+  holdingCost,
+  holdingValue,
+  inr,
+  panLabel,
+  taxEstimate,
+  taxGain,
+  unitsLabel,
+} from "./testData";
+
+async function selectPan(page: Page, label: string): Promise<void> {
+  const select = page.getByLabel("PAN scope");
+  const option = select.locator("option", { hasText: label });
+  const value = await option.getAttribute("value");
+  if (!value) throw new Error(`PAN option ${label} was not found`);
+  await select.selectOption(value);
+}
+
+/** The cell of one row under the given column header, so a figure from another column can't pass. */
+async function cell(page: Page, row: Locator, header: RegExp): Promise<Locator> {
+  const headers = await page.getByRole("columnheader").allTextContents();
+  const index = headers.findIndex((text) => header.test(text));
+  if (index < 0) throw new Error(`Column ${header} was not found in ${headers.join(" | ")}`);
+  return row.getByRole("cell").nth(index);
+}
+
+async function expectHoldingRow(page: Page, units: number): Promise<void> {
+  const row = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  await expect(row).toContainText(unitsLabel(units));
+  const gain = holdingValue(units) - holdingCost(units);
+  await expect(await cell(page, row, /^Invested/)).toContainText(inr(holdingCost(units)));
+  await expect(await cell(page, row, /Market value/)).toHaveText(inr(holdingValue(units)));
+  await expect(await cell(page, row, /Unrealized P&L/)).toContainText(inr(gain));
+}
+
+/** Plain numbers drawn in a chart, such as the prices on its axis. */
+async function chartNumbers(scope: Locator): Promise<string[]> {
+  const labels = await scope.locator("svg text").allTextContents();
+  return labels.filter((text) => /^[\d,.]+$/.test(text.trim()));
+}
+
+function metricCard(page: Page, label: string) {
+  return page.getByText(label, { exact: true }).locator("..");
+}
+
+async function expectOverview(page: Page, units: number): Promise<void> {
+  const value = holdingValue(units);
+  const cost = holdingCost(units);
+  await expect(page.locator("main h1").first()).toContainText(inr(value));
+  await expect(metricCard(page, "Invested Capital")).toContainText(inr(cost));
+  await expect(metricCard(page, "Unrealized P&L")).toContainText(`+${inr(value - cost)}`);
+}
+
+function primaryNav(page: Page) {
+  return page.getByRole("navigation", { name: "Primary" });
+}
+
+async function uploadCsv(page: Page, name: string, csv: string): Promise<void> {
+  await page.locator('input[type="file"]').setInputFiles({
+    name,
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await expect(page.getByText(name)).toBeVisible();
+  await page.getByRole("button", { name: "Preview diff" }).click();
+  await expect(page.getByRole("heading", { name: `Diff preview: ${name}` })).toBeVisible();
+  await expect(page.getByText("+1 new", { exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: /Commit 1 transaction/ }).click();
+  await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();
+}
+
+async function expectNoRupeeAmounts(page: Page) {
+  const text = await page.locator("body").textContent();
+  expect(text ?? "").not.toMatch(/₹\s*[\d,]/);
+}
+
+test("signs in with a CLI session and shows Overview", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await expect(page.getByText("Invested Capital")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await selectPan(page, panLabel(HOLDING.pan));
+  await expectOverview(page, HOLDING.initialUnits);
+  expect(page.url()).not.toMatch(/[A-Za-z]{5}\d{4}[A-Za-z]/);
+});
+
+test("import preview and commit update Holdings and Overview without reloading", async ({
+  page,
+  appServer,
+}) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await selectPan(page, panLabel(HOLDING.pan));
+  await expectOverview(page, HOLDING.initialUnits);
+  // Load Holdings before the import so the test notices a missing refresh after commit.
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  await expectHoldingRow(page, HOLDING.initialUnits);
+  await primaryNav(page).getByRole("button", { name: "Overview" }).click();
+  await expect(metricCard(page, "Invested Capital")).toContainText(
+    inr(holdingCost(HOLDING.initialUnits))
+  );
+
+  await primaryNav(page).getByRole("button", { name: "Inbox & Sync" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
+  await page.evaluate(() => {
+    (window as unknown as { __chavanniSamePage?: string }).__chavanniSamePage = "kept";
+  });
+  await uploadCsv(page, "chavanni-e2e-add.csv", ADD_BUY_CSV);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __chavanniSamePage?: string }).__chavanniSamePage
+    )
+  ).toBe("kept");
+
+  const newUnits = HOLDING.initialUnits + HOLDING.addUnits;
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  await expectHoldingRow(page, newUnits);
+
+  await primaryNav(page).getByRole("button", { name: "Overview" }).click();
+  await expectOverview(page, newUnits);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __chavanniSamePage?: string }).__chavanniSamePage
+    )
+  ).toBe("kept");
+});
+
+test("undo removes the trade from Ledger events and restores Holdings units", async ({
+  page,
+  appServer,
+}) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await selectPan(page, panLabel(HOLDING.pan));
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  let holdingRow = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  await expect(holdingRow).toContainText(unitsLabel(HOLDING.initialUnits));
+
+  await primaryNav(page).getByRole("button", { name: "Inbox & Sync" }).click();
+  await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
+  await uploadCsv(page, "chavanni-e2e-add.csv", ADD_BUY_CSV);
+
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  holdingRow = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  const newUnits = HOLDING.initialUnits + HOLDING.addUnits;
+  await expect(holdingRow).toContainText(unitsLabel(newUnits));
+
+  await primaryNav(page).getByRole("button", { name: "Inbox & Sync" }).click();
+  await page.getByRole("button", { name: /Import history/ }).click();
+  const importRow = page.getByRole("row", { name: /chavanni-e2e-add\.csv/ });
+  await expect(importRow).toContainText("committed");
+  await importRow.getByRole("button", { name: "Reverse" }).click();
+  await importRow.getByRole("button", { name: "Reverse import" }).click();
+  await expect(importRow).toContainText("reversed");
+
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  holdingRow = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  await expect(holdingRow).toContainText(unitsLabel(HOLDING.initialUnits));
+  await page.getByRole("button", { name: /Ledger events \(/ }).click();
+  await expect(page.getByRole("button", { name: "Ledger events (1)" })).toBeVisible();
+  await expect(page.getByRole("row", { name: new RegExp(HOLDING.buyDate) })).toBeVisible();
+  await expect(page.getByRole("row", { name: new RegExp(HOLDING.addDate) })).toHaveCount(0);
+});
+
+test("shows the tax worksheet for one PAN and switches to another", async ({
+  page,
+  appServer,
+}) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(`${appServer.url}/tax`);
+  await expect(page.getByLabel("Financial Year")).toBeVisible();
+  await page.getByLabel("Financial Year").selectOption(TAX_FY);
+  await expect(page.getByRole("heading", { name: /Select a Family Member/ })).toBeVisible();
+
+  const [first, second] = TAX_PEOPLE;
+  const firstGain = taxGain(first);
+  const firstTax = taxEstimate(first);
+  const secondGain = taxGain(second);
+  const secondTax = taxEstimate(second);
+
+  await page.getByRole("button", { name: new RegExp(panLabel(first.pan)) }).click();
+  const firstRow = page.getByRole("row", { name: new RegExp(first.name) });
+  await expect(firstRow).toBeVisible();
+  await expect(firstRow).toContainText(inr(firstGain, 2));
+  await expect(firstRow).toContainText(`+${inr(firstGain, 2)}`);
+  const taxCard = page.getByText("Est. CG Tax (all capital gains)", { exact: true }).locator("..");
+  await expect(taxCard).toContainText(inr(firstTax));
+  await expect(page.getByText(second.name)).toHaveCount(0);
+
+  await selectPan(page, panLabel(second.pan));
+  const secondRow = page.getByRole("row", { name: new RegExp(second.name) });
+  await expect(secondRow).toBeVisible();
+  await expect(secondRow).toContainText(inr(secondGain, 2));
+  await expect(secondRow).toContainText(`+${inr(secondGain, 2)}`);
+  await expect(taxCard).toContainText(inr(secondTax));
+  await expect(page.getByText(first.name)).toHaveCount(0);
+
+  // A person whose only sale has an unknown cost shows unknown tax as —, never ₹0.
+  await selectPan(page, panLabel(UNKNOWN_TAX_PERSON.pan));
+  await expect(
+    page.getByText(/Sales that need a cost, date, price or earlier purchase/)
+  ).toBeVisible();
+  await expect(page.getByText(UNKNOWN_TAX_PERSON.name).first()).toBeVisible();
+  await expect(taxCard).toContainText("—");
+  await expect(taxCard).not.toContainText("₹0");
+  expect(page.url()).not.toMatch(/[A-Za-z]{5}\d{4}[A-Za-z]/);
+});
+
+test.describe("phone width", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("shows Overview net worth and Invested Capital at phone width", async ({
+    page,
+    appServer,
+  }) => {
+    await signInWithCreateSession(appServer, page.context());
+    await page.goto(appServer.url);
+    await selectPan(page, panLabel(HOLDING.pan));
+    const expectedNetWorth = holdingValue(HOLDING.initialUnits);
+    const expectedInvested = holdingCost(HOLDING.initialUnits);
+    await expect(page.locator("main h1").first()).toContainText(inr(expectedNetWorth));
+    await expect(page.locator("main h1").first()).not.toContainText(inr(expectedNetWorth * 2));
+    const investedCard = metricCard(page, "Invested Capital");
+    await expect(investedCard).toBeVisible();
+    await expect(investedCard).toContainText(inr(expectedInvested));
+    await expect(investedCard).not.toContainText(inr(expectedInvested * 2));
+    await expect(page.getByRole("navigation", { name: "Mobile navigation" })).toBeVisible();
+    await expect(
+      page.locator('[role="img"][aria-label*="Chart comparing portfolio performance"] svg')
+    ).toBeVisible();
+  });
+});
+
+test("privacy mode hides amounts on Overview, Holdings and the holding panel", async ({
+  page,
+  appServer,
+}) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await selectPan(page, panLabel(HOLDING.pan));
+  await expect(metricCard(page, "Invested Capital")).toContainText(
+    inr(holdingCost(HOLDING.initialUnits))
+  );
+
+  await page.getByRole("button", { name: "Privacy" }).click();
+  await expect(page.getByRole("button", { name: "Masked" })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+  await expectNoRupeeAmounts(page);
+  await expect(page.getByLabel("amount hidden").first()).toBeVisible();
+
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  const holdingRow = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  await expect(holdingRow).toBeVisible();
+  await expectNoRupeeAmounts(page);
+  await expect(page.getByLabel("amount hidden").first()).toBeVisible();
+  await holdingRow.click();
+  const panel = page.getByRole("complementary", { name: HOLDING.name });
+  await expect(panel.getByRole("button", { name: "Record transaction for this holding" })).toBeVisible();
+  // The price chart is drawn, but shows no price: units are visible, so a price gives the value away.
+  await expect(panel.locator("svg text").filter({ hasText: "₹••••" }).first()).toBeVisible();
+  expect(await chartNumbers(panel)).toEqual([]);
+  await expectNoRupeeAmounts(page);
+});
+
+test("privacy mode hides amounts on the Tax page", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(`${appServer.url}/tax`);
+  await page.getByLabel("Financial Year").selectOption(TAX_FY);
+  const [person] = TAX_PEOPLE;
+  await page.getByRole("button", { name: new RegExp(panLabel(person.pan)) }).click();
+  const taxCard = page.getByText("Est. CG Tax (all capital gains)", { exact: true }).locator("..");
+  await expect(taxCard).toContainText(inr(taxEstimate(person)));
+  await page.getByRole("button", { name: "Privacy" }).click();
+  await expect(taxCard.getByLabel("amount hidden").first()).toBeVisible();
+  for (const amount of [taxGain(person), taxEstimate(person)]) {
+    await expect(page.locator("main")).not.toContainText(inr(amount));
+  }
+});
+
+test("opens the panel to add a transaction", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(`${appServer.url}/holdings`);
+  await page.getByRole("button", { name: "Add transaction / asset" }).click();
+  const panel = page.getByRole("complementary", { name: "Add manual transaction or asset" });
+  await expect(panel.getByLabel(/Quantity|Units/).first()).toBeVisible();
+});
+
+test("opens a holding panel with its values", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await selectPan(page, panLabel(HOLDING.pan));
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  const holdingRow = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  await expect(holdingRow).toBeVisible();
+  await holdingRow.click();
+  const panel = page.getByRole("complementary", { name: HOLDING.name });
+  await expect(panel).toBeVisible();
+  // Each amount beside its own label, so swapped figures can't pass.
+  const value = holdingValue(HOLDING.initialUnits);
+  const cost = holdingCost(HOLDING.initialUnits);
+  const figure = (label: string) => panel.getByText(label, { exact: true }).first().locator("..");
+  await expect(figure("Market value")).toHaveText(`Market value${inr(value, 2)}`);
+  await expect(figure("Cost basis")).toHaveText(`Cost basis${inr(cost, 2)}`);
+  await expect(figure("Unrealized P&L")).toContainText(`+${inr(value - cost, 2)}`);
+  await expect.poll(async () => (await chartNumbers(panel)).length).toBeGreaterThan(0);
+  await expect(
+    panel.getByRole("button", { name: "Record transaction for this holding" })
+  ).toBeVisible();
+});
+
+test("registers a passkey, signs in with it and recovers with the recovery key", async ({
+  page,
+  appServer,
+}) => {
+  const client = await page.context().newCDPSession(page);
+  await client.send("WebAuthn.enable");
+  const virtualAuthenticator = {
+    protocol: "ctap2",
+    transport: "internal",
+    hasResidentKey: true,
+    hasUserVerification: true,
+    isUserVerified: true,
+    automaticPresenceSimulation: true,
+  };
+  const { authenticatorId } = await client.send("WebAuthn.addVirtualAuthenticator", {
+    options: virtualAuthenticator,
+  });
+
+  const bootstrapToken = appServer.createBootstrapToken();
+  await page.goto(appServer.url);
+  await expect(
+    page.getByRole("heading", { name: "Create your owner passkey" })
+  ).toBeVisible();
+  await page.getByLabel(/Paste bootstrap token/).fill(bootstrapToken);
+  await page.getByRole("button", { name: "Register passkey" }).click();
+  await expect(page.getByText("Passkey registered. Save your recovery key.")).toBeVisible();
+  const keyLocator = page.getByText(
+    /^[A-Z2-7]{4}(?:-[A-Z2-7]{4}){5}-[A-Z2-7]{2}$/
+  );
+  const recoveryKey = (await keyLocator.textContent())?.trim() ?? "";
+  expect(recoveryKey).toMatch(/^[A-Z2-7]{4}(?:-[A-Z2-7]{4}){5}-[A-Z2-7]{2}$/);
+  await page
+    .getByRole("checkbox", { name: /I have saved this recovery key/ })
+    .check();
+  await page.getByRole("button", { name: "Continue to Ledger Workbench" }).click();
+  await expect(page.getByText("Invested Capital")).toBeVisible();
+
+  // Use the registered passkey to sign in again.
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Unlock your ledger" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  await expect(page.getByText("Invested Capital")).toBeVisible();
+
+  // Recover with the one-time key and register a replacement passkey.
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(
+    page.getByRole("button", { name: "Use 128-bit recovery key" })
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Use 128-bit recovery key" }).click();
+  await expect(page.getByRole("heading", { name: "Recover access" })).toBeVisible();
+  await page.getByLabel("Recovery key").fill(recoveryKey);
+  await page.getByRole("button", { name: "Verify recovery key" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Register replacement passkey" })
+  ).toBeVisible();
+  // The lost device's passkey is gone; register the replacement on a fresh authenticator.
+  await client.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
+  await client.send("WebAuthn.addVirtualAuthenticator", { options: virtualAuthenticator });
+  await page.getByRole("button", { name: "Register passkey" }).click();
+  await expect(page.getByText("Invested Capital")).toBeVisible();
+});
+
+test("loads pages and ECharts only when needed", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  const requested: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/assets/") && request.url().endsWith(".js")) {
+      requested.push(new URL(request.url()).pathname);
+    }
+  });
+
+  await page.goto(`${appServer.url}/reconcile`);
+  await expect(
+    page.getByRole("heading", { name: "Reconcile statements vs computed ledger" })
+  ).toBeVisible();
+  expect(requested.some((path) => path.includes("/ReconcilePage-"))).toBe(true);
+  expect(requested.some((path) => path.includes("/OverviewPage-"))).toBe(false);
+  expect(requested.some((path) => path.includes("/echarts-"))).toBe(false);
+
+  const echartsResponse = page.waitForResponse(
+    (res) => res.url().includes("/assets/echarts-") && res.status() === 200
+  );
+  await primaryNav(page).getByRole("button", { name: "Overview" }).click();
+  await echartsResponse;
+  await expect(page.getByText("Invested Capital")).toBeVisible();
+  expect(requested.some((path) => path.includes("/OverviewPage-"))).toBe(true);
+  expect(requested.some((path) => path.includes("/echarts-"))).toBe(true);
+});
+
+test("loads every page from the navigation", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await expect(page.getByText("Invested Capital")).toBeVisible();
+  const nav = primaryNav(page);
+  const pages: Array<[string, string]> = [
+    ["Holdings", "Positions ("],
+    ["Data Health", "Data Health"],
+    ["Inbox & Sync", "Inbox & Sync"],
+    ["Tax & Income", "Tax & Schedule 112A"],
+    ["Reconcile", "Reconcile statements vs computed ledger"],
+    ["Overlap & Risk", "Look-through, Overlap & Plan Audit"],
+    ["Settings", "Family & PANs"],
+    ["Overview", "Invested Capital"],
+  ];
+  for (const [button, text] of pages) {
+    await nav.getByRole("button", { name: button }).click();
+    await expect(page.getByText(text).first()).toBeVisible();
+  }
+});
+
+test("shows a reload message when a page chunk cannot be loaded", async ({
+  page,
+  appServer,
+}) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await expect(page.getByText("Invested Capital")).toBeVisible();
+
+  await page.route("**/assets/*.js", (route) =>
+    route.fulfill({ status: 404, contentType: "text/plain", body: "Not found" })
+  );
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  const alert = page.getByRole("alert").filter({ hasText: "This page could not be loaded" });
+  await expect(alert).toBeVisible();
+  await expect(alert.getByRole("button", { name: "Reload page" })).toBeVisible();
+
+  await page.unroute("**/assets/*.js");
+  await alert.getByRole("button", { name: "Reload page" }).click();
+  await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
+});

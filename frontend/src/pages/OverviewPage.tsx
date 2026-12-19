@@ -1,4 +1,3 @@
-import * as echarts from "echarts";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -15,7 +14,9 @@ import {
   X,
 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import type { ECharts } from "echarts";
 import type { components } from "../api/schema";
+import { loadECharts } from "../charts/echartsLoader";
 import { LedgerChart } from "../charts/LedgerChart";
 import { readChartTokens } from "../charts/theme";
 import { InfoTip } from "../components/common/InfoTip";
@@ -126,47 +127,65 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   useEffect(() => {
     if (assetShowTable || !donutRef.current || assetMix.length === 0) return;
     const el = donutRef.current;
-    const chart = echarts.init(el, undefined, { renderer: "svg" });
-    const tokens = readChartTokens();
-    chart.setOption({
-      color: tokens.palette,
-      tooltip: {
-        trigger: "item",
-        backgroundColor: tokens.surfaceRaised,
-        borderColor: tokens.rule,
-        textStyle: { color: tokens.ink, fontSize: 12 },
-        formatter: (params: unknown) => {
-          const p = params as { name: string; value: number; percent: number };
-          return `<strong>${p.name}</strong><br/>${fmtCompactInr(Number(p.value || 0), privacy)} (${p.percent}%)`;
-        },
-      },
-      series: [
-        {
-          name: "Asset Mix",
-          type: "pie",
-          radius: ["58%", "84%"],
-          center: ["50%", "50%"],
-          label: { show: false },
-          itemStyle: { borderColor: tokens.surfaceRaised, borderWidth: 2 },
-          data: assetMix.map((s) => ({ name: s.label, value: Number(s.value) })),
-        },
-      ],
-    });
-    const ro = new ResizeObserver(() => chart.resize());
-    ro.observe(el);
+    let cancelled = false;
+    let chart: ECharts | null = null;
+    let ro: ResizeObserver | null = null;
+    void loadECharts()
+      .then((echarts) => {
+        if (cancelled || !el.isConnected) return;
+        chart = echarts.init(el, undefined, { renderer: "svg" });
+        const tokens = readChartTokens();
+        chart.setOption({
+          color: tokens.palette,
+          tooltip: {
+            trigger: "item",
+            backgroundColor: tokens.surfaceRaised,
+            borderColor: tokens.rule,
+            textStyle: { color: tokens.ink, fontSize: 12 },
+            formatter: (params: unknown) => {
+              const p = params as { name: string; value: number; percent: number };
+              return `<strong>${p.name}</strong><br/>${fmtCompactInr(Number(p.value || 0), privacy)} (${p.percent}%)`;
+            },
+          },
+          series: [
+            {
+              name: "Asset Mix",
+              type: "pie",
+              radius: ["58%", "84%"],
+              center: ["50%", "50%"],
+              label: { show: false },
+              itemStyle: { borderColor: tokens.surfaceRaised, borderWidth: 2 },
+              data: assetMix.map((s) => ({ name: s.label, value: Number(s.value) })),
+            },
+          ],
+        });
+        ro = new ResizeObserver(() => chart?.resize());
+        ro.observe(el);
+      })
+      .catch(() => {
+        // The rest of Overview stays usable if the chart chunk cannot be loaded.
+      });
     return () => {
-      ro.disconnect();
-      chart.dispose();
+      cancelled = true;
+      ro?.disconnect();
+      chart?.dispose();
     };
   }, [assetMix, assetShowTable, themeKey, privacy]);
 
   // 1. Hero Chart: Returns vs Nifty 50 (%) OR Wealth Growth (₹)
   const heroChartOption = useMemo(
     () => (tokens: ReturnType<typeof readChartTokens>) => {
-      const areaGrad = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-        { offset: 0, color: tokens.isDark ? "rgba(56,178,150,0.22)" : "rgba(15,92,77,0.16)" },
-        { offset: 1, color: tokens.isDark ? "rgba(56,178,150,0.0)" : "rgba(15,92,77,0.0)" },
-      ]);
+      const areaGrad = {
+        type: "linear" as const,
+        x: 0,
+        y: 0,
+        x2: 0,
+        y2: 1,
+        colorStops: [
+          { offset: 0, color: tokens.isDark ? "rgba(56,178,150,0.22)" : "rgba(15,92,77,0.16)" },
+          { offset: 1, color: tokens.isDark ? "rgba(56,178,150,0.0)" : "rgba(15,92,77,0.0)" },
+        ],
+      };
 
       if (perfMode === "wealth") {
         return {

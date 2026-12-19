@@ -354,6 +354,16 @@ log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
+
+class _ImmutableStaticFiles(StaticFiles):
+    """Hashed Vite build assets: safe to cache forever because a new build changes the name."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code < 400:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
 _PREVIEW_CACHE: dict[str, tuple[ImportPreview, bytes, datetime]] = {}
 _PREVIEW_LOCK = Lock()
 _MAX_PREVIEW_CACHE = 128
@@ -4526,18 +4536,25 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     # --- Static SPA & fallback ---
     assets_dir = STATIC_DIR / "assets"
     if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets_dir), name="spa-assets")
+        app.mount("/assets", _ImmutableStaticFiles(directory=assets_dir), name="spa-assets")
 
     def spa_fallback(full_path: str, request: Request) -> Response:
         if full_path == "mcp" or full_path.startswith("mcp/"):
             raise HTTPException(status_code=404, detail="Not found")
+        # A missing asset or script is a 404, never the HTML shell (an old tab after an update must
+        # see that its chunk is gone instead of trying to run index.html as JavaScript).
+        if full_path == "assets" or full_path.startswith("assets/") or Path(full_path).suffix:
+            raise HTTPException(status_code=404, detail="Not found")
         index = STATIC_DIR / "index.html"
         if request.method == "HEAD":
             if index.is_file():
-                return Response(status_code=200, media_type="text/html")
+                return Response(
+                    status_code=200, media_type="text/html", headers={"Cache-Control": "no-cache"}
+                )
             return Response(status_code=200)
         if index.is_file():
-            return FileResponse(index)
+            # The shell names the current hashed assets, so it must be revalidated on every load.
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
         return PlainTextResponse("Chavanni frontend not built yet. Run pnpm --dir frontend build.", status_code=200)
 
     app.router.add_api_route(
