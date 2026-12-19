@@ -183,6 +183,7 @@ _ALLOWED_MANUAL_EVENTS = frozenset(
         "RSU_VEST",
         "SWITCH_IN_MERGER",
         "SEGREGATION",
+        "VALUATION",
     }
 )
 
@@ -1096,6 +1097,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 "NPS TRANSFER_IN/TRANSFER_OUT is a scheme change with two legs. "
                 "Enter it as a scheme change in Holdings -> NPS (or POST /api/nps/scheme-changes)."
             )
+        if ev_type == "VALUATION" and kind not in ("epf", "ppf", "custom"):
+            raise ValueError("VALUATION is only for EPF, PPF and custom assets.")
         qty_d = parse_event_decimal("quantity", body.quantity)
         costly_acq = ev_type in {
             "OPENING_LOT",

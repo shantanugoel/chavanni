@@ -1,7 +1,12 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { beforeEpfTaxableStart } from "../../lib/eventEdit";
-import { chosenAccountId, eventTypeForKind, manualAccountChoices } from "../../lib/manualAccounts";
+import {
+  chosenAccountId,
+  eventTypeForKind,
+  eventTypesForKind,
+  manualAccountChoices,
+} from "../../lib/manualAccounts";
 import { panOptionLabel } from "../../lib/pan";
 
 type PanDto = components["schemas"]["PanDto"];
@@ -159,14 +164,11 @@ export const ManualEventFields: React.FC<{
               onChange={(e) => setMForm({ ...mForm, event_type: e.target.value })}
               className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
             >
-              <option value="BUY">BUY</option>
-              <option value="SELL">SELL</option>
-              <option value="OPENING_LOT">OPENING_LOT</option>
-              <option value="DIVIDEND">DIVIDEND</option>
-              <option value="SGB_ISSUE">SGB_ISSUE</option>
-              <option value="CONTRIBUTION">CONTRIBUTION</option>
-              <option value="INTEREST">INTEREST</option>
-              <option value="VALUATION">VALUATION</option>
+              {eventTypesForKind(mForm.kind).map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
             </select>
           </label>
         </div>

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { chosenAccountId, manualAccountChoices } from "./manualAccounts";
+import {
+  chosenAccountId,
+  eventTypeForKind,
+  eventTypesForKind,
+  manualAccountChoices,
+} from "./manualAccounts";
 
 const A = "ABCDE1234F";
 const B = "QQQQQ1111Q";
@@ -35,5 +40,35 @@ describe("accounts offered in the manual entry form (issue #153)", () => {
     expect(chosenAccountId(accounts, { pan: A, kind: "equity", account_id: "1" })).toBe("1");
     expect(chosenAccountId(accounts, { pan: B, kind: "equity", account_id: "1" })).toBe("");
     expect(chosenAccountId(accounts, { pan: A, kind: "ppf", account_id: "1" })).toBe("");
+  });
+});
+
+
+describe("event types offered in the manual entry form", () => {
+  it("offers only accepted types for each kind, including withdrawals, stated values and transfers", () => {
+    expect(eventTypesForKind("epf")).toEqual([
+      "CONTRIBUTION",
+      "INTEREST",
+      "VALUATION",
+      "OPENING_LOT",
+      "WITHDRAWAL",
+      "TRANSFER_IN",
+      "TRANSFER_OUT",
+    ]);
+    expect(eventTypesForKind("ppf")).toContain("WITHDRAWAL");
+    expect(eventTypesForKind("ppf")).toContain("VALUATION");
+    expect(eventTypesForKind("custom")).toEqual([
+      "BUY",
+      "SELL",
+      "VALUATION",
+      "TRANSFER_IN",
+      "TRANSFER_OUT",
+    ]);
+    expect(eventTypesForKind("equity")).toContain("TRANSFER_IN");
+    expect(eventTypesForKind("equity")).toContain("TRANSFER_OUT");
+    expect(eventTypesForKind("equity")).not.toContain("VALUATION");
+    expect(eventTypeForKind("custom", "BUY")).toBe("BUY");
+    expect(eventTypeForKind("custom", "VALUATION")).toBe("VALUATION");
+    expect(eventTypeForKind("custom", "DIVIDEND")).toBe("BUY");
   });
 });

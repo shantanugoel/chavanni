@@ -29,6 +29,7 @@ const EDIT_EVENT_TYPES = [
   "TRANSFER_OUT",
   "SGB_ISSUE",
   "RSU_VEST",
+  "VALUATION",
 ];
 
 export const HoldingsEventEditForm: React.FC<{

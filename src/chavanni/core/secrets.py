@@ -132,6 +132,8 @@ def decrypt_secret(key: bytes, name: str, nonce: bytes, ciphertext: bytes) -> st
 
 def set_secret(conn: sqlite3.Connection, config: Config, name: str, plaintext: str) -> None:
     """Encrypt and upsert a secret in the secrets table."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("The secret name can't be empty.")
     key = ensure_master_key(config)
     nonce, ciphertext = encrypt_secret(key, name, plaintext)
     now = datetime.now(UTC).isoformat()

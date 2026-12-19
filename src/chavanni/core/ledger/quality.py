@@ -45,6 +45,9 @@ PRICE_MISSING = "price_missing"
 NPS_TAX_UNSUPPORTED = "nps_tax_unsupported"
 # A scheme's own XIRR after a move between NPS schemes (the person/family totals count both sides).
 NPS_SCHEME_CHANGE = "nps_scheme_change"
+# An EPF or PPF account whose rows don't explain a withdrawal or stated balance: invested is
+# unknown, not a cost the user can enter (the missing interest or stated balance fixes it).
+PROVIDENT_INVESTED_UNKNOWN = "provident_invested_unknown"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -234,6 +237,7 @@ RETURN_LEFT_OUT_LABELS = {
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
     CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
     NPS_SCHEME_CHANGE: "units moved between NPS schemes",
+    PROVIDENT_INVESTED_UNKNOWN: "a provident fund stated balance does not match its rows",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
@@ -244,6 +248,7 @@ TWR_LEFT_OUT_REASONS = frozenset(
         PRICE_MISSING,
         UNMATCHED_DISPOSAL,
         CORPORATE_ACTION_SIDE,
+        PROVIDENT_INVESTED_UNKNOWN,
     }
 )
 
@@ -521,9 +526,6 @@ EPF_EMPLOYEE_AMOUNT_MISSING = "epf_employee_amount_missing"
 # An EPF interest credit with no recorded tax-year split: the report says unknown rather than
 # guessing from the account's lifetime taxable ratio (issue #22/#63).
 EPF_SPLIT_UNKNOWN = "epf_split_unknown"
-# An EPF or PPF account whose rows don't explain a withdrawal: invested is unknown, not a cost
-# the user can enter (the missing interest or stated balance fixes it).
-PROVIDENT_INVESTED_UNKNOWN = "provident_invested_unknown"
 # An ignored bonus-stripping loss changes this gain or tax cost (issue #62).
 BONUS_STRIPPING = "bonus_stripping"
 # An SGB exchange price could not be cleaned because the coupon or issue details are missing.
@@ -1787,6 +1789,29 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
         ):
             reasons.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
     inst = ledger.instruments.get(ev.instrument_id)
+    if (
+        inst is not None
+        and inst.kind in ("epf", "ppf")
+        and ev.event_type == "WITHDRAWAL"
+    ):
+        if replay is None:
+            from chavanni.core.ledger.engine import replay_lots
+
+            replay = replay_lots(ledger)
+        state = replay.cash_balances.get((ev.account_id, ev.instrument_id))
+        if state is not None and ev.id in state.over_withdrawn_event_ids:
+            reasons.append(
+                make_reason(
+                    PROVIDENT_INVESTED_UNKNOWN,
+                    value=None,
+                    detail=(
+                        "This withdrawal is more than the balance on its date, so invested "
+                        "and gain are unknown. Enter the missing interest or correct the balance."
+                    ),
+                    link_path=f"/holdings?instrument={ev.instrument_id}&edit_event={ev.id}",
+                    link_label="Edit withdrawal",
+                )
+            )
     if (
         inst is not None
         and inst.kind == "epf"

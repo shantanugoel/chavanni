@@ -861,13 +861,16 @@ INFY_D = b"INFY,INE009A01021,2024-04-06,NSE,EQ,buy,4,1450.00,Z-10\n"
 
 
 @pytest.mark.parametrize(
-    "second_undo, units, cost", [("d", "10", "15000.00"), ("b", "20", "30000.00")]
+    "second_undo, units, cost", [("d", "20", "30000.00"), ("b", "20", "30000.00")]
 )
 def test_a_removed_instrument_stays_removed_across_two_undos(
     tmp_path: Path, second_undo: str, units: str, cost: str
 ) -> None:
     """The removal is the user's action: an undo does it again once, where it happened, and the
-    reversals it wrote are never taken for deletes of rows a later import brought in."""
+    reversals it wrote are never taken for deletes of rows a later import brought in.
+
+    Without "Ignore in future imports" the removal does not suppress later imports (issue #138):
+    file c's two identical rows both come in. With the tick they would stay skipped."""
     files = {
         "a": tradebook(INFY_A),
         "b": tradebook(INFY_B),

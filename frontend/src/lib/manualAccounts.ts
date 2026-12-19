@@ -32,20 +32,41 @@ export function chosenAccountId(
 
 
 const EVENT_TYPES_BY_KIND: Record<string, string[]> = {
-  equity: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND"],
-  etf: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND"],
-  mutual_fund: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND"],
-  custom: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND"],
-  sgb: ["SGB_ISSUE", "BUY", "SELL", "OPENING_LOT", "INTEREST"],
-  epf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT"],
-  ppf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT"],
+  equity: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
+  etf: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
+  mutual_fund: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
+  custom: ["BUY", "SELL", "VALUATION", "TRANSFER_IN", "TRANSFER_OUT"],
+  sgb: ["SGB_ISSUE", "BUY", "SELL", "OPENING_LOT", "INTEREST", "TRANSFER_IN", "TRANSFER_OUT"],
+  epf: [
+    "CONTRIBUTION",
+    "INTEREST",
+    "VALUATION",
+    "OPENING_LOT",
+    "WITHDRAWAL",
+    "TRANSFER_IN",
+    "TRANSFER_OUT",
+  ],
+  ppf: [
+    "CONTRIBUTION",
+    "INTEREST",
+    "VALUATION",
+    "OPENING_LOT",
+    "WITHDRAWAL",
+    "TRANSFER_IN",
+    "TRANSFER_OUT",
+  ],
   nps: ["BUY"],
 };
+
+/** The event types the entry form offers for one asset kind (all accepted by the server). */
+export function eventTypesForKind(kind: string): string[] {
+  return EVENT_TYPES_BY_KIND[kind] ?? EVENT_TYPES_BY_KIND.equity;
+}
 
 /** The event type for a kind: keep the current one when it fits, otherwise use that kind's default. */
 export function eventTypeForKind(kind: string, current: string): string {
   if (kind === "sgb") return "SGB_ISSUE";
-  const allowed = EVENT_TYPES_BY_KIND[kind] ?? EVENT_TYPES_BY_KIND.equity;
+  const allowed = eventTypesForKind(kind);
   if (allowed.includes(current)) return current;
   if (kind === "epf" || kind === "ppf") return "CONTRIBUTION";
   return "BUY";

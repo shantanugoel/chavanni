@@ -295,8 +295,11 @@ _RULES: tuple[TaxRule, ...] = (
         "gift_or_inheritance", "47(iii), 49(1)", "70(1)(b), 73 Table Sl. 1", date(2017, 4, 1), None,
         "previous owner's cost and holding period",
         "verified", "corporate-actions-and-transfers",
-        "A gift or inheritance keeps the previous owner's cost and holding period.",
-        ("The statement amount and date are not the previous owner's cost or purchase date; until entered they stay unknown.",),
+        "A gift or inheritance keeps the previous owner's cost and holding period; the app does not work out clubbing of income from gifts to a spouse or minor child, so check whether it applies to your case.",
+        (
+            "The statement amount and date are not the previous owner's cost or purchase date; until entered they stay unknown.",
+            "The app does not work out clubbing of income from gifts to a spouse or minor child; check whether it applies to your case.",
+        ),
     ),
     TaxRule(
         "share_merger", "47(vii), 49(2)", "70(1)(f), 73 Table Sl. 2", date(2017, 4, 1), None,

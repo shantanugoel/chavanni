@@ -14,11 +14,7 @@ import test_issue150_account_person as t150
 import test_issue153_manual_account_person as t153
 import test_nps_review143c as nps
 from chavanni.core import clock
-from chavanni.core.analytics.returns import (
-    portfolio_cashflows,
-    twr_and_series,
-    xirr,
-)
+from chavanni.core.analytics.returns import twr_and_series
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 
@@ -98,7 +94,8 @@ def test_provident_withdrawal_after_stated_balance_is_140_not_40(
 
         ov = client.get("/api/overview").json()
         assert D(ov["net_worth"]) == D("140")
-        assert ov["xirr_pct"] is not None and D(ov["xirr_pct"]) > D("0")
+        # The stated 200 is not explained by the rows, so XIRR and TWR are unknown too.
+        assert ov["xirr_pct"] is None and ov["xirr_excluded_count"] == 1
 
     # Historical dates: before the valuation, on the stated day and after the withdrawal.
     for as_of, want in (
@@ -110,18 +107,23 @@ def test_provident_withdrawal_after_stated_balance_is_140_not_40(
         rows = compute_holdings(ledger, pan=PAN)
         assert D(rows[0].market_value) == want, as_of
 
-    # XIRR and TWR use the corrected value: -100 on 2024-04-10, +60 on 2025-06-01,
-    # +140 today.
+    # The value history still uses the corrected balance: -100 on 2024-04-10, +60 on
+    # 2025-06-01, +140 today; but the returns are left out while 100 of the stated 200 is
+    # unexplained.
     ledger = load_ledger(conn, as_of=date(2026, 12, 18))
-    flows = portfolio_cashflows(ledger, pan=PAN, current_value=D("140"))
-    assert flows == [
-        (date(2024, 4, 10), D("-100")),
-        (date(2025, 6, 1), D("60")),
-        (date(2026, 12, 18), D("140")),
-    ]
-    assert xirr(flows).rate_pct == D("38.3")
+    from chavanni.core.analytics.returns import returns_left_out
+
+    left = returns_left_out(ledger, pan=PAN)
+    assert inst in left.xirr_ids and inst in left.twr_ids
     twr = twr_and_series(ledger, date(2024, 4, 10), date(2026, 12, 18), pan=PAN)
-    assert twr.twr_pct == D("29.4") and twr.annualised is True
+    assert twr.twr_pct is None
+    for as_of, want in (
+        ("2024-04-11", D("100")),
+        ("2025-03-31", D("200")),
+        ("2025-06-02", D("140")),
+    ):
+        h = next(h for h in compute_holdings(load_ledger(conn, as_of=date.fromisoformat(as_of)), pan=PAN))
+        assert D(h.market_value) == want
     conn.close()
 
 
@@ -222,6 +224,8 @@ def _provident_calculator(
         elif event_type == "VALUATION":
             offset = a - row_balance
             unexplained = offset
+    if unexplained != 0:
+        known = False
     return row_balance + offset, (invested if known else None)
 
 

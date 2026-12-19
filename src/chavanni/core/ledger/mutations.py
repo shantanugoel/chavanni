@@ -67,6 +67,7 @@ ALLOWED_EDIT_EVENT_TYPES = frozenset(
         "SGB_ISSUE",
         "RSU_VEST",
         "SEGREGATION",
+        "VALUATION",
     }
 )
 

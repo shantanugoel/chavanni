@@ -4338,6 +4338,9 @@ def _replay_core(
         # can explain a higher one when working out invested; the balance itself still rises by the
         # interest (every later row counts from the stated balance).
         unexplained = ZERO
+        # EPF: a stated balance that rows do not explain has unknown composition, so later
+        # interest cannot be split into taxable and exempt.
+        epf_composition_unknown = False
         # Two or more stated balances on one day: say which one counts.
         val_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
         for v in evs:
@@ -4399,12 +4402,16 @@ def _replay_core(
                         )
             elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
                 balance_before = state.balance
+                if ev.amount > balance_before and inst.kind in ("epf", "ppf"):
+                    state.over_withdrawn_event_ids.add(ev.id)
                 state.total_withdrawals += ev.amount
                 if ev.amount > ZERO:
                     if unexplained != ZERO or ev.amount > balance_before:
                         # The rows don't add up to the balance of that day (some interest was never
                         # entered), so what part was paid in isn't known; never guess.
                         state.invested_known = False
+                        if unexplained != ZERO and inst.kind in ("epf", "ppf"):
+                            state.returns_unknown = True
                     elif state.invested_known:
                         taken = state.invested * ev.amount / balance_before
                         state.invested = max(ZERO, state.invested - taken)
@@ -4432,7 +4439,10 @@ def _replay_core(
                     fy = indian_fy(ev.trade_date)
                     tot_c = exempt_corpus + taxable_corpus + unknown_corpus
                     if ev.trade_date >= EPF_TAXABLE_START and (
-                        not has_base or tot_c <= ZERO or unknown_corpus > ZERO
+                        not has_base
+                        or tot_c <= ZERO
+                        or unknown_corpus > ZERO
+                        or epf_composition_unknown
                     ):
                         # No balance/composition to split by, or a full withdrawal before this
                         # credit: the split is unknown, never 0 taxable (issue #22 fix round).
@@ -4472,6 +4482,44 @@ def _replay_core(
                 state.valuation_offset = ev.amount - state.row_balance
                 unexplained = state.valuation_offset
                 state.valuation_date = ev.trade_date
+                if inst.kind == "epf":
+                    # The unexplained part of a stated balance has unknown composition
+                    # (docs/tax-rules.md#epf-taxable-interest). A pre-2021 balance is all
+                    # non-taxable, the same as an opening balance.
+                    if ev.trade_date < EPF_TAXABLE_START:
+                        exempt_corpus = ev.amount
+                        taxable_corpus = ZERO
+                        unknown_corpus = ZERO
+                        epf_composition_unknown = False
+                    else:
+                        corpus_total = exempt_corpus + taxable_corpus + unknown_corpus
+                        delta = ev.amount - corpus_total
+                        if delta > ZERO:
+                            unknown_corpus += delta
+                        elif delta < ZERO:
+                            w = -delta
+                            from_exempt = min(exempt_corpus, w)
+                            exempt_corpus -= from_exempt
+                            w -= from_exempt
+                            if w > ZERO:
+                                from_unknown = min(unknown_corpus, w)
+                                unknown_corpus -= from_unknown
+                                w -= from_unknown
+                            if w > ZERO:
+                                taxable_corpus = max(
+                                    ZERO, taxable_corpus - min(taxable_corpus, w)
+                                )
+                        if delta != ZERO:
+                            epf_composition_unknown = True
+                    if ev.amount > ZERO:
+                        has_base = True
+                    elif exempt_corpus + taxable_corpus + unknown_corpus <= ZERO:
+                        has_base = False
+        if unexplained != ZERO and inst.kind in ("epf", "ppf"):
+            # A stated balance that the rows (plus interest entered later) do not explain leaves
+            # money nobody can place: invested, gain, XIRR and TWR are unknown (issue #175).
+            state.invested_known = False
+            state.returns_unknown = True
         while len(cash_cps) < n_cps:
             bal = state.balance
             net_in = state.net_invested

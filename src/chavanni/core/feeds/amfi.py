@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.isin_history import isin_map, resolve_isin_id
 from chavanni.core.ledger.models import is_etf_instrument
@@ -171,14 +172,20 @@ def parse_nav_all(text: str) -> list[AmfiRow]:
         if not (isin_g or isin_r):
             continue
         try:
-            nav = Decimal(nav_str)
-            if not nav.is_finite() or nav <= Decimal("0"):
+            from chavanni.core.ledger.mutations import parse_event_decimal
+
+            nav = parse_event_decimal("NAV", nav_str)
+            if nav <= Decimal("0"):
                 continue
-        except InvalidOperation:
+        except (ValueError, InvalidOperation):
             continue
         nav_date = _nav_date(date_str)
         if nav_date is None:
             continue
+        if nav_date > today_ist():
+            raise ValueError(
+                f"AMFI NAV date {nav_date.isoformat()} is in the future; refusing to store it."
+            )
 
         rows.append(
             AmfiRow(
@@ -235,6 +242,16 @@ def sync_amfi_nav(
             raw_text = resp.text
 
     parsed = parse_nav_all(raw_text)
+    if not parsed:
+        raise ValueError(
+            "The AMFI NAV file has no usable rows; the source may be showing a maintenance page."
+        )
+    today = today_ist()
+    future = [r.nav_date.isoformat() for r in parsed if r.nav_date > today]
+    if future:
+        raise ValueError(
+            f"The AMFI NAV file has prices dated in the future ({max(future)}); refusing to store them."
+        )
     existing_by_isin: dict[str, list[int]] = defaultdict(list)
     existing_meta: dict[int, str | None] = {}
     for code, r in isin_map(conn).items():

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
+import math
 import os
 import sqlite3
 import sys
+import warnings
 from contextlib import ExitStack
 from datetime import timedelta
 from pathlib import Path
 
+import httpx
 import uvicorn
 
 from chavanni.core.clock import now_utc, to_ist_date
@@ -66,6 +70,26 @@ from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, issue_bootstrap_token
 
 
+def _port_number(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("the port must be a whole number between 1 and 65535") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("the port must be between 1 and 65535")
+    return port
+
+
+def _poll_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("--poll-seconds must be a positive number of seconds") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("--poll-seconds must be a positive finite number of seconds")
+    return seconds
+
+
 def main(argv: list[str] | None = None) -> None:
     # Everything this process creates (the raw statement `import` saves, WAL files, lock files) is
     # readable only by this user, whatever the shell's umask is.
@@ -90,7 +114,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p_web = sub.add_parser("web", help="Run FastAPI web workbench server")
     p_web.add_argument("--host", default="127.0.0.1")
-    p_web.add_argument("--port", type=int, default=8765)
+    p_web.add_argument("--port", type=_port_number, default=8765)
     p_web.add_argument(
         "--forwarded-allow-ips",
         default=os.environ.get("CHAVANNI_FORWARDED_ALLOW_IPS", "127.0.0.1"),
@@ -104,7 +128,7 @@ def main(argv: list[str] | None = None) -> None:
         default="127.0.0.1",
         help="Address to bind (default 127.0.0.1). Plain HTTP: use a TLS reverse proxy for anything else",
     )
-    p_mcp.add_argument("--port", type=int, default=8766)
+    p_mcp.add_argument("--port", type=_port_number, default=8766)
 
     p_tok = sub.add_parser("mcp-token", help="Manage Bearer tokens for network MCP")
     tok_sub = p_tok.add_subparsers(dest="tok_cmd", required=True)
@@ -137,7 +161,7 @@ def main(argv: list[str] | None = None) -> None:
     p_run.add_argument("job", choices=sorted(JOBS.keys()))
 
     p_sched = sub.add_parser("scheduler", help="Run DB-backed IST cron scheduler loop for sync & backup jobs")
-    p_sched.add_argument("--poll-seconds", type=float, default=20.0)
+    p_sched.add_argument("--poll-seconds", type=_poll_seconds, default=20.0)
 
     p_imp = sub.add_parser("import", help="Preview or commit a statement file")
     p_imp.add_argument("file", type=Path)
@@ -198,6 +222,11 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
     p_full_backup.add_argument("file", type=Path, help="Destination file for the encrypted backup")
+    p_full_backup.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace the destination file if it already exists",
+    )
 
     args = parser.parse_args((["--sample"] if want_sample else []) + clean_argv)
     try:
@@ -324,6 +353,7 @@ def main(argv: list[str] | None = None) -> None:
             MigrationError,
             SchemaVersionError,
             DatabaseNeedsRecoveryError,
+            RuntimeError,
         ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
@@ -598,6 +628,31 @@ def _restore_full(cfg: Config, file: Path, *, allow_overwrite: bool) -> None:
         print(f"The previous config.toml was saved to {res.saved_config}")
 
 
+def _web_lock_held(cfg: Config) -> bool:
+    """Whether another process holds the web server lock for this data folder."""
+    import fcntl
+
+    from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
+    from chavanni.web.app import WEB_LOCK_FILENAME
+
+    try:
+        ensure_private_dir(cfg.locks_dir)
+        fh = open_private_lock_file(cfg.locks_dir / WEB_LOCK_FILENAME, "a")
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return False
+    finally:
+        fh.close()
+
+
 def _browser_url(host: str, port: int) -> str:
     """The URL to open in a browser; loopback and wildcard binds are reached through localhost."""
     normalized = host.strip().strip("[]").lower()
@@ -631,10 +686,21 @@ def _run_command(
 
     if args.command == "export-openapi":
         # Only describes the API: it must not create or change anyone's data folders.
-        app = create_app(cfg, tighten_permissions=False)
-        schema = app.openapi()
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(schema, indent=2), encoding="utf-8")
+        if args.output.exists() and args.output.is_dir():
+            print(
+                f"Error: {args.output} is a folder; choose a file path such as "
+                f"{args.output / 'openapi.json'}.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        try:
+            app = create_app(cfg, tighten_permissions=False)
+            schema = app.openapi()
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(schema, indent=2), encoding="utf-8")
+        except OSError as exc:
+            print(f"Error: Could not write the OpenAPI schema to {args.output}: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
         print(f"Wrote OpenAPI schema to {args.output}")
         return
 
@@ -645,11 +711,27 @@ def _run_command(
 
     if args.command in ("backup-encrypted", "backup-full"):
         _prepare_nonservice_database(cfg, state=db_state)
+        destination = args.file.expanduser()
+        if destination.exists() and destination.is_dir():
+            print(
+                f"Error: {destination} is a folder; choose a file path for the encrypted backup.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        if destination.exists() and not args.overwrite:
+            print(
+                f"Error: {destination} already exists. Choose another file or pass --overwrite "
+                "to replace it. Nothing was changed.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
         try:
             passphrase = _read_passphrase("Passphrase for the encrypted backup: ", confirm=True)
             conn = connect_rw(cfg.db_path)
             try:
-                size = create_full_backup_file(cfg, conn, passphrase, args.file)
+                size = create_full_backup_file(
+                    cfg, conn, passphrase, args.file, overwrite=args.overwrite
+                )
             finally:
                 conn.close()
         except (PassphraseError, BackupError, OSError) as exc:
@@ -667,6 +749,13 @@ def _run_command(
     if args.command == "web":
         cfg.ensure_dirs()
         migrate(cfg.db_path)
+        if _web_lock_held(cfg):
+            print(
+                "Error: Another Chavanni web server is already using this data folder. Run only "
+                "one web server process per data folder.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
         app = create_app(cfg)
         url = _browser_url(args.host, args.port)
         print(f"Chavanni web: open {url} in your browser", flush=True)
@@ -739,7 +828,11 @@ def _run_command(
                 )
             elif args.tok_cmd == "revoke":
                 ok = revoke_mcp_token(conn, args.token_id)
-                print("Revoked." if ok else "Active token not found.")
+                if ok:
+                    print("Revoked.")
+                else:
+                    print("Active token not found.", file=sys.stderr)
+                    raise SystemExit(1)
         finally:
             conn.close()
         return
@@ -775,7 +868,15 @@ def _run_command(
         _prepare_nonservice_database(cfg, state=db_state)
         try:
             res = run_job(cfg, args.job)
-        except (RuntimeError, DataModeError, BackupError) as exc:
+        except (
+            RuntimeError,
+            DataModeError,
+            BackupError,
+            httpx.HTTPError,
+            ValueError,
+            OSError,
+            sqlite3.Error,
+        ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         print(json.dumps({"job": res.job_name, "status": res.status, "summary": res.summary}, indent=2))
@@ -874,6 +975,13 @@ def _run_command(
                 for point in missing:
                     print(redact_text_keep_example(f"  - {point}"))
             if args.commit:
+                if prev.already_imported and args.include_conflicts and not args.force_reparse:
+                    print(
+                        "Import not done: this file was already imported and its conflicts were "
+                        "skipped. Add --force-reparse to re-read it and include conflicts.",
+                        file=sys.stderr,
+                    )
+                    raise SystemExit(1)
                 res = commit_import(
                     conn,
                     cfg,
@@ -919,12 +1027,26 @@ def _run_command(
             for name in run_read_only(cfg.db_path, list_secret_names):
                 print(name)
             return
+        secret_name = args.name.strip()
+        if not secret_name:
+            print("Error: The secret name can't be empty.", file=sys.stderr)
+            raise SystemExit(1)
         _prepare_nonservice_database(cfg, state=db_state)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", getpass.GetPassWarning)
+                val = getpass.getpass(f"Enter value for secret '{secret_name}': ")
+        except (EOFError, KeyboardInterrupt) as exc:
+            print("Error: No secret value was provided. Nothing was changed.", file=sys.stderr)
+            raise SystemExit(1) from exc
         conn = connect_rw(cfg.db_path)
         try:
-            val = getpass.getpass(f"Enter value for secret '{args.name}': ")
-            set_secret(conn, cfg, args.name, val)
-            print(f"Stored encrypted secret '{args.name}'.")
+            try:
+                set_secret(conn, cfg, secret_name, val)
+            except (ValueError, OSError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                raise SystemExit(1) from exc
+            print(f"Stored encrypted secret '{secret_name}'.")
         finally:
             conn.close()
         return

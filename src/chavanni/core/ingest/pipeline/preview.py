@@ -369,8 +369,27 @@ def preview_statement(
         """,
         (file_sha, parsed.parser_version),
     ).fetchone()
+    removed_rows = False
+    if existing_file is not None and existing_file["status"] == "committed":
+        removed_rows = (
+            conn.execute(
+                """
+                SELECT 1 FROM ledger_events le
+                JOIN ledger_events rev ON rev.event_type = 'REVERSAL'
+                    AND rev.related_event_id = le.id
+                WHERE le.import_file_id = ?
+                  AND json_extract(rev.detail, '$.reason') = 'Removed instrument'
+                LIMIT 1
+                """,
+                (int(existing_file["id"]),),
+            ).fetchone()
+            is not None
+        )
     already_imported = bool(
-        existing_file is not None and existing_file["status"] == "committed" and not force_reparse
+        existing_file is not None
+        and existing_file["status"] == "committed"
+        and not force_reparse
+        and not removed_rows
     )
 
     overrides = clean_account_overrides(conn, account_overrides)

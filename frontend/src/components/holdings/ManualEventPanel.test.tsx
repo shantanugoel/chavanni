@@ -77,6 +77,34 @@ describe("ManualEventPanel", () => {
     fireEvent.change(kind, { target: { value: "sgb" } });
     expect(eventType.value).toBe("SGB_ISSUE");
   });
+
+  it("shows the event types that fit the chosen asset kind", () => {
+    render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={vi.fn()}
+      />
+    );
+    const kind = screen.getByLabelText("Asset kind") as HTMLSelectElement;
+    const eventType = screen.getByLabelText("Event type") as HTMLSelectElement;
+    const options = () => Array.from(eventType.options).map((o) => o.value);
+    fireEvent.change(kind, { target: { value: "epf" } });
+    expect(options()).toEqual([
+      "CONTRIBUTION",
+      "INTEREST",
+      "VALUATION",
+      "OPENING_LOT",
+      "WITHDRAWAL",
+      "TRANSFER_IN",
+      "TRANSFER_OUT",
+    ]);
+    fireEvent.change(kind, { target: { value: "custom" } });
+    expect(options()).toEqual(["BUY", "SELL", "VALUATION", "TRANSFER_IN", "TRANSFER_OUT"]);
+    expect(eventType.value).toBe("BUY");
+  });
 });
 
 

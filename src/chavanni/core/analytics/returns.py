@@ -37,6 +37,7 @@ from chavanni.core.ledger.quality import (
     DISPOSAL_VALUE_UNKNOWN,
     NPS_SCHEME_CHANGE,
     PRICE_MISSING,
+    PROVIDENT_INVESTED_UNKNOWN,
     RETURN_LEFT_OUT_LABELS,
     SALE_PRICE_UNKNOWN,
     TWR_LEFT_OUT_REASONS,
@@ -474,6 +475,15 @@ def _scope_return_reasons(
             and (not pan or acc.owner_pan == pan)
         )
 
+    gift_pairs = _view_gift_pairs(
+        ledger,
+        cutoff,
+        pan=pan,
+        account_ok=account_ok,
+        instrument_ok=instrument_ok,
+    )
+    gift_ids: set[int] = set(gift_pairs) | set(gift_pairs.values())
+
     own_event_ids: set[int] = set()
     merger_pairs: list[tuple[object, LedgerEvent, LedgerEvent]] = []
     pair_event_ids: set[int] = set()
@@ -534,6 +544,7 @@ def _scope_return_reasons(
             or ev.id in pair_event_ids
             or ev.id in nps_group_events
             or ev.id in suppressed_share_credits
+            or ev.id in gift_ids
         ):
             continue
         codes = _event_scope_reason_codes(
@@ -586,6 +597,21 @@ def _scope_return_reasons(
             continue
         if latest_price(ledger, inst_id, cutoff, max_step_back_days=None) is None:
             base[inst_id].add(PRICE_MISSING)
+    # A provident fund whose stated balance left money unplaced has no known return.
+    for (acc_id, inst_id), state in replay.cash_balances.items():
+        if not getattr(state, "returns_unknown", False):
+            continue
+        acc = ledger.accounts.get(acc_id)
+        inst = ledger.instruments.get(inst_id)
+        if acc is None or inst is None or inst.kind not in ("epf", "ppf"):
+            continue
+        if acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        if not instrument_ok(inst_id):
+            continue
+        base[inst_id].add(PROVIDENT_INVESTED_UNKNOWN)
 
     # Share mergers and demergers: neutral only when both instruments and accounts are counted.
     share_links: set[tuple[int, int]] = set()
@@ -653,7 +679,9 @@ def _scope_return_reasons(
 
     # An outgoing merger row that isn't internal would turn the old fund into a cash withdrawal (or
     # lose it) when its purchase is counted, so XIRR leaves the old fund out with a reason.
-    always_internal = set(own_event_ids) | set(suppressed_share_credits) | nps_internal_ids
+    always_internal = (
+        set(own_event_ids) | set(suppressed_share_credits) | nps_internal_ids | gift_ids
+    )
     merger_outs: dict[int, int] = {}
     if not twr:
         from chavanni.core.ledger.moves import _is_merger_out
@@ -795,8 +823,8 @@ def _units_with_counted_money(
     return units, sources
 
 
-def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
-    """Both rows of every gift from one person in the ledger to another.
+def gift_pairs_between_people(ledger: Ledger, cutoff: date) -> dict[int, int]:
+    """Outgoing event id -> incoming event id for every gift from one person to another.
 
     The family paid for these units once, when the first person bought them. A pair is the same
     share, equal units, out on the day of the credit or up to three days before, and no other row
@@ -834,7 +862,7 @@ def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
             ):
                 fits.append((out, credit.id))
     if not fits:
-        return frozenset()
+        return {}
     units, sources = _units_with_counted_money(ledger, cutoff)
     seen = Counter(eid for out, credit_id in fits for eid in (out.id, credit_id))
     waiting = {
@@ -844,13 +872,48 @@ def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
     }
     # Units given on count only when the gift they came from does, so two gifts that go round in
     # a circle never vouch for each other.
-    gifts: set[int] = set()
+    pairs: dict[int, int] = {}
     while ready := [
         credit_id for credit_id, out_id in waiting.items() if not sources[out_id] & waiting.keys()
     ]:
         for credit_id in ready:
-            gifts.update((waiting.pop(credit_id), credit_id))
-    return frozenset(gifts)
+            out_id = waiting.pop(credit_id)
+            pairs[out_id] = credit_id
+    return pairs
+
+
+def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
+    """Both rows of every gift from one person in the ledger to another."""
+    pairs = gift_pairs_between_people(ledger, cutoff)
+    return frozenset((*pairs.keys(), *pairs.values()))
+
+
+def _view_gift_pairs(
+    ledger: Ledger,
+    cutoff: date,
+    *,
+    pan: str | None,
+    account_ok,
+    instrument_ok,
+) -> dict[int, int]:
+    """Gift pairs whose both legs are in this counting scope (family views only)."""
+    if pan is not None:
+        return {}
+    events_by_id = {ev.id: ev for ev in ledger.events}
+    out: dict[int, int] = {}
+    for out_id, in_id in gift_pairs_between_people(ledger, cutoff).items():
+        out_ev = events_by_id.get(out_id)
+        in_ev = events_by_id.get(in_id)
+        if out_ev is None or in_ev is None:
+            continue
+        if out_ev.trade_date > cutoff or in_ev.trade_date > cutoff:
+            continue
+        if not (account_ok(out_ev) and account_ok(in_ev)):
+            continue
+        if not (instrument_ok(out_ev.instrument_id) and instrument_ok(in_ev.instrument_id)):
+            continue
+        out[out_id] = in_id
+    return out
 
 
 def own_moves_with_uncounted_money(ledger: Ledger, cutoff: date) -> frozenset[int]:
@@ -902,6 +965,33 @@ def portfolio_cashflows(
             for eid in (mv.out_event_id, mv.in_event_id)
         }
         internal_known.update(suppressed_credits)
+        if pan is None:
+
+            def _cashflow_account_ok(ev: LedgerEvent) -> bool:
+                acc = ledger.accounts.get(ev.account_id)
+                return (
+                    acc is not None
+                    and acc.status != "superseded"
+                    and acc.superseded_by is None
+                )
+
+            def _cashflow_instrument_ok(iid: int) -> bool:
+                return iid == instrument_id and (
+                    bucket is None
+                    or (
+                        (inst_i := ledger.instruments.get(iid)) is not None
+                        and inst_i.matches_bucket(bucket)
+                    )
+                )
+
+            for out_id, in_id in _view_gift_pairs(
+                ledger,
+                cutoff,
+                pan=pan,
+                account_ok=_cashflow_account_ok,
+                instrument_ok=_cashflow_instrument_ok,
+            ).items():
+                internal_known.update((out_id, in_id))
     else:
         rep = rep_for_credits
         _reasons, internal_set = _scope_return_reasons(
@@ -1165,6 +1255,33 @@ def twr_and_series(
             known_move_by_event[mv.out_event_id] = mv
             known_move_by_event[mv.in_event_id] = mv
     suppressed_share_credits = _suppressed_share_credit_ids(ledger, twr_rep)
+    events_by_id = {ev.id: ev for ev in ledger.events}
+
+    def _twr_account_ok(ev: LedgerEvent) -> bool:
+        acc = ledger.accounts.get(ev.account_id)
+        return (
+            acc is not None
+            and acc.status != "superseded"
+            and acc.superseded_by is None
+            and (not pan or acc.owner_pan == pan)
+        )
+
+    def _twr_instrument_ok(iid: int) -> bool:
+        inst_i = ledger.instruments.get(iid)
+        return inst_i is not None and inst_i.matches_bucket(bucket)
+
+    gift_pairs = _view_gift_pairs(
+        ledger,
+        end,
+        pan=pan,
+        account_ok=_twr_account_ok,
+        instrument_ok=_twr_instrument_ok,
+    )
+    gift_pair_events: dict[int, tuple[int, int]] = {}
+    for out_id, in_id in gift_pairs.items():
+        if out_id in twr_internal and in_id in twr_internal:
+            gift_pair_events[out_id] = (out_id, in_id)
+            gift_pair_events[in_id] = (out_id, in_id)
     # Group external cashflows by date
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
@@ -1199,6 +1316,17 @@ def twr_and_series(
             if move.out_date != move.in_date:
                 value = _matched_move_market_value(ledger, ev, pan=pan)
                 if ev.id == move.out_event_id:
+                    flows_by_date[ev.trade_date] -= value
+                else:
+                    flows_by_date[ev.trade_date] += value
+            continue
+        gift_pair = gift_pair_events.get(ev.id)
+        if gift_pair is not None:
+            out_ev = events_by_id.get(gift_pair[0])
+            in_ev = events_by_id.get(gift_pair[1])
+            if out_ev is not None and in_ev is not None and out_ev.trade_date != in_ev.trade_date:
+                value = _matched_move_market_value(ledger, ev, pan=pan)
+                if ev.id == gift_pair[0]:
                     flows_by_date[ev.trade_date] -= value
                 else:
                     flows_by_date[ev.trade_date] += value

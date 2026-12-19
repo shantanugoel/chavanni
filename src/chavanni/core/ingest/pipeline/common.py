@@ -344,6 +344,7 @@ def _user_suppressed_events_for_dedup(
                     OR json_extract(rev.detail, '$.user_edited') = 1
                     OR json_extract(rev.detail, '$.isin_link_id') IS NOT NULL
                 )
+                AND COALESCE(json_extract(rev.detail, '$.reason'), '') != 'Removed instrument'
           )
         ORDER BY le.occurrence_index ASC, le.id ASC
         """,

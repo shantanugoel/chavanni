@@ -512,11 +512,14 @@ def lot_order_key(lot: OpenLot) -> tuple[object, ...]:
 _GIFT_WORDS_RE = re.compile(r"\b(?:gift|transmission)\b", re.IGNORECASE)
 
 
-def acquisition_transfer_rules(ev: LedgerEvent) -> tuple[str, ...]:
-    """Tax rules that explain how an acquisition row's units arrived."""
+def acquisition_transfer_rules(ev: LedgerEvent, *, matched_move: bool = False) -> tuple[str, ...]:
+    """Tax rules that explain how an acquisition row's units arrived.
+
+    An incoming transfer that is not proven to be a move between the person's own accounts
+    is treated as received from another person (gift or inheritance), never cited as an
+    own-account move. Matched own transfers add their rule in `carried_incoming_lots`.
+    """
     detail = ev.detail if isinstance(ev.detail, dict) else {}
-    if not detail:
-        return ()
     reason = detail.get("transfer_reason")
     if reason in ("gift", "transmission"):
         return ("gift_or_inheritance",)
@@ -529,7 +532,7 @@ def acquisition_transfer_rules(ev: LedgerEvent) -> tuple[str, ...]:
     ):
         return ("fund_scheme_merger",)
     if ev.event_type == "TRANSFER_IN":
-        return ("own_account_transfer",)
+        return ("own_account_transfer",) if matched_move else ("gift_or_inheritance",)
     return ()
 
 
@@ -677,7 +680,9 @@ def carried_incoming_lots(
         if match_kind == "fund_merger"
         else "own_account_transfer"
     )
-    base_rules = tuple(dict.fromkeys((*acquisition_transfer_rules(ev), pair_rule)))
+    base_rules = tuple(
+        dict.fromkeys((*acquisition_transfer_rules(ev, matched_move=True), pair_rule))
+    )
     if not slices:
         return [
             incoming_main_lot(
