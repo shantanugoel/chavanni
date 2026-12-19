@@ -95,11 +95,16 @@ def _public_account_key(internal: str) -> str:
     return public
 
 
+def _private_account_key(key: str) -> bool:
+    """An account key that carries a PRAN or PAN (NPS or a Chavanni CSV person's block)."""
+    return key.startswith("nps:") or "@" in key
+
+
 def _public_account_keys(accounts: list) -> tuple[dict[str, str], dict[str, str]]:
-    """Map parser account keys (which can contain a PRAN) to opaque keys for the browser.
+    """Map parser account keys (which can contain a PRAN or PAN) to opaque keys for the browser.
 
     The same account keeps its key across previews in this process, so files can still be
-    merged, while a PRAN never travels in an account_key.
+    merged, while a PRAN or PAN never travels in an account_key.
     """
     public_by_internal: dict[str, str] = {}
     internal_by_public: dict[str, str] = {}
@@ -107,7 +112,7 @@ def _public_account_keys(accounts: list) -> tuple[dict[str, str], dict[str, str]
         key = acc.account_key
         if key in public_by_internal:
             continue
-        public = _public_account_key(key) if key.startswith("nps:") else key
+        public = _public_account_key(key) if _private_account_key(key) else key
         public_by_internal[key] = public
         internal_by_public[public] = key
     return public_by_internal, internal_by_public
@@ -249,7 +254,7 @@ def _cache_preview_response(
     account_keys.update(u.account_key for u in prev.unconfirmed_accounts)
     account_keys.update(d.account_key for d in prev.diff_events)
     for key in account_keys - set(public_accounts):
-        public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
+        public_accounts[key] = _public_account_key(key) if _private_account_key(key) else key
     token = secrets.token_urlsafe(18)
     data_ctx = getattr(request.state, "data_context", None)
     preview_mode = data_ctx.mode if data_ctx is not None else "real"
@@ -498,7 +503,7 @@ def api_import_commit(
     account_keys.update(u.account_key for u in prev.unconfirmed_accounts)
     account_keys.update(d.account_key for d in prev.diff_events)
     for key in account_keys - set(public_accounts):
-        public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
+        public_accounts[key] = _public_account_key(key) if _private_account_key(key) else key
     internal_accounts = {v: k for k, v in public_accounts.items()}
     if not body.pan_confirmations.keys() <= internal_accounts.keys():
         raise HTTPException(

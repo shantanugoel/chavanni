@@ -273,6 +273,8 @@ class ImportPreview:
     export_archive: Any | None = None
     # The account links this preview used (so commit can refuse links made only at commit time).
     account_overrides: dict[str, int] = field(default_factory=dict)
+    # Re-read: the account ids saved with the commit, pinned while no new choice is made.
+    account_pins: dict[str, int] = field(default_factory=dict)
 
     @property
     def new_count(self) -> int:

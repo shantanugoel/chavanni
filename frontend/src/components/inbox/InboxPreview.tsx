@@ -136,9 +136,9 @@ export const InboxPreview: React.FC<{
                           key={key}
                           className="p-3 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2"
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="min-w-0">
-                              <div className="text-[13px] font-semibold truncate">
+                              <div className="text-[13px] font-semibold break-words">
                                 {accountNameWithOwner(
                                   `${acc.institution} · ${acc.external_id}`,
                                   panMap[key] || acc.existing_pan || acc.detected_pan || acc.confirmed_pan

@@ -9,6 +9,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal, DecimalException, localcontext
 
+from chavanni.core.account_labels import account_label
 from chavanni.core.export_format import (
     LEDGER_CSV_SPREADSHEET_MESSAGE,
     looks_like_exported_ledger_csv,
@@ -108,6 +109,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     except csv.Error as exc:
         raise IngestionError(f"Chavanni CSV could not be read: {exc}") from exc
 
+    parsed_rows: list[tuple[int, dict[str, str]]] = []
     for row_num, cells in rows:
         if not cells or not any(str(cell).strip() for cell in cells):
             continue
@@ -126,7 +128,51 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         }
         if not any(row.values()):
             continue
+        parsed_rows.append((row_num, row))
 
+    def _group_key(row: dict[str, str]) -> tuple[str, str, str] | None:
+        kind = (row.get("kind") or "equity").lower()
+        if kind not in ALLOWED_KINDS:
+            return None
+        if kind == "nps":
+            if row.get("pran"):
+                if row.get("account") and row.get("account").upper() != row.get("pran").upper():
+                    return None
+                pran = row.get("pran") or ""
+            else:
+                pran = row.get("account") or ""
+            return ("nps", "pran", str(pran).strip().upper())
+        institution = (row.get("institution") or "").strip()
+        account = " ".join((row.get("account") or "").split())
+        return (kind, institution, account)
+
+    group_pans: dict[tuple[str, str, str], list[tuple[int, str | None]]] = defaultdict(list)
+    for row_num, row in parsed_rows:
+        key = _group_key(row)
+        if key is None:
+            continue
+        pan_val = (row.get("pan") or "").strip().upper() or None
+        if pan_val is not None and not PAN_RE.match(pan_val):
+            pan_val = None
+        group_pans[key].append((row_num, pan_val))
+    inferred_group_pan: dict[tuple[str, str, str], str] = {}
+    ambiguous_groups: set[tuple[str, str, str]] = set()
+    nps_conflict_rows: dict[int, tuple[str, str]] = {}
+    for key, entries in group_pans.items():
+        distinct = {pan for _n, pan in entries if pan}
+        if key[0] == "nps" and len(distinct) > 1:
+            first = next(pan for _n, pan in entries if pan)
+            for row_num, pan_val in entries:
+                if pan_val and pan_val != first:
+                    nps_conflict_rows[row_num] = (key[2], pan_val)
+                    break
+            continue
+        if len(distinct) == 1:
+            inferred_group_pan[key] = next(iter(distinct))
+        elif len(distinct) > 1:
+            ambiguous_groups.add(key)
+
+    for row_num, row in parsed_rows:
         ev_type = (row.get("event_type") or "BUY").upper()
         if ev_type not in ALLOWED_EVENT_TYPES:
             raise IngestionError(f"Chavanni CSV row {row_num}: unsupported event_type '{ev_type}'.")
@@ -141,9 +187,28 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         if not name:
             raise IngestionError(f"Chavanni CSV row {row_num}: missing instrument name, ticker, and isin.")
 
+        if row_num in nps_conflict_rows:
+            conflict_pran, _conflict_pan = nps_conflict_rows[row_num]
+            masked = account_label("NPS", conflict_pran, "nps")
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: {masked} has rows for two PANs; "
+                "one PRAN belongs to one person."
+            )
         pan = row.get("pan", "").upper() or None
         if pan is not None and not PAN_RE.match(pan):
             raise IngestionError(f"Chavanni CSV row {row_num}: invalid PAN format '{pan}'.")
+        group_key = _group_key(row)
+        if pan is None and group_key is not None:
+            if group_key in ambiguous_groups:
+                if group_key[0] == "nps":
+                    label = account_label("NPS", group_key[2], "nps")
+                else:
+                    label = f"{group_key[0]} account {group_key[2] or '(no account name)'}"
+                raise IngestionError(
+                    f"Chavanni CSV row {row_num}: {label} has rows for more than one PAN; "
+                    "add the PAN to this row."
+                )
+            pan = inferred_group_pan.get(group_key)
 
         nps_details: dict[str, str] = {}
         nps_tier: str | None = None
@@ -208,7 +273,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 inst_kind=inst_kind,
                 institution=row.get("institution") or "",
             )
-        acc_key = account_key(acc_kind, institution, ext_acc)
+        acc_key = f"{account_key(acc_kind, institution, ext_acc)}@{pan or ''}"
 
         if acc_key not in accounts_map:
             accounts_map[acc_key] = ParsedAccount(

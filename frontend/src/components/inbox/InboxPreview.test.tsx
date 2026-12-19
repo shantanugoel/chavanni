@@ -267,6 +267,50 @@ describe("InboxPreview reread", () => {
 });
 
 describe("InboxPreview account owners", () => {
+  it("shows the account the rows will go to and the owner's masked PAN", () => {
+    const base = {
+      account_key: "demat:Manual:ACC-1@ABCDE1234F",
+      institution: "Manual",
+      external_id: "HOME-1-111Q",
+      kind: "demat",
+      detected_pan: "ABCDE1234F",
+      existing_pan: null,
+      holding_pattern: "single",
+      needs_confirmation: false,
+      is_secondary_joint_copy: false,
+      linked_account_without_pan: false,
+      pan_required: false,
+      pan_required_message: null,
+    };
+    const asha = preview({
+      unconfirmed_accounts: [{ ...base, external_id: "HOME-1", detected_pan: "ABCDE1234F" }],
+    });
+    const ravi = preview({
+      filename: "ravi.csv",
+      unconfirmed_accounts: [{ ...base }],
+    });
+    const a = item(asha);
+    a.id = "a";
+    const b = item(ravi);
+    b.id = "b";
+    const s = state([a, b], {
+      "demat:Manual:ACC-1@ABCDE1234F|ABCDE1234F": "ABCDE1234F",
+      "demat:Manual:ACC-1@ABCDE1234F": "ABCDE1234F",
+    });
+    render(
+      <InboxPreview
+        s={s}
+        pans={[
+          { pan: "ABCDE1234F", pan_id: "p1", label: "Asha", is_primary: true },
+          { pan: "QQQQQ1111Q", pan_id: "p2", label: "Ravi", is_primary: false },
+        ]}
+        accounts={[]}
+        privacy={false}
+      />
+    );
+    expect(screen.getByText("Manual · HOME-1-111Q (••••••234F)")).toBeTruthy();
+  });
+
   it("shows each person's masked PAN next to two accounts with the same name", () => {
     const base = {
       account_key: "demat:Manual:ACC-1",

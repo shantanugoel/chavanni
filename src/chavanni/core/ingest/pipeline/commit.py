@@ -107,8 +107,25 @@ def _upsert_account(
     confirmed_pan: str | None,
     now: str,
     source_kind: str | None = None,
+    *,
+    preview: bool = False,
+    account_warnings: list[str] | None = None,
+    allow_conflict: bool = False,
+    file_isins: object = None,
 ) -> int:
-    acc, row = resolve_account(conn, acc, confirmed_pan, source_kind=source_kind)
+    acc, row = resolve_account(
+        conn,
+        acc,
+        confirmed_pan,
+        source_kind=source_kind,
+        preview=preview,
+        account_warnings=account_warnings,
+        allow_conflict=allow_conflict,
+        file_isins=file_isins,
+    )
+    effective_pan = (
+        (confirmed_pan or "").strip().upper() or None
+    ) or (acc.detected_pan.strip().upper() if acc.detected_pan else None)
     if row is not None:
         acc_id = int(row["id"])
         if acc.kind == "mf_folio":
@@ -123,10 +140,10 @@ def _upsert_account(
                     "UPDATE accounts SET external_id = ?, institution = ? WHERE id = ?",
                     (new_ext, new_inst, acc_id),
                 )
-        if confirmed_pan and row["owner_pan"] is None:
+        if effective_pan and row["owner_pan"] is None:
             conn.execute(
                 "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
-                (confirmed_pan, now, acc_id),
+                (effective_pan, now, acc_id),
             )
         return acc_id
 
@@ -141,9 +158,9 @@ def _upsert_account(
             acc.kind,
             acc.institution,
             acc.external_id,
-            confirmed_pan,
+            effective_pan,
             acc.holding_pattern,
-            now if confirmed_pan else None,
+            now if effective_pan else None,
             now,
         ),
     )
@@ -476,6 +493,7 @@ def _import_transaction(
     resolutions: Mapping[int, str],
     group_answers: Mapping[str, str],
     account_overrides: Mapping[str, int],
+    account_pins: Mapping[str, int] | None = None,
     force_reparse: bool,
     dry_run: bool = False,
     dry_run_answer: str | None = None,
@@ -508,6 +526,7 @@ def _import_transaction(
     }
     confirmations = pan_confirmations
     overrides = account_overrides
+    pins = account_pins or {}
 
     existing_imp = conn.execute(
         "SELECT id, status, summary FROM import_files WHERE sha256 = ? AND parser_version = ?",
@@ -575,11 +594,21 @@ def _import_transaction(
         )
         import_file_id = int(cur.lastrowid)
 
+    account_isins: dict[str, set[str]] = defaultdict(set)
+    for diff in preview.diff_events:
+        inst = preview.instruments.get(diff.instrument_key)
+        if inst is not None and inst.isin:
+            account_isins[diff.event.account_key].add(inst.isin)
+    for snap in preview.snapshots:
+        inst = preview.instruments.get(snap.instrument_key)
+        if inst is not None and inst.isin:
+            account_isins[snap.account_key].add(inst.isin)
     account_ids: dict[str, int] = {}
     account_pans: dict[str, str | None] = {}
     account_identities: dict[str, tuple[str, str, str]] = {}
     for acc in preview.accounts:
-        pan = confirmations.get(acc.account_key) or acc.detected_pan
+        chosen = confirmations.get(acc.account_key)
+        pan = chosen or acc.detected_pan
         if pan and not PAN_RE.match(pan):
             label = format_account_label(acc.institution, acc.external_id, acc.kind)
             raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {label}.")
@@ -593,8 +622,25 @@ def _import_transaction(
                     "WHERE id = ? AND owner_pan IS NULL",
                     (pan, now, acc_id),
                 )
+        elif acc.account_key in pins:
+            acc_id = int(pins[acc.account_key])
+            if pan:
+                conn.execute(
+                    "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? "
+                    "WHERE id = ? AND owner_pan IS NULL",
+                    (pan, now, acc_id),
+                )
         else:
-            acc_id = _upsert_account(conn, acc, pan, now, preview.source_kind)
+            acc_id = _upsert_account(
+                conn,
+                acc,
+                chosen,
+                now,
+                preview.source_kind,
+                preview=dry_run,
+                allow_conflict=dry_run,
+                file_isins=account_isins.get(acc.account_key, ()),
+            )
         if acc.kind == "nps":
             from chavanni.core.log_redaction import register_known_pran
 
