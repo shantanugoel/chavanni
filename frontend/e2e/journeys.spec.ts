@@ -398,6 +398,11 @@ test("shows the tax worksheet for one PAN and switches to another", async ({
   const taxCard = page.getByText("Est. CG Tax (all capital gains)", { exact: true }).locator("..");
   await expect(taxCard).toContainText(inr(firstTax));
   await expect(page.getByText(second.name)).toHaveCount(0);
+  const packLink = page.getByRole("link", { name: /Download tax pack/ });
+  await expect(packLink).toBeVisible();
+  expect(await packLink.getAttribute("href")).toContain("pan_id=");
+  expect(await packLink.getAttribute("href")).not.toMatch(/[A-Za-z]{5}\d{4}[A-Za-z]/);
+  await expect(page.getByTestId("tax-pack-status")).toHaveText("Complete");
 
   await selectPan(page, panLabel(second.pan));
   const secondRow = page.getByRole("row", { name: new RegExp(second.name) });
@@ -406,6 +411,7 @@ test("shows the tax worksheet for one PAN and switches to another", async ({
   await expect(secondRow).toContainText(`+${inr(secondGain, 2)}`);
   await expect(taxCard).toContainText(inr(secondTax));
   await expect(page.getByText(first.name)).toHaveCount(0);
+  await expect(page.getByTestId("tax-pack-status")).toHaveText("Complete");
 
   // A person whose only sale has an unknown cost shows unknown tax as —, never ₹0.
   await selectPan(page, panLabel(UNKNOWN_TAX_PERSON.pan));
@@ -415,6 +421,7 @@ test("shows the tax worksheet for one PAN and switches to another", async ({
   await expect(page.getByText(UNKNOWN_TAX_PERSON.name).first()).toBeVisible();
   await expect(taxCard).toContainText("—");
   await expect(taxCard).not.toContainText("₹0");
+  await expect(page.getByTestId("tax-pack-status")).toHaveText("Incomplete: 1 thing missing");
   expect(page.url()).not.toMatch(/[A-Za-z]{5}\d{4}[A-Za-z]/);
 });
 

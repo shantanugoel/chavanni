@@ -150,7 +150,7 @@ class OverridePreview:
 
 
 def _estimated(rep: GainsReport) -> Decimal:
-    return rep.estimated_stcg_111a_tax + rep.estimated_ltcg_112a_tax + rep.estimated_ltcg_112_tax
+    return rep.estimated_total_tax
 
 
 def _key(r: RealizedGainRow) -> tuple[int, int]:

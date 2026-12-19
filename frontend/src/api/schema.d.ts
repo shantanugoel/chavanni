@@ -713,6 +713,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tax-pack.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Tax Pack
+         * @description One year-end tax pack zip for a PAN and FY; one ledger load and one replay for every file.
+         */
+        get: operations["get_tax_pack_api_tax_pack_zip_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/gains/harvest": {
         parameters: {
             query?: never;
@@ -2887,6 +2907,23 @@ export interface components {
              */
             skipped_before: boolean;
         };
+        /** DividendQuarterDto */
+        DividendQuarterDto: {
+            /** Quarter */
+            quarter: string;
+            /** Label */
+            label: string;
+            /** Start Date */
+            start_date: string;
+            /** End Date */
+            end_date: string;
+            /** Taxable Dividend */
+            taxable_dividend: string;
+            /** Exempt Dividend */
+            exempt_dividend: string;
+            /** Total Dividend */
+            total_dividend: string;
+        };
         /**
          * EventUpdateRequest
          * @description Fields left out keep their current value. A PATCH that changes nothing appends no rows.
@@ -3105,6 +3142,30 @@ export interface components {
             /** Stocks Count */
             stocks_count: number;
         };
+        /** GainSectionTotalDto */
+        GainSectionTotalDto: {
+            /** Section */
+            section: string;
+            /** Section Label */
+            section_label: string;
+            /**
+             * Tax Rate Pct
+             * @description None for slab-rate gains.
+             */
+            tax_rate_pct?: string | null;
+            /** Rate Label */
+            rate_label: string;
+            /** Sale Consideration */
+            sale_consideration: string | null;
+            /** Cost Of Acquisition */
+            cost_of_acquisition: string | null;
+            /** Transfer Expenses */
+            transfer_expenses: string | null;
+            /** Gain */
+            gain: string | null;
+            /** Rows Count */
+            rows_count: number;
+        };
         /** GainsResponse */
         GainsResponse: {
             /** Fy */
@@ -3150,6 +3211,11 @@ export interface components {
             ltcg_112a_exemption_limit: string;
             /** Ltcg 112A Exemption Used */
             ltcg_112a_exemption_used: string;
+            /**
+             * Ltcg 112A Exemption Left
+             * @default 0.00
+             */
+            ltcg_112a_exemption_left: string;
             /** Ltcg 112A Taxable */
             ltcg_112a_taxable: string;
             /**
@@ -3199,6 +3265,34 @@ export interface components {
             estimated_ltcg_112a_tax: string;
             /** Estimated Ltcg 112 Tax */
             estimated_ltcg_112_tax: string;
+            /**
+             * Estimated Total Tax
+             * @description The three estimated capital-gains tax figures added once, shared with the tax pack.
+             * @default 0.00
+             */
+            estimated_total_tax: string;
+            /**
+             * Tax Pack Complete
+             * @description True when the year-end tax pack has nothing missing for this PAN and FY.
+             * @default true
+             */
+            tax_pack_complete: boolean;
+            /**
+             * Tax Pack Missing Count
+             * @description Number of things missing from the year-end tax pack (incomplete sales and unknown EPF splits).
+             * @default 0
+             */
+            tax_pack_missing_count: number;
+            /**
+             * Unknown Figures
+             * @description Figures the Tax page shows as — and the tax pack writes as unknown.
+             */
+            unknown_figures?: string[];
+            /**
+             * Section Totals
+             * @description Sale value, cost, expenses and gain by section and rate, summed from counted rows; null when unknown.
+             */
+            section_totals?: components["schemas"]["GainSectionTotalDto"][];
             /**
              * Rows Filter
              * @description Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A headroom always cover all of the PAN's assets.
@@ -3829,6 +3923,11 @@ export interface components {
             rules?: components["schemas"]["TaxRuleDto"][];
             /** Assumptions */
             assumptions?: string[];
+            /**
+             * Rule Version
+             * @default
+             */
+            rule_version: string;
             quality: components["schemas"]["QualityDto"];
         };
         /** IncomeResponse */
@@ -3872,6 +3971,54 @@ export interface components {
              * @default 0.00
              */
             unknown_interest: string;
+            /**
+             * Rule Version
+             * @default
+             */
+            rule_version: string;
+            /**
+             * Total Dividend
+             * @default 0.00
+             */
+            total_dividend: string;
+            /**
+             * Gross Interest
+             * @default 0.00
+             */
+            gross_interest: string;
+            /** Epf Taxable Interest */
+            epf_taxable_interest?: string | null;
+            /** Epf Exempt Interest */
+            epf_exempt_interest?: string | null;
+            /**
+             * Epf Unknown Interest
+             * @default 0.00
+             */
+            epf_unknown_interest: string;
+            /**
+             * Sgb Interest
+             * @default 0.00
+             */
+            sgb_interest: string;
+            /**
+             * Ppf Interest
+             * @default 0.00
+             */
+            ppf_interest: string;
+            /**
+             * Other Interest
+             * @default 0.00
+             */
+            other_interest: string;
+            /** Dividend Quarters */
+            dividend_quarters?: components["schemas"]["DividendQuarterDto"][];
+            /**
+             * Dividend Quarter Basis
+             * @default
+             */
+            dividend_quarter_basis: string;
+            /** Dividend Period Rule Ids */
+            dividend_period_rule_ids?: string[];
             /**
              * Rules Disclaimer
              * @default
@@ -7903,6 +8050,38 @@ export interface operations {
         };
     };
     get_schedule_112a_csv_api_gains_schedule_112a_csv_get: {
+        parameters: {
+            query?: {
+                fy?: string;
+                pan_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_tax_pack_api_tax_pack_zip_get: {
         parameters: {
             query?: {
                 fy?: string;

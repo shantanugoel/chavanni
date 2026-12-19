@@ -953,6 +953,7 @@ export const App: React.FC = () => {
                 setPendingFmvOpen(false);
                 setSelectedInstrumentId(instrumentId);
               }}
+              onError={(message) => setBannerError(message)}
             />
           )}
 
