@@ -1150,6 +1150,46 @@ def build_data_health(
                             ref=row.sell_event_id,
                         )
 
+        # Sales before the two tax years read above still count for an unknown lot, with the
+        # older sale's amount unknown (as the existing older-sale test expects).
+        older_start = fy_bounds(previous_fy)[0]
+        older_added: set[tuple[str, int, int]] = set()
+        for match in rep.closed_matches:
+            if match.sell_date >= older_start:
+                continue
+            if match.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and match.sale_price_known:
+                continue
+            acc = ledger.accounts.get(match.account_id)
+            if acc is None or (pan and acc.owner_pan != pan):
+                continue
+            inst = ledger.instruments.get(match.instrument_id)
+            if inst is None or not inst.matches_bucket(bucket):
+                continue
+            for code, missing in (
+                (COST_UNKNOWN, not match.cost_known),
+                (PURCHASE_DATE_UNKNOWN, not match.acquired_known),
+            ):
+                if not missing or (code, match.instrument_id) not in reason_buckets:
+                    continue
+                key = (code, match.sell_event_id, match.instrument_id)
+                if key in older_added:
+                    continue
+                older_added.add(key)
+                add_reason(
+                    make_reason(code, value=None, detail=match.quality_note),
+                    subject=inst.name,
+                    instrument_id=match.instrument_id,
+                    person_key=holding_person_by_inst.get(
+                        match.instrument_id,
+                        _instrument_people_key(ledger, match.instrument_id, pan, pan_id),
+                    ),
+                    category=(
+                        "holding" if match.instrument_id in holding_ids else "tax"
+                    ),
+                    source="sale",
+                    ref=match.sell_event_id,
+                )
+
         # Event quality reasons (for example an EPF contribution without its employee amount),
         # merged into the same reason-and-instrument item when a holding/tax row already has it.
         for ev in ledger.events:

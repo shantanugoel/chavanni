@@ -253,7 +253,17 @@ class ImportPreview:
 
     @property
     def new_count(self) -> int:
-        return sum(1 for d in self.diff_events if d.status == "new")
+        # A statement balance that adds no units is already counted, not a new row.
+        return sum(
+            1
+            for d in self.diff_events
+            if d.status == "new"
+            and not (
+                d.event_type == "OPENING_LOT"
+                and d.statement_units is not None
+                and abs(d.quantity) <= Decimal("0")
+            )
+        )
 
     @property
     def duplicate_count(self) -> int:

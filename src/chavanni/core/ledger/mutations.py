@@ -969,7 +969,22 @@ def edit_event(
                     price_derived = True
                     px_changed = px_d != stored_px_d
         else:
-            if not px_changed and (qty_changed or amt_changed) and qty_d > ZERO:
+            if (
+                ev_type == "TRANSFER_IN"
+                and (
+                    old_detail.get("cdsl_depository_txn")
+                    or old_detail.get("bonus_credit") is True
+                )
+                and px_changed
+                and not amt_changed
+            ):
+                with localcontext() as ctx:
+                    ctx.prec = 60
+                    new_amount = calc_qty * px_d
+                amt_d = _limit_decimal_places("amount", new_amount, MAX_DECIMAL_PLACES)
+                amount_derived = True
+                amt_changed = amt_d != stored_amt_d
+            elif not px_changed and (qty_changed or amt_changed) and qty_d > ZERO:
                 px_d = _derive_price(amt_d, calc_qty)
                 price_derived = True
                 px_changed = px_d != stored_px_d

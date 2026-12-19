@@ -249,7 +249,7 @@ def test_nsdl_cdsl_demat_cas_parser_and_no_double_count(tmp_path: Path) -> None:
         fake_nsdl2["statement_period"] = {"from": "2026-12-01", "to": "2026-12-15"}
         with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=fake_nsdl2):
             prev2 = preview_import(conn, b"%PDF-1.4 dummy2", "nsdl_cas_dec.pdf")
-            assert prev2.new_count == 3
+            assert prev2.new_count == 0
             assert prev2.duplicate_count == 0
             assert all(d.quantity == Decimal("0") for d in prev2.diff_events)
             assert len(prev2.snapshots) == 3

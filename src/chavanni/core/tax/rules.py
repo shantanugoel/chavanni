@@ -1118,6 +1118,13 @@ def classify_disposal(
                         "Unsupported: indexation for this transfer before 23 July 2024 is not applied. "
                         "20% of the unindexed gain is an upper limit. (docs/tax-rules.md#section-112-ltcg)"
                     )
+                fy2017_loss_bar = date(2017, 4, 1) <= sell_date <= date(2018, 3, 31)
+                guess_rule_ids = [
+                    "holding_guessed_class",
+                    "ltcg_112_from_2024" if post_budget_24 else "ltcg_112_pre_2024_indexed",
+                ]
+                if fy2017_loss_bar:
+                    guess_rule_ids.append("ltcg_112a_fy2017_18_loss_bar")
                 return TaxRuleDecision(
                     rule_version=RULE_VERSION,
                     section="112",
@@ -1129,12 +1136,20 @@ def classify_disposal(
                     ),
                     holding_days=days,
                     ltcg_threshold_days=(anniv - acq_date).days,
-                    not_verified_note=_join_notes(split_note, guessed_loss_long_note(sell_date)),
-                    holding_from=acq_date,
-                    rule_ids=(
-                        "holding_guessed_class",
-                        "ltcg_112_from_2024" if post_budget_24 else "ltcg_112_pre_2024_indexed",
+                    not_verified_note=_join_notes(
+                        split_note,
+                        guessed_loss_long_note(sell_date),
+                        (
+                            "Not verified: in FY 2017-18 long-term losses of this kind cannot be "
+                            "set off or carried forward; because the class is a guess, this loss "
+                            "is not set off so the guess does not lower tax."
+                            if fy2017_loss_bar
+                            else None
+                        ),
                     ),
+                    holding_from=acq_date,
+                    rule_ids=tuple(guess_rule_ids),
+                    loss_not_set_off=fy2017_loss_bar,
                     unsupported=unsupported,
                     upper_limit=unsupported,
                     unsupported_note=unsupported_note,
