@@ -416,16 +416,16 @@ def find_or_create_nps_instrument(
     return int(cur.lastrowid)
 
 
-def find_nps_account(
-    conn: sqlite3.Connection, pan: str, pran: str, tier: str
-) -> sqlite3.Row | None:
-    return conn.execute(
-        """
-        SELECT * FROM accounts
-        WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'
-        """,
-        (NPS_ACCOUNT_KIND, nps_account_institution(tier), pran),
+def _account_label_for(conn: sqlite3.Connection, account_id: int) -> str | None:
+    from chavanni.core.account_labels import account_label
+
+    row = conn.execute(
+        "SELECT institution, external_id, kind FROM accounts WHERE id = ?",
+        (int(account_id),),
     ).fetchone()
+    if row is None:
+        return None
+    return account_label(row["institution"], row["external_id"], row["kind"])
 
 
 def find_or_create_nps_account(
@@ -436,61 +436,26 @@ def find_or_create_nps_account(
     tier: str,
     now: str,
 ) -> int:
-    """One NPS account per PRAN and tier, owned by the PAN."""
-    clean_pran = normalize_pran(pran)
-    from chavanni.core.log_redaction import register_known_pran
+    """One NPS account per PRAN and tier, owned by the PAN (the manual account rule)."""
+    from chavanni.core.ingest.accounts import resolve_manual_account
 
-    register_known_pran(clean_pran)
+    clean_pran = normalize_pran(pran)
     clean_tier = normalize_nps_tier(tier)
     clean_pan = str(pan or "").strip().upper()
     if not clean_pan:
         raise NpsValidationError("A PAN is required for an NPS account.")
-    same_pran = conn.execute(
-        """
-        SELECT id, owner_pan FROM accounts
-        WHERE kind = ? AND external_id = ? AND status = 'active'
-        ORDER BY id
-        """,
-        (NPS_ACCOUNT_KIND, clean_pran),
-    ).fetchall()
-    for other in same_pran:
-        if other["owner_pan"] and str(other["owner_pan"]).upper() != clean_pan:
-            raise NpsValidationError("This PRAN already belongs to another PAN.")
-    row = find_nps_account(conn, clean_pan, clean_pran, clean_tier)
-    if row is not None:
-        if row["owner_pan"] is None:
-            conn.execute(
-                "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
-                (clean_pan, now, int(row["id"])),
-            )
-        return int(row["id"])
-    existing_any = conn.execute(
-        """
-        SELECT owner_pan FROM accounts
-        WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'
-        """,
-        (NPS_ACCOUNT_KIND, nps_account_institution(clean_tier), clean_pran),
-    ).fetchone()
-    if existing_any is not None:
-        return int(existing_any["id"])
-    cur = conn.execute(
-        """
-        INSERT INTO accounts (
-            kind, institution, external_id, owner_pan, holding_pattern,
-            owner_confirmed_at, status, created_at
-        ) VALUES (?, ?, ?, ?, 'single', ?, 'active', ?)
-        """,
-        (
-            NPS_ACCOUNT_KIND,
-            nps_account_institution(clean_tier),
-            clean_pran,
-            clean_pan,
-            now,
-            now,
-        ),
+    _resolved, row = resolve_manual_account(
+        conn,
+        pan=clean_pan,
+        inst_kind=NPS_KIND,
+        institution=nps_account_institution(clean_tier),
+        external_id=clean_pran,
+        nps_tier=clean_tier,
+        now=now,
+        create=True,
     )
-    return int(cur.lastrowid)
-
+    assert row is not None
+    return int(row["id"])
 
 def _normalize_amount(value: object, label: str, *, default: Decimal | None = None) -> Decimal:
     text = _optional_text(value)
@@ -569,6 +534,7 @@ def record_nps_contribution(
         "event_id": event_id,
         "instrument_id": instrument_id,
         "account_id": account_id,
+        "account_label": _account_label_for(conn, account_id),
         "scheme_code": details.scheme_code,
         "tier": details.tier,
     }
@@ -628,9 +594,20 @@ def record_nps_scheme_change(
         raise NpsValidationError(
             "Only Tier II to Tier I moves and moves within a tier are allowed; Tier I can't move to Tier II."
         )
+    from chavanni.core.ingest.accounts import resolve_manual_account
+
     clean_pan = str(pan).strip().upper()
     clean_pran = normalize_pran(pran)
-    source_account = find_nps_account(conn, clean_pan, clean_pran, source_details.tier)
+    _resolved, source_account = resolve_manual_account(
+        conn,
+        pan=clean_pan,
+        inst_kind=NPS_KIND,
+        institution="",
+        external_id=clean_pran,
+        nps_tier=source_details.tier,
+        now=now,
+        create=False,
+    )
     if source_account is None:
         raise NpsValidationError("No NPS account is recorded for this PRAN and tier.")
     if source_account["owner_pan"] and str(source_account["owner_pan"]).upper() != clean_pan:
@@ -712,6 +689,7 @@ def record_nps_scheme_change(
         "from_instrument_id": int(source_row["id"]),
         "to_instrument_id": dest_instrument_id,
         "account_id": dest_account_id,
+        "account_label": _account_label_for(conn, dest_account_id),
         "units_out": str(units_out),
         "units_in": str(units_in),
         "change_id": change_id,
@@ -751,8 +729,19 @@ def record_nps_charge(
     )
     if details is None:
         raise NpsValidationError("The NPS scheme is missing its details.")
+    from chavanni.core.ingest.accounts import resolve_manual_account
+
     clean_pan = str(pan).strip().upper()
-    account = find_nps_account(conn, clean_pan, normalize_pran(pran), details.tier)
+    _resolved, account = resolve_manual_account(
+        conn,
+        pan=clean_pan,
+        inst_kind=NPS_KIND,
+        institution="",
+        external_id=normalize_pran(pran),
+        nps_tier=details.tier,
+        now=now,
+        create=False,
+    )
     if account is None:
         raise NpsValidationError("No NPS account is recorded for this PRAN and tier.")
     if account["owner_pan"] and str(account["owner_pan"]).upper() != clean_pan:
@@ -793,6 +782,7 @@ def record_nps_charge(
         "event_id": event_id,
         "instrument_id": int(row["id"]),
         "account_id": int(account["id"]),
+        "account_label": _account_label_for(conn, int(account["id"])),
     }
 
 

@@ -10,6 +10,7 @@ import type { components } from "../../api/schema";
 import { holdingTotals } from "../../lib/holdingsTotals";
 import { qualitySummaryText } from "../../lib/quality";
 import { unmatchedBadgeLabel, unmatchedSectionTitle, unmatchedUnitVerb } from "../../lib/unmatched";
+import { accountNameWithOwner } from "../../lib/pan";
 
 type HoldingDto = components["schemas"]["HoldingDto"];
 type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
@@ -26,6 +27,7 @@ export const HoldingsPositionsTab: React.FC<{
   posFilter: PosFilter;
   onPosFilter: (filter: PosFilter) => void;
   summary?: HoldingsSummaryResponse | null;
+  ownerByAccount?: Map<number, string | null>;
 }> = ({
   holdings,
   unmatchedSales,
@@ -35,7 +37,10 @@ export const HoldingsPositionsTab: React.FC<{
   posFilter,
   onPosFilter,
   summary = null,
+  ownerByAccount = new Map(),
 }) => {
+  const accountName = (s: UnmatchedSaleDto): string =>
+    accountNameWithOwner(s.account_label, ownerByAccount.get(s.account_id));
   const costTotals = useMemo(() => holdingTotals(holdings), [holdings]);
   const totalValue = costTotals.netWorth;
   const totalCost = costTotals.invested;
@@ -90,7 +95,7 @@ export const HoldingsPositionsTab: React.FC<{
                     title={unmatchedSales
                       .map(
                         (s) =>
-                          `${s.units} units ${unmatchedUnitVerb([s])} on ${s.sell_date} (${s.account_label}) — ${s.cause}`
+                          `${s.units} units ${unmatchedUnitVerb([s])} on ${s.sell_date} (${accountName(s)}) — ${s.cause}`
                       )
                       .join("\n")}
                     className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] shrink-0"
@@ -264,7 +269,7 @@ export const HoldingsPositionsTab: React.FC<{
         ),
       },
     ],
-    [privacy, totalValue]
+    [privacy, totalValue, ownerByAccount]
   );
 
   if (holdings.length === 0 && soldOutSales.length === 0) {
@@ -432,7 +437,7 @@ export const HoldingsPositionsTab: React.FC<{
                       {(h.unmatched_sales ?? [])
                         .map(
                           (s) =>
-                            `${s.units} units ${unmatchedUnitVerb([s])} on ${s.sell_date} (${s.account_label}) — ${s.cause}`
+                            `${s.units} units ${unmatchedUnitVerb([s])} on ${s.sell_date} (${accountName(s)}) — ${s.cause}`
                         )
                         .join(" ")}
                     </div>
@@ -612,7 +617,7 @@ export const HoldingsPositionsTab: React.FC<{
                         maximumFractionDigits: 4,
                       })}
                     </td>
-                    <td className="text-[11.5px]">{sale.account_label}</td>
+                    <td className="text-[11.5px]">{accountName(sale)}</td>
                     <td className="text-[11px] text-[var(--cv-ink-muted)]">{sale.cause}</td>
                   </tr>
                 ))}

@@ -87,6 +87,224 @@ def manual_account_identity(
     return acc_kind, inst, ext_acc
 
 
+def manual_entry_account(
+    *,
+    pan: str,
+    inst_kind: str,
+    institution: str,
+    external_id: str | None,
+    nps_tier: str | None = None,
+) -> ParsedAccount:
+    """The parsed account identity of a manual entry, built like a Chavanni CSV row."""
+    clean_pan = str(pan or "").strip().upper()
+    acc_kind, inst, ext = manual_account_identity(
+        pan=clean_pan or None,
+        account=" ".join(str(external_id or "").split()),
+        inst_kind=inst_kind,
+        institution=" ".join(institution.split()),
+        nps_tier=nps_tier,
+    )
+    return ParsedAccount(
+        account_key=f"{account_key(acc_kind, inst, ext)}@{clean_pan}",
+        kind=acc_kind,
+        institution=inst,
+        external_id=ext,
+        detected_pan=clean_pan or None,
+    )
+
+
+def _manual_account_kinds(inst_kind: str) -> tuple[str, ...]:
+    """The kinds of account an asset can be entered in by hand."""
+    kind = inst_kind.strip().lower()
+    if kind == "nps":
+        return ("nps",)
+    if kind in ("epf", "ppf", "custom"):
+        return ("fixed_income",)
+    return ("mf_folio", "demat", "broker") if kind == "mutual_fund" else ("demat", "broker")
+
+
+def _chosen_manual_account(
+    conn: sqlite3.Connection, account_id: int, pan: str, inst_kind: str
+) -> object:
+    """The account picked from the list, if this person can enter this asset there."""
+    row = conn.execute(
+        "SELECT * FROM accounts WHERE id = ? AND status = 'active'", (int(account_id),)
+    ).fetchone()
+    if row is None:
+        raise IngestionError("That account was not found. Pick another one.")
+    if str(row["owner_pan"] or "").strip().upper() != pan:
+        raise IngestionError("That account doesn't belong to the chosen PAN.")
+    if row["kind"] not in _manual_account_kinds(inst_kind):
+        raise IngestionError("That account can't hold this kind of asset. Pick another one.")
+    return row
+
+
+def _own_manual_account_by_name(
+    conn: sqlite3.Connection, name: str, pan: str, inst_kind: str, isins: object
+) -> object | None:
+    """This person's only account with this name or folio number, whatever its institution.
+
+    Of several, the only one that holds funds of the entry's fund house is meant; otherwise the
+    user has to pick one.
+    """
+    parts = folio_parts(normalize_folio(name))
+    # A non-folio account is stored without the separators of a number.
+    names = {name.casefold(), normalize_reported_account("demat", name).casefold()}
+
+    def matches(row: object) -> bool:
+        own_name = str(row["external_id"] or "").strip()
+        if row["kind"] == "mf_folio" and parts is not None:
+            return folio_parts(own_name) == parts
+        return own_name.casefold() in names
+
+    found = [
+        row
+        for kind in _manual_account_kinds(inst_kind)
+        for row in _active_rows(conn, kind)
+        if str(row["owner_pan"] or "").strip().upper() == pan and matches(row)
+    ]
+    if len(found) > 1 and inst_kind.strip().lower() == "mutual_fund":
+        same_house = [row for row in found if _same_fund_house(conn, row, _fund_prefixes(isins))]
+        if len(same_house) == 1:
+            return same_house[0]
+    if len(found) > 1:
+        labels = ", ".join(
+            account_label(row["institution"], row["external_id"], row["kind"]) for row in found
+        )
+        raise IngestionError(
+            f"PAN {mask_pan(pan)} has more than one account called {name} ({labels}). "
+            "Pick the right one from the list of accounts."
+        )
+    return found[0] if found else None
+
+
+def resolve_manual_account(
+    conn: sqlite3.Connection,
+    *,
+    pan: str,
+    inst_kind: str,
+    institution: str = "",
+    external_id: str | None = None,
+    account_id: int | None = None,
+    nps_tier: str | None = None,
+    file_isins: object = None,
+    now: str,
+    create: bool = True,
+) -> tuple[ParsedAccount, object | None]:
+    """Resolve (and by default create) the account of a manual entry by the file rule.
+
+    Built on `manual_account_identity()` and `resolve_account()`, so every manual writer (trades,
+    EPF, PPF, NPS, SGB, bonds, etc.) follows the same made-up-name, real-number and joint-holder
+    rules as files. Only the rule for a changed owner differs: the user chose this PAN, so an
+    account that now belongs to somebody else is refused, whoever an earlier file named. The
+    form doesn't ask for the institution: a folio, a depository number or the name of one of this
+    person's accounts is matched without it, and a new account gets the one a file without an
+    institution gets. `account_id` is an account picked from the list.
+    """
+    clean_pan = str(pan or "").strip().upper()
+    if not clean_pan:
+        raise IngestionError("A PAN is required for a manual entry.")
+    chosen: object | None = None
+    if account_id is not None:
+        chosen = _chosen_manual_account(conn, account_id, clean_pan, inst_kind)
+        institution, external_id = str(chosen["institution"]), str(chosen["external_id"])
+    acc = manual_entry_account(
+        pan=clean_pan,
+        inst_kind=inst_kind,
+        institution=institution,
+        external_id=external_id,
+        nps_tier=nps_tier,
+    )
+    if acc.kind == "nps":
+        from chavanni.core.log_redaction import register_known_pran
+
+        register_known_pran(acc.external_id)
+    if (
+        chosen is None
+        and acc.kind != "nps"
+        and (external_id or "").strip()
+        and not institution.strip()
+    ):
+        chosen = _own_manual_account_by_name(
+            conn, " ".join(str(external_id).split()), clean_pan, inst_kind, file_isins
+        )
+    if chosen is not None:
+        return (
+            replace(
+                acc,
+                kind=str(chosen["kind"]),
+                institution=str(chosen["institution"]),
+                external_id=str(chosen["external_id"]),
+            ),
+            chosen,
+        )
+    if (
+        acc.kind == "demat"
+        and inst_kind.strip().lower() == "mutual_fund"
+        and external_id
+    ):
+        folio_ext = normalize_folio(external_id)
+        fund_house = institution.strip() or "Mutual Fund"
+        folio = ParsedAccount(
+            account_key=f"{account_key('mf_folio', fund_house, folio_ext)}@{clean_pan}",
+            kind="mf_folio",
+            institution=fund_house,
+            external_id=folio_ext,
+            detected_pan=clean_pan,
+        )
+        any_owner = replace(folio, detected_pan=None)
+        if (
+            find_existing_account(conn, any_owner, person_pan=None, file_isins=None)
+            is not None
+        ):
+            acc = folio
+    if acc.kind == "demat" and acc.institution not in ("CDSL", "NSDL"):
+        by_number = replace(acc, institution="CDSL")
+        if DEPOSITORY_NUMBER_RE.match(normalize_demat_id(acc.external_id)):
+            known = find_existing_account(conn, by_number, person_pan=clean_pan)
+            if known is not None:
+                acc = replace(
+                    acc,
+                    institution=str(known["institution"]),
+                    external_id=str(known["external_id"]),
+                )
+    resolved, row = resolve_account(
+        conn, acc, clean_pan, source_kind="manual", file_isins=file_isins
+    )
+    if row is None:
+        if not create:
+            return resolved, None
+        cur = conn.execute(
+            """
+            INSERT INTO accounts (
+                kind, institution, external_id, owner_pan, holding_pattern,
+                owner_confirmed_at, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
+            """,
+            (
+                resolved.kind,
+                resolved.institution,
+                resolved.external_id,
+                clean_pan,
+                resolved.holding_pattern or "single",
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM accounts WHERE id = ?", (int(cur.lastrowid),)
+        ).fetchone()
+    elif row["owner_pan"] is None and create:
+        conn.execute(
+            "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
+            (clean_pan, now, int(row["id"])),
+        )
+        row = conn.execute(
+            "SELECT * FROM accounts WHERE id = ?", (int(row["id"]),)
+        ).fetchone()
+    return resolved, row
+
+
 def merge_folio_account(
     prev: ParsedAccount,
     *,
@@ -526,11 +744,17 @@ def _account_named_by_earlier_import(
     return False
 
 
-def _owner_refusal_message(row: object, person_pan: str) -> str:
-    owner = str(row["owner_pan"] or "").strip().upper()
+def _owner_refusal_message(row: object, person_pan: str, *, manual: bool = False) -> str:
+    owner = mask_pan(str(row["owner_pan"] or "").strip().upper())
+    label = account_label(row["institution"], row["external_id"], row["kind"])
+    if manual:
+        return (
+            f"Account {label} belongs to PAN {owner}, but this entry is for PAN "
+            f"{mask_pan(person_pan)}. Choose the other PAN or another account, or change the "
+            "account's owner in Settings."
+        )
     return (
-        f"Account {account_label(row['institution'], row['external_id'], row['kind'])} "
-        f"belongs to PAN {mask_pan(owner)}, but the file names PAN "
+        f"Account {label} belongs to PAN {owner}, but the file names PAN "
         f"{mask_pan(person_pan)}. You can change the account's owner in Settings, "
         "or choose the right file."
     )
@@ -602,8 +826,10 @@ def resolve_account(
     The one place that chooses: the preview shows the rows of this account and the commit
     writes to it. Made-up account names (including parser placeholders) held by another PAN go
     to an account of this person. A real folio, depository number or PRAN held by another person
-    keeps joint and owner-changed accounts working; a single holder is refused otherwise.
+    keeps joint accounts working, and for files accounts whose owner was changed after an earlier
+    file named this person; a single holder is refused otherwise.
     """
+    manual = source_kind == "manual"
     chosen = confirmed_pan.strip().upper() if confirmed_pan else None
     person_pan = chosen or (acc.detected_pan.strip().upper() if acc.detected_pan else None)
     row = find_existing_account(
@@ -619,9 +845,11 @@ def resolve_account(
             if row["holding_pattern"] == "joint" or acc.holding_pattern == "joint":
                 return acc, row
             if _is_real_account_number(conn, acc, row):
-                if _account_named_by_earlier_import(conn, int(row["id"]), person_pan):
+                if not manual and _account_named_by_earlier_import(
+                    conn, int(row["id"]), person_pan
+                ):
                     return acc, row
-                message = _owner_refusal_message(row, person_pan)
+                message = _owner_refusal_message(row, person_pan, manual=manual)
                 if (preview and chosen is None) or allow_conflict:
                     if preview and account_warnings is not None:
                         account_warnings.append(
@@ -654,7 +882,7 @@ def resolve_account(
         ]
         if others:
             other = others[0]
-            message = _owner_refusal_message(other, person_pan)
+            message = _owner_refusal_message(other, person_pan, manual=manual)
             if (preview and chosen is None) or allow_conflict:
                 if preview and account_warnings is not None:
                     owner_pan = str(other["owner_pan"] or "").strip().upper()

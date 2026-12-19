@@ -8,6 +8,7 @@ import { eventTypePillClass } from "../lib/overview";
 import { showsEventAmount } from "../lib/holdingsPanel";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
+import { accountNameWithOwner } from "../lib/pan";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 
@@ -165,7 +166,13 @@ export function useHoldingsEvents({
         header: "Instrument",
         cell: ({ row }) => <span className="font-semibold">{row.original.instrument_name}</span>,
       },
-      { accessorKey: "account_label", header: "Account" },
+      {
+        accessorKey: "account_label",
+        header: "Account",
+        cell: ({ row }) => (
+          <span>{accountNameWithOwner(row.original.account_label, row.original.owner_pan)}</span>
+        ),
+      },
       {
         id: "quantity",
         accessorFn: (r) => Number(r.quantity),

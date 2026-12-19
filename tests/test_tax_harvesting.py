@@ -1793,6 +1793,7 @@ def test_slow_try_every_n_confirms_choice_on_small_portfolios() -> None:
                 eid += 1
 
 
+@pytest.mark.speed
 def test_harvesting_performance_targets() -> None:
     def book_ledger(holdings: int, lots: int, bonuses: int = 0):
         b = Book()
