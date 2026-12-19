@@ -53,7 +53,7 @@ from casparser.types import (
     TransactionData,
 )
 
-import chavanni.core.ingest.pipeline as pl
+import chavanni.core.ingest.pipeline.undo as pl
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import

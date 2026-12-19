@@ -1,0 +1,531 @@
+"""Shared constants, lookup helpers and data structures for the ingestion pipeline."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+import sqlite3
+from collections.abc import Iterator, Mapping
+from datetime import timedelta
+from decimal import Decimal
+from typing import Any
+
+from chavanni.core.ingest.depository import (
+    DEPOSITORY_EVENT_TYPES,
+    CapturedState,
+    StoredSettlement,
+)
+from chavanni.core.ingest.models import (
+    GroupSnapshot,
+    ImportResult,
+    IngestionError,
+    ParsedAccount,
+    ParsedEvent,
+    ParsedInstrument,
+)
+from chavanni.core.ingest.parsers.cas_pdf import normalize_folio
+from chavanni.core.ledger.quality import (
+    folio_covers,
+    folio_parts,
+    normalize_demat_id,
+)
+from chavanni.core.ledger.settlement import (
+    DEPOSITORY_TXN_KEY,
+)
+from chavanni.core.secrets import mask_pan
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
+PAN_FORMAT_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
+VALID_CONFLICT_RESOLUTIONS = frozenset({"skip", "keep_both", "replace_existing"})
+# Answers to a `question` row (an unmatched depository credit or debit, issue #14).
+VALID_QUESTION_ANSWERS = frozenset({"add", "skip"})
+ACQUISITION_TYPES = frozenset(
+    {
+        "OPENING_LOT",
+        "BUY",
+        "DIVIDEND_REINVEST",
+        "SWITCH_IN",
+        "SWITCH_IN_MERGER",
+        "SEGREGATION",
+        "SGB_ISSUE",
+        "TRANSFER_IN",
+        "RSU_VEST",
+    }
+)
+DISPOSAL_TYPES = frozenset(
+    {"SELL", "SWITCH_OUT", "SWITCH_OUT_MERGER", "REDEMPTION", "TRANSFER_OUT"}
+)
+ZERO_DEC = Decimal("0")
+
+def _split_folio(ext_id: str) -> tuple[str, str]:
+    norm = normalize_folio(ext_id).upper()
+    if "/" in norm:
+        base_raw, suffix_raw = norm.split("/", 1)
+    else:
+        base_raw, suffix_raw = norm, ""
+    base = base_raw.strip().lstrip("0") or base_raw.strip()
+    suf = suffix_raw.strip().lstrip("0")
+    return base, suf
+
+
+def _amc_first_token(inst: str) -> str:
+    tokens = [t for t in inst.strip().lower().split() if t]
+    return tokens[0] if tokens else ""
+
+
+def _preferred_folio_external(old: str, new: str) -> str:
+    """A deterministic label when a no-suffix and a full folio (or their zero-padded forms) merge."""
+    op = folio_parts(old)
+    np = folio_parts(new)
+    if op is None or np is None:
+        return old
+    if op[1] and not np[1]:
+        return old
+    if np[1] and not op[1]:
+        return new
+    if op[1] == "" and np[1] == "" and op[0] == np[0]:
+        return np[0]
+    return old
+
+
+def _preferred_institution(old: str, new: str) -> str:
+    generic = {"", "mutual fund", "unknown"}
+    if old.strip().lower() in generic and new.strip().lower() not in generic:
+        return new
+    return old
+
+def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlite3.Row | None:
+    row = conn.execute(
+        """
+        SELECT * FROM accounts
+        WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'
+        """,
+        (acc.kind, acc.institution, acc.external_id),
+    ).fetchone()
+    if row is not None:
+        return row
+
+    if acc.kind in ("demat", "broker") and acc.institution in ("CDSL", "NSDL"):
+        wanted = normalize_demat_id(acc.external_id)
+        if wanted:
+            for cand in conn.execute(
+                "SELECT * FROM accounts WHERE kind = ? AND status = 'active'", (acc.kind,)
+            ).fetchall():
+                if cand["institution"] in ("CDSL", "NSDL") and normalize_demat_id(cand["external_id"]) == wanted:
+                    if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
+                        if acc.holding_pattern != "joint":
+                            continue
+                    return cand
+
+    if acc.kind == "mf_folio":
+        parts = folio_parts(acc.external_id)
+        amc_tok = _amc_first_token(acc.institution)
+        candidates = conn.execute(
+            "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active' ORDER BY id"
+        ).fetchall()
+        generic_amcs = {"mutual fund", "unknown", ""}
+        is_acc_generic = acc.institution.strip().lower() in generic_amcs
+        eligible: list[tuple[sqlite3.Row, tuple[str, str] | None]] = []
+        for cand in candidates:
+            cand_tok = _amc_first_token(cand["institution"])
+            is_cand_generic = cand["institution"].strip().lower() in generic_amcs
+            if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
+                if acc.holding_pattern != "joint":
+                    continue
+            if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
+                continue
+            eligible.append((cand, folio_parts(cand["external_id"])))
+        if parts is None:
+            for cand, cand_parts in eligible:
+                if cand_parts is None:
+                    return cand
+            return None
+        # A folio number is its own account: no-suffix and suffixed numbers stay apart at import.
+        # The replay compares and moves lots between covering folios (fix122d point 3).
+        for cand, cand_parts in eligible:
+            if cand_parts == parts:
+                return cand
+    return None
+
+
+def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> sqlite3.Row | None:
+    if inst.isin:
+        row = conn.execute("SELECT * FROM instruments WHERE isin = ?", (inst.isin,)).fetchone()
+        if row:
+            return row
+    if inst.amfi_code:
+        row = conn.execute("SELECT * FROM instruments WHERE amfi_code = ?", (inst.amfi_code,)).fetchone()
+        if row:
+            return row
+    if inst.ticker:
+        row = conn.execute(
+            "SELECT * FROM instruments WHERE ticker = ? AND kind = ?",
+            (inst.ticker, inst.kind),
+        ).fetchone()
+        if row:
+            return row
+    if not inst.isin and not inst.amfi_code and not inst.ticker:
+        # EPF/PPF/custom entries have no ISIN, AMFI code or ticker; the same fund is identified by
+        # kind and name so two CSV files for one EPF account land in one instrument/account.
+        row = conn.execute(
+            "SELECT * FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
+            "AND isin IS NULL AND amfi_code IS NULL AND ticker IS NULL",
+            (inst.kind, inst.name.strip()),
+        ).fetchone()
+        if row:
+            return row
+    return None
+
+
+def _has_active_history(
+    conn: sqlite3.Connection,
+    account_id: int,
+    instrument_id: int,
+    *,
+    exclude_openings_of: int | None = None,
+) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1 FROM ledger_events le
+        WHERE le.account_id = ? AND le.instrument_id = ?
+          AND le.event_type != 'REVERSAL'
+          AND (? IS NULL OR le.event_type != 'OPENING_LOT' OR le.import_file_id IS NOT ?)
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        LIMIT 1
+        """,
+        (account_id, instrument_id, exclude_openings_of, exclude_openings_of),
+    ).fetchone()
+    return row is not None
+
+
+def _active_events_for_dedup(
+    conn: sqlite3.Connection,
+    source_kind: str,
+    account_id: int,
+    dedup_key: str,
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT le.id, le.import_file_id, le.trade_date, le.quantity, le.amount, le.price
+        FROM ledger_events le
+        WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY le.occurrence_index ASC, le.id ASC
+        """,
+        (source_kind, account_id, dedup_key),
+    ).fetchall()
+
+
+def _user_suppressed_events_for_dedup(
+    conn: sqlite3.Connection,
+    source_kind: str,
+    account_id: int,
+    dedup_key: str,
+) -> list[sqlite3.Row]:
+    """Original events edited or deleted during their import's current commit.
+
+    Not those an undo released (`ledger_released` of the file's summary): the file's rows without
+    them are what a fresh import of the remaining files would have made.
+    """
+    return conn.execute(
+        """
+        SELECT le.id, le.import_file_id FROM ledger_events le
+        JOIN import_files f ON f.id = le.import_file_id
+        WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
+          AND le.event_type != 'REVERSAL' AND f.status = 'committed'
+          AND le.id > json_extract(f.summary, '$.ledger_id_floor')
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each(f.summary, '$.ledger_released') j WHERE j.value = le.id
+          )
+          AND EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL'
+                AND rev.related_event_id = le.id
+                AND (
+                    json_extract(rev.detail, '$.user_deleted') = 1
+                    OR json_extract(rev.detail, '$.user_edited') = 1
+                )
+          )
+        ORDER BY le.occurrence_index ASC, le.id ASC
+        """,
+        (source_kind, account_id, dedup_key),
+    ).fetchall()
+
+
+def _user_suppressed_count_for_dedup(
+    conn: sqlite3.Connection, source_kind: str, account_id: int, dedup_key: str
+) -> int:
+    return len(_user_suppressed_events_for_dedup(conn, source_kind, account_id, dedup_key))
+
+def _same_day_conflicts(
+    conn: sqlite3.Connection,
+    account_id: int,
+    instrument_id: int,
+    ev: ParsedEvent,
+) -> list[sqlite3.Row]:
+    """Active same-day rows of the same type in the account under another dedup key."""
+    incoming_trade_id = str(ev.detail.get("trade_id") or "").strip()
+    found = []
+    for srow in conn.execute(
+        """
+        SELECT le.id, le.account_id, le.dedup_key, le.quantity, le.amount, le.detail
+        FROM ledger_events le
+        WHERE le.account_id = ? AND le.instrument_id = ?
+          AND le.trade_date = ? AND le.event_type = ?
+          AND le.dedup_key != ?
+          AND le.event_type != 'REVERSAL'
+          AND COALESCE(json_extract(le.detail, '$.cdsl_depository_txn'), 0) = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY le.id
+        """,
+        (account_id, instrument_id, ev.trade_date.isoformat(), ev.event_type, ev.dedup_key),
+    ):
+        try:
+            sdetail = json.loads(srow["detail"] or "{}")
+        except json.JSONDecodeError:
+            sdetail = {}
+        existing_trade_id = str(sdetail.get("trade_id") or "").strip()
+        if incoming_trade_id and existing_trade_id and incoming_trade_id != existing_trade_id:
+            continue
+        found.append(srow)
+    return found
+
+
+def _cross_source_conflicts(
+    conn: sqlite3.Connection,
+    pan: str,
+    instrument_id: int,
+    account_id: int | None,
+    ev: ParsedEvent,
+) -> list[sqlite3.Row]:
+    """Active rows of the PAN's other accounts within two days with the same units and amount.
+
+    Nearest day first: which of two candidates comes first must not depend on which of them an
+    earlier undo appended later.
+    """
+    target_types = ACQUISITION_TYPES if ev.event_type in ACQUISITION_TYPES else DISPOSAL_TYPES
+    if ev.event_type not in ACQUISITION_TYPES and ev.event_type not in DISPOSAL_TYPES:
+        return []
+    ev_detail = getattr(ev, "detail", None) or {}
+    if isinstance(ev_detail, Mapping) and _is_opening_only(ev_detail):
+        # A statement balance is a fact for its date; replay works out what it adds. It is never
+        # a possible copy of a purchase (fix122d point 4).
+        return []
+    placeholders = ",".join("?" for _ in target_types)
+    params: list[object] = [
+        pan,
+        instrument_id,
+        (ev.trade_date - timedelta(days=2)).isoformat(),
+        (ev.trade_date + timedelta(days=2)).isoformat(),
+        *sorted(target_types),
+    ]
+    if account_id is not None:
+        params.append(account_id)
+    params.append(ev.trade_date.isoformat())
+    found = []
+    for crow in conn.execute(
+        f"""
+        SELECT le.id, le.account_id, le.dedup_key, le.trade_date, le.event_type, le.quantity,
+               le.amount, le.detail, a.institution, a.external_id,
+               json_extract(le.detail, '$.cdsl_depository_txn') AS depository_txn
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        WHERE a.owner_pan = ? AND a.status = 'active'
+          AND le.instrument_id = ?
+          AND le.trade_date BETWEEN ? AND ?
+          AND le.event_type IN ({placeholders})
+          {"AND le.account_id != ?" if account_id is not None else ""}
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY ABS(julianday(le.trade_date) - julianday(?)), le.id
+        """,
+        tuple(params),
+    ):
+        if crow["depository_txn"]:
+            continue  # settled by the depository rule, not a row-by-row conflict
+        if _is_opening_only(_detail_dict(crow["detail"])):
+            continue  # statement balances are never copies of purchases
+        if abs(Decimal(crow["quantity"])) != abs(ev.quantity):
+            continue
+        camt = abs(Decimal(crow["amount"]))
+        if abs(camt - abs(ev.amount)) <= Decimal("1.00") or camt == 0 or ev.amount == 0:
+            found.append(crow)
+    return found
+
+
+def _covering_folio_duplicates(
+    conn: sqlite3.Connection,
+    pan: str,
+    instrument_id: int,
+    incoming: ParsedAccount,
+    ev: ParsedEvent,
+    existing_account_id: int | None = None,
+) -> list[sqlite3.Row]:
+    """Active rows of covering folios that are the same transaction as `ev`.
+
+    A folio number without a suffix and its suffixed folios are separate accounts at import; a
+    transaction that appears once under the short number and once under its full number is the
+    same transaction (fix122d point 3).
+    """
+    if incoming.kind != "mf_folio" or _is_opening_only(ev.detail):
+        return []
+    generic_amcs = {"mutual fund", "unknown", ""}
+    incoming_generic = incoming.institution.strip().lower() in generic_amcs
+    incoming_amc = _amc_first_token(incoming.institution)
+    found: list[sqlite3.Row] = []
+    for crow in conn.execute(
+        """
+        SELECT le.id, le.account_id, le.quantity, le.amount, le.detail,
+               a.institution, a.external_id
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        WHERE a.owner_pan = ? AND a.status = 'active' AND a.kind = 'mf_folio'
+          AND le.instrument_id = ? AND le.trade_date = ? AND le.event_type = ?
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY le.id
+        """,
+        (pan, instrument_id, ev.trade_date.isoformat(), ev.event_type),
+    ):
+        if existing_account_id is not None and int(crow["account_id"]) == existing_account_id:
+            continue
+        if _is_opening_only(_detail_dict(crow["detail"])):
+            continue
+        cand_generic = str(crow["institution"] or "").strip().lower() in generic_amcs
+        cand_amc = _amc_first_token(str(crow["institution"] or ""))
+        if not (incoming_generic or cand_generic or (incoming_amc and incoming_amc == cand_amc)):
+            continue
+        cand_ext = str(crow["external_id"] or "")
+        if not (
+            folio_covers(incoming.external_id, cand_ext)
+            or folio_covers(cand_ext, incoming.external_id)
+        ):
+            continue
+        if abs(abs(Decimal(crow["quantity"])) - abs(ev.quantity)) > Decimal("0.0000001"):
+            continue
+        if abs(abs(Decimal(crow["amount"])) - abs(ev.amount)) > Decimal("0.01"):
+            continue
+        found.append(crow)
+    return found
+
+
+def _clean_confirmations(pan_confirmations: Mapping[str, str] | None) -> dict[str, str]:
+    confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    for acc_k, pan_val in confirmations.items():
+        if not PAN_FORMAT_RE.match(pan_val):
+            raise IngestionError(
+                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
+            )
+    return confirmations
+
+
+@dataclasses.dataclass(slots=True)
+class _GroupRunInfo:
+    group_key: str
+    pan: str
+    instrument_id: int
+    instrument_key: str
+    instrument_name: str
+    isin: str | None
+    row_indices: tuple[int, ...]
+    kept_row_indices: tuple[int, ...]
+    has_broker_trades: bool
+
+
+@dataclasses.dataclass(slots=True)
+class _RunOutcome:
+    result: ImportResult
+    groups: dict[str, _GroupRunInfo]
+    snapshots: dict[str, GroupSnapshot]
+    captured: CapturedState | None
+    inserted_event_ids: dict[int, int]
+    stored_settlements: list[StoredSettlement]
+    had_broker_by_group: dict[str, bool] = dataclasses.field(default_factory=dict)
+
+
+def _is_depository_event(ev: ParsedEvent) -> bool:
+    return (
+        ev.event_type in DEPOSITORY_EVENT_TYPES
+        and bool(ev.detail.get(DEPOSITORY_TXN_KEY))
+    )
+
+def _resolve_account(
+    conn: sqlite3.Connection, acc: ParsedAccount, confirmed_pan: str | None
+) -> tuple[ParsedAccount, sqlite3.Row | None]:
+    """The account a statement account is filed under, and its row if it exists yet.
+
+    The one place that chooses: the preview shows the rows of this account and the commit
+    writes to it. A Zerodha file with no PAN of its own whose name is already held by another
+    PAN goes to an account of its own (`ZERODHA-<last 4 of the PAN>`).
+    """
+    row = _find_existing_account(conn, acc)
+    if (
+        row is not None
+        and acc.external_id == "ZERODHA-PRIMARY"
+        and confirmed_pan
+        and row["owner_pan"]
+        and row["owner_pan"] != confirmed_pan
+    ):
+        disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
+        return _resolve_account(
+            conn,
+            ParsedAccount(
+                account_key=f"demat:Zerodha:{disambig_ext}",
+                kind=acc.kind,
+                institution=acc.institution,
+                external_id=disambig_ext,
+                detected_pan=confirmed_pan,
+                holding_pattern=acc.holding_pattern,
+                holder_names=acc.holder_names,
+                coverage_start=acc.coverage_start,
+                coverage_end=acc.coverage_end,
+            ),
+            confirmed_pan,
+        )
+    return acc, row
+
+def _is_opening_only(detail: Mapping[str, object]) -> bool:
+    return bool(detail.get("opening_balance_only") or detail.get("demat_opening_balance"))
+
+def _chunks(ids: list[int], size: int = 500) -> Iterator[list[int]]:
+    for i in range(0, len(ids), size):
+        yield ids[i : i + size]
+
+
+def _copy_rows(
+    src: sqlite3.Connection, dst: sqlite3.Connection, select: str, table: str, params=()
+) -> None:
+    cur = src.execute(select, params)
+    cols = [c[0] for c in cur.description]
+    dst.executemany(
+        f"INSERT OR REPLACE INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+        (tuple(r) for r in cur),
+    )
+
+def _detail_dict(text: object) -> dict[str, Any]:
+    try:
+        detail = json.loads(str(text or "{}"))
+    except json.JSONDecodeError:
+        return {}
+    return detail if isinstance(detail, dict) else {}
+

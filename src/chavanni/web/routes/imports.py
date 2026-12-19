@@ -20,9 +20,8 @@ from fastapi import (
     UploadFile,
 )
 
-from chavanni.core.ingest.models import ImportPreview
+from chavanni.core.ingest.models import ImportPreview, IngestionError
 from chavanni.core.ingest.pipeline import (
-    IngestionError,
     commit_import,
     preview_import_with_auto_unlock,
     reverse_import,
