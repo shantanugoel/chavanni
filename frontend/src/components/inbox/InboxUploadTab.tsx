@@ -131,7 +131,7 @@ export const InboxUploadTab: React.FC<{
                   <button
                     type="button"
                     onClick={clearAllFiles}
-                    className="text-[var(--cv-loss)] font-semibold hover:underline"
+                    className="inline-flex items-center justify-center min-h-6 px-1 text-[var(--cv-loss)] font-semibold hover:underline"
                   >
                     Clear all
                   </button>
@@ -152,7 +152,7 @@ export const InboxUploadTab: React.FC<{
                           type="button"
                           aria-label={`Remove ${f.name}`}
                           onClick={() => removeFile(id)}
-                          className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
+                          className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>

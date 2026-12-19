@@ -169,7 +169,7 @@ export const InboxPreview: React.FC<{
                                     );
                                   }
                                 }}
-                                className="max-w-[165px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
+                                className="max-w-[165px] min-h-6 px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
                               >
                                 <option value="">Select PAN…</option>
                                 {pans.map((p) => (
@@ -215,7 +215,7 @@ export const InboxPreview: React.FC<{
                                         [key]: !r[key],
                                       }))
                                     }
-                                    className="inline-flex items-center justify-center w-5 h-5 rounded-[4px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)]"
+                                    className="inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-[4px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)]"
                                     aria-label={
                                       revealedPanInputs[key] ? "Hide PAN" : "Reveal PAN"
                                     }
@@ -238,7 +238,7 @@ export const InboxPreview: React.FC<{
                                         [key]: false,
                                       }))
                                     }
-                                    className="text-[11px] text-[var(--cv-accent)] hover:underline"
+                                    className="inline-flex items-center justify-center min-h-6 px-1 rounded-[4px] text-[11px] text-[var(--cv-accent)] hover:underline"
                                   >
                                     List
                                   </button>
@@ -258,7 +258,7 @@ export const InboxPreview: React.FC<{
                                     accounts.find((a) => a.id === Number(e.target.value)) ?? null
                                   )
                                 }
-                                className="max-w-[210px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
+                                className="max-w-[210px] min-h-6 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
                               >
                                 <option value="">Auto (create or match)</option>
                                 {accounts.map((a) => (
