@@ -59,9 +59,9 @@ def _cdsl(ext: str, txns: list[tuple[str, str, str, str, str]], holdings: list[t
     )
 
 
-def _import(w: World, raw: bytes, name: str):
+def _import(w: World, raw: bytes, name: str, pan: str = PAN_A):
     probe = preview_import(w.conn, raw, name)
-    confirms = {u.account_key: PAN_A for u in probe.unconfirmed_accounts}
+    confirms = {u.account_key: pan for u in probe.unconfirmed_accounts}
     prev = preview_import(w.conn, raw, name, pan_confirmations=confirms)
     res = commit_import(
         w.conn,

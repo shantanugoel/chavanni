@@ -150,7 +150,10 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         pans={p: info for p, info in ledger.pans.items() if p in allowed_pans},
         accounts=accounts,
         events=[e for e in ledger.events if e.account_id in accounts],
-        events_as_printed=[e for e in ledger.listed_events if e.account_id in accounts],
+        moved_rows={i: e for i, e in ledger.moved_rows.items() if e.account_id in accounts},
+        statement_action_records=tuple(
+            record for record in ledger.statement_action_records if record[0] in accounts
+        ),
         settlement_remainders={
             eid: e for eid, e in ledger.settlement_remainders.items() if e.account_id in accounts
         },
