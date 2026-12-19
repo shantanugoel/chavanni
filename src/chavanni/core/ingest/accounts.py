@@ -140,16 +140,33 @@ def _chosen_manual_account(
 
 
 def _own_manual_account_by_name(
-    conn: sqlite3.Connection, name: str, pan: str, kinds: tuple[str, ...]
+    conn: sqlite3.Connection, name: str, pan: str, inst_kind: str, isins: object
 ) -> object | None:
-    """This person's only account with this name, whatever its institution."""
+    """This person's only account with this name or folio number, whatever its institution.
+
+    Of several, the only one that holds funds of the entry's fund house is meant; otherwise the
+    user has to pick one.
+    """
+    parts = folio_parts(normalize_folio(name))
+    # A non-folio account is stored without the separators of a number.
+    names = {name.casefold(), normalize_reported_account("demat", name).casefold()}
+
+    def matches(row: object) -> bool:
+        own_name = str(row["external_id"] or "").strip()
+        if row["kind"] == "mf_folio" and parts is not None:
+            return folio_parts(own_name) == parts
+        return own_name.casefold() in names
+
     found = [
         row
-        for kind in kinds
+        for kind in _manual_account_kinds(inst_kind)
         for row in _active_rows(conn, kind)
-        if str(row["owner_pan"] or "").strip().upper() == pan
-        and str(row["external_id"] or "").strip().casefold() == name.casefold()
+        if str(row["owner_pan"] or "").strip().upper() == pan and matches(row)
     ]
+    if len(found) > 1 and inst_kind.strip().lower() == "mutual_fund":
+        same_house = [row for row in found if _same_fund_house(conn, row, _fund_prefixes(isins))]
+        if len(same_house) == 1:
+            return same_house[0]
     if len(found) > 1:
         labels = ", ".join(
             account_label(row["institution"], row["external_id"], row["kind"]) for row in found
@@ -202,8 +219,25 @@ def resolve_manual_account(
         from chavanni.core.log_redaction import register_known_pran
 
         register_known_pran(acc.external_id)
+    if (
+        chosen is None
+        and acc.kind != "nps"
+        and (external_id or "").strip()
+        and not institution.strip()
+    ):
+        chosen = _own_manual_account_by_name(
+            conn, " ".join(str(external_id).split()), clean_pan, inst_kind, file_isins
+        )
     if chosen is not None:
-        return replace(acc, kind=str(chosen["kind"])), chosen
+        return (
+            replace(
+                acc,
+                kind=str(chosen["kind"]),
+                institution=str(chosen["institution"]),
+                external_id=str(chosen["external_id"]),
+            ),
+            chosen,
+        )
     if (
         acc.kind == "demat"
         and inst_kind.strip().lower() == "mutual_fund"
@@ -234,17 +268,6 @@ def resolve_manual_account(
                     institution=str(known["institution"]),
                     external_id=str(known["external_id"]),
                 )
-    if acc.kind in ("demat", "fixed_income") and (external_id or "").strip() and (
-        not institution.strip()
-    ):
-        kinds = tuple(k for k in _manual_account_kinds(inst_kind) if k != "mf_folio")
-        own = _own_manual_account_by_name(conn, acc.external_id, clean_pan, kinds)
-        if own is not None:
-            return (
-                replace(acc, kind=own["kind"], institution=own["institution"],
-                        external_id=own["external_id"]),
-                own,
-            )
     resolved, row = resolve_account(
         conn, acc, clean_pan, source_kind="manual", file_isins=file_isins
     )

@@ -780,6 +780,75 @@ def test_two_own_accounts_with_one_name_are_chosen_from_the_list(tmp_path: Path)
     conn.close()
 
 
+FUND_ENTRY: dict[str, object] = {
+    "kind": "mutual_fund", "isin": FUND_ISIN, "ticker": None, "name": "Made Up Fund",
+    "price": "50", "amount": "500", "trade_date": "2023-04-10",
+}
+
+
+@pytest.mark.parametrize("number", ["12345678", "12345678/90"])
+def test_folio_number_of_several_own_accounts_is_chosen_from_the_list(
+    tmp_path: Path, number: str
+) -> None:
+    """Fix check of PR #157: the entry went into the folio although a broker account held it."""
+    cfg, conn = setup(tmp_path)
+    raw = chavanni(
+        equity_row(number, PAN, "10", "2024-04-10", kind="mutual_fund", isin=FUND_ISIN, ticker="",
+                   name="Made Up Fund"),
+    )
+    import_file(conn, cfg, raw, "broker.csv", pan=PAN)
+    model = _summary_cas("2026-04-30", number, 7, pan=PAN, isin=HDFC_FUND_ISIN)
+    import_file(conn, cfg, b"%PDF-1.4 same-number", "cas.pdf", pan=PAN, cas_model=model)
+    accounts = active_accounts(conn)
+    assert len(accounts) == 2
+    with client_for(cfg, conn) as client:
+        # Only the broker account holds funds of this fund house.
+        r = manual(client, **{**FUND_ENTRY, "account_external_id": number})
+        assert r.status_code == 200, r.text
+        assert r.json()["account_kind"] == "demat"
+        r = manual(client, **{**FUND_ENTRY, "account_external_id": number, "isin": HDFC_FUND_ISIN})
+        assert r.status_code == 200, r.text
+        assert r.json()["account_kind"] == "mf_folio"
+        before = counts(conn)
+        for isin in (None, "INF200K01234"):
+            r = manual(client, **{**FUND_ENTRY, "account_external_id": number, "isin": isin})
+            assert r.status_code == 400, r.text
+            assert "more than one account called" in r.json()["detail"]
+        assert counts(conn) == before
+    assert active_accounts(conn) == accounts
+    conn.close()
+
+
+def test_folio_number_at_two_fund_houses_follows_the_isin(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'A', 1, '2026-01-01')",
+            (PAN,),
+        )
+        for institution in ("HDFC Mutual Fund", "PPFAS Mutual Fund"):
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, "
+                "owner_confirmed_at, status, created_at) VALUES "
+                "('mf_folio', ?, '12345678', ?, 'single', '2026-01-01', 'active', '2026-01-01')",
+                (institution, PAN),
+            )
+    hdfc, ppfas = (a[0] for a in active_accounts(conn))
+    with client_for(cfg, conn) as client:
+        for account_id, isin in ((hdfc, HDFC_FUND_ISIN), (ppfas, FUND_ISIN)):
+            first = manual(client, **{**FUND_ENTRY, "isin": isin, "account_id": account_id})
+            assert first.status_code == 200, first.text
+        for account_id, isin in ((hdfc, HDFC_FUND_ISIN), (ppfas, FUND_ISIN)):
+            r = manual(
+                client,
+                **{**FUND_ENTRY, "isin": isin, "account_external_id": "12345678",
+                   "trade_date": "2024-04-10"},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["account_id"] == account_id
+    conn.close()
+
+
 def test_picked_account_must_fit_the_person_and_the_asset(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     epf = {
