@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { accountNameWithOwner, maskPan, panOptionLabel } from "../../lib/pan";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { cardKey, type AccountDto, type PanDto } from "../../lib/inbox";
@@ -12,12 +12,24 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const previewHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const firstMissingRef = useRef<HTMLLIElement | null>(null);
+  const missingCountRef = useRef(missingPoints.length);
+  missingCountRef.current = missingPoints.length;
+  useEffect(() => {
+    if (!previewFocusTick) return;
+    if (missingCountRef.current > 0 && firstMissingRef.current) {
+      firstMissingRef.current.focus();
+    } else {
+      previewHeadingRef.current?.focus();
+    }
+  }, [previewFocusTick]);
   return (
             <div className="cv-card p-4 sm:p-5 space-y-4 border-[var(--cv-rule-strong)]">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--cv-rule)]">
                 <div>
-                  <h2 className="text-[16px] font-semibold">
+                  <h2 ref={previewHeadingRef} tabIndex={-1} className="text-[16px] font-semibold outline-none">
                     {batchItems.length === 1
                       ? `Diff preview: ${batchItems[0].fileName ?? batchItems[0].file.name}`
                       : `Batch diff preview: ${batchItems.length} files`}
@@ -71,7 +83,14 @@ export const InboxPreview: React.FC<{
                       </div>
                       <ul className="list-disc pl-4 space-y-0.5">
                         {missingPoints.map((point, idx) => (
-                          <li key={idx}>{point}</li>
+                          <li
+                            key={idx}
+                            ref={idx === 0 ? firstMissingRef : undefined}
+                            tabIndex={idx === 0 ? -1 : undefined}
+                            className="outline-none"
+                          >
+                            {point}
+                          </li>
                         ))}
                       </ul>
                     </div>
@@ -151,6 +170,22 @@ export const InboxPreview: React.FC<{
                                   ? "Confirm PAN before commit"
                                   : "Matched existing PAN"}
                               </div>
+                              {batchItems.length > 1 && (
+                                <div className="text-[11px] text-[var(--cv-ink-muted)] break-all">
+                                  File:{" "}
+                                  {Array.from(
+                                    new Set(
+                                      batchItems
+                                        .filter((it) =>
+                                          (it.preview?.unconfirmed_accounts ?? []).some(
+                                            (a) => cardKey(a) === cardKey(acc)
+                                          )
+                                        )
+                                        .map((it) => it.fileName ?? it.file.name)
+                                    )
+                                  ).join(", ")}
+                                </div>
+                              )}
                             </div>
                             {!isCustom ? (
                               <select
@@ -249,6 +284,15 @@ export const InboxPreview: React.FC<{
                               </div>
                             )}
                           </div>
+
+                          {accountErrors[key] && (
+                            <div
+                              role="alert"
+                              className="p-2 rounded-[5px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[11.5px] leading-snug"
+                            >
+                              {accountErrors[key]}
+                            </div>
+                          )}
 
                           {!acc.is_secondary_joint_copy && accounts.length > 0 && (
                             <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--cv-ink-muted)]">

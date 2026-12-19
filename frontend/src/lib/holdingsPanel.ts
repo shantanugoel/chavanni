@@ -21,8 +21,7 @@ export function showsEventAmount(
 ): boolean {
   if (!ev.cost_known) return false;
   if (Number(ev.amount) !== 0) return true;
-  if (ev.nps_scheme_change) return false;
-  return !["TRANSFER_IN", "TRANSFER_OUT", "SWITCH_IN_MERGER", "SWITCH_OUT_MERGER"].includes(
-    ev.event_type.toUpperCase()
-  );
+  // No event with a zero amount shows ₹0.00: a matched transfer, a scheme change and a nil-cost
+  // bonus credit (CAS BONUS stored as BUY, or a CDSL bonus row) show "—" alike.
+  return false;
 }

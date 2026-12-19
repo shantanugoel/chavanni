@@ -83,6 +83,18 @@ test("Holdings cards on phones show name, value, gain, warning and open details"
     warningCard.getByRole("button", { name: /^Explain Larsen & Toubro Ltd: / })
   ).toBeVisible();
   await expect(warningCard).toContainText(/Cost/i);
+  // NPS Tier I shows the same Locked label on cards as the table.
+  await expect(cards.getByText("Locked").first()).toBeVisible();
+
+  // Cards share the table's search and filtered total.
+  const cardFilter = page.getByPlaceholder("Filter rows…");
+  await cardFilter.fill(HOLDING.name);
+  await expect(cards.locator("article")).toHaveCount(1);
+  await expect(cards.getByText("Total (1)")).toBeVisible();
+  await expect(cards.getByTestId("holdings-cards-total")).toContainText("₹1,200");
+  await expect(cards.getByLabel("Sort holdings by")).toBeVisible();
+  await cardFilter.fill("");
+  await expect(cards.locator("article").first()).toBeVisible();
 
   // The same figures appear in the desktop table (same rows and Money components).
   await holdingCard.getByRole("button", { name: `View details for ${HOLDING.name}` }).click();
@@ -579,7 +591,7 @@ test("open panels, dialogs, menus, popups and forms fit and pass axe", async ({ 
     await check(`holding panel ${theme}`);
     await panel.getByRole("button", { name: "Add split / bonus" }).click();
     await expect(panel.getByRole("form", { name: "Add corporate action" })).toBeVisible();
-    await check(`corporate action form ${theme}`, false);
+    await check(`corporate action form ${theme}`);
     await p.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
 
@@ -709,6 +721,15 @@ test("a whole import (choose file, answer PAN and conflicts, commit) works with 
     page.getByRole("heading", { name: "Diff preview: pan-and-conflict.csv" })
   ).toBeVisible();
   await expect(page.getByText("Whose account is this?")).toBeVisible();
+  // Focus moves to the first missing point, or to the preview heading when nothing is missing.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const el = document.activeElement;
+        return el ? `${el.tagName}:${(el.textContent || "").trim().slice(0, 80)}` : "";
+      })
+    )
+    .toMatch(/^(LI|H2):/);
 
   // Answer the new account's PAN (a text input for an unknown PAN).
   const panField = await tabUntil(
@@ -745,4 +766,104 @@ test("a whole import (choose file, answer PAN and conflicts, commit) works with 
   await expect(
     page.getByText(/Committed 1 file: 2 transactions inserted/)
   ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (document.activeElement?.textContent || "").trim())
+    )
+    .toContain("Committed 1 file: 2 transactions inserted");
+});
+
+test("Esc on a phone closes a panel even when pressed right after opening it", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page, "/holdings");
+  await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
+  const details = page
+    .getByTestId("holdings-cards")
+    .getByRole("button", { name: `View details for ${HOLDING.name}` })
+    .first();
+  await details.focus();
+  await page.keyboard.press("Enter");
+  // Press Escape immediately, before the holding detail response paints the panel.
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(350);
+  await expect(page.getByRole("complementary", { name: HOLDING.name })).toHaveCount(0);
+  await expect(details).toBeFocused();
+});
+
+test("at 1500px the holding panel is non-modal; below 1500 it still traps focus", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await openApp(page, "/holdings");
+  await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
+  const positionsTable = page
+    .locator("table.cv-ledger-table")
+    .filter({ has: page.getByRole("columnheader", { name: "Unrealized P&L" }) })
+    .first();
+  const tableRows = positionsTable.locator("tbody tr");
+  expect(await tableRows.count()).toBeGreaterThan(1);
+  let row = tableRows.first();
+  await row.focus();
+  await page.keyboard.press("Enter");
+  let panel = page
+    .getByRole("complementary")
+    .filter({ has: page.getByRole("button", { name: "Record transaction for this holding" }) });
+  await expect(panel).toBeVisible();
+  const inPanel = (p: typeof panel) => p.evaluate((el) => el.contains(document.activeElement));
+  expect(await inPanel(panel)).toBe(false);
+  expect(await row.evaluate((el) => el === document.activeElement)).toBe(true);
+  await page.keyboard.press("Tab");
+  expect(await inPanel(panel)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  expect(await row.evaluate((el) => el === document.activeElement)).toBe(true);
+
+  // Just below the non-modal width, Tab still stays inside the panel.
+  await page.setViewportSize({ width: 1499, height: 900 });
+  await page.goto(`${server.url}/holdings`);
+  await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
+  row = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  await row.focus();
+  await page.keyboard.press("Enter");
+  panel = page.getByRole("complementary", { name: HOLDING.name });
+  await expect(panel).toBeVisible();
+  await expect.poll(() => inPanel(panel)).toBe(true);
+  for (let i = 0; i < 8; i += 1) {
+    await page.keyboard.press("Tab");
+    expect(await inPanel(panel)).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  expect(await row.evaluate((el) => el === document.activeElement)).toBe(true);
+});
+
+test("command palette over an open panel keeps Tab inside and Escape closes one layer at a time", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page, "/holdings");
+  const details = page
+    .getByTestId("holdings-cards")
+    .getByRole("button", { name: `View details for ${HOLDING.name}` })
+    .first();
+  await details.focus();
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("complementary", { name: HOLDING.name });
+  await expect(panel).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open quick jump command palette" })).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await expect(palette).toBeVisible();
+  await expect(palette.getByLabel("Search commands, holdings and actions")).toBeFocused();
+  for (let i = 0; i < 8; i += 1) {
+    await page.keyboard.press("Tab");
+    expect(await palette.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  expect(await details.evaluate((el) => el === document.activeElement)).toBe(true);
 });

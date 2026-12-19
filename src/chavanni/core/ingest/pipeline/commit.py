@@ -749,12 +749,101 @@ def _import_transaction(
         for diff in preview.diff_events
         if diff.status == "conflict"
     }
-    replaced_ids = frozenset(
-        diff.conflicting_event_id
-        for diff in preview.diff_events
-        if conflict_actions.get(diff.row_index) == "replace_existing"
-        and diff.conflicting_event_id is not None
-    )
+
+    def _active_partner_id(event_id: int) -> int | None:
+        row = conn.execute(
+            "SELECT detail FROM ledger_events WHERE id = ? AND event_type != 'REVERSAL' "
+            "AND NOT EXISTS (SELECT 1 FROM ledger_events rev WHERE rev.event_type = 'REVERSAL' "
+            "AND rev.related_event_id = ledger_events.id)",
+            (event_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            detail = json.loads(str(row["detail"] or "{}"))
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(detail, dict) or not detail.get("nps_scheme_change"):
+            return None
+        cid = str(detail.get("change_id") or "").strip()
+        if not cid:
+            return None
+        partners = conn.execute(
+            """
+            SELECT id FROM ledger_events
+            WHERE id != ? AND event_type != 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = ledger_events.id
+              )
+              AND json_extract(detail, '$.nps_scheme_change') = 1
+              AND json_extract(detail, '$.change_id') = ?
+            ORDER BY id
+            """,
+            (event_id, cid),
+        ).fetchall()
+        return int(partners[0]["id"]) if len(partners) == 1 else None
+
+    event_partners = parsed_event_partners([d.event for d in preview.diff_events])
+    diff_by_event = {id(d.event): d for d in preview.diff_events}
+
+    def _replace_candidates(diff: DiffEvent) -> list[int]:
+        raw = list(diff.clashing_event_ids) or (
+            [diff.conflicting_event_id] if diff.conflicting_event_id is not None else []
+        )
+        out: list[int] = []
+        for eid in raw:
+            if eid is None or int(eid) in out:
+                continue
+            found = conn.execute(
+                "SELECT 1 FROM ledger_events le WHERE le.id = ? AND le.event_type != 'REVERSAL' "
+                "AND NOT EXISTS (SELECT 1 FROM ledger_events rev WHERE rev.event_type = 'REVERSAL' "
+                "AND rev.related_event_id = le.id)",
+                (int(eid),),
+            ).fetchone()
+            if found is not None:
+                out.append(int(eid))
+        return out
+
+    # Equal scheme-change out rows on one day all clash with the first old out row. Match each
+    # replacement to the old row whose scheme-change partner is the one its own partner replaces.
+    replace_targets: dict[int, int] = {}
+    used_targets: set[int] = set()
+    for diff in preview.diff_events:
+        if conflict_actions.get(diff.row_index) != "replace_existing":
+            continue
+        detail = diff.event.detail if isinstance(diff.event.detail, dict) else {}
+        candidates = _replace_candidates(diff)
+        if not candidates:
+            continue
+        target = int(diff.conflicting_event_id) if diff.conflicting_event_id in candidates else candidates[0]
+        if len(candidates) > 1 and detail.get("nps_scheme_change"):
+            partner_ev = event_partners.get(id(diff.event))
+            partner_diff = diff_by_event.get(id(partner_ev)) if partner_ev is not None else None
+            partner_candidates: set[int] = set()
+            if partner_diff is not None:
+                if conflict_actions.get(partner_diff.row_index) == "replace_existing":
+                    partner_candidates = set(_replace_candidates(partner_diff))
+                elif partner_diff.held_event_id is not None:
+                    partner_candidates = {int(partner_diff.held_event_id)}
+                elif partner_diff.conflicting_event_id is not None:
+                    partner_candidates = {int(partner_diff.conflicting_event_id)}
+            matched = [
+                cid for cid in candidates if _active_partner_id(cid) in partner_candidates
+            ]
+            free = [cid for cid in candidates if cid not in used_targets]
+            if matched:
+                target = next((cid for cid in matched if cid not in used_targets), matched[0])
+            elif free:
+                target = free[0]
+            elif target in used_targets:
+                target = next((cid for cid in candidates if cid not in used_targets), target)
+        if target in used_targets:
+            target = next((cid for cid in candidates if cid not in used_targets), target)
+        replace_targets[diff.row_index] = target
+        used_targets.add(target)
+
+    replaced_ids = frozenset(replace_targets.values())
     for diff in preview.diff_events:
         ev = diff.event
         if diff.status == "duplicate":
@@ -986,7 +1075,8 @@ def _import_transaction(
                 skipped_dups += 1
                 continue
             if action == "replace_existing":
-                if diff.conflicting_event_id is None:
+                replace_target = replace_targets.get(diff.row_index, diff.conflicting_event_id)
+                if replace_target is None:
                     raise IngestionError(
                         f"Conflict row #{diff.row_index} has no conflicting_event_id to replace."
                     )
@@ -998,7 +1088,7 @@ def _import_transaction(
                     for r in _active_events_for_dedup(
                         conn, preview.source_kind, account_ids[replacing.account_key], replacing.dedup_key
                     )
-                    if int(r["id"]) != int(diff.conflicting_event_id)
+                    if int(r["id"]) != int(replace_target)
                 ]
                 if replacing.occurrence_index < len(others) + _user_suppressed_count_for_dedup(
                     conn, preview.source_kind, account_ids[replacing.account_key], replacing.dedup_key
@@ -1007,7 +1097,7 @@ def _import_transaction(
                     continue
                 if _append_reversal_for_event(
                     conn,
-                    diff.conflicting_event_id,
+                    replace_target,
                     import_file_id,
                     now,
                     {"reason": "replace_existing"},
