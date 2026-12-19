@@ -1979,10 +1979,6 @@ class ManualEventRequest(BaseModel):
     pan: str
     account_institution: str = "Manual"
     account_external_id: str | None = None
-    account_id: SqliteId | None = Field(
-        default=None,
-        description="Existing active account id when picked from a list; it is used as is and must belong to the chosen PAN.",
-    )
     kind: str
     isin: str | None = None
     ticker: str | None = None

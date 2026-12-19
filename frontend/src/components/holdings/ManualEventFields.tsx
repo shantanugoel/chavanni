@@ -111,7 +111,7 @@ export const ManualEventFields: React.FC<{
                   mForm.account_external_id.trim().toLowerCase()
               ).length > 0 && (
                 <span className="block mt-1 text-[11px] text-[var(--cv-ink-muted)] break-words">
-                  Existing:{" "}
+                  Accounts with this name:{" "}
                   {accounts
                     .filter(
                       (a) =>

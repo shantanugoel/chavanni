@@ -1097,58 +1097,28 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     find_or_create_nps_instrument,
                 )
 
-                if body.account_id is not None:
-                    acc_row = conn.execute(
-                        "SELECT * FROM accounts WHERE id = ? AND status = 'active'",
-                        (int(body.account_id),),
-                    ).fetchone()
-                    if acc_row is None or str(acc_row["kind"]) != "nps":
-                        raise ValueError("That NPS account was not found.")
-                    if (
-                        acc_row["owner_pan"]
-                        and str(acc_row["owner_pan"]).upper() != pan
-                    ):
-                        raise ValueError("That NPS account belongs to another PAN.")
-                    acc_id = int(acc_row["id"])
-                else:
-                    if not body.pran:
-                        raise ValueError("PRAN is required for an NPS entry.")
-                    acc_id = find_or_create_nps_account(
-                        conn, pan=pan, pran=body.pran, tier=nps_meta.tier, now=now
-                    )
+                if not body.pran:
+                    raise ValueError("PRAN is required for an NPS entry.")
+                acc_id = find_or_create_nps_account(
+                    conn, pan=pan, pran=body.pran, tier=nps_meta.tier, now=now
+                )
                 inst_id = find_or_create_nps_instrument(
                     conn, nps_meta, name=inst_name or None
                 )
             else:
-                if body.account_id is not None:
-                    acc_row = conn.execute(
-                        "SELECT * FROM accounts WHERE id = ? AND status = 'active'",
-                        (int(body.account_id),),
-                    ).fetchone()
-                    if acc_row is None:
-                        raise ValueError("Account not found.")
-                    if (
-                        acc_row["owner_pan"]
-                        and str(acc_row["owner_pan"]).upper() != pan
-                    ):
-                        raise ValueError(
-                            "That account belongs to another PAN than the chosen PAN."
-                        )
-                    acc_id = int(acc_row["id"])
-                else:
-                    from chavanni.core.ingest.accounts import resolve_manual_account
+                from chavanni.core.ingest.accounts import resolve_manual_account
 
-                    _resolved, acc_row = resolve_manual_account(
-                        conn,
-                        pan=pan,
-                        inst_kind=kind,
-                        institution=body.account_institution,
-                        external_id=body.account_external_id,
-                        file_isins=(body.isin,) if body.isin else None,
-                        now=now,
-                    )
-                    assert acc_row is not None
-                    acc_id = int(acc_row["id"])
+                _resolved, acc_row = resolve_manual_account(
+                    conn,
+                    pan=pan,
+                    inst_kind=kind,
+                    institution=body.account_institution,
+                    external_id=body.account_external_id,
+                    file_isins=(body.isin,) if body.isin else None,
+                    now=now,
+                )
+                assert acc_row is not None
+                acc_id = int(acc_row["id"])
 
                 inst = None
                 if body.isin:

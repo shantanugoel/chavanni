@@ -3830,11 +3830,6 @@ export interface components {
             account_institution: string;
             /** Account External Id */
             account_external_id?: string | null;
-            /**
-             * Account Id
-             * @description Existing active account id when picked from a list; it is used as is and must belong to the chosen PAN.
-             */
-            account_id?: number | null;
             /** Kind */
             kind: string;
             /** Isin */

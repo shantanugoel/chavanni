@@ -601,6 +601,133 @@ def test_manual_entry_real_number_of_another_single_holder_is_refused(
     conn.close()
 
 
+NPS_ENTRY: dict[str, object] = {
+    "kind": "nps",
+    "pran": PRAN,
+    "name": "SBI NPS Scheme E Tier I",
+    "isin": None,
+    "ticker": None,
+    "account_external_id": None,
+    "scheme_code": "SM001003",
+    "pension_fund_manager": "SBI Pension Funds",
+    "asset_class": "E",
+    "nps_tier": "I",
+    "price": "20",
+    "amount": "80",
+}
+
+
+@pytest.mark.parametrize("kind", ["demat", "folio", "pran"])
+def test_manual_entry_is_refused_after_the_account_went_to_another_person(
+    tmp_path: Path, kind: str
+) -> None:
+    """The chosen PAN counts, not the PAN an earlier file named for the account."""
+    cfg, conn = setup(tmp_path)
+    raw = b"%PDF-1.4 owner-change"
+    body: dict[str, object]
+    if kind == "demat":
+        model = _demat_cas(
+            "2026-04-30",
+            bo_id="1208160012345678",
+            owners=[DematOwner(name="Aarav Sharma", PAN=PAN)],
+            shares=10,
+        )
+        import_file(conn, cfg, raw, "demat.pdf", pan=PAN, cas_model=model)
+        body, isin = {"account_external_id": "1208160012345678", "amount": "400"}, HDFC
+    elif kind == "folio":
+        model = _summary_cas("2026-04-30", "12345678/90", 10, pan=PAN)
+        import_file(conn, cfg, raw, "folio.pdf", pan=PAN, cas_model=model)
+        body, isin = (
+            {
+                "kind": "mutual_fund",
+                "isin": FUND_ISIN,
+                "ticker": "PPFAS",
+                "name": "Made Up Fund",
+                "account_external_id": "12345678/90",
+                "amount": "400",
+            },
+            FUND_ISIN,
+        )
+    else:
+        header = (
+            "account,pan,kind,scheme_code,name,event_type,trade_date,quantity,price,amount,"
+            "fees,nps_tier,pension_fund_manager,asset_class\n"
+        )
+        row = (
+            f"{PRAN},{PAN},nps,SM001003,SBI NPS Scheme E Tier I,BUY,2026-04-01,10,20,200,"
+            "0,I,SBI Pension Funds,E\n"
+        )
+        import_file(conn, cfg, (header + row).encode(), "nps.csv", pan=PAN)
+        body, isin = dict(NPS_ENTRY), ""
+
+    (account_id, *_rest, owner), = active_accounts(conn)
+    assert owner == PAN
+    with client_for(cfg, conn) as client:
+        moved = client.post(
+            f"/api/settings/accounts/{account_id}/reassign-pan",
+            json={"owner_pan": OTHER_PAN},
+            headers=ORIGIN,
+        )
+        assert moved.status_code == 200, moved.text
+        accounts, before = active_accounts(conn), counts(conn)
+        refused = manual(client, pan=PAN, quantity="4", trade_date="2026-05-10", **body)
+        assert refused.status_code == 400, refused.text
+        detail = refused.json()["detail"]
+        assert "belongs to PAN ******111Q, but this entry is for PAN ******234F" in detail
+        assert "file" not in detail
+        assert PAN not in detail and OTHER_PAN not in detail and PRAN not in detail
+        assert counts(conn) == before and active_accounts(conn) == accounts
+        # The present owner can still add to it.
+        added = manual(client, pan=OTHER_PAN, quantity="4", trade_date="2026-05-10", **body)
+        assert added.status_code == 200, added.text
+    assert active_accounts(conn) == accounts
+    if isin:
+        assert units(conn, isin, OTHER_PAN) == Decimal("14")
+        assert units(conn, isin, PAN) == Decimal("0")
+    conn.close()
+
+
+@pytest.mark.parametrize("typed", ["1208160012345678", " 12081600 12345678 "])
+def test_depository_number_is_recognised_without_the_depository(
+    tmp_path: Path, typed: str
+) -> None:
+    cfg, conn = setup(tmp_path)
+    model = _demat_cas(
+        "2026-04-30",
+        bo_id="1208160012345678",
+        owners=[DematOwner(name="Aarav Sharma", PAN=PAN)],
+        shares=10,
+    )
+    import_file(conn, cfg, b"%PDF-1.4 number", "demat.pdf", pan=PAN, cas_model=model)
+    accounts, before = active_accounts(conn), counts(conn)
+    with client_for(cfg, conn) as client:
+        other = manual(
+            client, pan=OTHER_PAN, account_external_id=typed, quantity="4", amount="400",
+            trade_date="2026-05-10",
+        )
+        assert other.status_code == 400, other.text
+        assert counts(conn) == before
+        own = manual(
+            client, pan=PAN, account_external_id=typed, quantity="4", amount="400",
+            trade_date="2026-05-10",
+        )
+        assert own.status_code == 200, own.text
+    assert active_accounts(conn) == accounts
+    assert units(conn, HDFC, PAN) == Decimal("14")
+    conn.close()
+
+
+def test_spaces_around_an_account_name_do_not_make_a_second_account(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with client_for(cfg, conn) as client:
+        first = manual(client)
+        second = manual(client, account_external_id="  HOME-1 ", trade_date="2026-04-11")
+        blank = manual(client, account_external_id="   ", trade_date="2026-04-12")
+    assert first.json()["account_id"] == second.json()["account_id"]
+    assert blank.json()["account_external_id"] == "MANUAL-234F"
+    conn.close()
+
+
 def test_manual_folio_with_default_institution_still_refuses_other_pan(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     raw = b"%PDF-1.4 folio-manual-default"
@@ -752,44 +879,6 @@ def test_edit_and_delete_never_move_an_entry_to_another_account(tmp_path: Path) 
         ) == acc_id
     acc_ids = {a[0] for a in active_accounts(conn)}
     assert acc_ids == {acc_id, other_acc_id}
-    conn.close()
-
-
-
-
-def test_manual_entry_account_id_must_belong_to_chosen_pan(tmp_path: Path) -> None:
-    cfg, conn = setup(tmp_path)
-    with client_for(cfg, conn) as client:
-        r1 = manual(client, pan=PAN, quantity="10", amount="1000")
-        r2 = manual(client, pan=OTHER_PAN, quantity="4", amount="400")
-        assert r1.status_code == 200 and r2.status_code == 200
-        acc_a = int(r1.json()["account_id"])
-        acc_b = int(r2.json()["account_id"])
-        before = counts(conn)
-        bad = manual(
-            client,
-            pan=OTHER_PAN,
-            account_id=acc_a,
-            account_external_id="IGNORED",
-            quantity="1",
-            amount="100",
-        )
-        assert bad.status_code == 400, bad.text
-        assert "belongs to another PAN" in bad.json()["detail"]
-        assert counts(conn) == before
-        assert conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (acc_a,)).fetchone()[0] == PAN
-        good = manual(
-            client,
-            pan=OTHER_PAN,
-            account_id=acc_b,
-            account_external_id="IGNORED",
-            quantity="3",
-            amount="300",
-            trade_date="2026-05-10",
-        )
-        assert good.status_code == 200, good.text
-        assert int(good.json()["account_id"]) == acc_b
-        assert units(conn, HDFC, OTHER_PAN) == Decimal("7")
     conn.close()
 
 

@@ -99,9 +99,9 @@ def manual_entry_account(
     clean_pan = str(pan or "").strip().upper()
     acc_kind, inst, ext = manual_account_identity(
         pan=clean_pan or None,
-        account=external_id or "",
+        account=" ".join(str(external_id or "").split()),
         inst_kind=inst_kind,
-        institution=institution,
+        institution=" ".join(institution.split()),
         nps_tier=nps_tier,
     )
     return ParsedAccount(
@@ -128,10 +128,11 @@ def resolve_manual_account(
     """Resolve (and by default create) the account of a manual entry by the file rule.
 
     Built on `manual_account_identity()` and `resolve_account()`, so every manual writer (trades,
-    EPF, PPF, NPS, SGB, bonds, etc.) follows the same made-up-name, real-number, joint-holder and
-    owner-changed rules as files. A real mutual-fund folio account already on record is matched
-    for kind `mutual_fund` even though manual fund rows otherwise use a demat account like a
-    Chavanni CSV row.
+    EPF, PPF, NPS, SGB, bonds, etc.) follows the same made-up-name, real-number and joint-holder
+    rules as files. Only the rule for a changed owner differs: the user chose this PAN, so an
+    account that now belongs to somebody else is refused, whoever an earlier file named. A folio
+    or depository number already on record is matched by its number, because the form doesn't ask
+    for the institution.
     """
     clean_pan = str(pan or "").strip().upper()
     if not clean_pan:
@@ -166,6 +167,16 @@ def resolve_manual_account(
             is not None
         ):
             acc = folio
+    if acc.kind == "demat" and acc.institution not in ("CDSL", "NSDL"):
+        by_number = replace(acc, institution="CDSL")
+        if DEPOSITORY_NUMBER_RE.match(normalize_demat_id(acc.external_id)):
+            known = find_existing_account(conn, by_number, person_pan=clean_pan)
+            if known is not None:
+                acc = replace(
+                    acc,
+                    institution=str(known["institution"]),
+                    external_id=str(known["external_id"]),
+                )
     resolved, row = resolve_account(
         conn, acc, clean_pan, source_kind="manual", file_isins=file_isins
     )
@@ -642,11 +653,17 @@ def _account_named_by_earlier_import(
     return False
 
 
-def _owner_refusal_message(row: object, person_pan: str) -> str:
-    owner = str(row["owner_pan"] or "").strip().upper()
+def _owner_refusal_message(row: object, person_pan: str, *, manual: bool = False) -> str:
+    owner = mask_pan(str(row["owner_pan"] or "").strip().upper())
+    label = account_label(row["institution"], row["external_id"], row["kind"])
+    if manual:
+        return (
+            f"Account {label} belongs to PAN {owner}, but this entry is for PAN "
+            f"{mask_pan(person_pan)}. Choose the other PAN or another account, or change the "
+            "account's owner in Settings."
+        )
     return (
-        f"Account {account_label(row['institution'], row['external_id'], row['kind'])} "
-        f"belongs to PAN {mask_pan(owner)}, but the file names PAN "
+        f"Account {label} belongs to PAN {owner}, but the file names PAN "
         f"{mask_pan(person_pan)}. You can change the account's owner in Settings, "
         "or choose the right file."
     )
@@ -718,8 +735,10 @@ def resolve_account(
     The one place that chooses: the preview shows the rows of this account and the commit
     writes to it. Made-up account names (including parser placeholders) held by another PAN go
     to an account of this person. A real folio, depository number or PRAN held by another person
-    keeps joint and owner-changed accounts working; a single holder is refused otherwise.
+    keeps joint accounts working, and for files accounts whose owner was changed after an earlier
+    file named this person; a single holder is refused otherwise.
     """
+    manual = source_kind == "manual"
     chosen = confirmed_pan.strip().upper() if confirmed_pan else None
     person_pan = chosen or (acc.detected_pan.strip().upper() if acc.detected_pan else None)
     row = find_existing_account(
@@ -735,9 +754,11 @@ def resolve_account(
             if row["holding_pattern"] == "joint" or acc.holding_pattern == "joint":
                 return acc, row
             if _is_real_account_number(conn, acc, row):
-                if _account_named_by_earlier_import(conn, int(row["id"]), person_pan):
+                if not manual and _account_named_by_earlier_import(
+                    conn, int(row["id"]), person_pan
+                ):
                     return acc, row
-                message = _owner_refusal_message(row, person_pan)
+                message = _owner_refusal_message(row, person_pan, manual=manual)
                 if (preview and chosen is None) or allow_conflict:
                     if preview and account_warnings is not None:
                         account_warnings.append(
@@ -770,7 +791,7 @@ def resolve_account(
         ]
         if others:
             other = others[0]
-            message = _owner_refusal_message(other, person_pan)
+            message = _owner_refusal_message(other, person_pan, manual=manual)
             if (preview and chosen is None) or allow_conflict:
                 if preview and account_warnings is not None:
                     owner_pan = str(other["owner_pan"] or "").strip().upper()
