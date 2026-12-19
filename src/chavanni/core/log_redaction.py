@@ -31,9 +31,19 @@ _PAN_SHAPED = re.compile(
 )
 
 
+# A PRAN is a 12-character personal number (usually 12 digits; a masked or legacy value can
+# contain letters). Match a standalone 12-character alphanumeric token that has at least one
+# digit, so ordinary words are left alone. Only the matched span is masked.
+_PRAN_SHAPED = re.compile(
+    r"(?<![A-Za-z0-9])[0-9]{4}[A-Za-z0-9]{4}[0-9]{4}(?![A-Za-z0-9])"
+)
 # An MCP Bearer token: `chv_` plus URL-safe base64 characters.
 _MCP_TOKEN = re.compile(r"chv_[A-Za-z0-9_-]+")
 TOKEN_MASK = "chv_***"
+_PRAN_CHARS = frozenset(string.ascii_letters + string.digits)
+
+def _mask_pran_match(match: re.Match[str]) -> str:
+    return "******" + match.group(0).upper()[-4:]
 
 
 def _mask(match: re.Match[str]) -> str:
@@ -311,9 +321,20 @@ def redact_secrets(text: str) -> str:
     )
 
 
+def redact_prans(text: str) -> str:
+    """Replace standalone 12-character PRAN-shaped tokens with `******` plus their last four."""
+    return _mask_spans(
+        text,
+        _PRAN_SHAPED,
+        _mask_pran_match,
+        need_decode=True,
+        allowed_decode_chars=_PRAN_CHARS,
+    )
+
+
 def redact_text(text: str) -> str:
-    """Everything the log filter hides: MCP tokens first, then PAN-shaped text."""
-    return redact_pans(redact_secrets(text))
+    """Everything the log filter hides: MCP tokens, PAN-shaped text and PRAN-shaped text."""
+    return redact_prans(redact_pans(redact_secrets(text)))
 
 
 def _redact_value(value: Any) -> Any:

@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.ingest.models import GroupSnapshot, ParsedEvent
 from chavanni.core.ledger.models import (
     ZERO,
@@ -71,7 +72,7 @@ class IncomingRow:
     @property
     def account_label(self) -> str:
         _, institution, external_id = self.account_identity
-        return f"{institution} · {external_id}"
+        return format_account_label(institution, external_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +278,7 @@ def capture_live_state(
     accounts = load_accounts(conn)
     events = _load_live_events(conn, instrument_ids, as_of)
     labels = {
-        aid: f"{acc.institution} · {acc.external_id}" for aid, acc in accounts.items()
+        aid: format_account_label(acc.institution, acc.external_id, acc.kind) for aid, acc in accounts.items()
     }
     matches = match_live_events(events, accounts)
     return LiveState(
@@ -424,7 +425,7 @@ def capture_state(
     else:
         source_by_id = {}
     labels = {
-        aid: f"{acc.institution} · {acc.external_id}" for aid, acc in ledger.accounts.items()
+        aid: format_account_label(acc.institution, acc.external_id, acc.kind) for aid, acc in ledger.accounts.items()
     }
     matches = ledger.memo.get("_settlement_matches")
     if not isinstance(matches, dict):
@@ -515,7 +516,7 @@ def capture_state(
                 continue
             unmatched.append(
                 (
-                    f"{acc.institution} · {acc.external_id}",
+                    format_account_label(acc.institution, acc.external_id, acc.kind),
                     ud.date.isoformat(),
                     dec_text(ud.units),
                 )

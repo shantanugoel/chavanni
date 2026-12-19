@@ -266,9 +266,16 @@ def _event_reasons(ledger: Ledger, pan: str | None) -> dict[int, frozenset[str]]
 def is_unvalued_transfer_out(ev: LedgerEvent) -> bool:
     """A transfer out with no amount: the units left, but what they were worth is not recorded.
 
-    A fund merger's outgoing leg carries no amount by design and is not a disposal.
+    A fund merger's outgoing leg carries no amount by design and is not a disposal. An NPS
+    scheme change or a charge that cancels units is also not an unvalued disposal.
     """
-    return ev.event_type == "TRANSFER_OUT" and ev.amount == ZERO and not ev.detail.get("merger")
+    if ev.event_type != "TRANSFER_OUT":
+        return False
+    from chavanni.core.nps import is_nps_internal_move
+
+    if is_nps_internal_move(ev.detail):
+        return False
+    return ev.amount == ZERO and not ev.detail.get("merger")
 
 
 def returns_left_out(
@@ -403,6 +410,10 @@ def portfolio_cashflows(
         if statement_balance_adds_nothing(ev):
             continue
 
+        from chavanni.core.nps import is_nps_internal_move
+
+        if is_nps_internal_move(ev.detail):
+            continue
         # Dividend reinvestments and mergers are internal, not external cashflows
         if ev.event_type in INFLOW_TYPES:
             # Money went in on the purchase date, which a user may have entered for an opening balance.
@@ -599,6 +610,10 @@ def twr_and_series(
         if first_any_date is None or ev.trade_date < first_any_date:
             first_any_date = ev.trade_date
         if ev.instrument_id in twr_left_out:
+            continue
+        from chavanni.core.nps import is_nps_internal_move
+
+        if is_nps_internal_move(ev.detail):
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date

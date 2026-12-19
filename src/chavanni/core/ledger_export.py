@@ -24,6 +24,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from chavanni.core.account_labels import account_label
 from chavanni.core.db.connect import SCHEMA_VERSION, write_tx
 from chavanni.core.export_format import (
     ARCHIVE_FILES,
@@ -179,7 +180,7 @@ def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         SELECT le.*, a.owner_pan AS pan, a.external_id AS account, a.kind AS account_kind,
                a.institution AS institution, i.kind AS inst_kind, i.isin AS isin,
                i.amfi_code AS amfi_code, i.exchange AS exchange, i.ticker AS ticker,
-               i.name AS name
+               i.name AS name, i.amc AS amc, i.metadata AS metadata
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
         JOIN instruments i ON i.id = le.instrument_id
@@ -225,6 +226,7 @@ def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         for key in (
             "employee_amount",
             "employer_amount",
+            "voluntary_amount",
             "taxable_corpus",
             "cost_known",
             "acquired_known",
@@ -232,6 +234,21 @@ def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             "stt",
         ):
             wide[key] = scalar_text(detail[key]) if key in detail else ""
+        meta = detail_json_value(str(r["metadata"] or "{}"))
+        if not isinstance(meta, dict):
+            meta = {}
+        if (r["inst_kind"] or "") == "nps":
+            wide["scheme_code"] = str(meta.get("scheme_code") or r["ticker"] or "")
+            wide["pension_fund_manager"] = str(
+                meta.get("pension_fund_manager") or r["amc"] or ""
+            )
+            wide["asset_class"] = str(meta.get("asset_class") or "")
+            wide["nps_tier"] = str(meta.get("tier") or "")
+        else:
+            wide["scheme_code"] = wide["pension_fund_manager"] = ""
+            wide["asset_class"] = wide["nps_tier"] = ""
+        wide["nps_charge"] = "true" if detail.get("nps_charge") else ""
+        wide["nps_scheme_change"] = "true" if detail.get("nps_scheme_change") else ""
         out.append(wide)
     return out
 
@@ -658,6 +675,22 @@ def _convert_table(
                 raise IngestionError(
                     f"{file} line {index}: kind is an unknown instrument kind '{kind}'."
                 )
+            metadata = _need_json(file, index, "metadata", row["metadata"], kind=dict)
+            if kind == "nps":
+                from chavanni.core.nps import parse_nps_metadata
+
+                try:
+                    meta_obj = json.loads(metadata or "{}")
+                    parse_nps_metadata(
+                        scheme_code=meta_obj.get("scheme_code") or row["ticker"] or "",
+                        pension_fund_manager=meta_obj.get("pension_fund_manager") or row["amc"] or "",
+                        asset_class=meta_obj.get("asset_class"),
+                        tier=meta_obj.get("tier") or "",
+                    )
+                except ValueError as exc:
+                    raise IngestionError(
+                        f"{file} line {index}: NPS instrument metadata is invalid: {exc}"
+                    ) from exc
             rec = {
                 "id": i("id"),
                 "kind": kind,
@@ -675,7 +708,7 @@ def _convert_table(
                 "market_cap": _opt(row["market_cap"]),
                 "ter": dec("ter", nullable=True),
                 "currency": row["currency"],
-                "metadata": _need_json(file, index, "metadata", row["metadata"], kind=dict),
+                "metadata": metadata,
             }
         elif table == "import_files":
             rec = {
@@ -910,7 +943,14 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
                     f"{file} line {index}: detail_json.original_acq_date must be a date "
                     "written YYYY-MM-DD."
                 )
-        for key in ("stt", "employee_amount", "employer_amount", "taxable_corpus", "entered_for_units"):
+        for key in (
+            "stt",
+            "employee_amount",
+            "employer_amount",
+            "voluntary_amount",
+            "taxable_corpus",
+            "entered_for_units",
+        ):
             raw_value = detail_obj.get(key)
             if raw_value in (None, ""):
                 continue
@@ -1089,7 +1129,9 @@ def build_export_preview(
                 status="new",
                 reason="From ledger export archive",
                 account_key=account_key,
-                account_label=f"{acc['institution']} · {acc['external_id']}",
+                account_label=account_label(
+                    acc["institution"], acc["external_id"], acc.get("kind")
+                ),
                 instrument_key=instrument_key,
                 instrument_name=inst["name"],
                 isin=inst["isin"],
@@ -1133,6 +1175,11 @@ def build_export_preview(
             plan_type=r["plan_type"],
             option_type=r["option_type"],
             currency=r["currency"],
+            metadata=(
+                json.loads(r["metadata"])
+                if isinstance(r.get("metadata"), str) and r["metadata"].strip()
+                else dict(r.get("metadata") or {})
+            ),
         )
         for r in archive.tables["instruments"]
     }

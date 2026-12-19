@@ -55,6 +55,28 @@ DISPOSAL_TYPES = frozenset(
 ZERO_DEC = Decimal("0")
 
 def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> sqlite3.Row | None:
+    if inst.kind == "nps":
+        from chavanni.core.nps import nps_details_from_metadata
+
+        wanted = nps_details_from_metadata(
+            inst.metadata,
+            ticker=inst.ticker,
+            amc=inst.amc,
+        )
+        if wanted is not None:
+            for cand in conn.execute("SELECT * FROM instruments WHERE kind = 'nps' ORDER BY id"):
+                try:
+                    meta = json.loads(cand["metadata"] or "{}")
+                except (TypeError, ValueError):
+                    meta = {}
+                existing = nps_details_from_metadata(
+                    meta if isinstance(meta, dict) else {},
+                    ticker=cand["ticker"],
+                    amc=cand["amc"],
+                )
+                if existing is not None and existing.tier == wanted.tier and existing.scheme_code == wanted.scheme_code:
+                    return cand
+        return None
     if inst.isin:
         row = conn.execute("SELECT * FROM instruments WHERE isin = ?", (inst.isin,)).fetchone()
         if row:

@@ -9,7 +9,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 
 
 class IngestionError(ValueError):
@@ -17,7 +17,7 @@ class IngestionError(ValueError):
 
     def __init__(self, *args: object) -> None:
         super().__init__(
-            *(redact_pans(arg) if isinstance(arg, str) else arg for arg in args)
+            *(redact_text(arg) if isinstance(arg, str) else arg for arg in args)
         )
 
 
@@ -76,7 +76,7 @@ class ParsedAccount:
 @dataclass(frozen=True, slots=True)
 class ParsedInstrument:
     instrument_key: str  # isin if present else ticker/name key
-    kind: str  # mutual_fund | equity | etf | sgb | epf | ppf | custom
+    kind: str  # mutual_fund | equity | etf | sgb | epf | ppf | custom | nps
     isin: str | None
     amfi_code: str | None
     ticker: str | None
@@ -88,6 +88,7 @@ class ParsedInstrument:
     plan_type: str | None = None
     option_type: str | None = None
     currency: str = "INR"
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,7 +382,15 @@ def statement_from_json(
             )
             for a in data["accounts"]
         ],
-        instruments={k: ParsedInstrument(**i) for k, i in data["instruments"].items()},
+        instruments={
+            k: ParsedInstrument(
+                **{
+                    **i,
+                    "metadata": dict(i.get("metadata") or {}),
+                }
+            )
+            for k, i in data["instruments"].items()
+        },
         events=[
             ParsedEvent(
                 **{

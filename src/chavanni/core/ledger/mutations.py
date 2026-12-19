@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import ACQUISITION_EVENTS as ACQUISITION_EVENT_TYPES
@@ -126,10 +127,12 @@ def insert_manual_event(
     fees: Decimal,
     now: str,
     detail: dict[str, object] | None = None,
+    dedup_extra: str | None = None,
 ) -> int:
     """Append a row the user entered by hand, and save the action (inside a write transaction)."""
+    extra = f"|{dedup_extra}" if dedup_extra else ""
     dkey = hashlib.sha256(
-        f"MANUAL|{account_id}|{instrument_id}|{event_type}|{trade_date.isoformat()}|{quantity}|{amount}|{now}".encode()
+        f"MANUAL|{account_id}|{instrument_id}|{event_type}|{trade_date.isoformat()}|{quantity}|{amount}|{now}{extra}".encode()
     ).hexdigest()[:32]
     cur = conn.execute(
         """
@@ -652,7 +655,7 @@ def check_new_shortfalls(
                 instrument_name=inst.name if inst is not None else f"Instrument #{inst_id}",
                 account_id=account_id,
                 account_label=(
-                    f"{acc.institution} · {acc.external_id}"
+                    format_account_label(acc.institution, acc.external_id, acc.kind)
                     if acc is not None
                     else f"Account #{account_id}"
                 ),
@@ -751,7 +754,7 @@ def _event_result(
         "instrument_id": int(row["instrument_id"]),
         "instrument_name": str(row["instrument_name"]),
         "instrument_kind": str(row["instrument_kind"]) if "instrument_kind" in row.keys() else None,
-        "account_label": f"{row['institution']} · {row['external_id']}",
+        "account_label": format_account_label(row["institution"], row["external_id"], row["kind"]),
         "owner_pan": str(row["owner_pan"]) if row["owner_pan"] else None,
         "quantity": format_event_decimal(qty_d, 4),
         "price": format_event_decimal(px_d, 2),
@@ -791,6 +794,7 @@ def edit_event(
     display_units: Decimal | None = None,
     employee_amount: str | None = None,
     employer_amount: str | None = None,
+    voluntary_amount: str | None = None,
     taxable_corpus: str | None = None,
     confirm_shortfall: bool = False,
     origin: str | None = None,
@@ -835,7 +839,7 @@ def edit_event(
     """
     row = conn.execute(
         """
-        SELECT le.*, a.institution, a.external_id, a.owner_pan,
+        SELECT le.*, a.institution, a.external_id, a.kind, a.owner_pan,
                i.name AS instrument_name, i.kind AS instrument_kind
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
@@ -1044,7 +1048,7 @@ def edit_event(
         for key in (EPF_EMPLOYEE_KEY, EPF_EMPLOYER_KEY):
             if _epf_value_changed(key, new_epf_values):
                 epf_detail_changed = True
-    else:
+    elif instrument_kind != "nps":
         if _optional_amount_text(employee_amount) is not None or _optional_amount_text(employer_amount) is not None:
             validate_epf_amounts(
                 event_type=ev_type,
@@ -1066,7 +1070,7 @@ def edit_event(
         )
         if _epf_value_changed(EPF_TAXABLE_CORPUS_KEY, new_epf_opening_values):
             epf_detail_changed = True
-    else:
+    elif instrument_kind != "nps":
         if _optional_amount_text(taxable_corpus) is not None:
             validate_epf_opening_balance(
                 event_type=ev_type,
@@ -1077,6 +1081,52 @@ def edit_event(
             )
         if EPF_TAXABLE_CORPUS_KEY in old_detail:
             epf_detail_changed = True
+    elif _optional_amount_text(taxable_corpus) is not None:
+        raise ValueError("The taxable corpus applies only to an EPF opening balance.")
+
+    is_nps_contribution = (
+        instrument_kind == "nps" and ev_type == "BUY"
+    )
+    nps_detail_changed = False
+    new_nps_values: dict[str, str] = {}
+    if is_nps_contribution:
+        from chavanni.core.nps import validate_nps_contribution_amounts
+
+        def _merged_nps_text(sent: str | None, key: str) -> str | None:
+            if sent is not None:
+                return _optional_amount_text(sent)
+            old_v = old_detail.get(key)
+            return None if old_v is None else str(old_v)
+
+        new_nps_values = validate_nps_contribution_amounts(
+            event_type=ev_type,
+            total=amt_d,
+            employee_amount=_merged_nps_text(employee_amount, "employee_amount"),
+            employer_amount=_merged_nps_text(employer_amount, "employer_amount"),
+            voluntary_amount=_merged_nps_text(voluntary_amount, "voluntary_amount"),
+        )
+        for key in ("employee_amount", "employer_amount", "voluntary_amount"):
+            old_v = old_detail.get(key)
+            new_v = new_nps_values.get(key)
+            if old_v is None and new_v is None:
+                continue
+            if old_v is not None and new_v is not None:
+                try:
+                    if Decimal(str(old_v)) == Decimal(str(new_v)):
+                        continue
+                except InvalidOperation:
+                    pass
+            nps_detail_changed = True
+    elif instrument_kind == "nps" and (
+        _optional_amount_text(employee_amount) is not None
+        or _optional_amount_text(employer_amount) is not None
+        or _optional_amount_text(voluntary_amount) is not None
+    ):
+        raise ValueError("Employee, employer and voluntary amounts apply only to NPS BUY contributions.")
+    elif (
+        _optional_amount_text(voluntary_amount) is not None
+    ):
+        raise ValueError("The voluntary amount applies only to NPS contributions.")
 
     acq_on_provided = acquired_on is not None
     acq_on: str | None = None
@@ -1157,6 +1207,7 @@ def edit_event(
         or px_changed
         or detail_changed
         or epf_detail_changed
+        or nps_detail_changed
     ):
         facts = (
             _stored_facts(row, old_detail)
@@ -1178,11 +1229,21 @@ def edit_event(
         )
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
-    new_detail.pop(EPF_EMPLOYEE_KEY, None)
-    new_detail.pop(EPF_EMPLOYER_KEY, None)
-    new_detail.pop(EPF_TAXABLE_CORPUS_KEY, None)
-    new_detail.update(new_epf_values)
-    new_detail.update(new_epf_opening_values)
+    if instrument_kind == "nps":
+        new_detail.pop("employee_amount", None)
+        new_detail.pop("employer_amount", None)
+        new_detail.pop("voluntary_amount", None)
+        if is_nps_contribution:
+            new_detail.update(new_nps_values)
+            new_detail["nps_contribution"] = True
+        elif old_detail.get("nps_contribution") and ev_type != "BUY":
+            new_detail.pop("nps_contribution", None)
+    else:
+        new_detail.pop(EPF_EMPLOYEE_KEY, None)
+        new_detail.pop(EPF_EMPLOYER_KEY, None)
+        new_detail.pop(EPF_TAXABLE_CORPUS_KEY, None)
+        new_detail.update(new_epf_values)
+        new_detail.update(new_epf_opening_values)
     if ev_type in ACQUISITION_EVENT_TYPES:
         if ev_type in TRADE_DATE_ACQUISITION_EVENT_TYPES:
             # Dated by its own trade date; never carry an unknown purchase date or stale date.
@@ -1264,6 +1325,7 @@ def edit_event(
                 ),
                 "employee_amount": employee_amount,
                 "employer_amount": employer_amount,
+                "voluntary_amount": voluntary_amount,
                 "taxable_corpus": taxable_corpus,
             }
             origin = f"e{record_row_action(conn, 'edit', still_active, **{k: v for k, v in sent.items() if v is not None})}"

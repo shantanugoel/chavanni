@@ -29,11 +29,11 @@ from chavanni.core.ingest.pipeline import (
 from chavanni.core.ledger.quality import (
     plain_units,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.permissions import (
     harden_permissions,
 )
-from chavanni.core.secrets import mask_pan
+from chavanni.core.secrets import mask_pan, mask_pran
 from chavanni.web.auth import (
     require_full_session,
 )
@@ -68,6 +68,35 @@ _PREVIEW_LOCK = Lock()
 _MAX_PREVIEW_CACHE = 128
 _MAX_IMPORT_BYTES = 50 * 1024 * 1024
 _GROUP_KEY_SECRET = secrets.token_bytes(32)
+_ACCOUNT_KEY_SECRET = secrets.token_bytes(32)
+_ACCOUNT_KEY_INTERNALS: dict[str, str] = {}
+
+
+def _public_account_key(internal: str) -> str:
+    public = "acct_" + hmac.new(
+        _ACCOUNT_KEY_SECRET, internal.encode(), hashlib.sha256
+    ).hexdigest()[:32]
+    _ACCOUNT_KEY_INTERNALS[public] = internal
+    return public
+
+
+def _public_account_keys(accounts: list) -> tuple[dict[str, str], dict[str, str]]:
+    """Map parser account keys (which can contain a PRAN) to opaque keys for the browser.
+
+    The same account keeps its key across previews in this process, so files can still be
+    merged, while a PRAN never travels in an account_key.
+    """
+    public_by_internal: dict[str, str] = {}
+    internal_by_public: dict[str, str] = {}
+    for acc in accounts:
+        key = acc.account_key
+        if key in public_by_internal:
+            continue
+        public = _public_account_key(key) if key.startswith("nps:") else key
+        public_by_internal[key] = public
+        internal_by_public[public] = key
+    return public_by_internal, internal_by_public
+
 
 def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[str, str]]:
     """Map internal (PAN, instrument) group keys to opaque keys safe for the browser.
@@ -108,7 +137,10 @@ def api_import_preview(
             raise HTTPException(
                 status_code=400, detail="pan_confirmations must be a JSON object."
             )
-        parsed_confirmations = {str(k): str(v) for k, v in raw_confs.items()}
+        parsed_confirmations = {
+            _ACCOUNT_KEY_INTERNALS.get(str(k), str(k)): str(v)
+            for k, v in raw_confs.items()
+        }
     raw = file.file.read(_MAX_IMPORT_BYTES + 1)
     if len(raw) > _MAX_IMPORT_BYTES:
         raise HTTPException(
@@ -128,9 +160,15 @@ def api_import_preview(
             pan_confirmations=parsed_confirmations,
         )
     except (IngestionError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
+        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
 
     public_by_internal, _internal_by_public = _public_depository_group_keys(prev.depository_groups)
+    public_accounts, _internal_accounts = _public_account_keys(list(prev.accounts))
+    account_keys = set(public_accounts)
+    account_keys.update(u.account_key for u in prev.unconfirmed_accounts)
+    account_keys.update(d.account_key for d in prev.diff_events)
+    for key in account_keys - set(public_accounts):
+        public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
     token = secrets.token_urlsafe(18)
     with _PREVIEW_LOCK:
         now = datetime.now(UTC)
@@ -158,9 +196,11 @@ def api_import_preview(
         snapshot_count=len(prev.snapshots),
         unconfirmed_accounts=[
             UnconfirmedAccountDto(
-                account_key=u.account_key,
+                account_key=public_accounts[u.account_key],
                 institution=u.institution,
-                external_id=u.external_id,
+                external_id=(
+                    mask_pran(u.external_id) if u.kind == "nps" else u.external_id
+                ),
                 kind=u.kind,
                 detected_pan=u.detected_pan,
                 existing_pan=u.existing_pan,
@@ -175,8 +215,8 @@ def api_import_preview(
                 row_index=d.row_index,
                 conflicting_event_id=d.conflicting_event_id,
                 status=d.status,
-                reason=d.reason,
-                account_key=d.account_key,
+                reason=redact_text(d.reason),
+                account_key=public_accounts[d.account_key],
                 account_label=d.account_label,
                 instrument_key=d.instrument_key,
                 instrument_name=d.instrument_name,
@@ -190,7 +230,7 @@ def api_import_preview(
                 settled_quantity=f"{d.settled_quantity:.4f}",
                 question_kind=d.question_kind,
                 group_key=(
-                    public_by_internal.get(d.group_key, redact_pans(d.group_key))
+                    public_by_internal.get(d.group_key, redact_text(d.group_key))
                     if d.group_key
                     else None
                 ),
@@ -215,7 +255,7 @@ def api_import_preview(
                 skip_units=f"{g.skip_units:.4f}",
                 question_kind=g.question_kind,
                 needs_answer=g.needs_answer,
-                reason=g.reason,
+                reason=redact_text(g.reason),
                 has_broker_trades=g.has_broker_trades,
             )
             for g in prev.depository_groups
@@ -233,7 +273,7 @@ def api_import_preview(
             )
             for r in prev.settled_depository
         ],
-        warnings=prev.warnings,
+        warnings=[redact_text(w) for w in prev.warnings],
     )
 
 
@@ -251,6 +291,29 @@ def api_import_commit(
     _public_by_internal, internal_by_public = _public_depository_group_keys(
         prev.depository_groups
     )
+    public_accounts, internal_accounts = _public_account_keys(list(prev.accounts))
+    account_keys = set(public_accounts)
+    account_keys.update(u.account_key for u in prev.unconfirmed_accounts)
+    account_keys.update(d.account_key for d in prev.diff_events)
+    for key in account_keys - set(public_accounts):
+        public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
+    internal_accounts = {v: k for k, v in public_accounts.items()}
+    if not body.pan_confirmations.keys() <= internal_accounts.keys():
+        raise HTTPException(
+            status_code=400,
+            detail="A PAN confirmation does not match this preview. Please preview the file again.",
+        )
+    if not body.account_overrides.keys() <= internal_accounts.keys():
+        raise HTTPException(
+            status_code=400,
+            detail="An account link does not match this preview. Please preview the file again.",
+        )
+    pan_confirmations = {
+        internal_accounts[k]: v for k, v in body.pan_confirmations.items()
+    }
+    account_overrides = {
+        internal_accounts[k]: v for k, v in body.account_overrides.items()
+    }
     if not body.depository_answers.keys() <= internal_by_public.keys():
         raise HTTPException(
             status_code=400,
@@ -265,14 +328,14 @@ def api_import_commit(
             cfg,
             prev,
             raw,
-            pan_confirmations=body.pan_confirmations,
+            pan_confirmations=pan_confirmations,
             include_conflicts=body.include_conflicts,
             conflict_resolutions=body.conflict_resolutions,
             depository_answers=depository_answers,
-            account_overrides=body.account_overrides,
+            account_overrides=account_overrides,
         )
     except IngestionError as exc:
-        raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
+        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
     # The raw statement was saved under the server's umask; make it private to this user.
     harden_permissions(cfg.imports_dir)
     # Fetch prices/history for any holding that now matters without a stored price; never blocks
@@ -331,7 +394,7 @@ def api_reverse_import(
     try:
         res = reverse_import(conn, import_file_id)
     except IngestionError as exc:
-        raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
+        raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
     schedule_price_refresh_if_needed(cfg, conn)
     return ReverseImportDto(
         import_file_id=import_file_id,

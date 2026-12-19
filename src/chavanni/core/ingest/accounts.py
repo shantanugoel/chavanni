@@ -66,8 +66,18 @@ def manual_account_identity(
     account: str,
     inst_kind: str,
     institution: str,
+    nps_tier: str | None = None,
 ) -> tuple[str, str, str]:
     """(kind, institution, external_id) for one row of a universal CSV."""
+    if inst_kind == "nps":
+        from chavanni.core.nps import normalize_nps_tier, normalize_pran, nps_account_institution
+
+        tier = normalize_nps_tier(nps_tier or "")
+        pran = normalize_pran(account)
+        inst = institution.strip() or nps_account_institution(tier)
+        return "nps", inst, pran
+    if nps_tier:
+        raise IngestionError("NPS tier applies only to kind 'nps'.")
     ext_acc = account or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
     inst = institution or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
     acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"

@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
@@ -147,8 +148,8 @@ def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
         """
         INSERT INTO instruments (
             kind, isin, amfi_code, ticker, exchange, name, amc,
-            category, sub_category, plan_type, option_type, currency
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            category, sub_category, plan_type, option_type, currency, metadata
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             inst.kind,
@@ -163,6 +164,7 @@ def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
             inst.plan_type,
             inst.option_type,
             inst.currency,
+            json.dumps(inst.metadata or {}, sort_keys=True),
         ),
     )
     return int(cur.lastrowid)
@@ -377,14 +379,11 @@ def commit_import(
             continue
         if confirmations.get(u.account_key):
             continue
+        label = format_account_label(u.institution, u.external_id, u.kind)
         if u.external_id == "ZERODHA-PRIMARY" and u.detected_pan is None:
-            raise IngestionError(
-                f"PAN confirmation required for {u.institution} · {u.external_id}."
-            )
+            raise IngestionError(f"PAN confirmation required for {label}.")
         if not u.detected_pan and not u.existing_pan:
-            raise IngestionError(
-                f"PAN confirmation required for {u.institution} · {u.external_id}."
-            )
+            raise IngestionError(f"PAN confirmation required for {label}.")
 
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
@@ -519,7 +518,8 @@ def _import_transaction(
     for acc in preview.accounts:
         pan = confirmations.get(acc.account_key) or acc.detected_pan
         if pan and not PAN_RE.match(pan):
-            raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {acc.external_id}.")
+            label = format_account_label(acc.institution, acc.external_id, acc.kind)
+            raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {label}.")
         if pan:
             _upsert_pan(conn, pan, now)
         if acc.account_key in overrides:
@@ -674,7 +674,7 @@ def _import_transaction(
         # account map because this transaction may have just upserted new accounts.
         fresh_accounts = load_accounts(conn)
         labels = {
-            aid: f"{acc.institution} · {acc.external_id}"
+            aid: format_account_label(acc.institution, acc.external_id, acc.kind)
             for aid, acc in fresh_accounts.items()
         }
         pre_live = LiveState(

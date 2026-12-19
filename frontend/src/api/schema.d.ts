@@ -365,6 +365,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nps/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Nps Summary */
+        get: operations["get_nps_summary_api_nps_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nps/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Nps Account */
+        post: operations["add_nps_account_api_nps_accounts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nps/contributions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Nps Contribution */
+        post: operations["add_nps_contribution_api_nps_contributions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nps/scheme-changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Nps Scheme Change */
+        post: operations["add_nps_scheme_change_api_nps_scheme_changes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nps/charges": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Nps Charge */
+        post: operations["add_nps_charge_api_nps_charges_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nps/schemes/{instrument_id}/nav": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Set Manual Nps Nav */
+        post: operations["set_manual_nps_nav_api_nps_schemes__instrument_id__nav_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/instruments/{instrument_id}/classification": {
         parameters: {
             query?: never;
@@ -2267,6 +2369,11 @@ export interface components {
              */
             taxable_corpus?: string | null;
             /**
+             * Voluntary Amount
+             * @description Voluntary share of an NPS contribution. Left out: unchanged; empty string clears the split; together with employee and employer it must add up to the amount.
+             */
+            voluntary_amount?: string | null;
+            /**
              * Cost Known
              * @description true: the amount and fees are what was paid (send the amount too when the cost was unknown). Left out: unchanged. Only JSON true/false.
              */
@@ -2855,6 +2962,8 @@ export interface components {
             pending_bonus_note?: string | null;
             /** @description For an SGB: issue date, maturity, nominal issue price and coupon from the built-in table by ISIN. */
             sgb_details?: components["schemas"]["SgbDetailsDto"] | null;
+            /** @description For an NPS scheme: scheme code, pension fund manager, asset class and tier; Tier I is locked. */
+            nps_details?: components["schemas"]["NpsDetailsDto"] | null;
             /**
              * Bonus Stripping Adjustment
              * @description Bonus-stripping loss added to open lots' tax cost; paid cost stays in cost_basis.
@@ -3544,6 +3653,36 @@ export interface components {
              */
             taxable_corpus?: string | null;
             /**
+             * Voluntary Amount
+             * @description Optional voluntary share of an NPS contribution; employee + employer + voluntary must add up to amount.
+             */
+            voluntary_amount?: string | null;
+            /**
+             * Pran
+             * @description NPS PRAN (12 letters/digits). Masked in screens, logs and MCP output.
+             */
+            pran?: string | null;
+            /**
+             * Scheme Code
+             * @description NPS scheme code, e.g. SM001003.
+             */
+            scheme_code?: string | null;
+            /**
+             * Pension Fund Manager
+             * @description NPS pension fund manager name.
+             */
+            pension_fund_manager?: string | null;
+            /**
+             * Asset Class
+             * @description NPS asset class E, C, G or A, when known.
+             */
+            asset_class?: string | null;
+            /**
+             * Nps Tier
+             * @description NPS tier I or II.
+             */
+            nps_tier?: string | null;
+            /**
              * Confirm Shortfall
              * @description True records the entry even when it creates unmatched sale units (a shortfall). Without it the API refuses with HTTP 409 and a structured shortfall body. Only JSON true/false.
              * @default false
@@ -3673,6 +3812,195 @@ export interface components {
              * @default 14
              */
             snooze_days: number;
+        };
+        /** NpsAccountCreateRequest */
+        NpsAccountCreateRequest: {
+            /**
+             * Pan
+             * @description Owner PAN, format ABCDE1234F.
+             */
+            pan: string;
+            /**
+             * Pran
+             * @description PRAN: 12 letters or digits.
+             */
+            pran: string;
+            /**
+             * Tier
+             * @description Tier I or Tier II (I / II).
+             */
+            tier: string;
+        };
+        /** NpsAccountDto */
+        NpsAccountDto: {
+            /** Id */
+            id: number;
+            /** Owner Pan */
+            owner_pan: string;
+            /** Institution */
+            institution: string;
+            /** Tier */
+            tier: string;
+            /** Pran Masked */
+            pran_masked: string;
+            /** Locked */
+            locked: boolean;
+            /** Label */
+            label: string;
+        };
+        /** NpsChargeRequest */
+        NpsChargeRequest: {
+            /** Pan */
+            pan: string;
+            /** Account Id */
+            account_id?: number | null;
+            /** Pran */
+            pran?: string | null;
+            /** Instrument Id */
+            instrument_id: number;
+            /**
+             * Trade Date
+             * @description YYYY-MM-DD, not after today in IST.
+             */
+            trade_date: string;
+            /**
+             * Quantity
+             * @description Units cancelled by the charge, plain decimal > 0.
+             */
+            quantity: string;
+        };
+        /** NpsContributionRequest */
+        NpsContributionRequest: {
+            /** Pan */
+            pan: string;
+            /** Account Id */
+            account_id?: number | null;
+            /** Pran */
+            pran?: string | null;
+            /** Tier */
+            tier?: string | null;
+            /** Scheme Code */
+            scheme_code: string;
+            /** Pension Fund Manager */
+            pension_fund_manager: string;
+            /** Asset Class */
+            asset_class?: string | null;
+            /** Name */
+            name?: string | null;
+            /**
+             * Trade Date
+             * @description YYYY-MM-DD, not after today in IST.
+             */
+            trade_date: string;
+            /**
+             * Quantity
+             * @description Units bought, plain decimal > 0.
+             */
+            quantity: string;
+            /**
+             * Price
+             * @description NAV per unit, plain decimal > 0.
+             */
+            price: string;
+            /**
+             * Amount
+             * @description Contribution total; derived from units x NAV when blank.
+             */
+            amount?: string | null;
+            /**
+             * Fees
+             * @default 0
+             */
+            fees: string;
+            /** Employee Amount */
+            employee_amount?: string | null;
+            /** Employer Amount */
+            employer_amount?: string | null;
+            /** Voluntary Amount */
+            voluntary_amount?: string | null;
+        };
+        /**
+         * NpsDetailsDto
+         * @description One NPS scheme: scheme code, pension fund manager, asset class and tier.
+         */
+        NpsDetailsDto: {
+            /** Scheme Code */
+            scheme_code: string;
+            /** Pension Fund Manager */
+            pension_fund_manager: string;
+            /** Asset Class */
+            asset_class?: string | null;
+            /** Tier */
+            tier: string;
+            /**
+             * Locked
+             * @description Tier I is locked; nothing suggests taking money out.
+             */
+            locked: boolean;
+            /**
+             * Tax Note
+             * @description NPS withdrawals, exit/annuity tax and Tier II sales are not computed yet.
+             * @default NPS tax isn't supported yet
+             */
+            tax_note: string;
+        };
+        /** NpsNavRequest */
+        NpsNavRequest: {
+            /**
+             * As Of
+             * @description NAV date, YYYY-MM-DD, not after today in IST.
+             */
+            as_of: string;
+            /**
+             * Price
+             * @description NAV per unit, plain decimal > 0.
+             */
+            price: string;
+        };
+        /** NpsSchemeChangeRequest */
+        NpsSchemeChangeRequest: {
+            /** Pan */
+            pan: string;
+            /** Account Id */
+            account_id?: number | null;
+            /** Pran */
+            pran?: string | null;
+            /** From Instrument Id */
+            from_instrument_id: number;
+            /**
+             * Trade Date
+             * @description YYYY-MM-DD, not after today in IST.
+             */
+            trade_date: string;
+            /**
+             * Quantity
+             * @description Units to move, plain decimal > 0.
+             */
+            quantity: string;
+            /** To Scheme Code */
+            to_scheme_code: string;
+            /** To Pension Fund Manager */
+            to_pension_fund_manager: string;
+            /** To Asset Class */
+            to_asset_class?: string | null;
+            /** To Tier */
+            to_tier: string;
+            /** To Name */
+            to_name?: string | null;
+        };
+        /** NpsSummaryResponse */
+        NpsSummaryResponse: {
+            /** Accounts */
+            accounts: components["schemas"]["NpsAccountDto"][];
+            /** Holdings */
+            holdings: components["schemas"]["HoldingDto"][];
+            /** Events */
+            events: components["schemas"]["RecentEventDto"][];
+            /**
+             * Tax Note
+             * @default NPS tax isn't supported yet
+             */
+            tax_note: string;
         };
         /** OverlapCellDto */
         OverlapCellDto: {
@@ -4302,6 +4630,23 @@ export interface components {
              * @description Part of an EPF OPENING_LOT balance in the taxable account, if entered.
              */
             taxable_corpus?: string | null;
+            /**
+             * Voluntary Amount
+             * @description Voluntary share of an NPS contribution, when recorded.
+             */
+            voluntary_amount?: string | null;
+            /**
+             * Nps Charge
+             * @description True for an NPS charge that cancels units.
+             * @default false
+             */
+            nps_charge: boolean;
+            /**
+             * Nps Scheme Change
+             * @description True for either leg of an NPS scheme change.
+             * @default false
+             */
+            nps_scheme_change: boolean;
             /** Source Kind */
             source_kind: string;
             /**
@@ -5885,6 +6230,212 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemoveInstrumentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_nps_summary_api_nps_summary_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NpsSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_nps_account_api_nps_accounts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NpsAccountCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NpsAccountDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_nps_contribution_api_nps_contributions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NpsContributionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_nps_scheme_change_api_nps_scheme_changes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NpsSchemeChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_nps_charge_api_nps_charges_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NpsChargeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_manual_nps_nav_api_nps_schemes__instrument_id__nav_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NpsNavRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

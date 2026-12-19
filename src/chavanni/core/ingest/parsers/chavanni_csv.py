@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal, DecimalException, localcontext
 
 from chavanni.core.export_format import (
@@ -35,9 +36,9 @@ from chavanni.core.ledger.mutations import (
     validate_event_values,
 )
 
-PARSER_VERSION = "chavanni-csv-v5"
+PARSER_VERSION = "chavanni-csv-v6"
 
-ALLOWED_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom"})
+ALLOWED_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom", "nps"})
 ALLOWED_EVENT_TYPES = frozenset(
     {
         "OPENING_LOT",
@@ -134,7 +135,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
 
         isin = row.get("isin", "").upper() or None
         ticker = row.get("ticker", "").upper() or None
-        name = row.get("name") or ticker or isin or ""
+        name = row.get("name") or ticker or isin or row.get("scheme_code", "").upper() or ""
         if not name:
             raise IngestionError(f"Chavanni CSV row {row_num}: missing instrument name, ticker, and isin.")
 
@@ -142,12 +143,58 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         if pan is not None and not PAN_RE.match(pan):
             raise IngestionError(f"Chavanni CSV row {row_num}: invalid PAN format '{pan}'.")
 
-        acc_kind, institution, ext_acc = manual_account_identity(
-            pan=pan,
-            account=row.get("account") or "",
-            inst_kind=inst_kind,
-            institution=row.get("institution") or "",
-        )
+        nps_details: dict[str, str] = {}
+        nps_tier: str | None = None
+        if inst_kind == "nps":
+            from chavanni.core.nps import (
+                parse_nps_metadata,
+                validate_nps_contribution_amounts,
+            )
+
+            try:
+                parsed_nps = parse_nps_metadata(
+                    scheme_code=row.get("scheme_code") or row.get("ticker") or "",
+                    pension_fund_manager=row.get("pension_fund_manager") or "",
+                    asset_class=row.get("asset_class") or "",
+                    tier=row.get("nps_tier") or row.get("tier") or "",
+                )
+                nps_tier = parsed_nps.tier
+                nps_details = parsed_nps.as_metadata()
+            except ValueError as exc:
+                raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
+            if not name or name in (ticker or "", isin or "", (row.get("scheme_code") or "").upper()):
+                name = (
+                    f"{nps_details['pension_fund_manager']} NPS "
+                    f"{('Scheme ' + nps_details['asset_class'] + ' ') if nps_details.get('asset_class') else ''}"
+                    f"Tier {nps_details['tier']}"
+                )
+            ticker = ticker or nps_details["scheme_code"]
+            if row.get("pran"):
+                if row.get("account") and row.get("account") != row.get("pran"):
+                    raise IngestionError(
+                        f"Chavanni CSV row {row_num}: give the PRAN in either 'account' or 'pran', not two different values."
+                    )
+                account_value = row.get("pran") or ""
+            else:
+                account_value = row.get("account") or ""
+            acc_kind, institution, ext_acc = manual_account_identity(
+                pan=pan,
+                account=account_value,
+                inst_kind=inst_kind,
+                institution="",
+                nps_tier=nps_tier,
+            )
+        else:
+            if row.get("scheme_code") or row.get("pension_fund_manager") or row.get("nps_tier") or row.get("asset_class"):
+                raise IngestionError(
+                    f"Chavanni CSV row {row_num}: NPS scheme columns apply only to kind 'nps'."
+                )
+            acc_kind, institution, ext_acc = manual_account_identity(
+                pan=pan,
+                account=row.get("account") or "",
+                inst_kind=inst_kind,
+                institution=row.get("institution") or "",
+            )
         acc_key = account_key(acc_kind, institution, ext_acc)
 
         if acc_key not in accounts_map:
@@ -159,7 +206,11 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 detected_pan=pan,
             )
 
-        inst_key = isin or f"{inst_kind.upper()}:{ticker or name.upper()}"
+        inst_key = (
+            f"NPS:{nps_details['scheme_code']}:{nps_details['tier']}"
+            if inst_kind == "nps" and nps_details
+            else (isin or f"{inst_kind.upper()}:{ticker or name.upper()}")
+        )
         if inst_key not in instruments:
             instruments[inst_key] = ParsedInstrument(
                 instrument_key=inst_key,
@@ -169,6 +220,10 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 ticker=ticker,
                 exchange=row.get("exchange") or ("NSE" if inst_kind in ("equity", "etf") else None),
                 name=name,
+                amc=nps_details.get("pension_fund_manager") if nps_details else None,
+                category="NPS" if inst_kind == "nps" else None,
+                sub_category=f"Tier {nps_details['tier']}" if nps_details else None,
+                metadata=dict(nps_details),
             )
 
         try:
@@ -200,22 +255,57 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 amount,
                 amount_derived=amount_derived,
             )
-            epf_detail = validate_epf_amounts(
-                event_type=ev_type,
-                instrument_kind=inst_kind,
-                total=amount,
-                employee_amount=row.get("employee_amount") or None,
-                employer_amount=row.get("employer_amount") or None,
-            )
-            epf_detail.update(
-                validate_epf_opening_balance(
+            if inst_kind == "nps":
+                detail = validate_nps_contribution_amounts(
+                    event_type=ev_type,
+                    total=amount,
+                    employee_amount=row.get("employee_amount") or None,
+                    employer_amount=row.get("employer_amount") or None,
+                    voluntary_amount=row.get("voluntary_amount") or None,
+                )
+                if row.get("nps_charge") and row.get("nps_charge").strip().lower() in ("1", "true", "yes"):
+                    if ev_type != "TRANSFER_OUT":
+                        raise ValueError("nps_charge applies only to a TRANSFER_OUT row.")
+                    detail["nps_charge"] = True
+                if row.get("nps_scheme_change") and row.get("nps_scheme_change").strip().lower() in ("1", "true", "yes"):
+                    if ev_type not in ("TRANSFER_OUT", "TRANSFER_IN"):
+                        raise ValueError("nps_scheme_change applies only to TRANSFER_OUT or TRANSFER_IN.")
+                    detail["nps_scheme_change"] = True
+                if ev_type in ("TRANSFER_IN", "TRANSFER_OUT") and not detail.get("nps_charge"):
+                    # NPS transfers are moves inside NPS (cost carried), never taxable sales.
+                    detail["nps_scheme_change"] = True
+                for optional_key in ("original_acq_date", "cost_known", "acquired_known"):
+                    if row.get(optional_key):
+                        detail[optional_key] = row[optional_key].strip()
+                    if optional_key == "original_acq_date" and optional_key in detail:
+                        try:
+                            date.fromisoformat(detail[optional_key])
+                        except ValueError as exc:
+                            raise ValueError("original_acq_date must be YYYY-MM-DD.") from exc
+                    if optional_key in ("cost_known", "acquired_known") and optional_key in detail:
+                        low = str(detail[optional_key]).strip().lower()
+                        if low not in ("true", "false"):
+                            raise ValueError(f"{optional_key} must be true or false.")
+                        detail[optional_key] = low == "true"
+            else:
+                detail = validate_epf_amounts(
                     event_type=ev_type,
                     instrument_kind=inst_kind,
                     total=amount,
-                    trade_date=t_date,
-                    taxable_corpus=row.get("taxable_corpus") or None,
+                    employee_amount=row.get("employee_amount") or None,
+                    employer_amount=row.get("employer_amount") or None,
                 )
-            )
+                detail.update(
+                    validate_epf_opening_balance(
+                        event_type=ev_type,
+                        instrument_kind=inst_kind,
+                        total=amount,
+                        trade_date=t_date,
+                        taxable_corpus=row.get("taxable_corpus") or None,
+                    )
+                )
+                if row.get("voluntary_amount") or row.get("nps_charge") or row.get("nps_scheme_change"):
+                    raise ValueError("NPS columns apply only to kind 'nps'.")
         except ValueError as exc:
             raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
 
@@ -241,7 +331,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 fees=fees,
                 dedup_key=dkey,
                 occurrence_index=occ,
-                detail=epf_detail,
+                detail=detail,
                 description=f"CSV {ev_type} {name}",
             )
         )

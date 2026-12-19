@@ -48,7 +48,7 @@ from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.jobs import JOBS, run_job
-from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
+from chavanni.core.log_redaction import redact_text, uvicorn_log_config
 from chavanni.core.permissions import harden_permissions, restrict_process_umask
 from chavanni.core.scheduler import run_scheduler_loop
 from chavanni.core.secrets import list_secret_names, mask_pan, set_secret
@@ -675,7 +675,7 @@ def _run_command(
             print("No PANs yet. Import a statement or run `chavanni seed-demo`.")
         for r in rows:
             # Never the full PAN: the id is what `mcp-token create --pan-id` takes.
-            print(f"{r['pan_id']}  {mask_pan(r['pan'])}  {redact_pans(str(r['label']))}")
+            print(f"{r['pan_id']}  {mask_pan(r['pan'])}  {redact_text(str(r['label']))}")
         return
 
     if args.command == "run":
@@ -731,25 +731,25 @@ def _run_command(
                 )
                 if g.needs_answer:
                     print(
-                        redact_pans(
+                        redact_text(
                             f"  question {group_label}: {g.reason} "
                             f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
                         )
                     )
                 else:
                     print(
-                        redact_pans(
+                        redact_text(
                             f"  group {group_label}: "
                             f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
                         )
                     )
             for d in prev.diff_events:
                 if d.status in ("settles", "question"):
-                    print(redact_pans(f"  {d.status} row {d.row_index}: {d.reason}"))
+                    print(redact_text(f"  {d.status} row {d.row_index}: {d.reason}"))
             for st in prev.settled_depository:
-                print(redact_pans(f"  settles stored #{st.event_id}: {st.reason}"))
+                print(redact_text(f"  settles stored #{st.event_id}: {st.reason}"))
             for w in prev.warnings:
-                print(redact_pans(f"  warning: {w}"))
+                print(redact_text(f"  warning: {w}"))
             if args.commit:
                 confs = (
                     {u.account_key: args.pan for u in prev.unconfirmed_accounts if args.pan}

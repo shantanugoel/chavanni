@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import returns_left_out
@@ -68,7 +69,7 @@ from chavanni.core.ledger.quality import (
     reason_spec,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.secrets import mask_pan
 from chavanni.core.settings import get_app_settings
 from chavanni.core.tax.gains import realized_gains
@@ -351,7 +352,7 @@ def _statement_sources(
         age = (today - last_import).days if last_import is not None else None
         due = limit is not None and (age is None or age > limit)
         periods, gaps = _merge_coverage(covs)
-        account_label = redact_pans(f"{acc.institution} · {acc.external_id}")
+        account_label = redact_text(format_account_label(acc.institution, acc.external_id, acc.kind))
         source_label = _source_label(kind)
         owner_key = _pan_id_for(ledger, acc.owner_pan) or "family"
         sources.append(
@@ -446,7 +447,7 @@ def _feed_facts(
         stale = age is None or age > limit
         run = latest_feed_run(conn, job_name)
         success = latest_feed_check(conn, job_name)
-        run_error = redact_pans(run.error) if run.error else None
+        run_error = redact_text(run.error) if run.error else None
         feeds.append(
             {
                 "job_name": job_name,
@@ -670,7 +671,7 @@ def second_backup_status(
             )
             out["last_attempt_status"] = second.get("status")
             if second.get("status") == "failed":
-                out["error"] = redact_pans(
+                out["error"] = redact_text(
                     str(second.get("error") or "The second backup folder could not be written.")
                 )
         if out["last_good_date"] is None and second.get("last_good_date"):
@@ -771,7 +772,7 @@ def _backup_facts(
     )
     last_run_status = str(run_row["status"]) if run_row is not None else None
     last_error = (
-        redact_pans(str(run_row["error"]))
+        redact_text(str(run_row["error"]))
         if run_row is not None and run_row["error"]
         else None
     )

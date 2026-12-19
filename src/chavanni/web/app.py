@@ -29,6 +29,7 @@ from chavanni.web.routes import (
     health,
     imports,
     jobs,
+    nps,
     portfolio,
     reconcile,
     settings,
@@ -101,9 +102,22 @@ def _json_safe_error_value(value: object, *, depth: int = 0) -> object:
         if depth >= _MAX_ERROR_VALUE_DEPTH:
             return "[nested value truncated]"
         return [_json_safe_error_value(v, depth=depth + 1) for v in value]
-    if value is None or isinstance(value, (str, int, bool)):
+    if isinstance(value, str):
+        from chavanni.core.log_redaction import redact_text
+
+        return redact_text(value)
+    if isinstance(value, bool):
         return value
-    return str(value)
+    if isinstance(value, int):
+        from chavanni.core.log_redaction import redact_text
+
+        text = str(value)
+        return redact_text(text) if len(text) == 12 and text.isdigit() else value
+    if value is None:
+        return value
+    from chavanni.core.log_redaction import redact_text
+
+    return redact_text(str(value))
 
 
 def create_app(config: Config | None = None, *, tighten_permissions: bool = True) -> FastAPI:
@@ -177,6 +191,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(portfolio.router)
+    app.include_router(nps.router)
     app.include_router(tax.instrument_router)
     app.include_router(reconcile.router)
     app.include_router(tax.router)

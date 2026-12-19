@@ -19,6 +19,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
@@ -72,8 +73,8 @@ from chavanni.core.ledger.quality import (
     statement_display_amount,
     total_quality,
 )
-from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
-from chavanni.core.secrets import mask_pan
+from chavanni.core.log_redaction import redact_text, uvicorn_log_config
+from chavanni.core.secrets import mask_pan, mask_pran
 from chavanni.core.settings import (
     McpTokenCheck,
     check_mcp_token_ro,
@@ -643,6 +644,22 @@ def _harvest_limited_lists(
     )
 
 
+
+def _nps_payload(inst: Any) -> dict[str, Any] | None:
+    from chavanni.core.nps import NPS_TAX_NOTE, nps_details_for_instrument
+
+    details = nps_details_for_instrument(inst)
+    if details is None:
+        return None
+    return {
+        "scheme_code": details.scheme_code,
+        "pension_fund_manager": details.pension_fund_manager,
+        "asset_class": details.asset_class,
+        "tier": details.tier,
+        "locked": details.locked,
+        "tax_note": NPS_TAX_NOTE,
+    }
+
 def create_mcp_server(
     config: Config | None = None, *, ledger_cache: LedgerCache | None = None
 ) -> MCPServer:
@@ -699,7 +716,7 @@ def create_mcp_server(
                 {
                     "masked_pan": mask_pan(p),
                     # Mask any PAN-shaped label before returning it.
-                    "label": redact_pans(info.label),
+                    "label": redact_text(info.label),
                     "is_primary": info.is_primary,
                     "accounts_count": len(accs),
                     "accounts": [
@@ -707,7 +724,9 @@ def create_mcp_server(
                             "id": a.id,
                             "kind": a.kind,
                             "institution": a.institution,
-                            "external_id": a.external_id,
+                            "external_id": (
+                                mask_pran(a.external_id) if a.kind == "nps" else a.external_id
+                            ),
                         }
                         for a in accs
                     ],
@@ -1000,6 +1019,11 @@ def create_mcp_server(
                     if h.kind == "sgb" and h.instrument_id in ledger.instruments
                     else None
                 ),
+                "nps_details": (
+                    _nps_payload(ledger.instruments[h.instrument_id])
+                    if h.kind == "nps" and h.instrument_id in ledger.instruments
+                    else None
+                ),
                 "bonus_stripping_adjustment": f"{h.bonus_stripping_adjustment:.2f}",
                 "tax_cost_basis": f"{h.tax_cost_basis:.2f}" if h.tax_cost_basis is not None else None,
                 "paid_avg_cost": f"{h.paid_avg_cost:.4f}" if h.paid_avg_cost is not None else None,
@@ -1123,7 +1147,7 @@ def create_mcp_server(
                     "isin": inst.isin,
                     "kind": inst.effective_kind,
                     "owner_pan": mask_pan(lot.owner_pan) if lot.owner_pan else None,
-                    "account_label": f"{acc.institution} · {acc.external_id}",
+                    "account_label": format_account_label(acc.institution, acc.external_id, acc.kind),
                     "acq_date": lot.acq_date.isoformat() if lot.acquired_known else None,
                     "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
                     "remaining_units": f"{lot.remaining_units:.4f}",
@@ -1227,7 +1251,7 @@ def create_mcp_server(
                     "event_type": ev.event_type,
                     "instrument_id": ev.instrument_id,
                     "instrument_name": inst.name,
-                    "account_label": f"{acc.institution} · {acc.external_id}",
+                    "account_label": format_account_label(acc.institution, acc.external_id, acc.kind),
                     "owner_pan": mask_pan(acc.owner_pan) if acc.owner_pan else None,
                     "quantity": f"{ev.quantity:.4f}",
                     "price": f"{ev.price:.2f}",

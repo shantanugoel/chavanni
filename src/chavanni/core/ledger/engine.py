@@ -20,6 +20,7 @@ from decimal import (
 from fractions import Fraction
 from typing import cast
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.models import (
@@ -514,6 +515,7 @@ def load_ledger(
                  CASE source
                      WHEN 'amfi_nav' THEN 3
                      WHEN 'nse_bhavcopy' THEN 3
+                     WHEN 'protean_nps_nav' THEN 3
                      WHEN 'mfapi_nifty50_tri' THEN 2
                      ELSE 1
                  END ASC,
@@ -1601,6 +1603,8 @@ def _account_role(acc: Account) -> str:
         if inst in ("CDSL", "NSDL"):
             return "demat"
         return "broker"
+    if acc.kind == "nps":
+        return "nps"
     return "broker"
 
 
@@ -3543,6 +3547,10 @@ def open_lot_tax_context(
     cls = scheme_class_on(ledger, lot.instrument_id, day)
     basis = scheme_basis if scheme_basis is not None else cls.basis
     inst = ledger.instruments[lot.instrument_id]
+    if inst.effective_kind == "nps":
+        from chavanni.core.nps import NPS_TAX_NOTE
+
+        return None, NPS_TAX_NOTE, cls
     mv = lot.remaining_units * price if price is not None else None
     cost = lot.cost_with_fees if lot.cost_known else None
     decision = (
@@ -3648,7 +3656,7 @@ def compute_unmatched_sales(
                 instrument_kind=inst.effective_kind,
                 instrument_bucket=inst.bucket,
                 account_id=acc.id,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 sell_date=ud.date,
                 units=ud.units,
                 event_type=ud.event_type,
@@ -4072,7 +4080,7 @@ def compute_reconcile(
             )
             if not same_person:
                 continue
-            label = f"{acc.institution} · {acc.external_id}"
+            label = format_account_label(acc.institution, acc.external_id, acc.kind)
             if latest is None or file_as_of > latest[0]:
                 latest = (
                     file_as_of,
@@ -4208,10 +4216,10 @@ def compute_reconcile(
                         if role in ("numbered_folio", "unnumbered_folio"):
                             if folio_covers(acc.external_id, other.external_id):
                                 computed_units += _computed(other.id, inst_id, sn.as_of)
-                                covered_labels.append(f"{other.institution} · {other.external_id}")
+                                covered_labels.append(format_account_label(other.institution, other.external_id, other.kind))
                         elif role in ("demat", "broker"):
                             computed_units += _computed(other.id, inst_id, sn.as_of)
-                            covered_labels.append(f"{other.institution} · {other.external_id}")
+                            covered_labels.append(format_account_label(other.institution, other.external_id, other.kind))
                     elif exact == 1:
                         if (
                             role == "numbered_folio"
@@ -4219,7 +4227,7 @@ def compute_reconcile(
                             and folio_covers(acc.external_id, other.external_id)
                         ):
                             computed_units += _computed(other.id, inst_id, sn.as_of)
-                            covered_labels.append(f"{other.institution} · {other.external_id}")
+                            covered_labels.append(format_account_label(other.institution, other.external_id, other.kind))
                 diff_units = computed_units - sn.reported_units
                 status = "match" if abs(diff_units) <= Decimal("0.005") else "mismatch"
                 note = (
@@ -4242,7 +4250,7 @@ def compute_reconcile(
                             f"This folio has {_plain_decimal_text(-diff_units)} units less here than "
                             "in the statement, but the same fund is also held in "
                             + ", ".join(
-                                f"{other.institution} · {other.external_id} "
+                                format_account_label(other.institution, other.external_id, other.kind) + " "
                                 f"({_plain_decimal_text(units)} units)"
                                 for other, units in elsewhere
                             )
@@ -4251,7 +4259,7 @@ def compute_reconcile(
                 rows.append(
                     ReconcileRow(
                         account_id=acc.id,
-                        account_label=f"{acc.institution} · {acc.external_id}",
+                        account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                         owner_pan=owner,
                         instrument_id=inst_id,
                         instrument_name=inst.name,
@@ -4295,7 +4303,7 @@ def compute_reconcile(
                         computed_acc = _computed(acc.id, inst_id, snap.as_of)
                         parts_list.append(
                             ReconcileAccountPart(
-                                account_label=f"{acc.institution} · {acc.external_id}",
+                                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                                 computed_units=computed_acc,
                                 reported_units=snap.reported_units,
                                 as_of=snap.as_of,
@@ -4304,7 +4312,7 @@ def compute_reconcile(
                     elif (acc.id, inst_id) in cps:
                         parts_list.append(
                             ReconcileAccountPart(
-                                account_label=f"{acc.institution} · {acc.external_id}",
+                                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                                 computed_units=_computed(acc.id, inst_id, dates[-1]),
                                 reported_units=None,
                                 as_of=None,
@@ -4352,7 +4360,7 @@ def compute_reconcile(
             else:
                 parts = tuple(
                     ReconcileAccountPart(
-                        account_label=f"{ledger.accounts[sn.account_id].institution} · {ledger.accounts[sn.account_id].external_id}",
+                        account_label=format_account_label(ledger.accounts[sn.account_id].institution, ledger.accounts[sn.account_id].external_id, ledger.accounts[sn.account_id].kind),
                         computed_units=_computed(sn.account_id, inst_id, sn.as_of),
                         reported_units=sn.reported_units,
                         as_of=sn.as_of,
@@ -4413,7 +4421,7 @@ def compute_reconcile(
         reported_by_acc = {sn.account_id: sn.reported_units for sn in sns}
         parts = tuple(
             ReconcileAccountPart(
-                account_label=f"{ledger.accounts[a].institution} · {ledger.accounts[a].external_id}",
+                account_label=format_account_label(ledger.accounts[a].institution, ledger.accounts[a].external_id, ledger.accounts[a].kind),
                 computed_units=_computed(a, inst_id, as_of),
                 reported_units=reported_by_acc.get(a),
                 as_of=(reported_by_acc.get(a) is not None and as_of or None),
@@ -4432,7 +4440,7 @@ def compute_reconcile(
             account_label=(
                 " + ".join(pt.account_label for pt in parts if pt.reported_units is not None)
                 if kind == "pan"
-                else f"{acc_top.institution} · {acc_top.external_id}"
+                else format_account_label(acc_top.institution, acc_top.external_id, acc_top.kind)
             ),
             owner_pan=acc_top.owner_pan,
             instrument_id=inst_id,

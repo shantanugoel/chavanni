@@ -467,9 +467,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
   const downloadCsvTemplate = () => {
     const sample = [
-      "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees",
-      "ZERODHA,ABCDE1234F,equity,INE040A01034,HDFCBANK,HDFC Bank Ltd,BUY,2026-04-10,10,1750.00,17500.00,18.00",
-      "PPF-SBI,ABCDE1234F,ppf,,,Public Provident Fund,CONTRIBUTION,2026-04-05,1,1,150000.00,0",
+      "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,scheme_code,pension_fund_manager,asset_class,nps_tier,employee_amount,employer_amount,voluntary_amount",
+      "ZERODHA,ABCDE1234F,equity,INE040A01034,HDFCBANK,HDFC Bank Ltd,BUY,2026-04-10,10,1750.00,17500.00,18.00,,,,,,,",
+      "PPF-SBI,ABCDE1234F,ppf,,,Public Provident Fund,CONTRIBUTION,2026-04-05,1,1,150000.00,0,,,,,,,",
+      "110000000041,ABCDE1234F,nps,,SM001003,SBI NPS Scheme E Tier I,BUY,2026-04-10,10,20.00,200.00,0,SM001003,SBI Pension Funds,E,I,120,60,20",
     ].join("\n");
     const blob = new Blob([sample], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -905,11 +906,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 </div>
                 <div className="p-3 rounded-[6px] bg-[var(--cv-surface)] border border-[var(--cv-rule)] space-y-1">
                   <div className="font-semibold text-[var(--cv-ink)]">
-                    EPF, PPF &amp; Other Brokers
+                    EPF, PPF, NPS &amp; Other Brokers
                   </div>
                   <p className="text-[var(--cv-ink-muted)] leading-relaxed">
-                    Use the <strong>Chavanni CSV template</strong> above for bulk imports, or add
-                    contributions and interest payouts directly from Holdings → Add transaction.
+                    Use the <strong>Chavanni CSV template</strong> above for bulk imports
+                    (including NPS scheme columns), or add contributions and interest payouts
+                    directly from Holdings → Add transaction or the NPS panel.
                   </p>
                 </div>
               </div>

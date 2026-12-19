@@ -25,6 +25,7 @@ import {
   unmatchedUnitVerb,
 } from "../lib/unmatched";
 import { eventTypePillClass } from "./OverviewPage";
+import NpsPanel from "../components/nps/NpsPanel";
 
 type HoldingDto = components["schemas"]["HoldingDto"];
 type LotDto = components["schemas"]["LotDto"];
@@ -48,6 +49,7 @@ export interface HoldingsPageProps {
   onBulkDeleteEvents: (eventIds: number[], confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
   summary?: HoldingsSummaryResponse | null;
+  onDataChanged?: () => Promise<void>;
 }
 
 const EDIT_EVENT_TYPES = [
@@ -87,6 +89,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   onDeleteEvent,
   onBulkDeleteEvents,
   summary = null,
+  onDataChanged,
 }) => {
   const [subTab, setSubTab] = useState<"positions" | "lots" | "events">("positions");
   const [posFilter, setPosFilter] = useState<PosFilter>("all");
@@ -192,6 +195,11 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <div className="min-w-[165px]">
               <div className="font-semibold text-[var(--cv-ink)] flex items-center gap-1.5">
                 <span className="truncate max-w-[215px]">{h.name}</span>
+                {h.nps_details?.locked && (
+                  <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)] shrink-0">
+                    Locked
+                  </span>
+                )}
                 {h.plan_type === "regular" && (
                   <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] shrink-0">
                     Regular
@@ -765,6 +773,8 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           <span className="font-semibold text-[var(--cv-ink)]">Export → Full ledger archive</span>.
         </div>
       </div>
+
+      <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
 
       {/* Scope Totals Ribbon */}
       {subTab === "positions" && holdings.length > 0 && (

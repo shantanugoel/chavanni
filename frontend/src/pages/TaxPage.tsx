@@ -1701,7 +1701,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     </div>
                     {r.unsupported && (
                       <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] whitespace-nowrap">
-                        Unsupported{ r.upper_limit ? " · upper limit" : ""}
+                        {r.status === "nps_tax_unsupported"
+                          ? r.unsupported_note || "NPS tax isn't supported yet"
+                          : `Unsupported${r.upper_limit ? " · upper limit" : ""}`}
                       </span>
                     )}
                     <QualityBadge

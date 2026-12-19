@@ -34,7 +34,7 @@ from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     remove_ignored_instrument,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_for_id
 from chavanni.core.scheduler import get_job_schedules, update_job_schedule
 from chavanni.core.secrets import SecretKeyError, list_secret_names, set_secret
@@ -95,7 +95,7 @@ def _token_pans(conn: sqlite3.Connection, pan_id_list: list[str] | None) -> list
         return None
     labels = {str(r["pan_id"]): str(r["label"]) for r in conn.execute("SELECT pan_id, label FROM pans")}
     return [
-        McpTokenPanDto(pan_id=pid, label=redact_pans(labels.get(pid, "Removed PAN")))
+        McpTokenPanDto(pan_id=pid, label=redact_text(labels.get(pid, "Removed PAN")))
         for pid in pan_id_list
     ]
 
@@ -236,7 +236,7 @@ def upsert_pan(body: PanUpsertRequest, request: Request, conn: DbDep) -> PanDto:
         )
         row = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (pan,)).fetchone()
     return PanDto(
-        pan=pan, pan_id=row["pan_id"], label=redact_pans(label), is_primary=body.is_primary
+        pan=pan, pan_id=row["pan_id"], label=redact_text(label), is_primary=body.is_primary
     )
 
 
@@ -260,7 +260,7 @@ def rename_pan(
             "UPDATE pans SET label = ?, is_primary = ? WHERE pan = ?",
             (label, 1 if is_prim else 0, clean_pan),
         )
-    return PanDto(pan=clean_pan, pan_id=row["pan_id"], label=redact_pans(label), is_primary=is_prim)
+    return PanDto(pan=clean_pan, pan_id=row["pan_id"], label=redact_text(label), is_primary=is_prim)
 
 
 @router.post("/api/settings/accounts/{account_id}/reassign-pan", tags=["settings"])

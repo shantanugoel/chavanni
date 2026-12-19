@@ -38,6 +38,8 @@ DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 # Units are held but there is no current price, so their value and return cannot be worked out
 # (issue #111).
 PRICE_MISSING = "price_missing"
+# NPS withdrawals, exit/annuity tax and Tier II sales are not computed yet.
+NPS_TAX_UNSUPPORTED = "nps_tax_unsupported"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -417,6 +419,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/inbox?tab=jobs",
         "Open Auto-sync & backups",
     ),
+    NPS_TAX_UNSUPPORTED: ReasonSpec(
+        NPS_TAX_UNSUPPORTED,
+        "NPS tax isn't supported yet",
+        "NPS withdrawals, exit and annuity tax and Tier II sales are not computed yet. No tax "
+        "or gain figure is shown for them; check the rules and your NPS statement with a tax "
+        "professional.",
+        UNKNOWN,
+        None,
+        None,
+    ),
     UNMATCHED_DISPOSAL: ReasonSpec(
         UNMATCHED_DISPOSAL,
         "No matching purchase",
@@ -603,6 +615,7 @@ REASON_ORDER: tuple[str, ...] = (
     DISPOSAL_VALUE_UNKNOWN,
     PRICE_MISSING,
     UNMATCHED_DISPOSAL,
+    NPS_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
     UNITS_MISMATCH,
     PRICE_STALE,
@@ -651,10 +664,17 @@ _REALIZED_CODES = frozenset(
         BONUS_STRIPPING,
         SGB_MATURITY_UNKNOWN,
         TAX_RULE_UNSUPPORTED,
+        NPS_TAX_UNSUPPORTED,
     }
 )
 _TAX_CODES = _REALIZED_CODES | frozenset(
-    {HOLDING_PERIOD_UNVERIFIED, CLASSIFICATION_GUESSED, FMV_2018_MISSING, TAX_RULE_UNSUPPORTED}
+    {
+        HOLDING_PERIOD_UNVERIFIED,
+        CLASSIFICATION_GUESSED,
+        FMV_2018_MISSING,
+        TAX_RULE_UNSUPPORTED,
+        NPS_TAX_UNSUPPORTED,
+    }
 )
 _XIRR_CODES = frozenset(RETURN_LEFT_OUT_LABELS) | frozenset(
     {PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
@@ -1150,6 +1170,7 @@ def quality_payload(
 
 PRICE_STALE_KIND_KEY: dict[str, str] = {
     "mutual_fund": "amfi_nav",
+    "nps": "amfi_nav",
     "equity": "nse_bhavcopy",
     "etf": "nse_bhavcopy",
     "sgb": "nse_bhavcopy",
@@ -1430,8 +1451,11 @@ def lot_quality(
             rule_note = ctx_note
     if guessed:
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
-    if getattr(lot, "split_date", None) is not None or (
-        rule_note and not (guessed and _guess_only_note(rule_note))
+    inst_lot = ledger.instruments.get(lot.instrument_id)
+    nps_lot = inst_lot is not None and inst_lot.effective_kind == "nps"
+    if not nps_lot and (
+        getattr(lot, "split_date", None) is not None
+        or (rule_note and not (guessed and _guess_only_note(rule_note)))
     ):
         reasons.append(
             make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
@@ -1666,12 +1690,17 @@ def holding_quality(
 
         split_lots: list = []
         guessed_lots: list = []
+        inst_h = ledger.instruments.get(h.instrument_id)
+        nps_holding = inst_h is not None and inst_h.effective_kind == "nps"
         for lot in lots:
             decision, note, cls = open_lot_tax_context(ledger, lot, price=unit_price)
             guessed = classification_guessed or cls.guessed or _is_guessed(lot)
             if guessed:
                 guessed_lots.append(lot)
-            if lot.split_date is not None or (note and not (guessed and _guess_only_note(note))):
+            if not nps_holding and (
+                lot.split_date is not None
+                or (note and not (guessed and _guess_only_note(note)))
+            ):
                 split_lots.append((lot, note))
         if guessed_lots:
             units = sum((lot.remaining_units for lot in guessed_lots), _ZERO)
@@ -1888,7 +1917,9 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     ]
     if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
-    if getattr(row, "unsupported", False):
+    if getattr(row, "unsupported", False) and NPS_TAX_UNSUPPORTED not in getattr(
+        row, "reasons", ()
+    ):
         reasons.append(
             make_reason(
                 TAX_RULE_UNSUPPORTED,

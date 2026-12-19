@@ -362,7 +362,7 @@ def test_bucket_filtering_stocks_etfs_mfs_across_endpoints(tmp_path: Path) -> No
         assert mfs and {h["kind"] for h in mfs} == {"mutual_fund"}
 
         fixed = client.get("/api/holdings?bucket=fixed_gold").json()
-        assert fixed and {h["kind"] for h in fixed} <= {"sgb", "epf", "ppf", "custom"}
+        assert fixed and {h["kind"] for h in fixed} <= {"sgb", "epf", "ppf", "custom", "nps"}
 
         both = client.get("/api/holdings?bucket=equity").json()
         assert {h["kind"] for h in both} == {"equity", "etf"}

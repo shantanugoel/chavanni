@@ -162,6 +162,8 @@ def classify_asset_label(
     text = f"{category or ''} {sub_category or ''} {name} {ticker or ''}".lower()
     if kind in ("epf", "ppf"):
         return "Provident & Fixed (EPF/PPF)"
+    if kind == "nps":
+        return "NPS (Retirement)"
     if kind == "sgb":
         return "Gold & SGB"
     if kind == "etf":
@@ -191,7 +193,7 @@ class PanInfo:
 @dataclass(frozen=True, slots=True)
 class Account:
     id: int
-    kind: str  # mf_folio | demat | broker | fixed_income | manual
+    kind: str  # mf_folio | demat | broker | fixed_income | manual | nps
     institution: str
     external_id: str
     owner_pan: str | None
@@ -199,6 +201,13 @@ class Account:
     owner_confirmed_at: str | None
     status: str
     superseded_by: int | None
+
+    @property
+    def display_label(self) -> str:
+        """Label safe for screens, previews, logs and MCP (masks an NPS PRAN)."""
+        from chavanni.core.account_labels import account_label
+
+        return account_label(self.institution, self.external_id, self.kind)
 
 
 @dataclass(frozen=True, slots=True)
