@@ -42,6 +42,7 @@ from chavanni.core.ledger.fmv_2018 import (
     format_fmv_value,
 )
 from chavanni.core.ledger.isin_history import (
+    clean_isin,
     instrument_group_ids,
     isin_map,
     resolve_isin_row,
@@ -986,6 +987,22 @@ def bulk_remove_events(
     return BulkDeleteEventsResponse(reversed_events=cnt, message=message)
 
 
+
+def _keep_unchanged_new_company(conn: sqlite3.Connection, row: sqlite3.Row, payload: dict) -> None:
+    """Keep the saved new company when an edit leaves its ISIN as it is.
+
+    Looking the ISIN up again would give the other side of an ISIN link made after the action.
+    """
+    if row["new_instrument_id"] is None or payload.get("new_instrument_id") is not None:
+        return
+    target = conn.execute(
+        "SELECT isin FROM instruments WHERE id = ?", (row["new_instrument_id"],)
+    ).fetchone()
+    requested = clean_isin(payload.get("new_isin"))
+    if target is not None and requested and requested == clean_isin(target["isin"]):
+        payload["new_instrument_id"] = row["new_instrument_id"]
+
+
 @router.post(
     "/api/instruments/{instrument_id}/remove",
     response_model=RemoveInstrumentResponse,
@@ -1312,16 +1329,7 @@ def update_corporate_action(
     row = conn.execute("SELECT * FROM corporate_actions WHERE id = ?", (action_id,)).fetchone()
     if row is None or row["retired_at"] is not None:
         raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
-    old_detail = json.loads(row["detail"] or "{}")
     merged_body = body.model_dump()
-    old_target_isin = None
-    if row["new_instrument_id"] is not None:
-        trow = conn.execute(
-            "SELECT isin FROM instruments WHERE id = ?", (row["new_instrument_id"],)
-        ).fetchone()
-        old_target_isin = trow["isin"] if trow is not None else None
-    if old_target_isin is None:
-        old_target_isin = old_detail.get("new_isin")
     if (
         row["action_kind"] in ("MERGER", "DEMERGER")
         and row["new_instrument_id"] is not None
@@ -1343,6 +1351,7 @@ def update_corporate_action(
             detail="An ISIN change needs the new ISIN. An edit can't clear it; delete this "
             "action and add it again.",
         )
+    _keep_unchanged_new_company(conn, row, merged_body)
     draft = _draft_from(
         CorporateActionRequest(
             instrument_id=row["instrument_id"],
@@ -1447,6 +1456,7 @@ def preview_corporate_action(
                 detail="An ISIN change needs the new ISIN. An edit can't clear it; delete this "
                 "action and add it again.",
             )
+        _keep_unchanged_new_company(conn, old, payload)
         body = CorporateActionPreviewRequest(**payload)
     draft = _draft_from(body)
     as_of = ledger_cache.get().as_of

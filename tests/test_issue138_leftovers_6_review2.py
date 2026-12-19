@@ -362,3 +362,68 @@ def test_negative_convention_still_needs_a_proof_sale(tmp_path: Path) -> None:
     prev = t40.preview_mapped(conn, raw, "proof.csv", mapping)
     assert [d.event.amount for d in prev.diff_events] == [D("10400.00"), D("15.00")]
     conn.close()
+
+
+@pytest.mark.parametrize(("kind", "old_cost"), [("DEMERGER", "3000"), ("MERGER", "11000")])
+def test_editing_an_action_entered_before_the_link_keeps_its_own_new_company(
+    tmp_path: Path, kind: str, old_cost: str
+) -> None:
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Old Ltd", isin="INE000A01011")
+    new = world.instrument(name="New Ltd", isin="INE000A01029")
+    parent = world.instrument(name="Parent Ltd", isin="INE000A01037")
+    world.buy(world.acc_a, old, "2020-01-10", "10", "1000")
+    world.buy(world.acc_a, new, "2020-01-10", "5", "500")
+    world.buy(world.acc_a, parent, "2020-01-10", "100", "10000")
+    body = {"ex_date": "2021-01-01", "ratio_num": "1", "ratio_den": "10"}
+    if kind == "DEMERGER":
+        body["retained_cost_pct"] = "80"
+    action_id = create_action(
+        world.conn,
+        parse_draft(instrument_id=parent, action_kind=kind, new_instrument_id=old, **body),
+    )
+    link_id = _link(world.conn, old, new)
+    edit = {**body, "ratio_den": "5", "new_isin": "INE000A01011", "new_name": "Old Ltd"}
+    with world.client() as client:
+        client.headers["origin"] = "https://localhost"
+        preview = client.post(
+            "/api/corporate-actions/preview",
+            json={**edit, "instrument_id": parent, "action_kind": kind, "replaces_id": action_id},
+        )
+        assert preview.status_code == 200, preview.text
+        saved = client.put(f"/api/corporate-actions/{action_id}", json=edit)
+        assert saved.status_code == 200, saved.text
+    delete_action(world.conn, link_id)
+    # 100 / 5 = 20 shares go to Old Ltd, on top of its own 10; New Ltd keeps its 5.
+    held = _held(world.conn)
+    assert held[old] == (D("30"), D(old_cost))
+    assert held[new] == (D("5"), D("500"))
+    names = dict(world.conn.execute("SELECT id, name FROM instruments").fetchall())
+    assert (names[old], names[new]) == ("Old Ltd", "New Ltd")
+    world.conn.close()
+
+
+def test_changing_the_new_company_of_an_action_never_renames_the_other_company(
+    tmp_path: Path,
+) -> None:
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Old Ltd", isin="INE000A01011")
+    other = world.instrument(name="Other Ltd", isin="INE000A01029")
+    parent = world.instrument(name="Parent Ltd", isin="INE000A01037")
+    world.buy(world.acc_a, parent, "2020-01-10", "100", "10000")
+    body = {"ex_date": "2021-01-01", "ratio_num": "1", "ratio_den": "10"}
+    action_id = create_action(
+        world.conn,
+        parse_draft(instrument_id=parent, action_kind="MERGER", new_instrument_id=old, **body),
+    )
+    with world.client() as client:
+        client.headers["origin"] = "https://localhost"
+        saved = client.put(
+            f"/api/corporate-actions/{action_id}",
+            json={**body, "new_isin": "INE000A01029", "new_name": "Old Ltd"},
+        )
+        assert saved.status_code == 200, saved.text
+    assert _held(world.conn)[other][0] == D("10")
+    names = dict(world.conn.execute("SELECT id, name FROM instruments").fetchall())
+    assert (names[old], names[other]) == ("Old Ltd", "Other Ltd")
+    world.conn.close()

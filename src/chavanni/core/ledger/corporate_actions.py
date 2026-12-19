@@ -811,7 +811,12 @@ def _resolve_target_company(
             )
         target_name = str(target_row["name"]).strip() or target_isin or ""
         wanted_name = (draft.new_name or "").strip()
-        if ignoring_id is not None and wanted_name and wanted_name != target_name:
+        # An edit may rename its own new company, never another one that its ISIN now leads to.
+        edited = conn.execute(
+            "SELECT new_instrument_id FROM corporate_actions WHERE id = ?", (ignoring_id,)
+        ).fetchone()
+        own_target = edited is not None and edited["new_instrument_id"] == target_row["id"]
+        if own_target and wanted_name and wanted_name != target_name:
             conn.execute(
                 "UPDATE instruments SET name = ? WHERE id = ?",
                 (wanted_name, int(target_row["id"])),
