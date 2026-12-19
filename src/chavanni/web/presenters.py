@@ -7,7 +7,6 @@ import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi import (
@@ -53,14 +52,23 @@ from chavanni.core.sgb import (
     effective_sgb_details,
 )
 from chavanni.web.schemas import (
+    AllocationRowDto,
+    BreakdownSliceDto,
     CorporateActionDto,
     CorporateActionEffectDto,
     CorporateActionPreviewAccountDto,
     CorporateActionPreviewResponse,
+    FreshnessChipDto,
     HoldingDto,
+    MonthlyCashflowDto,
+    OverviewHoldingDto,
+    OverviewResponse,
     QualityDto,
     RecentEventDto,
+    ReturnsLeftOutDto,
+    RiskNoteDto,
     SgbDetailsDto,
+    TwrPointDto,
     UnmatchedSaleDto,
 )
 
@@ -645,36 +653,169 @@ def _sold_out_holding(
     )
 
 
-def _bucket_label(bucket: str) -> str:
-    return {
-        "mutual_funds": "Mutual Funds",
-        "stocks": "Stocks",
-        "etfs": "ETFs",
-        "equity": "Stocks & ETFs",
-        "fixed_gold": "Fixed & Gold",
-    }.get(bucket, bucket.replace("_", " ").title())
+def overview_response(data, ledger: Ledger) -> OverviewResponse:
+    """Build the Overview response DTO from the core calculation result."""
+    from chavanni.core.analytics.overview import OverviewData
 
-
-def _period_start(period: str, today: date) -> date:
-    if period == "1M":
-        return today - timedelta(days=30)
-    if period == "6M":
-        return today - timedelta(days=182)
-    if period == "1Y":
-        return today - timedelta(days=365)
-    if period == "FY":
-        yr = today.year if today.month >= 4 else today.year - 1
-        return date(yr, 4, 1)
-    if period == "CY":
-        return date(today.year, 1, 1)
-    return date(2000, 1, 1)
-
-
-def _fmt_inr_lead(val: Decimal) -> str:
-    abs_v = abs(val)
-    sign = "−" if val < ZERO else ""
-    if abs_v >= Decimal("10000000"):
-        return f"{sign}₹{(abs_v / Decimal('10000000')):.2f} Cr"
-    if abs_v >= Decimal("100000"):
-        return f"{sign}₹{(abs_v / Decimal('100000')):.2f} L"
-    return f"{sign}₹{abs_v:,.0f}"
+    assert isinstance(data, OverviewData)
+    return OverviewResponse(
+        as_of=data.as_of,
+        scope_label=data.scope_label,
+        net_worth=data.net_worth,
+        total_invested=data.total_invested,
+        total_gain=data.total_gain,
+        total_gain_pct=data.total_gain_pct,
+        bonus_stripping_adjustment=data.bonus_stripping_adjustment,
+        day_change=data.day_change,
+        day_change_pct=data.day_change_pct,
+        day_change_holdings_count=data.day_change_holdings_count,
+        day_change_dates=data.day_change_dates,
+        twr_pct=data.twr_pct,
+        twr_annualised=data.twr_annualised,
+        benchmark_twr_pct=data.benchmark_twr_pct,
+        xirr_pct=data.xirr_pct,
+        xirr_annualised=data.xirr_annualised,
+        xirr_multi_root_warning=data.xirr_multi_root_warning,
+        lead_sentence=data.lead_sentence,
+        freshness_chips=[
+            FreshnessChipDto(
+                source_kind=c.source_kind,
+                label=c.label,
+                last_date=c.last_date,
+                age_days=c.age_days,
+                stale=c.stale,
+                last_checked_at=c.last_checked_at,
+            )
+            for c in data.freshness_chips
+        ],
+        allocation_rows=[
+            AllocationRowDto(
+                label=r.label,
+                cost_basis=r.cost_basis,
+                market_value=r.market_value,
+                pct=r.pct,
+                day_change=r.day_change,
+                unrealized_gain=r.unrealized_gain,
+                unrealized_gain_pct=r.unrealized_gain_pct,
+                bonus_stripping_adjustment=r.bonus_stripping_adjustment,
+                cost_unknown_count=r.cost_unknown_count,
+                cost_unknown_value=r.cost_unknown_value,
+                unpriced_count=r.unpriced_count,
+                quality=_quality_dto(r.quality, pan_id=data.quality_pan_id),
+            )
+            for r in data.allocation_rows
+        ],
+        twr_series=[
+            TwrPointDto(
+                as_of=p.as_of,
+                portfolio_value=p.portfolio_value,
+                invested=p.invested,
+                twr_pct=p.twr_pct,
+                benchmark_pct=p.benchmark_pct,
+            )
+            for p in data.twr_series
+        ],
+        recent_events=[_event_dto(ledger, ev) for ev in data.recent_events],
+        risk_notes=[
+            RiskNoteDto(
+                note_key=n.note_key,
+                severity=n.severity,
+                title=n.title,
+                body=n.body,
+                link_path=n.link_path,
+                link_label=n.link_label,
+            )
+            for n in data.risk_notes
+        ],
+        holdings_count=data.holdings_count,
+        asset_mix=[
+            BreakdownSliceDto(label=s.label, value=s.value, pct=s.pct)
+            for s in data.asset_mix
+        ],
+        market_cap_mix=[
+            BreakdownSliceDto(label=s.label, value=s.value, pct=s.pct)
+            for s in data.market_cap_mix
+        ],
+        sector_mix=[
+            BreakdownSliceDto(label=s.label, value=s.value, pct=s.pct)
+            for s in data.sector_mix
+        ],
+        top_holdings=[
+            OverviewHoldingDto(
+                instrument_id=h.instrument_id,
+                name=h.name,
+                kind=h.kind,
+                market_value=h.market_value,
+                cost_basis=h.cost_basis,
+                weight_pct=h.weight_pct,
+                unrealized_gain=h.unrealized_gain,
+                unrealized_gain_pct=h.unrealized_gain_pct,
+                day_change=h.day_change,
+                day_change_pct=h.day_change_pct,
+                pending_bonus_note=h.pending_bonus_note,
+            )
+            for h in data.top_holdings
+        ],
+        top_gainers=[
+            OverviewHoldingDto(
+                instrument_id=h.instrument_id,
+                name=h.name,
+                kind=h.kind,
+                market_value=h.market_value,
+                cost_basis=h.cost_basis,
+                weight_pct=h.weight_pct,
+                unrealized_gain=h.unrealized_gain,
+                unrealized_gain_pct=h.unrealized_gain_pct,
+                day_change=h.day_change,
+                day_change_pct=h.day_change_pct,
+                pending_bonus_note=h.pending_bonus_note,
+            )
+            for h in data.top_gainers
+        ],
+        top_losers=[
+            OverviewHoldingDto(
+                instrument_id=h.instrument_id,
+                name=h.name,
+                kind=h.kind,
+                market_value=h.market_value,
+                cost_basis=h.cost_basis,
+                weight_pct=h.weight_pct,
+                unrealized_gain=h.unrealized_gain,
+                unrealized_gain_pct=h.unrealized_gain_pct,
+                day_change=h.day_change,
+                day_change_pct=h.day_change_pct,
+                pending_bonus_note=h.pending_bonus_note,
+            )
+            for h in data.top_losers
+        ],
+        monthly_cashflows=[
+            MonthlyCashflowDto(
+                month_key=m.month_key,
+                label=m.label,
+                inflow=m.inflow,
+                outflow=m.outflow,
+                net=m.net,
+            )
+            for m in data.monthly_cashflows
+        ],
+        cost_unknown_count=data.cost_unknown_count,
+        cost_unknown_value=data.cost_unknown_value,
+        unpriced_count=data.unpriced_count,
+        xirr_excluded_count=data.xirr_excluded_count,
+        pending_bonus_note=data.pending_bonus_note,
+        twr_excluded_count=data.twr_excluded_count,
+        returns_left_out=[
+            ReturnsLeftOutDto(code=code, label=label, count=count, twr=twr)
+            for code, label, count, twr in data.returns_left_out
+        ],
+        net_worth_quality=_quality_dto(data.net_worth_quality, pan_id=data.quality_pan_id),
+        day_change_quality=_quality_dto(data.day_change_quality, pan_id=data.quality_pan_id),
+        invested_quality=_quality_dto(data.invested_quality, pan_id=data.quality_pan_id),
+        gain_quality=_quality_dto(data.gain_quality, pan_id=data.quality_pan_id),
+        xirr_quality=_quality_dto(data.xirr_quality, pan_id=data.quality_pan_id),
+        twr_quality=_quality_dto(data.twr_quality, pan_id=data.quality_pan_id),
+        price_dates=list(data.price_dates),
+        statement_dates=dict(data.statement_dates),
+        import_dates=dict(data.import_dates),
+        look_through_dates=list(data.look_through_dates),
+    )
