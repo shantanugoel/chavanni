@@ -78,3 +78,21 @@ def test_a_cell_longer_than_excel_allows_is_refused_by_both_readers():
         mapped_columns.load_table(raw, "a.xlsx")
     allowed = _with_long_text(_book([TRADE_HEADINGS, trade]), "MARKER", MAX_CELL_CHARS)
     assert len(mapped_columns.load_table(allowed, "a.xlsx").rows) == 1
+
+
+def test_one_long_text_used_in_many_rows_is_refused_by_both_readers():
+    trades = [["MARKER", "INE001A01036", "2026-04-10", "NSE", "EQ", "EQ", "buy", "false", 10, 100,
+               str(n), "2", "2026-04-10T10:00:00"] for n in range(400)]
+    raw = _with_long_text(_book([TRADE_HEADINGS, *trades]), "MARKER", 30_000)
+    assert len(raw) < 100_000
+    with pytest.raises(IngestionError, match="very long text"):
+        parse_zerodha_tradebook(raw, is_xlsx=True)
+    with pytest.raises(IngestionError, match="very long text"):
+        mapped_columns.load_table(raw, "a.xlsx")
+    ordinary = _with_long_text(_book([TRADE_HEADINGS, *trades]), "MARKER", 60)
+    assert len(mapped_columns.load_table(ordinary, "a.xlsx").rows) == 400
+
+
+def test_a_file_name_that_is_not_valid_utf8_still_gets_guidance():
+    raw = _book([["Date", "Qty", "Price"], [1, 2, 3]])
+    assert file_guidance.inspect_file(raw, "made-up-\udcff.xlsx").columns == ("Date", "Qty", "Price")

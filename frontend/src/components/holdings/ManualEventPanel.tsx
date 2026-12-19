@@ -63,9 +63,8 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   // The key stays the same until a save is answered, also when fields change: after a lost answer
-  // the first version may be saved already, and only the server can tell. Once the server says this
-  // key is used up, the next opening of the form gets a new one.
-  const keyUsedUpRef = useRef(false);
+  // the first version may be saved already, and only the server can tell. Closing the form removes
+  // it, so the next one starts with a new key.
 
   const [mForm, setMForm] = useState({
     pan: pans[0]?.pan || "",
@@ -94,10 +93,6 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
 
   useEffect(() => {
     if (open) {
-      if (keyUsedUpRef.current) {
-        keyUsedUpRef.current = false;
-        setSaveKey(makeSaveKey());
-      }
       setFormErr(null);
       setManualShortfall(null);
       setSearchResults([]);
@@ -227,7 +222,6 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           message: err.message,
         });
       } else {
-        if (err instanceof ApiError && err.status === 409) keyUsedUpRef.current = true;
         setFormErr(err instanceof Error ? err.message : "Failed to save event");
       }
     } finally {

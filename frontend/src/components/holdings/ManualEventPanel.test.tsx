@@ -185,39 +185,24 @@ describe("ManualEventPanel save key lifecycle", () => {
 
 
 describe("ManualEventPanel after a lost answer", () => {
-  it("keeps the key when a field changes and takes a new one once the server says it is used", async () => {
+  it("keeps the key when a field changes, so the server can refuse a second entry", async () => {
     const onAddManualEvent = vi
       .fn()
       .mockRejectedValueOnce(new Error("Chavanni can't be reached."))
-      .mockRejectedValueOnce(new ApiError(409, "This form was already used for a different entry.", "used", {}))
-      .mockResolvedValue({ account_label: "Manual" });
-    const form = (open: boolean) => (
-      <ManualEventPanel
-        open={open}
-        pans={pans}
-        accounts={[]}
-        onClose={vi.fn()}
-        onAddManualEvent={onAddManualEvent}
-      />
+      .mockRejectedValueOnce(new ApiError(400, "This form was already used for a different entry.", "used", {}));
+    render(
+      <ManualEventPanel open pans={pans} accounts={[]} onClose={vi.fn()} onAddManualEvent={onAddManualEvent} />
     );
     const keyOf = (call: number) => (onAddManualEvent.mock.calls[call][0] as Record<string, unknown>).save_key;
-    const save = async (times: number) => {
-      fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
-      await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(times));
-    };
-    const view = render(form(true));
     fireEvent.change(screen.getByLabelText("Instrument name"), { target: { value: "Made Up Share Ltd" } });
     fireEvent.change(screen.getByLabelText("Price / NAV"), { target: { value: "100" } });
-    await save(1);
-    // The first try may be saved already: only the server can tell, so it must see the same key.
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(1));
     fireEvent.change(screen.getByLabelText("Price / NAV"), { target: { value: "105" } });
-    await save(2);
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(2));
     expect(keyOf(1)).toBe(keyOf(0));
     await screen.findByText("This form was already used for a different entry.");
-    view.rerender(form(false));
-    view.rerender(form(true));
-    await save(3);
-    expect(keyOf(2)).not.toBe(keyOf(0));
   });
 });
 

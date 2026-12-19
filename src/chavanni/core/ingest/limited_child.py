@@ -161,7 +161,8 @@ def run_limited_job(
         "memory_bytes": memory,
         "cpu_seconds": cpu,
     }
-    header_bytes = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # Plain ASCII: a file name from the command line may hold bytes that are not valid UTF-8.
+    header_bytes = json.dumps(header, separators=(",", ":")).encode("ascii")
     payload = (
         len(header_bytes).to_bytes(_HEADER_BYTES, "big") + header_bytes + data
     )
