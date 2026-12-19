@@ -95,6 +95,10 @@ class HealthResponse(BaseModel):
 class AuthStatusResponse(BaseModel):
     authenticated: bool
     scope: str | None = None
+    data_mode: str = Field(
+        default="real",
+        description="Which data set the web app is showing: real or sample.",
+    )
     has_passkeys: bool
     rp_id: str | None = Field(
         default=None,
@@ -151,8 +155,19 @@ class MetaResponse(BaseModel):
     available_fys: list[str]
     current_fy: str
     as_of: str
+    data_mode: str = Field(
+        default="real",
+        description="Which data set this response comes from: real or sample.",
+    )
     corporate_action_allotment_lead_days: int = Field(
         description="How many days after today a bonus's allotment date may be (from the backend)."
+    )
+
+
+class DataModeResponse(BaseModel):
+    data_mode: str = Field(description="real or sample")
+    sample_database_path: str | None = Field(
+        default=None, description="Where the disposable sample database lives, when active."
     )
 
 

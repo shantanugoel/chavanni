@@ -208,3 +208,44 @@ export const ADD_BUY_CSV = [
   ),
   "",
 ].join("\n");
+
+export const ONE_PAN = {
+  account: "E2E-ONE-DEMAT",
+  pan: "AAAAA1111A",
+  ticker: "CHVONE",
+  name: "Chavanni One PAN Ltd",
+  buyDate: "2025-04-10",
+  sellDate: "2025-06-10",
+  buyUnits: 10,
+  sellUnits: 5,
+  buyPrice: 100,
+  sellPrice: 120,
+  currentPrice: 120,
+} as const;
+
+export const ONE_PAN_CSV = [
+  HEADER,
+  row(
+    ONE_PAN.account,
+    ONE_PAN.pan,
+    ONE_PAN.ticker,
+    ONE_PAN.name,
+    "BUY",
+    ONE_PAN.buyDate,
+    ONE_PAN.buyUnits,
+    ONE_PAN.buyPrice,
+    ONE_PAN.buyUnits * ONE_PAN.buyPrice
+  ),
+  row(
+    ONE_PAN.account,
+    ONE_PAN.pan,
+    ONE_PAN.ticker,
+    ONE_PAN.name,
+    "SELL",
+    ONE_PAN.sellDate,
+    ONE_PAN.sellUnits,
+    ONE_PAN.sellPrice,
+    ONE_PAN.sellUnits * ONE_PAN.sellPrice
+  ),
+  "",
+].join("\n");

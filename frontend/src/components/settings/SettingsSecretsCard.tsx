@@ -27,7 +27,7 @@ export const SettingsSecretsCard: React.FC<{
 }) => (
           <div className="cv-card p-5 space-y-3">
             <h2 className="text-[15px] font-semibold">
-              Encrypted Secrets &amp; CAS PDF Passwords (AES-256-GCM)
+              Encrypted Secrets &amp; CAS PDF Passwords
             </h2>
             <p className="text-[12px] text-[var(--cv-ink-muted)]">
               Secrets prefixed with <span className="font-mono-code">cas_password</span> are tried

@@ -8,7 +8,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { HOLDING, SEED_CSV, TAX_PEOPLE, UNKNOWN_TAX_PERSON } from "./testData";
+import {
+  HOLDING,
+  ONE_PAN,
+  ONE_PAN_CSV,
+  SEED_CSV,
+  TAX_PEOPLE,
+  UNKNOWN_TAX_PERSON,
+} from "./testData";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const E2E_DIR = path.join(REPO_ROOT, "frontend", "e2e");
@@ -341,7 +348,7 @@ async function waitForExit(proc: ChildProcess, ms: number): Promise<boolean> {
   ]);
 }
 
-async function stopServer(server: AppServer): Promise<void> {
+async function stopServerProcess(server: AppServer): Promise<void> {
   const proc = server.process;
   if (!proc) return;
   if (await waitForExit(proc, 0)) return;
@@ -352,7 +359,7 @@ async function stopServer(server: AppServer): Promise<void> {
   }
 }
 
-async function startServer(): Promise<AppServer> {
+export async function startServer(options: StartServerOptions = {}): Promise<AppServer> {
   if (!fs.existsSync(BUILD_INDEX)) {
     throw new Error(
       "The frontend is not built. Run `pnpm --dir frontend build` (or `pnpm --dir frontend test:e2e`)."
@@ -364,23 +371,38 @@ async function startServer(): Promise<AppServer> {
   const probe = new AppServer(temp, watcher, "");
   try {
     probe.runCli(["migrate", "--yes"]);
-    probe.runCli(["seed-demo"]);
-    const seedPath = path.join(temp.root, "seed-data.csv");
-    fs.writeFileSync(seedPath, SEED_CSV, { mode: 0o600 });
-    const imported = probe.runPython([SEED_DATA_SCRIPT, seedPath]);
-    if (!imported.includes("Committed import #")) {
-      throw new Error(`The browser-test seed data was not imported:\n${imported}`);
+    const dataset = options.dataset ?? "default";
+    const importCsv = (name: string, csv: string) => {
+      const seedPath = path.join(temp.root, name);
+      fs.writeFileSync(seedPath, csv, { mode: 0o600 });
+      const imported = probe.runPython([SEED_DATA_SCRIPT, seedPath]);
+      if (!imported.includes("Committed import #")) {
+        throw new Error(`The browser-test seed data was not imported:\n${imported}`);
+      }
+    };
+    if (dataset === "default") {
+      probe.runCli(["seed-demo"]);
+      importCsv("seed-data.csv", SEED_CSV);
+      const pricePairs = [
+        `${HOLDING.ticker}=${HOLDING.earlierPrice},${HOLDING.currentPrice}`,
+        ...TAX_PEOPLE.map((person) => `${person.ticker}=${person.buyPrice}`),
+        `${UNKNOWN_TAX_PERSON.ticker}=${UNKNOWN_TAX_PERSON.sellPrice}`,
+      ];
+      probe.runPython([
+        SEED_PRICES_SCRIPT,
+        path.join(temp.env.CHAVANNI_DATA_DIR ?? "", "chavanni.db"),
+        ...pricePairs,
+      ]);
+    } else if (dataset === "two_pan") {
+      probe.runCli(["seed-demo"]);
+    } else if (dataset === "one_pan") {
+      importCsv("one-pan.csv", ONE_PAN_CSV);
+      probe.runPython([
+        SEED_PRICES_SCRIPT,
+        path.join(temp.env.CHAVANNI_DATA_DIR ?? "", "chavanni.db"),
+        `${ONE_PAN.ticker}=100.00,${ONE_PAN.currentPrice.toFixed(2)}`,
+      ]);
     }
-    const pricePairs = [
-      `${HOLDING.ticker}=${HOLDING.earlierPrice},${HOLDING.currentPrice}`,
-      ...TAX_PEOPLE.map((person) => `${person.ticker}=${person.buyPrice}`),
-      `${UNKNOWN_TAX_PERSON.ticker}=${UNKNOWN_TAX_PERSON.sellPrice}`,
-    ];
-    probe.runPython([
-      SEED_PRICES_SCRIPT,
-      path.join(temp.env.CHAVANNI_DATA_DIR ?? "", "chavanni.db"),
-      ...pricePairs,
-    ]);
     const probeSession = probe.createSession();
     probe.assertNoOutside("during test setup");
 
@@ -407,14 +429,14 @@ async function startServer(): Promise<AppServer> {
       candidate.attach(proc);
       if (await waitForOwnServer(candidate, proc, probeSession)) {
         if (!fs.existsSync(temp.hooksMarker)) {
-          await stopServer(candidate);
+          await stopServerProcess(candidate);
           throw new Error("The Python test hooks did not load in the web server process.");
         }
         candidate.assertNoOutside("while starting the web server");
         return candidate;
       }
       lastLogs = candidate.logText;
-      await stopServer(candidate);
+      await stopServerProcess(candidate);
       if (/address already in use|Errno 98|EADDRINUSE/i.test(lastLogs)) {
         continue;
       }
@@ -424,11 +446,23 @@ async function startServer(): Promise<AppServer> {
       `Chavanni web could not bind a free port after 5 attempts:\n${lastLogs}`
     );
   } catch (err) {
-    await stopServer(probe);
+    await stopServerProcess(probe);
     await watcher.close();
     removeTempEnvironment(temp);
     throw err;
   }
+}
+
+export type DatasetKind = "default" | "empty" | "one_pan" | "two_pan";
+
+export interface StartServerOptions {
+  dataset?: DatasetKind;
+}
+
+export async function disposeServer(server: AppServer): Promise<void> {
+  await stopServerProcess(server);
+  await server.watcher.close();
+  removeTempEnvironment(server.temp);
 }
 
 export const test = base.extend<{ appServer: AppServer }>({
@@ -441,15 +475,13 @@ export const test = base.extend<{ appServer: AppServer }>({
       testError = err;
       throw err;
     } finally {
-      await stopServer(server);
       let outsideError: unknown;
       try {
         server.assertNoOutside("during the test");
       } catch (err) {
         outsideError = err;
       }
-      await server.watcher.close();
-      removeTempEnvironment(server.temp);
+      await disposeServer(server);
       if (outsideError && !testError) throw outsideError;
     }
   },

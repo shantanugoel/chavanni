@@ -60,7 +60,7 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
             setMessage(null);
             try {
               await onRunBackup();
-              setMessage("SQLite backup completed and passed integrity_check.");
+              setMessage("Backup completed and passed its consistency check.");
             } catch (err) {
               setError(err instanceof Error ? err.message : "Backup failed");
             } finally {
@@ -75,12 +75,11 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
       </div>
       <div className="space-y-1 text-[12px] text-[var(--cv-ink-muted)]">
         <div>
-          DB path:{" "}
+          Database file:{" "}
           <span className="font-mono-code text-[var(--cv-ink)] break-all">{summary?.db_path}</span>
         </div>
         <div>
-          Schema v{summary?.schema_version} · Journal:{" "}
-          <span className="font-mono-code uppercase">{summary?.journal_mode}</span> · Size:{" "}
+          Database version {summary?.schema_version} · Size:{" "}
           {summary ? `${(summary.db_size_bytes / 1024).toFixed(1)} KB` : "—"}
         </div>
       </div>

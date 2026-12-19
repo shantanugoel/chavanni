@@ -5,6 +5,7 @@ import { ApiError } from "../../lib/api";
 import type { ImportFileDto, UndoResult } from "../../lib/inbox";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { InboxErrorBanner } from "./InboxErrorBanner";
+import { sourceKindLabel } from "../../lib/sourceLabels";
 
 function isPasswordRequired(err: unknown): boolean {
   return (
@@ -97,32 +98,31 @@ export const InboxHistoryTab: React.FC<{
           </button>
         </div>
       )}
-      <div className="cv-card overflow-x-auto">
-        <table className="cv-ledger-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Filename</th>
-              <th>Source</th>
-              <th>Imported at</th>
-              <th className="num">Events</th>
-              <th>Status</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {imports.length === 0 ? (
+      {imports.length === 0 ? (
+        <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+          No statements imported yet. Import a CAS PDF or broker tradebook above and it will be
+          listed here with what it added and an option to reverse it.
+        </div>
+      ) : (
+        <div className="cv-card overflow-x-auto">
+          <table className="cv-ledger-table">
+            <thead>
               <tr>
-                <td colSpan={7} className="text-center py-6 text-[var(--cv-ink-muted)]">
-                  No statements imported yet. Drop a CAS PDF or Zerodha tradebook above.
-                </td>
+                <th>ID</th>
+                <th>Filename</th>
+                <th>Source</th>
+                <th>Imported at</th>
+                <th className="num">Events</th>
+                <th>Status</th>
+                <th>Action</th>
               </tr>
-            ) : (
-              imports.map((imp) => (
+            </thead>
+            <tbody>
+              {imports.map((imp) => (
                 <tr key={imp.id}>
                   <td className="font-mono-code">#{imp.id}</td>
                   <td className="font-semibold">{imp.filename}</td>
-                  <td>{imp.source_kind}</td>
+                  <td>{sourceKindLabel(imp.source_kind)}</td>
                   <td className="font-mono-code text-[12px]">
                     {formatIst(imp.imported_at)}
                   </td>
@@ -225,11 +225,11 @@ export const InboxHistoryTab: React.FC<{
                     </div>
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 };

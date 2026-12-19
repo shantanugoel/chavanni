@@ -140,6 +140,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data-mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Data Mode */
+        get: operations["get_data_mode_api_data_mode_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sample-data/enter": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enter Sample Data */
+        post: operations["enter_sample_data_api_sample_data_enter_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sample-data/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Leave Sample Data */
+        post: operations["leave_sample_data_api_sample_data_leave_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/meta": {
         parameters: {
             query?: never;
@@ -1285,6 +1336,12 @@ export interface components {
             authenticated: boolean;
             /** Scope */
             scope?: string | null;
+            /**
+             * Data Mode
+             * @description Which data set the web app is showing: real or sample.
+             * @default real
+             */
+            data_mode: string;
             /** Has Passkeys */
             has_passkeys: boolean;
             /**
@@ -2104,6 +2161,19 @@ export interface components {
             /** All Clear */
             all_clear: boolean;
             checked: components["schemas"]["DataHealthCheckedDto"];
+        };
+        /** DataModeResponse */
+        DataModeResponse: {
+            /**
+             * Data Mode
+             * @description real or sample
+             */
+            data_mode: string;
+            /**
+             * Sample Database Path
+             * @description Where the disposable sample database lives, when active.
+             */
+            sample_database_path?: string | null;
         };
         /** DeleteEventRequest */
         DeleteEventRequest: {
@@ -3725,6 +3795,12 @@ export interface components {
             current_fy: string;
             /** As Of */
             as_of: string;
+            /**
+             * Data Mode
+             * @description Which data set this response comes from: real or sample.
+             * @default real
+             */
+            data_mode: string;
             /**
              * Corporate Action Allotment Lead Days
              * @description How many days after today a bonus's allotment date may be (from the backend).
@@ -5648,6 +5724,66 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    get_data_mode_api_data_mode_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataModeResponse"];
+                };
+            };
+        };
+    };
+    enter_sample_data_api_sample_data_enter_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataModeResponse"];
+                };
+            };
+        };
+    };
+    leave_sample_data_api_sample_data_leave_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataModeResponse"];
                 };
             };
         };

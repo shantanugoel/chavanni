@@ -14,9 +14,10 @@ export const OverviewHero: React.FC<{
   data: OverviewResponse;
   privacy: boolean;
   syncing: boolean;
+  sampleMode?: boolean;
   onNavigate: OverviewNavigate;
   onSyncAll: () => void;
-}> = ({ data, privacy, syncing, onNavigate, onSyncAll }) => {
+}> = ({ data, privacy, syncing, sampleMode = false, onNavigate, onSyncAll }) => {
   const dayChangeDates = data.day_change_dates ?? [];
   const benchmarkDiffPp =
     data.twr_pct !== null && data.benchmark_twr_pct !== null
@@ -79,13 +80,19 @@ export const OverviewHero: React.FC<{
             </button>
             <button
               type="button"
-              disabled={syncing}
+              disabled={syncing || sampleMode}
+              title={sampleMode ? "Not available with sample data" : undefined}
               onClick={onSyncAll}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[13px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-60 transition-colors"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
               <span>{syncing ? "Syncing…" : "Sync Free Feeds"}</span>
             </button>
+            {sampleMode && (
+              <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                Feeds are off with sample data
+              </span>
+            )}
           </div>
         </div>
 

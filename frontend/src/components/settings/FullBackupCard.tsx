@@ -1,6 +1,7 @@
 import { Download, Lock, ShieldCheck } from "lucide-react";
 import React, { useState } from "react";
 import type { components } from "../../api/schema";
+import { dataModeHeaders } from "../../lib/api";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 
@@ -33,7 +34,7 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({ summary }) => {
     try {
       const res = await fetch("/api/backup/full", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...dataModeHeaders() },
         body: JSON.stringify({ passphrase }),
       });
       if (!res.ok) {
@@ -76,8 +77,8 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({ summary }) => {
           <span>Complete encrypted backup</span>
         </h2>
         <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
-          One passphrase-protected file with the database (copied consistently with SQLite&apos;s
-          online backup API), the master key, <span className="font-mono-code">config.toml</span>{" "}
+          One passphrase-protected file with a consistent copy of the database made while the app
+          keeps running, the master key, <span className="font-mono-code">config.toml</span>{" "}
           and the raw statements in{" "}
           <span className="font-mono-code break-all">
             {summary?.imports_path || "imports/"}
@@ -152,7 +153,7 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({ summary }) => {
           and statements as one pre-restore entry first.
         </p>
         <p>
-          Passkeys depend on the address the app runs at (its hostname / WebAuthn RP ID). On the same
+          Passkeys depend on the address the app runs at (its domain name or localhost). On the same
           address they work as before. If the address changed, use the recovery key under Security
           &amp; Secrets, or from a shell on the host run{" "}
           <span className="font-mono-code text-[var(--cv-ink)]">

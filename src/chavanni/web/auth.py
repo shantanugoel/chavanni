@@ -321,7 +321,9 @@ def has_passkeys(conn: sqlite3.Connection) -> bool:
     return int(row[0]) > 0
 
 
-def current_session(request: Request, conn: sqlite3.Connection, config: Config) -> SessionInfo | None:
+def current_session(
+    request: Request, conn: sqlite3.Connection, config: Config, *, touch: bool = True
+) -> SessionInfo | None:
     sid = request.cookies.get(session_cookie_name(config))
     if not sid:
         return None
@@ -333,16 +335,17 @@ def current_session(request: Request, conn: sqlite3.Connection, config: Config) 
     ).fetchone()
     if row is None or row["expires_at"] <= now:
         return None
-    try:
-        stale = now_dt - datetime.fromisoformat(row["last_seen_at"]) >= LAST_SEEN_INTERVAL
-    except ValueError:
-        stale = True
-    if stale:
+    if touch:
         try:
-            with write_tx(conn):
-                conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (now, row["id"]))
-        except sqlite3.OperationalError:
-            pass  # a busy database must not sign anyone out; try again on the next request
+            stale = now_dt - datetime.fromisoformat(row["last_seen_at"]) >= LAST_SEEN_INTERVAL
+        except ValueError:
+            stale = True
+        if stale:
+            try:
+                with write_tx(conn):
+                    conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (now, row["id"]))
+            except sqlite3.OperationalError:
+                pass  # a busy database must not sign anyone out; try again on the next request
     return SessionInfo(
         session_id=sid, scope=row["scope"], expires_at=row["expires_at"], row_id=int(row["id"])
     )
@@ -392,9 +395,46 @@ def check_origin(request: Request, config: Config) -> None:
         )
 
 
-def require_full_session(request: Request, conn: sqlite3.Connection, config: Config) -> SessionInfo:
+def require_full_session(
+    request: Request,
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    touch: bool = True,
+) -> SessionInfo:
+    """Require a full session on the real installation, whatever data set the app is showing.
+
+    Auth, passkeys, sessions and recovery belong to the real database only. A request pinned to
+    sample data checks the real session read-only so nothing done in sample mode writes a row to
+    the real database, and no security check is skipped or weakened.
+    """
+    controller = getattr(getattr(request.app, "state", None), "data_mode", None)
+    real_config = controller.real_config if controller is not None else config
+    ctx = getattr(request.state, "data_context", None)
+    if ctx is not None and ctx.mode == "sample":
+        from chavanni.core.db.connect import connect_ro
+
+        # Sample mode never writes to the real database, including session last-seen timestamps.
+        touch = False
+        auth_conn = connect_ro(real_config.db_path)
+        try:
+            return _require_full_session_on(
+                request, auth_conn, real_config, touch=touch
+            )
+        finally:
+            auth_conn.close()
+    return _require_full_session_on(request, conn, real_config, touch=touch)
+
+
+def _require_full_session_on(
+    request: Request,
+    conn: sqlite3.Connection,
+    config: Config,
+    *,
+    touch: bool,
+) -> SessionInfo:
     check_origin(request, config)
-    sess = current_session(request, conn, config)
+    sess = current_session(request, conn, config, touch=touch)
     if sess is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

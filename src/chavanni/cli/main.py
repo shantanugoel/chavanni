@@ -16,6 +16,7 @@ import uvicorn
 
 from chavanni.core.clock import now_utc, to_ist_date
 from chavanni.core.config import Config, ConfigError
+from chavanni.core.data_mode import DataModeError
 from chavanni.core.db.backup import BackupError
 from chavanni.core.db.connect import (
     SCHEMA_VERSION,
@@ -69,7 +70,15 @@ def main(argv: list[str] | None = None) -> None:
     # Everything this process creates (the raw statement `import` saves, WAL files, lock files) is
     # readable only by this user, whatever the shell's umask is.
     restrict_process_umask()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    want_sample = "--sample" in raw_argv
+    clean_argv = [arg for arg in raw_argv if arg != "--sample"]
     parser = argparse.ArgumentParser(prog="chavanni", description="Chavanni portfolio & tax workbench")
+    parser.add_argument(
+        "--sample",
+        action="store_true",
+        help="Use the sample data set instead of the real installation (where supported)",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_migrate = sub.add_parser("migrate", help="Apply SQLite schema migrations and enable WAL mode")
@@ -190,7 +199,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     p_full_backup.add_argument("file", type=Path, help="Destination file for the encrypted backup")
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args((["--sample"] if want_sample else []) + clean_argv)
     try:
         if args.command == "export-openapi":
             cfg = Config.load()
@@ -206,7 +215,53 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
+    if args.sample:
+        if args.command in ("auth", "mcp-token"):
+            print(
+                "Error: sign-in, sessions, recovery and MCP tokens belong to the real installation; "
+                "--sample cannot be used with this command.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        if args.command in ("web", "scheduler", "migrate", "export-openapi"):
+            print(
+                f"Error: --sample cannot be used with `chavanni {args.command}`. "
+                "Use it with data commands such as pans, import, run, secret, mcp, restore and backup.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        from chavanni.core.data_mode import (
+            SAMPLE_MARKER_FILENAME,
+            DataModeError,
+            ensure_sample_database,
+            sample_config,
+        )
+
+        scfg = sample_config(cfg)
+        wants_existing_only = (
+            args.command in ("pans", "mcp")
+            or (args.command == "secret" and getattr(args, "secret_cmd", None) == "list")
+        )
+        sample_ready = (
+            (scfg.data_dir / SAMPLE_MARKER_FILENAME).is_file() and scfg.db_path.is_file()
+        )
+        if wants_existing_only and not sample_ready:
+            print(
+                "No sample data yet. Open the app and choose Explore with sample data first; "
+                "nothing was created.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+        if not wants_existing_only:
+            try:
+                ensure_sample_database(cfg, fresh=False)
+            except DataModeError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                raise SystemExit(1) from exc
+        cfg = scfg
+
     if args.command == "restore":
+        _print_data_source(cfg)
         if is_encrypted_full_backup_file(args.file):
             _restore_full(cfg, args.file, allow_overwrite=args.yes)
         else:
@@ -477,6 +532,9 @@ def _restore(cfg: Config, file: Path) -> None:
     except (RestoreError, DatabaseInUseError) as exc:
         print(f"Restore refused: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except DataModeError as exc:
+        print(f"Restore refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     upgraded = (
         f", upgraded from schema version {res.source_version}"
         if res.source_version != res.restored_version
@@ -520,6 +578,9 @@ def _restore_full(cfg: Config, file: Path, *, allow_overwrite: bool) -> None:
     except (RestoreError, DatabaseInUseError, PassphraseError) as exc:
         print(f"Restore refused: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except DataModeError as exc:
+        print(f"Restore refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     print(
         f"Restored full backup {res.source} into {cfg.data_dir} "
         f"(schema version {res.restored_version})."
@@ -547,12 +608,40 @@ def _browser_url(host: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
+def _print_data_source(cfg: Config, *, to_stderr: bool = False) -> None:
+    """Say plainly which data set this command uses (issue #36)."""
+    stream = sys.stderr if to_stderr else sys.stdout
+    if cfg.sample_mode:
+        where = cfg.db_path
+        print(
+            f"Data source: sample data ({where}; real data is not used)",
+            file=stream,
+            flush=True,
+        )
+    else:
+        print(f"Data source: real data ({cfg.db_path})", file=stream, flush=True)
+
+
 def _run_command(
     args: argparse.Namespace, cfg: Config, db_state: DatabaseInspection | None = None
 ) -> None:
     if args.command == "migrate":
         _run_migrate(args, cfg)
         return
+
+    if args.command == "export-openapi":
+        # Only describes the API: it must not create or change anyone's data folders.
+        app = create_app(cfg, tighten_permissions=False)
+        schema = app.openapi()
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(schema, indent=2), encoding="utf-8")
+        print(f"Wrote OpenAPI schema to {args.output}")
+        return
+
+    if args.command == "mcp":
+        _print_data_source(cfg, to_stderr=True)
+    else:
+        _print_data_source(cfg)
 
     if args.command in ("backup-encrypted", "backup-full"):
         _prepare_nonservice_database(cfg, state=db_state)
@@ -564,6 +653,9 @@ def _run_command(
             finally:
                 conn.close()
         except (PassphraseError, BackupError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        except DataModeError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         print(
@@ -681,7 +773,11 @@ def _run_command(
 
     if args.command == "run":
         _prepare_nonservice_database(cfg, state=db_state)
-        res = run_job(cfg, args.job)
+        try:
+            res = run_job(cfg, args.job)
+        except (RuntimeError, DataModeError, BackupError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
         print(json.dumps({"job": res.job_name, "status": res.status, "summary": res.summary}, indent=2))
         return
 
@@ -791,18 +887,19 @@ def _run_command(
                     f"Committed import #{res.import_file_id}: "
                     f"inserted={res.inserted_events}, snapshots={res.inserted_snapshots}"
                 )
-                try:
-                    if import_prices.instruments_needing_prices(conn):
-                        print("Fetching prices…")
-                        refreshed = import_prices.refresh_missing_prices(conn, cfg)
-                        if refreshed["errors"]:
-                            detail = "; ".join(
-                                " ".join(str(v).split()) for v in refreshed["errors"].values()
-                            )
-                            print(f"Price fetch failed: {detail}", file=sys.stderr)
-                except Exception as exc:
-                    message = " ".join(str(exc).split()) or type(exc).__name__
-                    print(f"Price fetch failed: {message}", file=sys.stderr)
+                if not cfg.sample_mode:
+                    try:
+                        if import_prices.instruments_needing_prices(conn):
+                            print("Fetching prices…")
+                            refreshed = import_prices.refresh_missing_prices(conn, cfg)
+                            if refreshed["errors"]:
+                                detail = "; ".join(
+                                    " ".join(str(v).split()) for v in refreshed["errors"].values()
+                                )
+                                print(f"Price fetch failed: {detail}", file=sys.stderr)
+                    except Exception as exc:
+                        message = " ".join(str(exc).split()) or type(exc).__name__
+                        print(f"Price fetch failed: {message}", file=sys.stderr)
         except CommitBlockedError as exc:
             print(f"Import failed: {exc}", file=sys.stderr)
             for point in exc.missing:
@@ -843,15 +940,6 @@ def _run_command(
                 print(sess.session_id)
         finally:
             conn.close()
-        return
-
-    if args.command == "export-openapi":
-        # Only describes the API: it must not create or change anyone's data folders.
-        app = create_app(cfg, tighten_permissions=False)
-        schema = app.openapi()
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(schema, indent=2), encoding="utf-8")
-        print(f"Wrote OpenAPI schema to {args.output}")
         return
 
     if args.command == "seed-demo":

@@ -66,9 +66,9 @@ export const SettingsMcpTab: React.FC<{
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-[16px] font-semibold flex flex-wrap items-center gap-2">
-                  <span>Network Streamable HTTP MCP</span>
+                  <span>Connect AI assistants (read-only)</span>
                   <span className="px-2 py-0.5 text-[11px] rounded-[4px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]">
-                    Read-only SQLite enforced
+                    Read-only access enforced
                   </span>
                 </h2>
                 <p className="text-[12px] text-[var(--cv-ink-muted)] mt-1">

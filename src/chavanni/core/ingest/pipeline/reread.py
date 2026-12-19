@@ -695,8 +695,10 @@ def commit_reread_import(
                 "Tick to confirm that these changes will be lost."
             )
 
+    from chavanni.core.data_mode import guard_sample_write
+
     config.ensure_dirs()
-    raw_dest = config.imports_dir / preview.file_sha256
+    raw_dest = guard_sample_write(config, config.imports_dir / preview.file_sha256)
     if not raw_dest.exists():
         raw_dest.write_bytes(raw_bytes)
     return outcome.result

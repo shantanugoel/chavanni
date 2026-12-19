@@ -18,6 +18,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   activeSubTab,
   onChangeSubTab,
   privacy,
+  sampleMode = false,
   onNavigateSettings,
   onPreview,
   onRereadImport,
@@ -71,6 +72,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         setSubTab={setSubTab}
         onRunJob={onRunJob}
         s={s}
+        sampleMode={sampleMode}
       />
 
       {subTab === "upload" && (
@@ -91,6 +93,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           s={s}
           jobs={jobs}
           scheduledJobs={scheduledJobs}
+          sampleMode={sampleMode}
           onNavigateSettings={onNavigateSettings}
           onRunJob={onRunJob}
         />

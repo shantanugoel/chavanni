@@ -253,10 +253,12 @@ def _save_current(config: Config) -> tuple[Path | None, bool]:
     integrity check, is treated as damaged and copied as found. Anything else (permissions, a full
     disk, a lock held by another program) refuses the restore with nothing changed.
     """
+    from chavanni.core.data_mode import guard_sample_write
+
     live = config.db_path
     if not live.exists():
         return None, False
-    pre_dir = config.backups_dir / PRE_RESTORE_DIRNAME
+    pre_dir = guard_sample_write(config, config.backups_dir / PRE_RESTORE_DIRNAME)
     stamp = _stamp()
     try:
         dest = _unique(pre_dir / f"chavanni-pre-restore-{stamp}.db")

@@ -1,7 +1,8 @@
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw, Upload } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
+import { EmptyState } from "../components/common/EmptyState";
 import { InfoTip } from "../components/common/InfoTip";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
@@ -16,6 +17,7 @@ type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 export interface OverlapRiskPageProps {
   data: LookThroughResponse;
   privacy: boolean;
+  sampleMode?: boolean;
   themeKey: string;
   onRunJob?: (jobName: string) => Promise<void>;
 }
@@ -23,6 +25,7 @@ export interface OverlapRiskPageProps {
 export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   data,
   privacy,
+  sampleMode = false,
   themeKey,
   onRunJob,
 }) => {
@@ -114,6 +117,50 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   const mfNoDisclosure = data.uncovered_holdings.filter(
     (u) => u.kind === "mutual_fund" && u.reason_code === "no_disclosure"
   );
+  const nothingToLookThrough =
+    data.total_value === null &&
+    data.funds.length === 0 &&
+    data.uncovered_holdings.length === 0 &&
+    data.underlying_stocks.length === 0;
+
+  if (nothingToLookThrough) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-[20px] font-semibold tracking-tight">
+            Look-through, Overlap &amp; Plan Audit
+          </h1>
+          <p className="text-[13px] text-[var(--cv-ink-muted)]">
+            Combines direct company shares with ETF and mutual fund disclosures using SEBI Feb-2026
+            overlap rules (hedged equity excluded).
+          </p>
+        </div>
+        <EmptyState
+          title="Nothing to look through yet"
+          action={
+            <a
+              href="#inbox"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import statements</span>
+            </a>
+          }
+        >
+          <p>
+            Once you hold shares, ETFs or mutual funds, this page will show which companies they
+            really hold, how much of your portfolio is covered by fund disclosures, the pairwise
+            overlap between your funds, sector and market-cap mix, and Regular vs Direct plan fee
+            drag.
+          </p>
+          <p className="mt-2">
+            Import a statement or add a holding in Holdings, then sync fund disclosures from Inbox
+            &amp; Sync. Nothing is shown yet because there are no holdings in this scope.
+          </p>
+        </EmptyState>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -340,27 +387,35 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
             )}
           </div>
           {onRunJob && (
-            <button
-              type="button"
-              disabled={syncingMf}
-              onClick={async () => {
-                setSyncError(null);
-                setSyncingMf(true);
-                try {
-                  await onRunJob("sync-mf-portfolios");
-                } catch (err) {
-                  setSyncError(
-                    err instanceof Error ? err.message : "Failed to sync MF portfolio holdings"
-                  );
-                } finally {
-                  setSyncingMf(false);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-60 shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncingMf ? "animate-spin" : ""}`} />
-              <span>{syncingMf ? "Syncing MF Holdings…" : "Sync MF Holdings Now"}</span>
-            </button>
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={syncingMf || sampleMode}
+                title={sampleMode ? "Not available with sample data" : undefined}
+                onClick={async () => {
+                  setSyncError(null);
+                  setSyncingMf(true);
+                  try {
+                    await onRunJob("sync-mf-portfolios");
+                  } catch (err) {
+                    setSyncError(
+                      err instanceof Error ? err.message : "Failed to sync MF portfolio holdings"
+                    );
+                  } finally {
+                    setSyncingMf(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-60 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingMf ? "animate-spin" : ""}`} />
+                <span>{syncingMf ? "Syncing MF Holdings…" : "Sync MF Holdings Now"}</span>
+              </button>
+              {sampleMode && (
+                <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                  Not available with sample data
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}
