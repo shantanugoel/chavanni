@@ -164,7 +164,10 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         import_coverage=coverage,
         import_latest_dates=latest_imports,
         account_links={
-            k: v for k, v in ledger.account_links.items() if k in accounts and v in accounts
+            # None is the stored answer "a demat that isn't in Chavanni".
+            k: v
+            for k, v in ledger.account_links.items()
+            if k in accounts and (v is None or v in accounts)
         },
         source_events={
             eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts

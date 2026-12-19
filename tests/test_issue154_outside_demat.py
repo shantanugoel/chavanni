@@ -17,6 +17,7 @@ import pytest
 from chavanni.core.ledger import engine
 from chavanni.core.ledger.engine import replay_lots
 from chavanni.core.tax.gains import realized_gains
+from chavanni.mcp.server import restrict_ledger
 from test_unknown_date_order import PAN, Book
 
 D = Decimal
@@ -56,6 +57,17 @@ def test_a_broker_outside_chavanni_sells_its_own_units(brokers: int) -> None:
     # Its own 2025 units: 500 - 300, held less than a year. The demat's 2020 units stay.
     assert _rows(b, {zerodha: None}) == ([(D("10"), D("200"), "STCG", False)], D("100"))
     assert _rows(b, {zerodha: demat}) == ([(D("10"), D("400"), "LTCG", False)], D("300"))
+
+
+@pytest.mark.parametrize("brokers", [1, 2])
+def test_a_token_limited_to_the_person_sees_the_same_answer(brokers: int) -> None:
+    b, demat, zerodha, _inst = _zerodha_sells(brokers)
+    for answer, gain in ((None, "200"), (demat, "400")):
+        ledger = b.ledger()
+        ledger.account_links = {zerodha: answer}
+        limited = restrict_ledger(ledger, {PAN})
+        report = realized_gains(limited, FY, PAN, replay=replay_lots(limited))
+        assert [(r.gain, bool(r.rule_note)) for r in report.rows] == [(D(gain), False)]
 
 
 def test_the_demat_does_not_sell_units_of_a_broker_outside_chavanni() -> None:
