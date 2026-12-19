@@ -1,0 +1,70 @@
+{
+  "id": "dividend-before-1-april-2020",
+  "title": "Dividend received on 31 March 2020 is exempt",
+  "rules": [
+    "dividends-and-interest"
+  ],
+  "financial_year": "2019-20",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "DOMCO",
+        "kind": "equity",
+        "name": "Dividend Textiles Ltd",
+        "isin": "INE000A01032",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "d1",
+        "date": "2020-03-31",
+        "account": "demat",
+        "instrument": "DOMCO",
+        "type": "DIVIDEND",
+        "units": "1000",
+        "amount": "50000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {
+          "payer": "domestic_company"
+        }
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [],
+    "totals": {
+      "exempt_dividend": "50000.00",
+      "taxable_dividend": "0.00"
+    }
+  },
+  "working": [
+    "Dividend d1 received 2020-03-31 from a domestic Indian company: ₹50,000.00. Under s.10(34), before 1 April 2020 dividends referred to in s.115-O (domestic company dividends) are exempt.",
+    "s.115BBDA charges 10% only on domestic-company dividends exceeding ₹10,00,000 in the year for a resident individual/HUF/firm; here total domestic-company dividends are ₹50,000.00, below ₹10,00,000.00, so no part is taxable.",
+    "Exempt dividend = ₹50,000.00; taxable dividend = ₹0.00. The receipt is one day before the 1 April 2020 change (a receipt on 2020-04-01 would be taxable at slab rates)."
+  ],
+  "working_b": [
+    "Received on 2020-03-31, before 1 April 2020, from a domestic company: exempt under section 10(34).",
+    "The year's dividends 50000.00 are not above 1000000.00, so section 115BBDA taxes nothing: exempt 50000.00, taxable 50000.00 - 50000.00 = 0.00.",
+    "Evidence: Verified."
+  ]
+}

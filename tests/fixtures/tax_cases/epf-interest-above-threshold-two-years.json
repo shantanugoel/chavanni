@@ -1,0 +1,124 @@
+{
+  "id": "epf-interest-above-threshold-two-years",
+  "title": "EPF: own contributions above ₹2.5 lakh over two years with employer amounts",
+  "rules": [
+    "epf-taxable-interest"
+  ],
+  "financial_year": "2021-22 to 2022-23",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "epf",
+        "pan": "ABCDE1234F",
+        "kind": "epf",
+        "institution": "EPFO",
+        "number": "EPF-001"
+      }
+    ],
+    "instruments": [],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2021-04-05",
+        "account": "epf",
+        "instrument": null,
+        "type": "CONTRIBUTION",
+        "units": "0",
+        "amount": "400000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {
+          "employee": "300000.00",
+          "employer": "100000.00"
+        }
+      },
+      {
+        "id": "t2",
+        "date": "2022-03-31",
+        "account": "epf",
+        "instrument": null,
+        "type": "INTEREST",
+        "units": "0",
+        "amount": "32000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2022-04-05",
+        "account": "epf",
+        "instrument": null,
+        "type": "CONTRIBUTION",
+        "units": "0",
+        "amount": "500000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {
+          "employee": "400000.00",
+          "employer": "100000.00"
+        }
+      },
+      {
+        "id": "t4",
+        "date": "2023-03-31",
+        "account": "epf",
+        "instrument": null,
+        "type": "INTEREST",
+        "units": "0",
+        "amount": "74560.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [],
+    "totals": {
+      "epf_taxable_interest": "20320.00",
+      "epf_exempt_interest": "86240.00",
+      "by_financial_year": {
+        "2021-22": {
+          "epf_taxable_interest": "4000.00",
+          "epf_exempt_interest": "28000.00"
+        },
+        "2022-23": {
+          "epf_taxable_interest": "16320.00",
+          "epf_exempt_interest": "58240.00"
+        }
+      }
+    }
+  },
+  "working": [
+    "FY 2021-22 contribution: total ₹400000.00 = employee/person ₹300000.00 + employer ₹100000.00. Employer contribution does not count toward the ₹2,50,000 threshold. Person's contribution above threshold = ₹300000.00 − ₹2,50,000.00 = ₹50000.00 goes to the taxable contribution account.",
+    "Non-taxable contribution = employee part up to threshold ₹250000.00 + employer ₹100000.00 = ₹350000.00. Opening taxable account ₹0.00; opening non-taxable account ₹0.00.",
+    "FY 2021-22 interest credited ₹32000.00 on total contribution ₹400000.00. Allocated in proportion to balances: taxable interest = ₹32000.00 × ₹50000.00 / ₹400000.00 = ₹4000.00; exempt interest = ₹32000.00 − ₹4000.00 = ₹28000.00. (Proportional allocation within the year is an assumption; see open_questions.md.)",
+    "Closing FY 2021-22: taxable account = ₹50000.00 + ₹4000.00 = ₹54000.00; non-taxable account = ₹350000.00 + ₹28000.00 = ₹378000.00.",
+    "FY 2022-23 contribution: employee ₹400000.00 + employer ₹100000.00 = ₹500000.00. Excess person contribution over ₹2,50,000 = ₹400000.00 − ₹2,50,000.00 = ₹150000.00 to taxable account; non-taxable contribution = ₹250000.00 + ₹100000.00 = ₹350000.00.",
+    "Balances before FY 2022-23 interest: taxable ₹54000.00 + ₹150000.00 = ₹204000.00; non-taxable ₹378000.00 + ₹350000.00 = ₹728000.00; total ₹204000.00 + ₹728000.00 = ₹932000.00.",
+    "FY 2022-23 interest credited ₹74560.00. Taxable interest = ₹74560.00 × ₹204000.00 / ₹932000.00 = ₹16320.00; exempt interest = ₹74560.00 − ₹16320.00 = ₹58240.00. The earlier excess contribution and its interest stay in the taxable account, so taxable interest grows from ₹4000.00 (on ₹50,000.00 excess) to ₹16320.00 (on ₹204000.00 taxable corpus). If the earlier taxable corpus were forgotten, allocating by this year's ₹150000.00 excess out of total contributions would give a different figure (proxy ₹22368.00).",
+    "Totals over two years: taxable interest = ₹4000.00 + ₹16320.00 = ₹20320.00; exempt interest = ₹28000.00 + ₹58240.00 = ₹86240.00. Total interest ₹106560.00 = taxable + exempt. Taxable EPF interest is income at slab rates and is not included in estimated_tax."
+  ],
+  "working_b": [
+    "The employer contributes, so the yearly limit on the person's own contributions is 250000.00. The balance before t1 is taken as 0.00 because none is recorded.",
+    "FY 2021-22: own contribution 300000.00 - 250000.00 = 50000.00 above the limit, into the taxable account; employer 100000.00 does not count toward the limit.",
+    "FY 2021-22: taxable account 0.00 + 50000.00 = 50000.00; non-taxable account 0.00 + 250000.00 + 100000.00 = 350000.00; together 400000.00.",
+    "FY 2021-22: taxable interest 32000.00 x 50000.00 / 400000.00 = 4000.00; exempt interest 32000.00 - 4000.00 = 28000.00.",
+    "FY 2021-22: closing taxable account 50000.00 + 4000.00 = 54000.00; closing non-taxable account 350000.00 + 28000.00 = 378000.00.",
+    "FY 2022-23: own contribution 400000.00 - 250000.00 = 150000.00 above the limit, into the taxable account; employer 100000.00 does not count toward the limit.",
+    "FY 2022-23: taxable account 54000.00 + 150000.00 = 204000.00; non-taxable account 378000.00 + 250000.00 + 100000.00 = 728000.00; together 932000.00.",
+    "FY 2022-23: taxable interest 74560.00 x 204000.00 / 932000.00 = 16320.00; exempt interest 74560.00 - 16320.00 = 58240.00.",
+    "FY 2022-23: closing taxable account 204000.00 + 16320.00 = 220320.00; closing non-taxable account 728000.00 + 58240.00 = 786240.00.",
+    "Two years, epf_taxable_interest: 4000.00 + 16320.00 = 20320.00.",
+    "Two years, epf_exempt_interest: 28000.00 + 58240.00 = 86240.00.",
+    "Evidence: limit, two accounts and cumulative taxable account Verified; splitting a year's interest by the balances is Unverified."
+  ]
+}

@@ -6,6 +6,8 @@ This page lists each Indian tax rule that Chavanni's tax code relies on, with th
 
 **What to do when this page and the code differ:** the code is wrong until shown otherwise. Every known difference is listed in [Differences with the code](#differences-with-the-code), with the issue that fixes it.
 
+**Worked examples:** [Tax examples](tax-examples.md) has 33 small, worked cases made from these rules, each checked by two agents without seeing the engine and kept as permanent tests.
+
 ## Evidence levels
 
 | Level | What it means | What the app should do |
