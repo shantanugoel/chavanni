@@ -32,6 +32,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     DISPOSAL_VALUE_UNKNOWN,
+    FUND_MERGER_UNLINKED,
     NPS_SCHEME_CHANGE,
     PRICE_MISSING,
     RETURN_LEFT_OUT_LABELS,
@@ -46,6 +47,7 @@ INFLOW_TYPES = frozenset(
         "OPENING_LOT",
         "BUY",
         "SWITCH_IN",
+        "SWITCH_IN_MERGER",
         "SGB_ISSUE",
         "CONTRIBUTION",
         "TRANSFER_IN",
@@ -308,6 +310,72 @@ def _event_scope_reason_codes(
     return codes
 
 
+def _unlinked_merger_candidates(
+    ledger: Ledger, ev: LedgerEvent, cutoff: date
+) -> set[int]:
+    """Other funds in the ledger that could be the old fund of an unlinked merger row.
+
+    A candidate is another mutual fund of the same person with an outgoing merger row, or with
+    an acquisition on the entered date for the entered amount. More than one means the app
+    cannot tell which purchase that cost belongs to.
+    """
+    from chavanni.core.ledger.moves import _is_merger_out
+
+    acc = ledger.accounts.get(ev.account_id)
+    pan = acc.owner_pan if acc is not None else None
+    target_amount = ev.amount + ev.fees
+    target_date = acquisition_date(ev)
+    candidates: set[int] = set()
+    for other in ledger.events:
+        if (
+            other.id == ev.id
+            or other.trade_date > cutoff
+            or other.instrument_id == ev.instrument_id
+        ):
+            continue
+        inst = ledger.instruments.get(other.instrument_id)
+        if inst is None or inst.effective_kind != "mutual_fund":
+            continue
+        other_acc = ledger.accounts.get(other.account_id)
+        if (
+            other_acc is None
+            or other_acc.status == "superseded"
+            or other_acc.superseded_by is not None
+        ):
+            continue
+        if pan and other_acc.owner_pan != pan:
+            continue
+        if _is_merger_out(other, ledger):
+            candidates.add(other.instrument_id)
+        elif other.event_type in ACQUISITION_EVENTS and not statement_balance_adds_nothing(other):
+            if (
+                other.amount + other.fees == target_amount
+                and acquisition_date(other) == target_date
+            ):
+                candidates.add(other.instrument_id)
+    return candidates
+
+
+def _has_counted_acquisition(
+    ledger: Ledger,
+    instrument_id: int,
+    cutoff: date,
+    *,
+    account_ok,
+    instrument_ok,
+) -> bool:
+    if not instrument_ok(instrument_id):
+        return False
+    for ev in _events_for_instrument(ledger, instrument_id):
+        if ev.trade_date > cutoff or not account_ok(ev):
+            continue
+        if statement_balance_adds_nothing(ev):
+            continue
+        if ev.event_type in INFLOW_TYPES:
+            return True
+    return False
+
+
 def _scope_return_reasons(
     ledger: Ledger,
     replay: ReplayResult,
@@ -430,6 +498,39 @@ def _scope_return_reasons(
         if latest_price(ledger, inst_id, cutoff, max_step_back_days=None) is None:
             base[inst_id].add(PRICE_MISSING)
 
+    # An unlinked CAS merger row with an entered cost is outside money on its entered date,
+    # unless the old fund's purchase is already counted in this scope. Several possible old funds
+    # mean the app cannot tell: the new holding is left out and says so.
+    unlinked_merger_skip_ids: set[int] = set()
+    matched_in_ids = {mv.in_event_id for mv in moves}
+    for ev in ledger.events:
+        if (
+            ev.event_type != "SWITCH_IN_MERGER"
+            or ev.trade_date > cutoff
+            or ev.id in matched_in_ids
+            or not instrument_ok(ev.instrument_id)
+            or not account_ok(ev)
+        ):
+            continue
+        facts = event_facts(ledger, ev)
+        if not (facts.cost_known and facts.acquired_known):
+            continue
+        candidates = _unlinked_merger_candidates(ledger, ev, cutoff)
+        if len(candidates) > 1:
+            base[ev.instrument_id].add(FUND_MERGER_UNLINKED)
+        elif len(candidates) == 1:
+            old_id = next(iter(candidates))
+            old_left_out = bool(base.get(old_id)) or not instrument_ok(old_id)
+            if not old_left_out and _has_counted_acquisition(
+                ledger,
+                old_id,
+                cutoff,
+                account_ok=account_ok,
+                instrument_ok=instrument_ok,
+            ):
+                # The old fund's purchase is already counted; do not count the same money twice.
+                unlinked_merger_skip_ids.add(ev.id)
+
     pair_contrib: dict[int, dict[int, set[str]]] = {}
     pair_counted: dict[int, bool] = {}
     for mv, out_ev, in_ev in merger_pairs:
@@ -473,7 +574,7 @@ def _scope_return_reasons(
             continue
         for iid, codes in contrib.items():
             total.setdefault(iid, set()).update(codes)
-    internal_ids = set(own_event_ids) | nps_internal_ids
+    internal_ids = set(own_event_ids) | nps_internal_ids | unlinked_merger_skip_ids
     for mv, _oev, _iev in merger_pairs:
         if mv.out_event_id in internal:
             internal_ids.update((mv.out_event_id, mv.in_event_id))
@@ -852,6 +953,9 @@ def twr_and_series(
                     flows_by_date[ev.trade_date] -= value
                 else:
                     flows_by_date[ev.trade_date] += value
+            continue
+        if ev.id in twr_internal:
+            # An unlinked merger whose old fund purchase is already counted is not outside money.
             continue
         if ev.event_type in INFLOW_TYPES:
             flows_by_date[ev.trade_date] += _inflow_value(ledger, ev, pan=pan)

@@ -703,9 +703,9 @@ def test_epf_withdrawal_proportional_invested_and_gain_percentage(tmp_path: Path
         # More out than on record: the balance that day wasn't known, so neither is the split.
         ([("CONTRIBUTION", "2024-04-10", 100), ("WITHDRAWAL", "2025-06-01", 120),
           ("CONTRIBUTION", "2025-07-01", 100)], 80, None),
-        # A stated balance the rows don't explain.
+        # A stated balance is the balance on its day; a later withdrawal counts from it.
         ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-31", 200),
-          ("WITHDRAWAL", "2025-06-01", 60)], 40, None),
+          ("WITHDRAWAL", "2025-06-01", 60)], 140, None),
         # Still not explained when other rows come in between.
         ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-30", 200),
           ("INTEREST", "2025-03-31", 10), ("WITHDRAWAL", "2025-06-01", 60),
