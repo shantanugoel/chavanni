@@ -208,47 +208,6 @@ def _change_groups(
     return groups, row_change
 
 
-def _scheme_change_dependencies(
-    events: list[tuple[sqlite3.Row, dict[str, Any]]],
-    out_row: sqlite3.Row,
-    out_detail: dict[str, Any],
-) -> set[int]:
-    """Earlier event ids the later scheme change out row drew units/cost from."""
-    deps: set[int] = set()
-    if "source_event_ids" in out_detail:
-        for raw in out_detail.get("source_event_ids") or ():
-            try:
-                deps.add(int(raw))
-            except (TypeError, ValueError):
-                pass
-    else:
-        for row, _detail in events:
-            if int(row["id"]) == int(out_row["id"]):
-                continue
-            if (
-                int(row["account_id"]) == int(out_row["account_id"])
-                and int(row["instrument_id"]) == int(out_row["instrument_id"])
-                and str(row["trade_date"]) <= str(out_row["trade_date"])
-                and row["event_type"] in ("BUY", "TRANSFER_IN")
-            ):
-                deps.add(int(row["id"]))
-    if "protected_charge_ids" in out_detail:
-        for raw in out_detail.get("protected_charge_ids") or ():
-            try:
-                deps.add(int(raw))
-            except (TypeError, ValueError):
-                pass
-    else:
-        for row, detail in events:
-            if detail.get("nps_charge") and (
-                int(row["account_id"]) == int(out_row["account_id"])
-                and int(row["instrument_id"]) == int(out_row["instrument_id"])
-                and str(row["trade_date"]) <= str(out_row["trade_date"])
-            ):
-                deps.add(int(row["id"]))
-    return deps
-
-
 def _expanded_change_deletion(
     conn: sqlite3.Connection,
     requested_ids: list[int],
@@ -270,43 +229,7 @@ def _expanded_change_deletion(
     for cid in selected_changes:
         for row in groups.get(cid, ()):
             selected[int(row["id"])] = row
-    selected_ids = set(selected)
-    for _cid, group_events in groups.items():
-        group_ids = {int(r["id"]) for r in group_events}
-        if group_ids <= selected_ids:
-            continue
-        for row, detail in events:
-            if int(row["id"]) not in group_ids or row["event_type"] != "TRANSFER_OUT":
-                continue
-            if selected_ids & _scheme_change_dependencies(events, row, detail):
-                target = str(detail.get("to_scheme_code") or "another scheme")
-                raise ValueError(
-                    f"This row was used by the NPS scheme change on {row['trade_date']} to "
-                    f"scheme {target}; delete that scheme change first."
-                )
     return [selected[i] for i in sorted(selected)], sorted(selected_changes)
-
-
-def scheme_change_protecting_event(conn: sqlite3.Connection, event_id: int) -> str | None:
-    """Describe the later NPS scheme change that depends on this event, if any."""
-    events = _active_nps_event_rows(conn)
-    groups, row_change = _change_groups(events)
-    selected_id = int(event_id)
-    selected_ids = {selected_id}
-    cid = row_change.get(selected_id)
-    if cid:
-        selected_ids.update(int(r["id"]) for r in groups.get(cid, ()))
-    for _gcid, group_events in groups.items():
-        group_ids = {int(r["id"]) for r in group_events}
-        if group_ids <= selected_ids:
-            continue
-        for row, detail in events:
-            if int(row["id"]) not in group_ids or row["event_type"] != "TRANSFER_OUT":
-                continue
-            if selected_ids & _scheme_change_dependencies(events, row, detail):
-                target = str(detail.get("to_scheme_code") or "another scheme")
-                return f"{row['trade_date']} to scheme {target}"
-    return None
 
 
 def delete_events_info(
@@ -319,8 +242,9 @@ def delete_events_info(
 ) -> tuple[int, list[str]]:
     """Delete events, expanding any NPS scheme-change leg to the whole change.
 
-    Returns (reversed count, scheme-change ids deleted). Protected earlier rows used by a later
-    scheme change are refused.
+    Returns (reversed count, scheme-change ids deleted). Other rows (including contributions or
+    charges earlier than a scheme change) delete like any mutual fund row with the normal
+    shortfall check and confirmation.
     """
     clean_ids = sorted({int(eid) for eid in event_ids if int(eid) > 0})
     if not clean_ids:
@@ -1271,6 +1195,17 @@ def edit_event(
         )
 
     instrument_kind = str(row["instrument_kind"] or "").lower()
+    if (
+        instrument_kind == "nps"
+        and ev_type == "BUY"
+        and (values_changed or type_changed)
+    ):
+        from chavanni.core.nps import parse_nps_nav
+
+        try:
+            parse_nps_nav(px_d)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
     is_epf_contribution = (
         instrument_kind == "epf" and ev_type == "CONTRIBUTION"
     )
@@ -1566,26 +1501,8 @@ def edit_event(
             raise KeyError(f"Active event #{event_id} not found.")
 
         inst_id = int(still_active["instrument_id"])
-        is_nps = str(row["instrument_kind"] or "").lower() == "nps"
-        changes_units_cost_date = (
-            type_changed
-            or date_changed
-            or qty_changed
-            or amt_changed
-            or fees_changed
-            or px_changed
-            or cost_known is not None
-            or acq_on_provided
-        )
-        if changes_units_cost_date:
-            protecting = scheme_change_protecting_event(conn, int(row["id"]))
-            if protecting is not None:
-                raise ValueError(
-                    f"This entry was used by the NPS scheme change on {protecting}; "
-                    "delete that scheme change first."
-                )
         before_unmatched: dict[tuple[int, int, date], Decimal] | None = None
-        if not confirm_shortfall or is_nps:
+        if not confirm_shortfall:
             before_unmatched = unmatched_units_by_key(conn, [inst_id])
 
         _append_user_reversal(conn, still_active, now=now, reason="Edited by user", user_edited=True)

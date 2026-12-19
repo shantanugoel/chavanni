@@ -428,10 +428,10 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                {"nps_contribution": True, "employee_amount": "30000.00", "employer_amount": "25000.00", "voluntary_amount": "5000.00"})
         add_ev(nps_t1, "NPS_C1", "BUY", today - timedelta(days=500), "1000.000", "25.00", "25000.00", "0", "manual", None,
                {"nps_contribution": True, "employee_amount": "10000.00", "employer_amount": "10000.00", "voluntary_amount": "5000.00"})
-        add_ev(nps_t1, "NPS_E1", "TRANSFER_OUT", today - timedelta(days=180), "1000.000", "20.00", "20000.00", "0", "manual", None,
+        add_ev(nps_t1, "NPS_E1", "TRANSFER_OUT", today - timedelta(days=180), "1000.000", "0", "0", "0", "manual", None,
                {"nps_scheme_change": True, "change_id": "demo-nps-change-1", "from_scheme_code": "DEMOE001", "to_scheme_code": "DEMOC001", "to_instrument_id": inst_ids["NPS_C1"], "to_tier": "I"})
-        add_ev(nps_t1, "NPS_C1", "TRANSFER_IN", today - timedelta(days=180), "1000.000", "20.00", "20000.00", "0", "manual", None,
-               {"nps_scheme_change": True, "change_id": "demo-nps-change-1", "from_scheme_code": "DEMOE001", "to_scheme_code": "DEMOC001", "original_acq_date": (today - timedelta(days=760)).isoformat(), "cost_known": True, "acquired_known": True})
+        add_ev(nps_t1, "NPS_C1", "TRANSFER_IN", today - timedelta(days=180), "1000.000", "0", "0", "0", "manual", None,
+               {"nps_scheme_change": True, "change_id": "demo-nps-change-1", "from_instrument_id": inst_ids["NPS_E1"], "from_scheme_code": "DEMOE001", "to_scheme_code": "DEMOC001", "to_tier": "I"})
         add_ev(nps_t2, "NPS_E2", "BUY", today - timedelta(days=300), "1000.000", "22.00", "22000.00", "0", "manual", None,
                {"nps_contribution": True, "employee_amount": "0.00", "employer_amount": "0.00", "voluntary_amount": "22000.00"})
         add_ev(nps_m1, "NPS_E1", "BUY", today - timedelta(days=600), "1500.000", "24.00", "36000.00", "0", "manual", None,

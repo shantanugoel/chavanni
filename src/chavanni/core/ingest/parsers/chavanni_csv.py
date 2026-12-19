@@ -245,26 +245,39 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
             if not qty_raw and ev_type in QUANTITY_REQUIRED_EVENT_TYPES:
                 raise ValueError("Fill in the quantity: it is missing or blank.")
             qty = parse_event_decimal("quantity", qty_raw or "0")
-            price_raw = row.get("price", "").strip() or "0"
-            if inst_kind == "nps" and ev_type == "BUY":
-                price = parse_nps_nav(price_raw)
+            nps_transfer_like = inst_kind == "nps" and ev_type in ("TRANSFER_OUT", "TRANSFER_IN")
+            nps_charge_row = bool(
+                inst_kind == "nps"
+                and row.get("nps_charge")
+                and row.get("nps_charge").strip().lower() in ("1", "true", "yes")
+            )
+            if nps_transfer_like:
+                # NPS scheme changes and charges store no cost; the replay carries source lots.
+                price = Decimal("0")
+                amount = Decimal("0")
+                fees = Decimal("0")
+                amount_derived = True
             else:
-                price = parse_event_decimal("price", price_raw)
-            amount_raw = row.get("amount", "").strip()
-            amount_derived = not amount_raw
-            if amount_raw:
-                amount = parse_event_decimal("amount", amount_raw)
-            else:
-                try:
-                    with localcontext() as ctx:
-                        ctx.prec = 60
-                        amount = (qty * price).quantize(Decimal("0.01"))
-                except DecimalException as exc:
-                    raise ValueError(
-                        "Could not calculate the amount from quantity × price. Check the numbers."
-                    ) from exc
-                amount = check_event_decimal_bounds("amount", amount)
-            fees = parse_event_decimal("fees", row.get("fees", "").strip() or "0")
+                price_raw = row.get("price", "").strip() or "0"
+                if inst_kind == "nps" and ev_type == "BUY":
+                    price = parse_nps_nav(price_raw)
+                else:
+                    price = parse_event_decimal("price", price_raw)
+                amount_raw = row.get("amount", "").strip()
+                amount_derived = not amount_raw
+                if amount_raw:
+                    amount = parse_event_decimal("amount", amount_raw)
+                else:
+                    try:
+                        with localcontext() as ctx:
+                            ctx.prec = 60
+                            amount = (qty * price).quantize(Decimal("0.01"))
+                    except DecimalException as exc:
+                        raise ValueError(
+                            "Could not calculate the amount from quantity × price. Check the numbers."
+                        ) from exc
+                    amount = check_event_decimal_bounds("amount", amount)
+                fees = parse_event_decimal("fees", row.get("fees", "").strip() or "0")
             validate_event_values(
                 ev_type,
                 qty,
@@ -282,7 +295,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 )
                 if ev_type == "BUY":
                     detail["nps_contribution"] = True
-                if row.get("nps_charge") and row.get("nps_charge").strip().lower() in ("1", "true", "yes"):
+                if nps_charge_row:
                     if ev_type != "TRANSFER_OUT":
                         raise ValueError("nps_charge applies only to a TRANSFER_OUT row.")
                     detail["nps_charge"] = True
@@ -296,19 +309,20 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                     raise ValueError("change_id applies only to an NPS TRANSFER_OUT or TRANSFER_IN row.")
                 if explicit_change:
                     detail["change_id"] = explicit_change
-                for optional_key in ("original_acq_date", "cost_known", "acquired_known"):
-                    if row.get(optional_key):
-                        detail[optional_key] = row[optional_key].strip()
-                    if optional_key == "original_acq_date" and optional_key in detail:
-                        try:
-                            date.fromisoformat(detail[optional_key])
-                        except ValueError as exc:
-                            raise ValueError("original_acq_date must be YYYY-MM-DD.") from exc
-                    if optional_key in ("cost_known", "acquired_known") and optional_key in detail:
-                        low = str(detail[optional_key]).strip().lower()
-                        if low not in ("true", "false"):
-                            raise ValueError(f"{optional_key} must be true or false.")
-                        detail[optional_key] = low == "true"
+                if not nps_transfer_like:
+                    for optional_key in ("original_acq_date", "cost_known", "acquired_known"):
+                        if row.get(optional_key):
+                            detail[optional_key] = row[optional_key].strip()
+                        if optional_key == "original_acq_date" and optional_key in detail:
+                            try:
+                                date.fromisoformat(detail[optional_key])
+                            except ValueError as exc:
+                                raise ValueError("original_acq_date must be YYYY-MM-DD.") from exc
+                        if optional_key in ("cost_known", "acquired_known") and optional_key in detail:
+                            low = str(detail[optional_key]).strip().lower()
+                            if low not in ("true", "false"):
+                                raise ValueError(f"{optional_key} must be true or false.")
+                            detail[optional_key] = low == "true"
             else:
                 detail = validate_epf_amounts(
                     event_type=ev_type,
@@ -408,41 +422,30 @@ def _pair_and_validate_nps_transfers(
         rows = [(row_num, events[index]) for row_num, index in group]
         outs = [(n, e) for n, e in rows if e.event_type == "TRANSFER_OUT"]
         ins = [(n, e) for n, e in rows if e.event_type == "TRANSFER_IN"]
-        if len(outs) != 1 or not ins:
+        if len(outs) != 1 or len(ins) != 1:
             nums = ", ".join(str(n) for n, _ in sorted(rows))
             raise IngestionError(
-                f"Chavanni CSV row(s) {nums}: NPS scheme change {label} needs one TRANSFER_OUT "
-                f"and at least one TRANSFER_IN. {how}"
+                f"Chavanni CSV row(s) {nums}: NPS scheme change {label} needs exactly one "
+                f"TRANSFER_OUT and one TRANSFER_IN (two rows). {how}"
             )
         out_num, out_ev = outs[0]
-        if any(e.trade_date != out_ev.trade_date for _, e in ins):
+        in_ev = ins[0][1]
+        if in_ev.trade_date != out_ev.trade_date:
             raise IngestionError(
-                f"Chavanni CSV row {out_num}: all legs of NPS scheme change {label} must be on "
+                f"Chavanni CSV row {out_num}: both rows of NPS scheme change {label} must be on "
                 f"the same date. {how}"
             )
-        if sum((e.quantity for _, e in ins), Decimal("0")) != out_ev.quantity:
+        if out_ev.quantity <= Decimal("0") or in_ev.quantity <= Decimal("0"):
             raise IngestionError(
-                f"Chavanni CSV row {out_num}: NPS scheme change {label} TRANSFER_IN units must add "
-                f"up to the TRANSFER_OUT units. {how}"
+                f"Chavanni CSV row {out_num}: NPS scheme change {label} units must be greater than zero. {how}"
             )
-        if sum((e.amount for _, e in ins), Decimal("0")) != out_ev.amount:
-            raise IngestionError(
-                f"Chavanni CSV row {out_num}: NPS scheme change {label} TRANSFER_IN amounts must "
-                f"add up to the TRANSFER_OUT amount. {how}"
-            )
-        if sum((e.fees for _, e in ins), Decimal("0")) != out_ev.fees:
-            raise IngestionError(
-                f"Chavanni CSV row {out_num}: NPS scheme change {label} TRANSFER_IN fees must add "
-                f"up to the TRANSFER_OUT fees. {how}"
-            )
-        if any(e.instrument_key == out_ev.instrument_key for _, e in ins):
+        if in_ev.instrument_key == out_ev.instrument_key:
             raise IngestionError(
                 f"Chavanni CSV row {out_num}: NPS scheme change {label} must move to a different scheme. {how}"
             )
         out_tier = out_ev.instrument_key.rsplit(":", 1)[-1].upper()
-        if out_tier == "I" and any(
-            e.instrument_key.rsplit(":", 1)[-1].upper() == "II" for _, e in ins
-        ):
+        in_tier = in_ev.instrument_key.rsplit(":", 1)[-1].upper()
+        if out_tier == "I" and in_tier == "II":
             raise IngestionError(
                 f"Chavanni CSV row {out_num}: NPS scheme change {label} can't move Tier I to Tier II; "
                 f"only Tier II to Tier I and moves within a tier are allowed. {how}"
@@ -469,11 +472,11 @@ def _pair_and_validate_nps_transfers(
         for group in groups.values():
             outs = [(n, i) for n, i in group if events[i].event_type == "TRANSFER_OUT"]
             ins = [(n, i) for n, i in group if events[i].event_type == "TRANSFER_IN"]
-            if len(outs) != 1 or not ins:
+            if len(outs) != 1 or len(ins) != 1:
                 nums = ", ".join(str(n) for n, _ in sorted(group))
                 raise IngestionError(
                     f"Chavanni CSV row(s) {nums}: NPS TRANSFER_OUT/TRANSFER_IN must be a complete "
-                    f"scheme change with both legs. {how}"
+                    f"two-row scheme change. {how}"
                 )
             cid = uuid.uuid4().hex
             try:
@@ -489,6 +492,15 @@ def _pair_and_validate_nps_transfers(
             raise IngestionError(f"Chavanni CSV: an NPS scheme change is missing its change_id. {how}")
         detail["nps_scheme_change"] = True
         detail["change_id"] = str(cid)
+        for key in (
+            "original_acq_date",
+            "cost_known",
+            "acquired_known",
+            "source_event_ids",
+            "protected_charge_ids",
+            "source_lot_index",
+        ):
+            detail.pop(key, None)
 
 
 NAME = "chavanni_csv"

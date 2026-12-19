@@ -9,8 +9,9 @@ NPS is stored with the existing ledger tables, without a schema change:
   external id the 12-character PRAN);
 - contributions as ``BUY`` events with units and employee / employer / voluntary amounts in
   ``detail``;
-- scheme changes as a non-taxable ``TRANSFER_OUT`` plus one ``TRANSFER_IN`` per source lot,
-  carrying cost and acquisition date, marked ``nps_scheme_change``;
+- scheme changes as exactly two rows with one ``change_id``: a non-taxable ``TRANSFER_OUT``
+  (units that left) and a ``TRANSFER_IN`` (units that arrived), both marked ``nps_scheme_change``
+  and storing no cost; replay carries the cost and purchase dates through the matched pair;
 - charges taken by cancelling units as a ``TRANSFER_OUT`` marked ``nps_charge``.
 
 NPS tax is not supported. Withdrawals, exit/annuity tax and Tier II sales never produce a
@@ -27,7 +28,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from chavanni.core.clock import today_ist
@@ -44,7 +45,6 @@ NPS_TIER_INSTITUTIONS = {"I": "NPS Tier I", "II": "NPS Tier II"}
 SCHEME_CODE_RE = re.compile(r"^[A-Z0-9][A-Z0-9._-]{1,31}$", re.ASCII)
 PRAN_RE = re.compile(r"^[A-Z0-9]{12}$", re.ASCII)
 _PAISE = Decimal("0.01")
-_PRICE_QUANTUM = Decimal("0.00000001")
 MAX_NPS_NAME_LENGTH = 200
 MAX_NPS_MANAGER_LENGTH = 120
 
@@ -574,61 +574,6 @@ def record_nps_contribution(
     }
 
 
-def _source_lots(
-    conn: sqlite3.Connection,
-    *,
-    account_id: int,
-    instrument_id: int,
-    pan: str,
-    as_of: date,
-) -> list[Any]:
-    from chavanni.core.ledger.engine import load_ledger, replay_lots
-
-    ledger = load_ledger(conn, as_of=as_of)
-    rep = replay_lots(ledger, as_of=as_of)
-    lots = [
-        lot
-        for lot in rep.open_lots
-        if lot.account_id == account_id
-        and lot.instrument_id == instrument_id
-        and lot.remaining_units > Decimal("0")
-        and (not lot.owner_pan or lot.owner_pan == pan)
-    ]
-    lots.sort(key=lambda lot: (lot.acq_date, lot.lot_id))
-    return lots
-
-
-def _slice_lots(lots: list[Any], units: Decimal) -> list[tuple[Any, Decimal, Decimal, Decimal]]:
-    """(lot, units, cost, fees) slices for a move of `units`, conserving cost and fees exactly."""
-    available = sum((lot.remaining_units for lot in lots), Decimal("0"))
-    if units > available:
-        raise NpsValidationError(
-            f"Only {available.normalize():f} units are held in this scheme; can't move {units.normalize():f}."
-        )
-    remaining = units
-    slices: list[tuple[Any, Decimal, Decimal, Decimal]] = []
-    for lot in lots:
-        if remaining <= Decimal("0"):
-            break
-        take = min(remaining, lot.remaining_units)
-        if take <= Decimal("0"):
-            continue
-        if take == lot.remaining_units:
-            cost = lot.remaining_cost
-            fees = lot.remaining_fees
-        else:
-            # Same order of Decimal operations as the engine's FIFO disposal, so the source
-            # lot's remaining cost plus this slice's moved cost add up to what was there before.
-            ratio = take / lot.remaining_units
-            cost = lot.remaining_cost * ratio
-            fees = lot.remaining_fees * ratio
-        slices.append((lot, take, cost, fees))
-        remaining -= take
-    if remaining > Decimal("0"):
-        raise NpsValidationError("Not enough units in the selected scheme to move.")
-    return slices
-
-
 def record_nps_scheme_change(
     conn: sqlite3.Connection,
     *,
@@ -636,20 +581,21 @@ def record_nps_scheme_change(
     pran: str,
     from_instrument_id: int,
     trade_date: date,
-    units: Decimal,
+    units_out: Decimal,
+    units_in: Decimal,
     to_scheme_code: str,
     to_pension_fund_manager: str,
     to_asset_class: str | None,
     to_tier: str,
     to_name: str | None,
     now: str,
+    confirm_shortfall: bool = False,
 ) -> dict[str, object]:
-    """Move units to another NPS scheme carrying cost and dates, never a taxable sale.
+    """Record an NPS scheme change as two no-cost rows sharing one ``change_id``.
 
-    Writes one TRANSFER_OUT on the source scheme and one TRANSFER_IN per source lot on the
-    destination scheme. Both legs carry the same cost and fees to the paisa. The source and
-    destination accounts are the PRAN's accounts for their tiers (a Tier II to Tier I move
-    uses the PRAN's Tier I account). Must run inside the caller's write transaction.
+    Replay carries the source lots' cost and purchase dates through the exact pair; nothing about
+    the source lots is copied onto the rows. Units leaving and arriving are separate figures.
+    Must run inside the caller's write transaction.
     """
     from chavanni.core.ledger.mutations import insert_manual_event, validate_event_values
 
@@ -661,8 +607,10 @@ def record_nps_scheme_change(
         asset_class=to_asset_class,
         tier=clean_tier,
     )
-    if units <= Decimal("0"):
-        raise NpsValidationError("The units to move must be greater than zero.")
+    if units_out <= Decimal("0"):
+        raise NpsValidationError("The units leaving must be greater than zero.")
+    if units_in <= Decimal("0"):
+        raise NpsValidationError("The units arriving must be greater than zero.")
     source_row = conn.execute(
         "SELECT id, kind, ticker, amc, metadata FROM instruments WHERE id = ?",
         (int(from_instrument_id),),
@@ -681,7 +629,8 @@ def record_nps_scheme_change(
             "Only Tier II to Tier I moves and moves within a tier are allowed; Tier I can't move to Tier II."
         )
     clean_pan = str(pan).strip().upper()
-    source_account = find_nps_account(conn, clean_pan, normalize_pran(pran), source_details.tier)
+    clean_pran = normalize_pran(pran)
+    source_account = find_nps_account(conn, clean_pan, clean_pran, source_details.tier)
     if source_account is None:
         raise NpsValidationError("No NPS account is recorded for this PRAN and tier.")
     if source_account["owner_pan"] and str(source_account["owner_pan"]).upper() != clean_pan:
@@ -690,57 +639,9 @@ def record_nps_scheme_change(
     if dest_instrument_id == int(source_row["id"]):
         raise NpsValidationError("Choose a different scheme for the change.")
     dest_account_id = find_or_create_nps_account(
-        conn, pan=pan, pran=pran, tier=dest_details.tier, now=now
+        conn, pan=pan, pran=clean_pran, tier=dest_details.tier, now=now
     )
-    lots = _source_lots(
-        conn,
-        account_id=int(source_account["id"]),
-        instrument_id=int(source_row["id"]),
-        pan=str(pan).upper(),
-        as_of=trade_date,
-    )
-    slices = _slice_lots(lots, units)
-    total_cost = sum((cost for _lot, _u, cost, _f in slices), Decimal("0"))
-    total_fees = sum((fees for _lot, _u, _c, fees in slices), Decimal("0"))
-    source_event_ids: set[int] = set()
-    for lot, _take, _cost, _fees in slices:
-        origin = getattr(lot, "origin_event_id", None)
-        if origin is None:
-            origin = getattr(lot, "lot_id", None)
-        if origin is not None and int(origin) > 0:
-            source_event_ids.add(int(origin))
-    # A charge earlier in this scheme changes the units/cost available to this move; it is
-    # protected while this change exists.
-    protected_charge_ids: set[int] = set()
-    for r in conn.execute(
-        """
-        SELECT le.id, le.detail FROM ledger_events le
-        WHERE le.account_id = ? AND le.instrument_id = ? AND le.trade_date <= ?
-          AND le.event_type != 'REVERSAL'
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events rev
-              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-          )
-        """,
-        (int(source_account["id"]), int(source_row["id"]), trade_date.isoformat()),
-    ):
-        try:
-            d = json.loads(r["detail"] or "{}")
-        except (TypeError, ValueError):
-            d = {}
-        if isinstance(d, dict) and d.get("nps_charge"):
-            protected_charge_ids.add(int(r["id"]))
     change_id = uuid.uuid4().hex
-    from chavanni.core.ledger.mutations import check_new_shortfalls, unmatched_units_by_key
-
-    before_unmatched = unmatched_units_by_key(
-        conn, [int(source_row["id"]), int(dest_instrument_id)]
-    )
-    out_price = (
-        (total_cost / units).quantize(_PRICE_QUANTUM, rounding=ROUND_HALF_UP)
-        if units > Decimal("0")
-        else Decimal("0")
-    )
     out_detail: dict[str, object] = {
         "nps_scheme_change": True,
         "change_id": change_id,
@@ -748,74 +649,72 @@ def record_nps_scheme_change(
         "to_scheme_code": dest_details.scheme_code,
         "to_instrument_id": dest_instrument_id,
         "to_tier": dest_details.tier,
-        "source_event_ids": sorted(source_event_ids),
-        "protected_charge_ids": sorted(protected_charge_ids),
     }
-    validate_event_values("TRANSFER_OUT", units, out_price, total_cost)
+    in_detail: dict[str, object] = {
+        "nps_scheme_change": True,
+        "change_id": change_id,
+        "from_instrument_id": int(source_row["id"]),
+        "from_scheme_code": source_details.scheme_code,
+        "to_scheme_code": dest_details.scheme_code,
+        "to_tier": dest_details.tier,
+    }
+    validate_event_values("TRANSFER_OUT", units_out, Decimal("0"), Decimal("0"))
+    validate_event_values("TRANSFER_IN", units_in, Decimal("0"), Decimal("0"))
+    from chavanni.core.ledger.mutations import (
+        check_new_shortfalls,
+        unmatched_units_by_key,
+    )
+
+    before_unmatched = (
+        None
+        if confirm_shortfall
+        else unmatched_units_by_key(conn, [int(source_row["id"]), dest_instrument_id])
+    )
     out_event_id = insert_manual_event(
         conn,
         account_id=int(source_account["id"]),
         instrument_id=int(source_row["id"]),
         event_type="TRANSFER_OUT",
         trade_date=trade_date,
-        quantity=units,
-        price=out_price,
-        amount=total_cost,
-        fees=total_fees,
+        quantity=units_out,
+        price=Decimal("0"),
+        amount=Decimal("0"),
+        fees=Decimal("0"),
         now=now,
         detail=out_detail,
+        dedup_extra=f"{change_id}:out",
     )
-    in_event_ids: list[int] = []
-    for index, (lot, take, cost, fees) in enumerate(slices):
-        price = (
-            ((cost + fees) / take).quantize(_PRICE_QUANTUM, rounding=ROUND_HALF_UP)
-            if take > Decimal("0")
-            else Decimal("0")
-        )
-        detail: dict[str, object] = {
-            "nps_scheme_change": True,
-            "change_id": change_id,
-            "from_instrument_id": int(source_row["id"]),
-            "from_scheme_code": source_details.scheme_code,
-            "to_scheme_code": dest_details.scheme_code,
-            "cost_known": bool(lot.cost_known),
-            "acquired_known": bool(lot.acquired_known),
-            "source_lot_index": index,
-        }
-        if lot.acquired_known:
-            detail["original_acq_date"] = lot.acq_date.isoformat()
-        in_event_ids.append(
-            insert_manual_event(
-                conn,
-                account_id=dest_account_id,
-                instrument_id=dest_instrument_id,
-                event_type="TRANSFER_IN",
-                trade_date=trade_date,
-                quantity=take,
-                price=price,
-                amount=cost,
-                fees=fees,
-                now=now,
-                detail=detail,
-                dedup_extra=f"{change_id}:{index}",
-            )
-        )
-    check_new_shortfalls(
+    in_event_id = insert_manual_event(
         conn,
-        [int(source_row["id"]), int(dest_instrument_id)],
-        before_unmatched,
-        verb="Recording this NPS scheme change",
-        confirm_word="record",
+        account_id=dest_account_id,
+        instrument_id=dest_instrument_id,
+        event_type="TRANSFER_IN",
+        trade_date=trade_date,
+        quantity=units_in,
+        price=Decimal("0"),
+        amount=Decimal("0"),
+        fees=Decimal("0"),
+        now=now,
+        detail=in_detail,
+        dedup_extra=f"{change_id}:in",
     )
+    if before_unmatched is not None:
+        check_new_shortfalls(
+            conn,
+            [int(source_row["id"]), dest_instrument_id],
+            before_unmatched,
+            verb="Recording this NPS scheme change",
+            confirm_word="record",
+        )
     return {
         "from_event_id": out_event_id,
-        "to_event_ids": in_event_ids,
+        "to_event_id": in_event_id,
+        "to_event_ids": [in_event_id],
         "from_instrument_id": int(source_row["id"]),
         "to_instrument_id": dest_instrument_id,
         "account_id": dest_account_id,
-        "units": str(units),
-        "cost": str(total_cost),
-        "fees": str(total_fees),
+        "units_out": str(units_out),
+        "units_in": str(units_in),
         "change_id": change_id,
     }
 
@@ -829,6 +728,7 @@ def record_nps_charge(
     trade_date: date,
     units: Decimal,
     now: str,
+    confirm_shortfall: bool = False,
 ) -> dict[str, object]:
     """Record an NPS charge that cancels units: units leave, with no taxable sale.
 
@@ -858,22 +758,12 @@ def record_nps_charge(
         raise NpsValidationError("No NPS account is recorded for this PRAN and tier.")
     if account["owner_pan"] and str(account["owner_pan"]).upper() != clean_pan:
         raise NpsValidationError("That NPS account belongs to another PAN.")
-    lots = _source_lots(
-        conn,
-        account_id=int(account["id"]),
-        instrument_id=int(row["id"]),
-        pan=str(pan).upper(),
-        as_of=trade_date,
-    )
-    available = sum((lot.remaining_units for lot in lots), Decimal("0"))
-    if units > available:
-        raise NpsValidationError(
-            f"Only {available.normalize():f} units are held in this scheme; can't cancel {units.normalize():f}."
-        )
     validate_event_values("TRANSFER_OUT", units, Decimal("0"), Decimal("0"))
     from chavanni.core.ledger.mutations import check_new_shortfalls, unmatched_units_by_key
 
-    before_unmatched = unmatched_units_by_key(conn, [int(row["id"])])
+    before_unmatched = (
+        None if confirm_shortfall else unmatched_units_by_key(conn, [int(row["id"])])
+    )
     detail = {
         "nps_charge": True,
         "scheme_code": details.scheme_code,
@@ -892,13 +782,14 @@ def record_nps_charge(
         now=now,
         detail=detail,
     )
-    check_new_shortfalls(
-        conn,
-        [int(row["id"])],
-        before_unmatched,
-        verb="Recording this NPS charge",
-        confirm_word="record",
-    )
+    if before_unmatched is not None:
+        check_new_shortfalls(
+            conn,
+            [int(row["id"])],
+            before_unmatched,
+            verb="Recording this NPS charge",
+            confirm_word="record",
+        )
     return {
         "event_id": event_id,
         "instrument_id": int(row["id"]),
@@ -950,29 +841,12 @@ def nps_change_id(detail: Mapping[str, object] | None) -> str:
     return str(raw).strip() if raw is not None else ""
 
 
-def scheme_change_dependency_ids(detail: Mapping[str, object] | None) -> set[int]:
-    """Earlier event ids a scheme-change out leg drew units from or depends on."""
-    if not detail:
-        return set()
-    out: set[int] = set()
-    for key in ("source_event_ids", "protected_charge_ids"):
-        raw = detail.get(key)
-        if isinstance(raw, (list, tuple)):
-            for value in raw:
-                try:
-                    out.add(int(value))
-                except (TypeError, ValueError):
-                    continue
-    return out
-
-
 def validate_nps_scheme_change_events(rows: list[Mapping[str, object]]) -> None:
-    """Refuse NPS rows that are not complete, consistent scheme changes.
+    """Refuse NPS rows that are not complete, consistent scheme changes or valid NPS rows.
 
-    Used by imports/commits after conflict answers: a file, conflict answer or archive can never
-    bring in half a scheme change. `rows` are active (non-REVERSAL) event mappings with
-    event_type, quantity, amount, fees, trade_date, detail (dict or JSON text) and optionally
-    kind, id, account_id, instrument_id.
+    Used by imports, commits and archives. A scheme change is exactly two rows with one change_id:
+    one TRANSFER_OUT (units that left) and one TRANSFER_IN (units that arrived), on one date, to a
+    different scheme, never Tier I to Tier II. It stores no cost and no source-lot copy.
     """
     groups: dict[str, list[Mapping[str, object]]] = {}
     for row in rows:
@@ -1013,21 +887,41 @@ def validate_nps_scheme_change_events(rows: list[Mapping[str, object]]) -> None:
                 raise ValueError("nps_scheme_change applies only to TRANSFER_IN or TRANSFER_OUT.")
             if detail.get("nps_charge") and ev_type != "TRANSFER_OUT":
                 raise ValueError("nps_charge applies only to a TRANSFER_OUT.")
-        if ev_type not in ("TRANSFER_IN", "TRANSFER_OUT"):
-            continue
         if detail.get("nps_charge"):
             continue
-        if not detail.get("nps_scheme_change"):
+        if ev_type in ("TRANSFER_IN", "TRANSFER_OUT") and kind == "nps" and not detail.get("nps_scheme_change"):
             raise ValueError(
                 "An NPS TRANSFER_OUT/TRANSFER_IN must be part of a complete scheme change. "
                 "Enter it from Holdings -> NPS -> Scheme change (or export/import the full ledger archive)."
             )
+        if not detail.get("nps_scheme_change"):
+            continue
         cid = str(detail.get("change_id") or "").strip()
         if not cid:
             raise ValueError(
                 "An NPS scheme change row is missing its change_id. Enter it from Holdings -> NPS -> "
                 "Scheme change or import the full ledger archive."
             )
+        forbidden = {
+            "source_event_ids",
+            "protected_charge_ids",
+            "source_lot_index",
+            "original_acq_date",
+            "cost_known",
+            "acquired_known",
+        }
+        present = sorted(forbidden.intersection(detail))
+        if present:
+            raise ValueError(
+                "An NPS scheme change stores no cost or source-lot copy "
+                f"({', '.join(present)} found)."
+            )
+        for col in ("price", "amount", "fees"):
+            raw = row.get(col)
+            if raw not in (None, "") and Decimal(str(raw)) != Decimal("0"):
+                raise ValueError(
+                    "An NPS scheme change stores no cost (price, amount and fees must be zero)."
+                )
         groups.setdefault(cid, []).append(row)
 
     def _dec(value: object) -> Decimal:
@@ -1040,43 +934,27 @@ def validate_nps_scheme_change_events(rows: list[Mapping[str, object]]) -> None:
         outs = [r for r in group if str(r.get("event_type")).upper() == "TRANSFER_OUT"]
         ins = [r for r in group if str(r.get("event_type")).upper() == "TRANSFER_IN"]
         label = f"'{cid[:12]}'"
-        if len(outs) != 1 or not ins:
+        if len(outs) != 1 or len(ins) != 1:
             raise ValueError(
-                f"NPS scheme change {label} must have one TRANSFER_OUT and at least one TRANSFER_IN; "
+                f"NPS scheme change {label} must have exactly one TRANSFER_OUT and one TRANSFER_IN; "
                 "a half change is refused."
             )
         out = outs[0]
+        in_row = ins[0]
         dates = {str(r.get("trade_date") or "") for r in group}
         if len(dates) != 1:
-            raise ValueError(f"All legs of NPS scheme change {label} must be on the same date.")
-        if sum((_dec(r.get("quantity")) for r in ins), Decimal("0")) != _dec(out.get("quantity")):
-            raise ValueError(
-                f"NPS scheme change {label}: TRANSFER_IN units must add up to the TRANSFER_OUT units."
-            )
-        if sum((_dec(r.get("amount")) for r in ins), Decimal("0")) != _dec(out.get("amount")):
-            raise ValueError(
-                f"NPS scheme change {label}: TRANSFER_IN amounts must add up to the TRANSFER_OUT amount."
-            )
-        if sum((_dec(r.get("fees")) for r in ins), Decimal("0")) != _dec(out.get("fees")):
-            raise ValueError(
-                f"NPS scheme change {label}: TRANSFER_IN fees must add up to the TRANSFER_OUT fees."
-            )
-        if all(r.get("instrument_id") is not None for r in group):
-            out_iid = int(out.get("instrument_id"))  # type: ignore[arg-type]
-            if any(int(r.get("instrument_id")) == out_iid for r in ins):  # type: ignore[arg-type]
+            raise ValueError(f"Both rows of NPS scheme change {label} must be on the same date.")
+        if _dec(out.get("quantity")) <= Decimal("0") or _dec(in_row.get("quantity")) <= Decimal("0"):
+            raise ValueError(f"NPS scheme change {label} must move positive units on both rows.")
+        if out.get("instrument_id") is not None and in_row.get("instrument_id") is not None:
+            if int(out["instrument_id"]) == int(in_row["instrument_id"]):  # type: ignore[arg-type]
                 raise ValueError(
                     f"NPS scheme change {label} must move units to a different scheme."
                 )
         out_tier = str(out.get("tier") or "").upper()
-        in_tiers = {str(r.get("tier") or "").upper() for r in ins}
-        if out_tier == "I" and "II" in in_tiers:
+        in_tier = str(in_row.get("tier") or "").upper()
+        if out_tier == "I" and in_tier == "II":
             raise ValueError(
                 f"NPS scheme change {label}: Tier I can't move to Tier II; only Tier II to Tier I "
                 "and moves within a tier are allowed."
             )
-        if all(r.get("account_id") is not None for r in group):
-            owners = {str(r.get("owner_pan") or "").upper() for r in group}
-            if "" in owners or len(owners) > 1:
-                raise ValueError(
-                    f"All legs of NPS scheme change {label} must belong to the same PAN."
-                )

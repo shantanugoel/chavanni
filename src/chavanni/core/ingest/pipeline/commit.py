@@ -1046,7 +1046,7 @@ def _import_transaction(
             settled_events += 1
 
     if not dry_run:
-        _validate_committed_nps(conn)
+        _validate_committed_nps(conn, inserted_event_ids, replaced_ids)
 
     if record and not dry_run:
         _store_commit(
@@ -1086,10 +1086,22 @@ def _import_transaction(
         stored_settlements=stored_settlements,
     )
 
-def _validate_committed_nps(conn: sqlite3.Connection) -> None:
-    """Refuse a commit that would leave any active NPS scheme change half-present."""
+def _validate_committed_nps(
+    conn: sqlite3.Connection,
+    inserted_event_ids: Mapping[int, int],
+    replaced_ids: frozenset[int] = frozenset(),
+) -> None:
+    """Refuse an import that leaves an NPS scheme change it touches half-present.
+
+    Checks only the rows this import inserts and the existing rows of the same scheme changes
+    (plus changes whose rows this import replaces). An odd NPS row already in the ledger that the
+    file does not touch never blocks it.
+    """
     from chavanni.core.nps import validate_nps_scheme_change_events
 
+    inserted = {int(eid) for eid in inserted_event_ids.values()}
+    if not inserted and not replaced_ids:
+        return
     rows = conn.execute(
         """
         SELECT le.id, le.event_type, le.quantity, le.price, le.amount, le.fees,
@@ -1111,8 +1123,43 @@ def _validate_committed_nps(conn: sqlite3.Connection) -> None:
         ORDER BY le.id ASC
         """
     ).fetchall()
+
+    def _detail(raw: object) -> dict[str, object]:
+        try:
+            parsed = json.loads(str(raw or "{}"))
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    touched_changes: set[str] = set()
+    for r in rows:
+        if int(r["id"]) not in inserted:
+            continue
+        detail = _detail(r["detail"])
+        if detail.get("nps_scheme_change"):
+            cid = str(detail.get("change_id") or "").strip()
+            if cid:
+                touched_changes.add(cid)
+    if replaced_ids:
+        marks = ",".join("?" for _ in replaced_ids)
+        for r in conn.execute(
+            f"SELECT detail FROM ledger_events WHERE id IN ({marks})",
+            tuple(sorted(replaced_ids)),
+        ):
+            detail = _detail(r["detail"])
+            if detail.get("nps_scheme_change"):
+                cid = str(detail.get("change_id") or "").strip()
+                if cid:
+                    touched_changes.add(cid)
+    if not touched_changes and not inserted:
+        return
+
     mapped = []
     for r in rows:
+        detail = _detail(r["detail"])
+        cid = str(detail.get("change_id") or "").strip()
+        if int(r["id"]) not in inserted and cid not in touched_changes:
+            continue
         tier = None
         try:
             meta = json.loads(r["instrument_metadata"] or "{}")
@@ -1143,26 +1190,6 @@ def _validate_committed_nps(conn: sqlite3.Connection) -> None:
         validate_nps_scheme_change_events(mapped)
     except ValueError as exc:
         raise IngestionError(f"Import refused: {exc} Nothing was saved.") from exc
-    # Backdated NPS outgoing rows (scheme change, charge, sale, withdrawal) that leave a later
-    # row short are refused too.
-    nps_ids = [
-        int(r["instrument_id"])
-        for r in rows
-        if r["instrument_kind"] == "nps" or r["account_kind"] == "nps"
-    ]
-    if nps_ids:
-        from chavanni.core.ledger.engine import load_ledger, replay_lots
-
-        ids = sorted(set(nps_ids))
-        ledger = load_ledger(conn, instrument_ids=ids)
-        rep = replay_lots(ledger)
-        for ud in rep.unmatched_disposals:
-            inst = ledger.instruments.get(ud.instrument_id)
-            if inst is not None and inst.kind == "nps":
-                raise IngestionError(
-                    "Import refused: an NPS outgoing row on "
-                    f"{ud.date.isoformat()} leaves later units short. Nothing was saved."
-                )
 
 
 def _store_commit(

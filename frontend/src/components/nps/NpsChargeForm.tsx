@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { apiJson } from "../../lib/api";
+import { apiJson, ApiError, type Shortfall } from "../../lib/api";
+import { ShortfallNotice } from "../common/ShortfallNotice";
 import { accountsForHolding, field, labelCls, todayIstDate, type NpsAccount, type NpsHolding } from "./npsShared";
 
 export interface NpsChargeFormProps {
@@ -22,10 +23,45 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
     quantity: "",
   });
   const [busy, setBusy] = useState(false);
+  const [shortfall, setShortfall] = useState<{
+    shortfalls: Shortfall[];
+    message: string;
+  } | null>(null);
   const holding = useMemo(
     () => holdings.find((h) => String(h.instrument_id) === form.instrument_id),
     [holdings, form.instrument_id]
   );
+  const submit = async (confirmShortfall: boolean) => {
+    const matching = accountsForHolding(accounts, holding);
+    const account = matching.find((a) => String(a.id) === form.account_id) || matching[0];
+    if (!account) return;
+    setBusy(true);
+    try {
+      await apiJson("/api/nps/charges", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pan: account.owner_pan,
+          account_id: String(account.id),
+          instrument_id: Number(form.instrument_id),
+          trade_date: form.trade_date,
+          quantity: form.quantity,
+          ...(confirmShortfall ? { confirm_shortfall: true } : {}),
+        }),
+      });
+      setShortfall(null);
+      await onSaved("Charge recorded. Units were cancelled with no taxable sale.");
+      setForm((prev) => ({ ...prev, quantity: "" }));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
+        setShortfall({ shortfalls: err.shortfalls, message: err.message });
+      } else {
+        onError(err instanceof Error ? err.message : "Could not record charge");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
   useEffect(() => {
     if (!form.instrument_id && holdings.length > 0) {
       setForm((prev) => ({
@@ -39,30 +75,7 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
     <form
       onSubmit={async (e) => {
         e.preventDefault();
-        const matching = accountsForHolding(accounts, holding);
-        const account =
-          matching.find((a) => String(a.id) === form.account_id) || matching[0];
-        if (!account) return;
-        setBusy(true);
-        try {
-          await apiJson("/api/nps/charges", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              pan: account.owner_pan,
-              account_id: String(account.id),
-              instrument_id: Number(form.instrument_id),
-              trade_date: form.trade_date,
-              quantity: form.quantity,
-            }),
-          });
-          await onSaved("Charge recorded. Units were cancelled with no taxable sale.");
-          setForm((prev) => ({ ...prev, quantity: "" }));
-        } catch (err) {
-          onError(err instanceof Error ? err.message : "Could not record charge");
-        } finally {
-          setBusy(false);
-        }
+        await submit(false);
       }}
       className="space-y-2"
     >
@@ -70,6 +83,18 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
         <p className="text-[12px] text-[var(--cv-warning)]">
           Record a contribution first; a charge cancels existing units.
         </p>
+      )}
+      {shortfall && (
+        <ShortfallNotice
+          shortfalls={shortfall.shortfalls}
+          message={shortfall.message}
+          busy={busy}
+          confirmLabel="Record anyway"
+          onConfirm={async () => {
+            await submit(true);
+          }}
+          onCancel={() => setShortfall(null)}
+        />
       )}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
         <label className="block sm:col-span-2">

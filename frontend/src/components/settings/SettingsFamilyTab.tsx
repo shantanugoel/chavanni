@@ -121,6 +121,10 @@ export const SettingsFamilyTab: React.FC<{
 
           <div className="cv-card p-5 space-y-3">
             <h2 className="text-[15px] font-semibold">Accounts &amp; Folios PAN Routing</h2>
+            <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+              Reassigning an NPS account moves all active accounts of that PRAN together (Tier I
+              and Tier II).
+            </p>
             <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
               <table className="cv-ledger-table">
                 <thead>
@@ -166,7 +170,9 @@ export const SettingsFamilyTab: React.FC<{
                               try {
                                 await onReassignAccountPan(a.id, target);
                                 setStatusMsg(
-                                  `Updated PAN for ${a.institution} · ${a.external_id}.`
+                                  a.kind === "nps"
+                                    ? `Updated PAN for ${a.institution} · ${a.external_id}. All NPS accounts of this PRAN were moved together.`
+                                    : `Updated PAN for ${a.institution} · ${a.external_id}.`
                                 );
                               } catch (err) {
                                 setErrMsg(

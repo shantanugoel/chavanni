@@ -2528,6 +2528,24 @@ def _group_statement_opening_days(
     return days
 
 
+def _incoming_slices(
+    in_id: int,
+    out_id: int,
+    matches: EventPairMatches,
+    fresh: Mapping[int, list[CarriedSlice]],
+    preset: Mapping[int, Sequence[CarriedSlice]],
+    fallback_used: list[bool] | None,
+) -> list[CarriedSlice]:
+    """Slices for one matched incoming event; NPS cycles may use the previous pass's slices."""
+    if in_id in fresh:
+        return fresh[in_id]
+    if matches.kinds.get(out_id) == "nps_scheme_change":
+        if fallback_used is not None:
+            fallback_used[0] = True
+        return list(preset.get(in_id, ()))
+    return []
+
+
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -2539,6 +2557,9 @@ def _replay_core(
     pre_boundary_sink: dict[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]] | None = None,
     post_boundary_sink: dict[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]] | None = None,
     carry_moves: bool = True,
+    preset_nps_slices: Mapping[int, Sequence[CarriedSlice]] | None = None,
+    nps_slice_sink: dict[int, tuple[CarriedSlice, ...]] | None = None,
+    nps_fallback_used: list[bool] | None = None,
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
     cps = checkpoints or []
     n_cps = len(cps)
@@ -2578,7 +2599,8 @@ def _replay_core(
     unmatched_disposals: list[UnmatchedDisposal] = []
     matches = move_matches(ledger, cutoff) if carry_moves else EventPairMatches()
     events_by_id = {ev.id: ev for ev in ledger.events}
-    carried_slices: dict[int, list[CarriedSlice]] = defaultdict(list)
+    carried_slices: dict[int, list[CarriedSlice]] = {}
+    preset_slices = preset_nps_slices or {}
 
     # All accounts of one PAN and instrument are replayed on one timeline, so a statement
     # balance can see the PAN's units in its other accounts at its date. FIFO lots stay per account;
@@ -3264,7 +3286,14 @@ def _replay_core(
                                 split_date=split_date,
                                 out_ev=out_ev,
                                 out_qty=abs(out_ev.quantity),
-                                slices=carried_slices.get(ev.id, []),
+                                slices=_incoming_slices(
+                                    ev.id,
+                                    out_id,
+                                    matches,
+                                    carried_slices,
+                                    preset_slices,
+                                    nps_fallback_used,
+                                ),
                                 match_kind=matches.kinds.get(out_id, "own_transfer"),
                                 next_lot_id=next_lot_id,
                             )
@@ -3378,6 +3407,8 @@ def _replay_core(
                         source_aids.extend(donors)
                     from chavanni.core.nps import is_nps_charge
 
+                    if ev.id in matched_out_ids:
+                        carried_slices[matches.out_to_in[ev.id]] = []
                     charge_event = is_nps_charge(ev.detail)
                     charge_carry_cost = ZERO
                     charge_carry_fees = ZERO
@@ -3623,6 +3654,10 @@ def _replay_core(
                 cp_out[key] = lot_cps[aid]
             open_lots.extend(lots)
 
+    if nps_slice_sink is not None:
+        for out_id, in_id in matches.out_to_in.items():
+            if matches.kinds.get(out_id) == "nps_scheme_change":
+                nps_slice_sink[in_id] = tuple(carried_slices.get(in_id, ()))
     matched_moves = build_matched_moves(matches, events_by_id, carried_slices, carry_moves)
     if carry_moves:
         ledger.memo[("matched_moves", cutoff)] = matched_moves
@@ -3660,23 +3695,35 @@ def _replay(
     schedule = dict(plan.schedule)
     while True:
         temp_adj: dict[int, tuple[Decimal, Decimal]] = {}
-        pre_sink: dict[
-            tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
-        ] = {}
-        post_sink: dict[
-            tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
-        ] = {}
-        rep, cp = _replay_core(
-            ledger,
-            cutoff,
-            checkpoints,
-            opening_adjustments=temp_adj,
-            cut_plan=plan,
-            schedule=schedule,
-            pre_boundary_sink=pre_sink,
-            post_boundary_sink=post_sink,
-            carry_moves=carry_moves,
-        )
+        preset: dict[int, tuple[CarriedSlice, ...]] | None = None
+        for _pass in range(64):
+            pre_sink: dict[
+                tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+            ] = {}
+            post_sink: dict[
+                tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+            ] = {}
+            fresh: dict[int, tuple[CarriedSlice, ...]] = {}
+            fallback_used = [False]
+            rep, cp = _replay_core(
+                ledger,
+                cutoff,
+                checkpoints,
+                opening_adjustments=temp_adj,
+                cut_plan=plan,
+                schedule=schedule,
+                pre_boundary_sink=pre_sink,
+                post_boundary_sink=post_sink,
+                carry_moves=carry_moves,
+                preset_nps_slices=preset,
+                nps_slice_sink=fresh,
+                nps_fallback_used=fallback_used,
+            )
+            if not fallback_used[0]:
+                break
+            if preset is not None and fresh == preset:
+                break
+            preset = fresh
         refined = _refine_statement_cut_schedule(plan, schedule, pre_sink, post_sink)
         if refined == schedule:
             break

@@ -35,7 +35,8 @@ _PAN_SHAPED = re.compile(
 # folios and timestamps look the same. Mask a token only after the word PRAN, or when it is one
 # of the PRANs the app knows from the database (`register_known_pran`).
 _CONTEXT_PRAN = re.compile(
-    r"(?i)\bpran\b[\s:=#\-]*((?:[A-Za-z0-9][ .\-]?){11}[A-Za-z0-9])(?![A-Za-z0-9])"
+    r"(?i)\bpran\b(?:\s+(?:is|number|no\.?|id))?[\s:=#\-]*"
+    r"((?:[A-Za-z0-9][ .\-]?){11}[A-Za-z0-9])(?![A-Za-z0-9])"
 )
 # An MCP Bearer token: `chv_` plus URL-safe base64 characters.
 _MCP_TOKEN = re.compile(r"chv_[A-Za-z0-9_-]+")
@@ -445,7 +446,25 @@ class PanRedactingFilter(logging.Filter):
         args = record.args
         if isinstance(args, tuple):
             # Keep the tuple shape: uvicorn's access formatter unpacks exactly five arguments.
-            record.args = tuple(_redact_value(a) for a in args)
+            redacted_args = [_redact_value(a) for a in args]
+            if isinstance(record.msg, str):
+                # The context word and the value can arrive as separate logging arguments
+                # ("PRAN is %s"): mask a 12-character token that sits right after that context.
+                arg_idx = 0
+                for match in re.finditer(r"%(?:\([^)]+\))?[sdr]", record.msg):
+                    if arg_idx >= len(redacted_args):
+                        break
+                    if re.search(
+                        r"(?i)\bpran\b(?:\s+(?:is|number|no\.?|id))?[\s:=#\-]*$",
+                        record.msg[: match.start()],
+                    ):
+                        val = redacted_args[arg_idx]
+                        if isinstance(val, str):
+                            token = val.strip()
+                            if len(token) == 12 and token.isascii() and token.isalnum():
+                                redacted_args[arg_idx] = "******" + token[-4:].upper()
+                    arg_idx += 1
+            record.args = tuple(redacted_args)
         elif isinstance(args, dict):
             record.args = {k: _redact_value(v) for k, v in args.items()}
         if record.exc_info and not record.exc_text:

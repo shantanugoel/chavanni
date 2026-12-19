@@ -23,24 +23,40 @@ JSON described below.
   the total amount. The split is optional, and edits and the Chavanni CSV accept the same
   fields.
 - **Scheme changes.** Moving units between schemes (within a tier, or from Tier II to Tier I;
-  Tier I → Tier II is refused) is a non-taxable move carrying cost and acquisition dates:
-  one `TRANSFER_OUT` on the source scheme and one `TRANSFER_IN` per source lot on the
-  destination scheme, all marked `nps_scheme_change` with one shared `change_id` in `detail`.
-  The source account is the PRAN's account for the source scheme's tier and the destination
-  account is the PRAN's account for the destination tier, created if missing. Cost and fees
-  add up exactly; the destination lots keep their original acquisition dates. All rows of one
-  `change_id` are one thing: deleting any leg (single, bulk, removing an instrument, undo of
-  an import) reverses every leg in one transaction, and the confirmation says so. Editing a
-  scheme-change row is refused; delete the whole change and enter it again. A contribution,
-  charge or earlier change that a later scheme change drew units or cost from cannot be
-  edited or deleted in a way that changes units, cost or date while that later change exists.
-  Imports (CSV, conflicts, archive) and manual transfers cannot bring in half a change; a
-  CSV or manual `TRANSFER_OUT`/`TRANSFER_IN` without its complete pair is refused with the
-  way to enter a scheme change. A backdated scheme change or charge that would leave a later
-  row short is refused and writes nothing.
+  Tier I → Tier II is refused) is a non-taxable move: exactly two rows share one `change_id`
+  and are marked `nps_scheme_change` — a zero-cost `TRANSFER_OUT` for the units that left and
+  a zero-cost `TRANSFER_IN` for the units that arrived. No cost, acquisition date, cost-known
+  flag or source-lot id is stored on either row. Units leaving and units arriving are separate
+  figures because the two schemes' NAVs can differ; `form`, API (`units_out`/`units_in`, with
+  `quantity`/`to_quantity` accepted as aliases) and Chavanni CSV (two rows, each with its own
+  quantity) all take both. The form fills units arriving from the two NAVs on that date when
+  both are known (`units_out × NAV_out ÷ NAV_in`) and says the statement's figure is better;
+  otherwise the user types it. The source account is the PRAN's account for the source
+  scheme's tier and the destination account is the PRAN's account for the destination tier,
+  created if missing.
+  Replay carries the cost, fees and original purchase dates through the exact `change_id`
+  link (`match_nps_scheme_changes` in `core/ledger/moves.py`, the same matched-move mechanism
+  own transfers and fund mergers use): the source FIFO lots close and their slices become the
+  destination's lots, so a backdated contribution, charge, earlier change, edit, deletion or
+  undone import always recomputes the right cost. Chains and same-day changes replay in
+  dependency order; a cycle of changes between schemes settles with repeated replay passes.
+  If the source has fewer units than left, the covered slices carry their cost and the missing
+  part arrives with unknown cost (never shown as a known cost). Both rows of a change are one
+  thing: deleting any row (single, bulk, removing an instrument, undo of an import) reverses
+  both in one transaction, and the confirmation spans the row and says so. Editing one row is
+  refused; delete the whole change and enter it again. Imports (CSV, conflict answers,
+  archive) and manual transfers cannot bring in half a change; a CSV or manual
+  `TRANSFER_OUT`/`TRANSFER_IN` without its complete pair is refused with the way to enter a
+  scheme change. Scheme changes and charges use the ordinary shortfall check and confirmation
+  as for a mutual fund. Imports check only the rows they insert or replace (and the existing
+  rows of the same change), so a shortfall or odd NPS row already in the ledger never blocks
+  an unrelated file, and the full ledger archive always exports and re-imports what the app
+  can store. Reassigning one NPS account to another PAN in Settings moves all active accounts
+  of that PRAN (Tier I and Tier II) together, and the confirmation says so.
 - **Charges taken by cancelling units.** Stored as a `TRANSFER_OUT` marked `nps_charge`,
   with zero amount. Units are cancelled without a taxable sale or an unvalued transfer, but
   the holding's cost stays on the remaining units, so the gain/loss shows the value lost.
+  A charge that creates a shortfall uses the ordinary 409 confirmation (`confirm_shortfall`).
 - **NAV.** NPS scheme NAVs are stored in `prices` (source `protean_nps_nav` from the official
   bulk file, or `manual` when entered by hand). One validator is used by the feed, manual
   entry, CSV and archive: plain ASCII decimal digits, above zero, at most 15 digits before
@@ -57,7 +73,8 @@ JSON described below.
   and an NPS contribution needs a NAV above zero.
 - **PRAN masking.** Masking follows the account kind, never a number's shape: fund folios
   stay exactly as stored. Logs mask PRANs the app knows from the database or that follow the
-  word PRAN; unrelated 12-digit numbers such as timestamps are left alone.
+  word PRAN (including forms such as `PRAN is <12 digits>` and `pran=...`, with spaces or
+  dashes); unrelated 12-digit numbers such as timestamps are left alone.
 
 ## Tax
 

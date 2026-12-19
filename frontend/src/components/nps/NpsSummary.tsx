@@ -77,24 +77,27 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
 
     {holdings.length > 0 && (
       <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
-        <table className="cv-ledger-table cv-ledger-table-compact text-[12px] min-w-[680px]">
+        <table className="cv-ledger-table cv-ledger-table-compact text-[12px] w-full sm:min-w-[780px] [&_th]:px-1 [&_td]:px-1 sm:[&_th]:px-2 sm:[&_td]:px-2">
           <thead>
             <tr>
               <th>Scheme</th>
-              <th>Tier</th>
+              <th className="hidden sm:table-cell">Tier</th>
               <th className="num">Units</th>
-              <th className="num">Cost</th>
-              <th className="num">NAV</th>
+              <th className="num hidden sm:table-cell">Cost</th>
+              <th className="num hidden sm:table-cell">NAV</th>
               <th className="num">Value</th>
-              <th className="num">XIRR</th>
+              <th className="num hidden sm:table-cell">Gain</th>
+              <th className="num hidden sm:table-cell">XIRR</th>
             </tr>
           </thead>
           <tbody>
             {holdings.map((h) => (
               <tr key={h.instrument_id}>
-                <td className="min-w-[180px]">
-                  <div className="font-semibold">{h.name}</div>
-                  <div className="font-mono-code text-[10.5px] text-[var(--cv-ink-muted)]">
+                <td className="min-w-0 sm:min-w-[180px]">
+                  <div className="font-semibold text-[11.5px] sm:text-[12px] break-words">
+                    {h.name}
+                  </div>
+                  <div className="font-mono-code text-[10.5px] text-[var(--cv-ink-muted)] break-words">
                     {h.nps_details?.scheme_code || h.ticker || "—"} ·{" "}
                     {h.nps_details?.pension_fund_manager || h.amc || "—"}
                     {h.nps_details?.asset_class ? ` · Scheme ${h.nps_details.asset_class}` : ""}
@@ -104,8 +107,39 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
                       {h.nps_details.tax_note}
                     </div>
                   )}
+                  <div className="sm:hidden mt-1 space-y-0.5 text-[10.5px] text-[var(--cv-ink-muted)]">
+                    <div className="whitespace-nowrap">
+                      <span className="font-semibold text-[var(--cv-ink)]">
+                        Tier {h.nps_details?.tier || "—"}
+                      </span>
+                      {h.nps_details?.locked && (
+                        <span className="ml-1 inline-flex items-center gap-0.5 px-1 py-0.5 rounded-[3px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[9.5px] font-semibold whitespace-nowrap">
+                          <Lock className="w-2.5 h-2.5" aria-hidden /> Locked
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      Cost{" "}
+                      <Money value={h.cost_basis} privacy={privacy} decimals={2} />
+                      {" · "}NAV{" "}
+                      <Money value={h.latest_price} privacy={privacy} decimals={4} />
+                    </div>
+                    <div>
+                      XIRR{" "}
+                      <ReturnBadge
+                        kind="XIRR"
+                        ratePct={h.xirr_pct}
+                        annualised={h.xirr_annualised}
+                        leftOutNote={h.xirr_note}
+                        compact
+                      />
+                      {h.xirr_pct === null && h.xirr_note && (
+                        <span className="text-[var(--cv-warning)]"> · {h.xirr_note}</span>
+                      )}
+                    </div>
+                  </div>
                 </td>
-                <td className="whitespace-nowrap">
+                <td className="hidden sm:table-cell whitespace-nowrap">
                   <span className="inline-flex items-center gap-1 text-[11px] whitespace-nowrap">
                     <span className="whitespace-nowrap">Tier {h.nps_details?.tier || "—"}</span>
                     {h.nps_details?.locked && (
@@ -116,10 +150,10 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
                   </span>
                 </td>
                 <td className="num whitespace-nowrap">{Number(h.units).toFixed(3)}</td>
-                <td className="num whitespace-nowrap">
+                <td className="num whitespace-nowrap hidden sm:table-cell">
                   <Money value={h.cost_basis} privacy={privacy} decimals={2} />
                 </td>
-                <td className="num whitespace-nowrap">
+                <td className="num whitespace-nowrap hidden sm:table-cell">
                   <Money value={h.latest_price} privacy={privacy} decimals={4} />
                   {h.price_date && (
                     <div className="text-[10px] text-[var(--cv-ink-muted)]">{h.price_date}</div>
@@ -127,8 +161,28 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
                 </td>
                 <td className="num font-semibold whitespace-nowrap">
                   <Money value={h.market_value} privacy={privacy} decimals={2} />
+                  <div className="sm:hidden mt-0.5 text-[10.5px] font-normal">
+                    <span className="text-[var(--cv-ink-muted)]">Gain </span>
+                    <Money
+                      value={h.unrealized_gain}
+                      privacy={privacy}
+                      signed
+                      showArrow
+                      decimals={2}
+                    />
+                  </div>
                 </td>
-                <td className="num whitespace-nowrap">
+                <td className="num whitespace-nowrap hidden sm:table-cell">
+                  <Money
+                    value={h.unrealized_gain}
+                    privacy={privacy}
+                    signed
+                    showArrow
+                    pct={h.unrealized_gain_pct}
+                    decimals={2}
+                  />
+                </td>
+                <td className="num whitespace-nowrap hidden sm:table-cell">
                   <ReturnBadge
                     kind="XIRR"
                     ratePct={h.xirr_pct}

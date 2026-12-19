@@ -259,7 +259,17 @@ def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: 
             conn, pan, body.account_id, body.pran
         )
         trade_d = parse_event_date(body.trade_date)
-        units = parse_event_decimal("quantity", body.quantity)
+        out_text = (body.units_out or body.quantity or "").strip()
+        in_text = (body.units_in or body.to_quantity or "").strip()
+        if not out_text or not in_text:
+            raise HTTPException(
+                status_code=400,
+                detail="Both units_out (units leaving) and units_in (units arriving) are required.",
+            )
+        units_out = parse_event_decimal("units_out", out_text)
+        units_in = parse_event_decimal("units_in", in_text)
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     now = datetime.now(UTC).isoformat()
@@ -272,13 +282,15 @@ def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: 
                 pran=pran_value,
                 from_instrument_id=int(body.from_instrument_id),
                 trade_date=trade_d,
-                units=units,
+                units_out=units_out,
+                units_in=units_in,
                 to_scheme_code=body.to_scheme_code,
                 to_pension_fund_manager=body.to_pension_fund_manager,
                 to_asset_class=body.to_asset_class,
                 to_tier=body.to_tier,
                 to_name=body.to_name,
                 now=now,
+                confirm_shortfall=bool(body.confirm_shortfall),
             )
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
@@ -313,6 +325,7 @@ def add_nps_charge(body: NpsChargeRequest, request: Request, conn: DbDep) -> dic
                 trade_date=trade_d,
                 units=units,
                 now=now,
+                confirm_shortfall=bool(body.confirm_shortfall),
             )
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
@@ -331,6 +344,98 @@ def set_nps_nav_feed(
         conn, {"nps_nav_feed_enabled": "true" if body.enabled else "false"}, config=cfg
     )
     return NpsNavFeedResponse(enabled=updated.get("nps_nav_feed_enabled") == "true")
+
+
+def _nav_payload(
+    conn, instrument_id: int, nav_day
+) -> dict:
+    price_row = conn.execute(
+        """
+        SELECT price, source FROM prices
+        WHERE instrument_id = ? AND as_of = ?
+        ORDER BY CASE source
+            WHEN 'amfi_nav' THEN 3
+            WHEN 'nse_bhavcopy' THEN 3
+            WHEN 'protean_nps_nav' THEN 3
+            WHEN 'mfapi_nifty50_tri' THEN 2
+            ELSE 1
+        END ASC, source ASC
+        LIMIT 1
+        """,
+        (int(instrument_id), nav_day.isoformat()),
+    ).fetchone()
+    if price_row is None:
+        raise HTTPException(status_code=404, detail="No NAV is recorded for that date.")
+    return {
+        "instrument_id": int(instrument_id),
+        "as_of": nav_day.isoformat(),
+        "price": format(Decimal(str(price_row["price"])), "f"),
+        "source": str(price_row["source"]),
+    }
+
+
+@router.get("/api/nps/nav", tags=["portfolio"])
+def get_nps_nav_by_scheme(
+    request: Request,
+    conn: DbDep,
+    scheme_code: str = Query(description="NPS scheme code."),
+    tier: str = Query(description="NPS tier I or II."),
+    as_of: str = Query(description="NAV date, YYYY-MM-DD."),
+) -> dict:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    try:
+        nav_day = parse_event_date(as_of, field_name="as_of")
+        code = str(scheme_code or "").strip().upper()
+        clean_tier = normalize_nps_tier(tier)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from chavanni.core.nps import nps_details_from_metadata
+
+    found: int | None = None
+    for row in conn.execute("SELECT * FROM instruments WHERE kind = 'nps' ORDER BY id"):
+        try:
+            import json
+
+            meta = json.loads(row["metadata"] or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        details = nps_details_from_metadata(
+            meta if isinstance(meta, dict) else {},
+            ticker=row["ticker"],
+            amc=row["amc"],
+        )
+        if (
+            details is not None
+            and details.scheme_code == code
+            and details.tier == clean_tier
+        ):
+            found = int(row["id"])
+            break
+    if found is None:
+        raise HTTPException(status_code=404, detail="NPS scheme not found.")
+    return _nav_payload(conn, found, nav_day)
+
+
+@router.get("/api/nps/schemes/{instrument_id}/nav", tags=["portfolio"])
+def get_nps_nav(
+    instrument_id: int,
+    request: Request,
+    conn: DbDep,
+    as_of: str = Query(description="NAV date, YYYY-MM-DD."),
+) -> dict:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    try:
+        nav_day = parse_event_date(as_of, field_name="as_of")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    row = conn.execute(
+        "SELECT id, kind FROM instruments WHERE id = ?", (int(instrument_id),)
+    ).fetchone()
+    if row is None or str(row["kind"]) != "nps":
+        raise HTTPException(status_code=404, detail="NPS scheme not found.")
+    return _nav_payload(conn, int(instrument_id), nav_day)
 
 
 @router.post("/api/nps/schemes/{instrument_id}/nav", tags=["portfolio"])

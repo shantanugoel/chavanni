@@ -1,7 +1,15 @@
-import React, { useMemo, useState } from "react";
-import { apiJson } from "../../lib/api";
+import React, { useEffect, useMemo, useState } from "react";
+import { apiJson, ApiError, type Shortfall } from "../../lib/api";
 import { maskPan } from "../../lib/pan";
-import { accountsForHolding, field, labelCls, todayIstDate, type NpsAccount, type NpsHolding } from "./npsShared";
+import { ShortfallNotice } from "../common/ShortfallNotice";
+import {
+  accountsForHolding,
+  field,
+  labelCls,
+  todayIstDate,
+  type NpsAccount,
+  type NpsHolding,
+} from "./npsShared";
 
 export interface NpsSchemeChangeFormProps {
   accounts: NpsAccount[];
@@ -9,6 +17,12 @@ export interface NpsSchemeChangeFormProps {
   onSaved: (message: string) => Promise<void>;
   onError: (message: string) => void;
 }
+
+const formatUnits = (value: number): string => {
+  if (!Number.isFinite(value) || value <= 0) return "";
+  const text = value.toFixed(6);
+  return text.replace(/\.?0+$/, "");
+};
 
 export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
   accounts,
@@ -20,14 +34,21 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
     account_id: "",
     from_instrument_id: "",
     trade_date: todayIstDate(),
-    quantity: "",
+    units_out: "",
+    units_in: "",
     to_scheme_code: "",
     to_pension_fund_manager: "",
     to_asset_class: "",
     to_tier: "I",
     to_name: "",
   });
+  const [unitsInTouched, setUnitsInTouched] = useState(false);
+  const [navs, setNavs] = useState<{ out: string; in: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [shortfall, setShortfall] = useState<{
+    shortfalls: Shortfall[];
+    message: string;
+  } | null>(null);
   const fromHolding = useMemo(
     () => holdings.find((h) => String(h.instrument_id) === form.from_instrument_id),
     [holdings, form.from_instrument_id]
@@ -37,6 +58,15 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
     () => accounts.find((a) => String(a.id) === form.account_id),
     [accounts, form.account_id]
   );
+  const toHolding = useMemo(() => {
+    const code = form.to_scheme_code.trim().toUpperCase();
+    if (!code) return undefined;
+    return holdings.find(
+      (h) =>
+        String(h.nps_details?.scheme_code || h.ticker || "").toUpperCase() === code &&
+        (h.nps_details?.tier || "I") === form.to_tier
+    );
+  }, [holdings, form.to_scheme_code, form.to_tier]);
   const accountOptions = useMemo(() => {
     const matching = accountsForHolding(accounts, fromHolding);
     if (!fromHolding) return accounts;
@@ -45,46 +75,116 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
       (a) => matching.some((m) => m.id === a.id) || a.owner_pan === account?.owner_pan
     );
   }, [accounts, fromHolding, account]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const code = form.to_scheme_code.trim().toUpperCase();
+      if (!fromHolding || !code || !form.trade_date) {
+        if (!cancelled) setNavs(null);
+        return;
+      }
+      const onDate = (h: NpsHolding | undefined): string | null =>
+        h && h.price_date === form.trade_date && h.latest_price ? h.latest_price : null;
+      const directOut = onDate(fromHolding);
+      const directIn = onDate(toHolding);
+      if (directOut && directIn) {
+        setNavs({ out: directOut, in: directIn });
+        return;
+      }
+      try {
+        const [out, inbound] = await Promise.all([
+          directOut
+            ? Promise.resolve({ price: directOut })
+            : apiJson<{ price: string }>(
+                `/api/nps/schemes/${fromHolding.instrument_id}/nav?as_of=${encodeURIComponent(form.trade_date)}`
+              ),
+          directIn
+            ? Promise.resolve({ price: directIn })
+            : toHolding
+              ? apiJson<{ price: string }>(
+                  `/api/nps/schemes/${toHolding.instrument_id}/nav?as_of=${encodeURIComponent(form.trade_date)}`
+                )
+              : apiJson<{ price: string }>(
+                  `/api/nps/nav?scheme_code=${encodeURIComponent(code)}&tier=${encodeURIComponent(form.to_tier)}&as_of=${encodeURIComponent(form.trade_date)}`
+                ),
+        ]);
+        if (!cancelled) setNavs({ out: out.price, in: inbound.price });
+      } catch {
+        if (!cancelled) setNavs(null);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [fromHolding, toHolding, form.trade_date, form.to_scheme_code, form.to_tier]);
+
+  useEffect(() => {
+    if (unitsInTouched || !navs) return;
+    const outNum = Number(form.units_out);
+    const navOut = Number(navs.out);
+    const navIn = Number(navs.in);
+    if (!(outNum > 0) || !(navOut > 0) || !(navIn > 0)) return;
+    const arriving = formatUnits((outNum * navOut) / navIn);
+    if (arriving) setForm((prev) => ({ ...prev, units_in: arriving }));
+  }, [navs, form.units_out, unitsInTouched]);
+
+  const submit = async (confirmShortfall: boolean) => {
+    if (!account) return;
+    setBusy(true);
+    try {
+      await apiJson("/api/nps/scheme-changes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pan: account.owner_pan,
+          account_id: String(account.id),
+          from_instrument_id: Number(form.from_instrument_id),
+          trade_date: form.trade_date,
+          units_out: form.units_out,
+          units_in: form.units_in,
+          quantity: form.units_out,
+          to_scheme_code: form.to_scheme_code,
+          to_pension_fund_manager: form.to_pension_fund_manager,
+          to_asset_class: form.to_asset_class,
+          to_tier: form.to_tier,
+          ...(form.to_name.trim() ? { to_name: form.to_name.trim() } : {}),
+          ...(confirmShortfall ? { confirm_shortfall: true } : {}),
+        }),
+      });
+      setShortfall(null);
+      await onSaved(
+        "Scheme change recorded as a move between schemes; cost and purchase dates carry through. It is not a taxable sale."
+      );
+      setForm((prev) => ({
+        ...prev,
+        from_instrument_id: "",
+        units_out: "",
+        units_in: "",
+        to_scheme_code: "",
+        to_pension_fund_manager: "",
+        to_asset_class: "",
+        to_name: "",
+      }));
+      setNavs(null);
+      setUnitsInTouched(false);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
+        setShortfall({ shortfalls: err.shortfalls, message: err.message });
+      } else {
+        onError(err instanceof Error ? err.message : "Could not record scheme change");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <form
       onSubmit={async (e) => {
         e.preventDefault();
-        if (!account) return;
-        setBusy(true);
-        try {
-          await apiJson("/api/nps/scheme-changes", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              pan: account.owner_pan,
-              account_id: String(account.id),
-              from_instrument_id: Number(form.from_instrument_id),
-              trade_date: form.trade_date,
-              quantity: form.quantity,
-              to_scheme_code: form.to_scheme_code,
-              to_pension_fund_manager: form.to_pension_fund_manager,
-              to_asset_class: form.to_asset_class,
-              to_tier: form.to_tier,
-              ...(form.to_name.trim() ? { to_name: form.to_name.trim() } : {}),
-            }),
-          });
-          await onSaved(
-            "Scheme change recorded as a move carrying cost; it is not a taxable sale."
-          );
-          setForm((prev) => ({
-            ...prev,
-            from_instrument_id: "",
-            quantity: "",
-            to_scheme_code: "",
-            to_pension_fund_manager: "",
-            to_asset_class: "",
-            to_name: "",
-          }));
-        } catch (err) {
-          onError(err instanceof Error ? err.message : "Could not record scheme change");
-        } finally {
-          setBusy(false);
-        }
+        await submit(false);
       }}
       className="space-y-2"
     >
@@ -92,6 +192,18 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
         <p className="text-[12px] text-[var(--cv-warning)]">
           Record a contribution first; a scheme change moves existing units and carries their cost.
         </p>
+      )}
+      {shortfall && (
+        <ShortfallNotice
+          shortfalls={shortfall.shortfalls}
+          message={shortfall.message}
+          busy={busy}
+          confirmLabel="Record anyway"
+          onConfirm={async () => {
+            await submit(true);
+          }}
+          onCancel={() => setShortfall(null)}
+        />
       )}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
         <label className="block">
@@ -108,7 +220,10 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
                 from_instrument_id: inst,
                 account_id: matching[0] ? String(matching[0].id) : form.account_id,
                 to_tier: h?.nps_details?.tier || "I",
+                units_in: "",
               });
+              setUnitsInTouched(false);
+              setNavs(null);
             }}
             className={field}
           >
@@ -137,12 +252,15 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
           </select>
         </label>
         <label className="block">
-          <span className={labelCls}>Units to move</span>
+          <span className={labelCls}>Units leaving</span>
           <input
             required
             inputMode="decimal"
-            value={form.quantity}
-            onChange={(e) => setForm({ ...form, quantity: e.target.value })}
+            value={form.units_out}
+            onChange={(e) => {
+              setForm({ ...form, units_out: e.target.value });
+              setUnitsInTouched(false);
+            }}
             className={field}
           />
         </label>
@@ -152,7 +270,11 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
             required
             type="date"
             value={form.trade_date}
-            onChange={(e) => setForm({ ...form, trade_date: e.target.value })}
+            onChange={(e) => {
+              setForm({ ...form, trade_date: e.target.value, units_in: "" });
+              setUnitsInTouched(false);
+              setNavs(null);
+            }}
             className={field}
           />
         </label>
@@ -163,7 +285,11 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
           <input
             required
             value={form.to_scheme_code}
-            onChange={(e) => setForm({ ...form, to_scheme_code: e.target.value.toUpperCase() })}
+            onChange={(e) => {
+              setForm({ ...form, to_scheme_code: e.target.value.toUpperCase(), units_in: "" });
+              setUnitsInTouched(false);
+              setNavs(null);
+            }}
             className={`${field} font-mono-code`}
           />
         </label>
@@ -194,7 +320,11 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
           <span className={labelCls}>To tier</span>
           <select
             value={form.to_tier}
-            onChange={(e) => setForm({ ...form, to_tier: e.target.value })}
+            onChange={(e) => {
+              setForm({ ...form, to_tier: e.target.value, units_in: "" });
+              setUnitsInTouched(false);
+              setNavs(null);
+            }}
             className={field}
           >
             <option value="I">Tier I (locked)</option>
@@ -203,6 +333,19 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
         </label>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+        <label className="block">
+          <span className={labelCls}>Units arriving</span>
+          <input
+            required
+            inputMode="decimal"
+            value={form.units_in}
+            onChange={(e) => {
+              setForm({ ...form, units_in: e.target.value });
+              setUnitsInTouched(true);
+            }}
+            className={field}
+          />
+        </label>
         <label className="block">
           <span className={labelCls}>To scheme name (optional)</span>
           <input
@@ -214,14 +357,25 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
         <button
           type="submit"
           disabled={busy || holdings.length === 0}
-          className="px-3 py-2 rounded-[6px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50 sm:col-span-3"
+          className="px-3 py-2 rounded-[6px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50 sm:col-span-2"
         >
           Move units to the new scheme
         </button>
       </div>
       <p className="text-[11px] text-[var(--cv-ink-muted)]">
-        A scheme change carries cost and purchase dates across schemes. It is never recorded as a
-        sale. Only Tier II to Tier I and moves within a tier are allowed.
+        {navs ? (
+          <>
+            Both NAVs for this date are known: units arriving are filled as units × NAV out ÷ NAV
+            in. Use the figure on your statement if it differs; the statement&apos;s figure is
+            better.
+          </>
+        ) : (
+          <>
+            Enter the units that arrived from your statement (both NAVs for this date are not
+            known). A scheme change carries cost and purchase dates through the matched rows and is
+            never recorded as a sale. Only Tier II to Tier I and moves within a tier are allowed.
+          </>
+        )}
       </p>
     </form>
   );

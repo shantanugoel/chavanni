@@ -467,6 +467,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nps/nav": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Nps Nav By Scheme */
+        get: operations["get_nps_nav_by_scheme_api_nps_nav_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nps/schemes/{instrument_id}/nav": {
         parameters: {
             query?: never;
@@ -474,7 +491,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Get Nps Nav */
+        get: operations["get_nps_nav_api_nps_schemes__instrument_id__nav_get"];
         put?: never;
         /** Set Manual Nps Nav */
         post: operations["set_manual_nps_nav_api_nps_schemes__instrument_id__nav_post"];
@@ -3887,6 +3905,12 @@ export interface components {
              * @description Units cancelled by the charge, plain decimal > 0.
              */
             quantity: string;
+            /**
+             * Confirm Shortfall
+             * @description True records the charge even when it leaves later units short. Without it the API refuses with HTTP 409.
+             * @default false
+             */
+            confirm_shortfall: boolean;
         };
         /** NpsContributionRequest */
         NpsContributionRequest: {
@@ -4006,9 +4030,24 @@ export interface components {
             trade_date: string;
             /**
              * Quantity
-             * @description Units to move, plain decimal > 0.
+             * @description Alias of units_out: units that left the source scheme.
              */
-            quantity: string;
+            quantity?: string | null;
+            /**
+             * Units Out
+             * @description Units that left the source scheme, plain decimal > 0.
+             */
+            units_out?: string | null;
+            /**
+             * To Quantity
+             * @description Alias of units_in: units that arrived in the new scheme.
+             */
+            to_quantity?: string | null;
+            /**
+             * Units In
+             * @description Units that arrived in the new scheme, plain decimal > 0.
+             */
+            units_in?: string | null;
             /** To Scheme Code */
             to_scheme_code: string;
             /** To Pension Fund Manager */
@@ -4019,6 +4058,12 @@ export interface components {
             to_tier: string;
             /** To Name */
             to_name?: string | null;
+            /**
+             * Confirm Shortfall
+             * @description True records the scheme change even when the source has too few units; the missing part arrives with an unknown cost. Without it the API refuses with HTTP 409.
+             * @default false
+             */
+            confirm_shortfall: boolean;
         };
         /** NpsSummaryResponse */
         NpsSummaryResponse: {
@@ -6474,6 +6519,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NpsNavFeedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_nps_nav_by_scheme_api_nps_nav_get: {
+        parameters: {
+            query: {
+                /** @description NPS scheme code. */
+                scheme_code: string;
+                /** @description NPS tier I or II. */
+                tier: string;
+                /** @description NAV date, YYYY-MM-DD. */
+                as_of: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_nps_nav_api_nps_schemes__instrument_id__nav_get: {
+        parameters: {
+            query: {
+                /** @description NAV date, YYYY-MM-DD. */
+                as_of: string;
+            };
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

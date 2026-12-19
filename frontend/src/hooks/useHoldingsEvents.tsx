@@ -2,7 +2,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../api/schema";
-import { ApiError, type Shortfall } from "../lib/api";
+import type { Shortfall } from "../lib/api";
 import { eventFormValues, eventEditHint, type EventFormValues } from "../lib/eventEdit";
 import { eventTypePillClass } from "../lib/overview";
 import { QualityBadge } from "../components/common/QualityBadge";
@@ -224,72 +224,6 @@ export function useHoldingsEvents({
         enableSorting: false,
         cell: ({ row }) => {
           const ev = row.original;
-          if (confirmDeleteEvId === ev.id) {
-            return (
-              <span
-                className="inline-flex flex-wrap items-center gap-1 text-[11px]"
-                onClick={(e) => e.stopPropagation()}
-              >
-                {ev.nps_scheme_change && (
-                  <span className="font-semibold text-[var(--cv-warning)]">
-                    Delete the whole NPS scheme change (all its rows)?
-                  </span>
-                )}
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={async () => {
-                    setActionBusy(true);
-                    setActionErr(null);
-                    setDeleteShortfall(null);
-                    try {
-                      await onDeleteEvent(ev.id);
-                      setConfirmDeleteEvId(null);
-                      setSelectedEventIds((prev) => {
-                        const next = new Set(prev);
-                        next.delete(ev.id);
-                        return next;
-                      });
-                      setActionMsg(
-                        ev.nps_scheme_change
-                          ? "Deleted the whole NPS scheme change (all its rows)."
-                          : `Deleted transaction #${ev.id}.`
-                      );
-                    } catch (err) {
-                      if (
-                        err instanceof ApiError &&
-                        err.status === 409 &&
-                        err.shortfalls.length > 0
-                      ) {
-                        setConfirmDeleteEvId(null);
-                        setDeleteShortfall({
-                          shortfalls: err.shortfalls,
-                          message: err.message,
-                          eventId: ev.id,
-                        });
-                      } else {
-                        setActionErr(
-                          err instanceof Error ? err.message : "Failed to delete transaction"
-                        );
-                      }
-                    } finally {
-                      setActionBusy(false);
-                    }
-                  }}
-                  className="px-1.5 py-0.5 rounded-[4px] bg-[var(--cv-error)] text-white font-semibold"
-                >
-                  Confirm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteEvId(null)}
-                  className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)]"
-                >
-                  Cancel
-                </button>
-              </span>
-            );
-          }
           return (
             <span
               className="inline-flex items-center gap-1.5"
@@ -371,6 +305,7 @@ export function useHoldingsEvents({
     eventColumns,
     editHint,
     selectedHasSchemeChange,
+    onDeleteEvent,
   };
 }
 

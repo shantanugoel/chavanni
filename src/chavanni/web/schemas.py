@@ -2558,12 +2558,30 @@ class NpsSchemeChangeRequest(BaseModel):
     pran: str | None = None
     from_instrument_id: SqliteId
     trade_date: str = Field(description="YYYY-MM-DD, not after today in IST.")
-    quantity: str = Field(description="Units to move, plain decimal > 0.")
+    quantity: str | None = Field(
+        default=None, description="Alias of units_out: units that left the source scheme."
+    )
+    units_out: str | None = Field(
+        default=None, description="Units that left the source scheme, plain decimal > 0."
+    )
+    to_quantity: str | None = Field(
+        default=None, description="Alias of units_in: units that arrived in the new scheme."
+    )
+    units_in: str | None = Field(
+        default=None, description="Units that arrived in the new scheme, plain decimal > 0."
+    )
     to_scheme_code: str
     to_pension_fund_manager: str
     to_asset_class: str | None = None
     to_tier: str
     to_name: str | None = None
+    confirm_shortfall: StrictBool = Field(
+        default=False,
+        description=(
+            "True records the scheme change even when the source has too few units; the missing "
+            "part arrives with an unknown cost. Without it the API refuses with HTTP 409."
+        ),
+    )
 
 
 class NpsChargeRequest(BaseModel):
@@ -2573,6 +2591,13 @@ class NpsChargeRequest(BaseModel):
     instrument_id: SqliteId
     trade_date: str = Field(description="YYYY-MM-DD, not after today in IST.")
     quantity: str = Field(description="Units cancelled by the charge, plain decimal > 0.")
+    confirm_shortfall: StrictBool = Field(
+        default=False,
+        description=(
+            "True records the charge even when it leaves later units short. Without it the API "
+            "refuses with HTTP 409."
+        ),
+    )
 
 
 class NpsNavRequest(BaseModel):

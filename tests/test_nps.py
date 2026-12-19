@@ -365,6 +365,8 @@ def test_scheme_change_carries_cost_and_dates_with_no_taxable_sale_or_harvest(tm
             "from_instrument_id": inst_e,
             "trade_date": "2026-02-10",
             "quantity": "150",
+            "units_out": "150",
+            "units_in": "150",
             "to_scheme_code": "SM001007",
             "to_pension_fund_manager": "SBI Pension Funds",
             "to_asset_class": "C",
@@ -374,7 +376,8 @@ def test_scheme_change_carries_cost_and_dates_with_no_taxable_sale_or_harvest(tm
     )
     assert r.status_code == 200, r.text
     body = r.json()
-    assert Decimal(body["cost"]) == Decimal("3500")  # 100*20 + 50*30
+    assert Decimal(body["units_out"]) == Decimal("150")
+    assert Decimal(body["units_in"]) == Decimal("150")
     # Tier II -> Tier I creates/uses the PRAN's Tier I account and carries the cost.
     r2 = client.post(
         "/api/nps/scheme-changes",
@@ -384,6 +387,8 @@ def test_scheme_change_carries_cost_and_dates_with_no_taxable_sale_or_harvest(tm
             "from_instrument_id": inst_t2,
             "trade_date": "2026-03-10",
             "quantity": "20",
+            "units_out": "20",
+            "units_in": "20",
             "to_scheme_code": "SM001008",
             "to_pension_fund_manager": "Northstar Pension Trust",
             "to_asset_class": "G",
@@ -392,7 +397,8 @@ def test_scheme_change_carries_cost_and_dates_with_no_taxable_sale_or_harvest(tm
         headers=ORIGIN,
     )
     assert r2.status_code == 200, r2.text
-    assert Decimal(r2.json()["cost"]) == Decimal("440")  # 20 units at 22
+    assert Decimal(r2.json()["units_out"]) == Decimal("20")
+    assert Decimal(r2.json()["units_in"]) == Decimal("20")
     _set_nav(client, r2.json()["to_instrument_id"], "2026-12-18", "27")
 
     conn = connect_rw(cfg.db_path)
@@ -885,6 +891,8 @@ def test_scheme_change_fractional_units_conserves_cost_exactly(tmp_path: Path) -
             "from_instrument_id": inst,
             "trade_date": "2026-02-10",
             "quantity": "33.3333",
+            "units_out": "33.3333",
+            "units_in": "33.3333",
             "to_scheme_code": "SM001007",
             "to_pension_fund_manager": "SBI Pension Funds",
             "to_asset_class": "C",

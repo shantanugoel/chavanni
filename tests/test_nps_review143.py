@@ -118,6 +118,7 @@ def _scheme_change(
     to_manager: str = "SBI Pension Funds",
     day: str = "2026-01-10",
     qty: str = "120",
+    units_in: str | None = None,
     pran: str = PRAN,
     pan: str = PAN,
 ):
@@ -129,6 +130,8 @@ def _scheme_change(
             "from_instrument_id": from_instrument_id,
             "trade_date": day,
             "quantity": qty,
+            "units_out": qty,
+            "units_in": units_in if units_in is not None else qty,
             "to_scheme_code": to_scheme_code,
             "to_pension_fund_manager": to_manager,
             "to_asset_class": to_asset_class,
@@ -188,7 +191,7 @@ def test_deleting_any_scheme_change_row_deletes_all_legs(tmp_path: Path, which: 
     inst_e, inst_c, events = _move_setup(client)
     assert _values(client) == (Decimal("3750"), Decimal("3100"))
     change_rows = [e for e in events if e["nps_scheme_change"]]
-    assert len(change_rows) == 3  # one TRANSFER_OUT, two TRANSFER_IN (one per source lot)
+    assert len(change_rows) == 2  # one TRANSFER_OUT and one TRANSFER_IN
     target = next(
         e for e in change_rows
         if e["event_type"] == ("TRANSFER_OUT" if which == "out" else "TRANSFER_IN")
@@ -197,7 +200,7 @@ def test_deleting_any_scheme_change_row_deletes_all_legs(tmp_path: Path, which: 
         "DELETE", f"/api/events/{target['id']}", json={}, headers=ORIGIN
     )
     assert r.status_code == 200, r.text
-    assert r.json()["reversed_events"] == 3
+    assert r.json()["reversed_events"] == 2
     assert "scheme change" in (r.json().get("message") or "").lower()
     # Back to the two original contributions, no destination units.
     remaining = [e for e in client.get("/api/events?limit=5000").json() if not e.get("nps_scheme_change")]
@@ -216,7 +219,7 @@ def test_bulk_delete_one_leg_and_remove_instrument_delete_whole_change(tmp_path:
     out = next(e for e in events if e["event_type"] == "TRANSFER_OUT" and e["nps_scheme_change"])
     r = client.post("/api/events/bulk-delete", json={"event_ids": [out["id"]]}, headers=ORIGIN)
     assert r.status_code == 200, r.text
-    assert r.json()["reversed_events"] == 3
+    assert r.json()["reversed_events"] == 2
     assert len([e for e in client.get("/api/events?limit=5000").json() if e["nps_scheme_change"]]) == 0
 
     # Re-create the change, then remove the destination instrument: every leg goes too.
@@ -255,13 +258,12 @@ def test_editing_one_scheme_change_leg_is_refused(tmp_path: Path, which: str) ->
     assert _snapshot_changes(client) == before
 
 
-def test_earlier_contribution_or_charge_used_by_later_change_cannot_be_changed(tmp_path: Path) -> None:
+def test_earlier_contribution_and_charge_can_be_edited_after_a_later_change(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     client = _client(cfg)
     c1 = _contribute(client, day="2025-04-10", qty="100", price="20", amount="2000")
     assert c1.status_code == 200
     inst = c1.json()["instrument_id"]
-    # Charge 10 units before the later change; it affects the lots the change draws on.
     ch = client.post(
         "/api/nps/charges",
         json={"pan": PAN, "pran": PRAN, "instrument_id": inst, "trade_date": "2025-06-01", "quantity": "10"},
@@ -270,41 +272,32 @@ def test_earlier_contribution_or_charge_used_by_later_change_cannot_be_changed(t
     assert ch.status_code == 200, ch.text
     change = _scheme_change(client, from_instrument_id=inst, qty="50", day="2026-01-10")
     assert change.status_code == 200, change.text
+    inst_c = change.json()["to_instrument_id"]
     assert _set_nav(client, inst, "25").status_code == 200
-    before = _snapshot_changes(client)
-    # Editing the original contribution in a way that changes cost is refused and names the change.
+    assert _set_nav(client, inst_c, "25").status_code == 200
+    # Editing the earlier contribution is allowed; the carried cost follows the new amount.
     r = client.patch(
         f"/api/events/{c1.json()['event_id']}",
-        json={"amount": "4000", "price": "40"},
+        json={"amount": "4000", "price": "40", "confirm_shortfall": True},
         headers=ORIGIN,
     )
-    assert r.status_code == 400, r.text
-    assert "scheme change" in r.json()["detail"].lower()
-    assert "2026-01-10" in r.json()["detail"]
-    # Deleting it is refused too.
-    r = client.request(
-        "DELETE", f"/api/events/{c1.json()['event_id']}", json={"confirm_shortfall": True}, headers=ORIGIN
-    )
-    assert r.status_code == 400, r.text
-    assert "scheme change" in r.json()["detail"].lower()
-    # Deleting or editing the charge before the change is refused too.
+    assert r.status_code == 200, r.text
+    h = {x["instrument_id"]: x for x in client.get("/api/holdings").json() if x["kind"] == "nps"}
+    total_cost = Decimal(h[inst]["cost_basis"]) + Decimal(h[inst_c]["cost_basis"])
+    assert total_cost.quantize(Decimal("0.01")) == Decimal("4000.00")
+    # Editing the earlier charge is allowed too, and the total stays the contribution's 4000.
     r = client.patch(
         f"/api/events/{ch.json()['event_id']}",
-        json={"quantity": "1"},
+        json={"quantity": "5", "confirm_shortfall": True},
         headers=ORIGIN,
     )
-    assert r.status_code == 400, r.text
-    assert "scheme change" in r.json()["detail"].lower()
-    r = client.request(
-        "DELETE", f"/api/events/{ch.json()['event_id']}", json={"confirm_shortfall": True}, headers=ORIGIN
-    )
-    assert r.status_code == 400, r.text
-    assert _snapshot_changes(client) == before
-    # Editing only the contribution split (total unchanged) is still allowed.
+    assert r.status_code == 200, r.text
+    h = {x["instrument_id"]: x for x in client.get("/api/holdings").json() if x["kind"] == "nps"}
+    total_cost = Decimal(h[inst]["cost_basis"]) + Decimal(h[inst_c]["cost_basis"])
+    assert total_cost.quantize(Decimal("0.01")) == Decimal("4000.00")
+    # Editing only the contribution split (total unchanged) is also allowed.
     c2 = _contribute(client, day="2025-04-10", qty="10", price="20", amount="200", employee="200")
     assert c2.status_code == 200
-    chk = _scheme_change(client, from_instrument_id=c2.json()["instrument_id"], to_scheme_code="SM001011", qty="5", day="2026-02-01")
-    assert chk.status_code == 200, chk.text
     r = client.patch(
         f"/api/events/{c2.json()['event_id']}",
         json={"employee_amount": "100", "employer_amount": "100", "voluntary_amount": "0"},
@@ -313,7 +306,7 @@ def test_earlier_contribution_or_charge_used_by_later_change_cannot_be_changed(t
     assert r.status_code == 200, r.text
 
 
-def test_earlier_scheme_change_used_by_a_later_change_is_protected(tmp_path: Path) -> None:
+def test_deleting_an_earlier_scheme_change_recomputes_the_later_change(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     client = _client(cfg)
     c = _contribute(client, qty="100", price="20", amount="2000")
@@ -328,23 +321,20 @@ def test_earlier_scheme_change_used_by_a_later_change_is_protected(tmp_path: Pat
         client, from_instrument_id=b, qty="50", day="2026-01-10", to_scheme_code="SM001022"
     )
     assert second.status_code == 200, second.text
+    c_inst = second.json()["to_instrument_id"]
+    for iid in (a, b, c_inst):
+        assert _set_nav(client, iid, "25").status_code == 200
     first_rows = [e for e in client.get("/api/events?limit=5000").json() if e.get("nps_change_id") == first.json()["change_id"]]
-    assert first_rows
-    before = _snapshot_changes(client)
-    for row in first_rows:
-        r = client.request("DELETE", f"/api/events/{row['id']}", json={"confirm_shortfall": True}, headers=ORIGIN)
-        assert r.status_code == 400, r.text
-        assert "scheme change" in r.json()["detail"].lower()
-        assert "2026-01-10" in r.json()["detail"]
-    assert _snapshot_changes(client) == before
-    # Deleting the later change itself is allowed and removes all of its own legs.
-    second_rows = [e for e in client.get("/api/events?limit=5000").json() if e.get("nps_change_id") == second.json()["change_id"]]
-    r = client.request("DELETE", f"/api/events/{second_rows[0]['id']}", json={}, headers=ORIGIN)
+    r = client.request("DELETE", f"/api/events/{first_rows[0]['id']}", json={"confirm_shortfall": True}, headers=ORIGIN)
     assert r.status_code == 200, r.text
-    assert r.json()["reversed_events"] == len(second_rows)
-    after = client.get("/api/events?limit=5000").json()
-    assert [e for e in after if e.get("nps_change_id") == second.json()["change_id"]] == []
-    assert [e for e in after if e.get("nps_change_id") == first.json()["change_id"]]
+    assert r.json()["reversed_events"] == 2
+    holdings = {h["instrument_id"]: h for h in client.get("/api/holdings").json() if h["kind"] == "nps"}
+    assert holdings[a]["units"] == "100.0000"
+    assert holdings[a]["cost_basis"] == "2000.00"
+    assert holdings[c_inst]["units"] == "50.0000"
+    assert holdings[c_inst]["cost_basis"] is None
+    assert holdings[c_inst]["cost_unknown_units"] == "50.0000"
+    assert b not in holdings
 
 
 def test_undo_import_reverses_all_legs_of_a_scheme_change(tmp_path: Path) -> None:
