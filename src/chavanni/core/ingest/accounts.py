@@ -120,9 +120,14 @@ def normalize_demat_account(value: str) -> str:
     return normalize_demat_id(value) or str(value or "").strip()
 
 
+def _has_account_number(text: str) -> bool:
+    """Whether account text is a number, not a name: plain characters with at least eight digits."""
+    return text.isascii() and sum(ch.isdigit() for ch in text) >= 8
+
+
 def normalize_reported_account(kind: str, external_id: str) -> str:
     """Normalize a parsed account number the way account matching compares it."""
-    if kind == "demat" and sum(ch.isdigit() for ch in external_id) >= 8:
+    if kind == "demat" and _has_account_number(external_id):
         return normalize_demat_id(external_id)
     return external_id
 
@@ -141,7 +146,7 @@ def _same_typed_account(kind: str, own: str, typed: str) -> str | None:
         if parts is None or parts != folio_parts(normalize_folio(typed)):
             return None
         return "exact" if normalize_folio_key(own) == normalize_folio_key(typed) else "similar"
-    if any(not t.isascii() or sum(ch.isdigit() for ch in t) < 8 for t in (own, typed)):
+    if not (_has_account_number(own) and _has_account_number(typed)):
         return None
     own_number, typed_number = normalize_demat_id(own), normalize_demat_id(typed)
     if own_number == typed_number:
