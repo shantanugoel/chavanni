@@ -1134,13 +1134,15 @@ def test_story_3_tradebook_linked_to_cas_account_by_override(tmp_path: Path) -> 
         ).fetchone()[0]
     )
     raw = _tradebook_30_50()
-    prev = preview_import(conn, raw, "tradebook.csv")
+    probe = preview_import(conn, raw, "tradebook.csv")
+    overrides = {u.account_key: demat_id for u in probe.unconfirmed_accounts}
+    prev = preview_import(conn, raw, "tradebook.csv", account_overrides=overrides)
     commit_import(
         conn,
         cfg,
         prev,
         raw,
-        account_overrides={u.account_key: demat_id for u in prev.unconfirmed_accounts},
+        account_overrides=overrides,
         pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
     )
     _assert_unknown_then_850(tmp_path, conn, cfg)
@@ -1171,13 +1173,15 @@ def test_review_b_older_cas_without_the_share_does_not_make_gain_known(tmp_path:
         ).fetchone()[0]
     )
     raw = _tradebook_30_50()
-    prev = preview_import(conn, raw, "tradebook.csv")
+    probe = preview_import(conn, raw, "tradebook.csv")
+    overrides = {u.account_key: demat_id for u in probe.unconfirmed_accounts}
+    prev = preview_import(conn, raw, "tradebook.csv", account_overrides=overrides)
     commit_import(
         conn,
         cfg,
         prev,
         raw,
-        account_overrides={u.account_key: demat_id for u in prev.unconfirmed_accounts},
+        account_overrides=overrides,
         pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
     )
     _import_model(conn, cfg, _demat_100_model(), b"%PDF-1.4 issue-129-new-cas", "new-cas.pdf")
