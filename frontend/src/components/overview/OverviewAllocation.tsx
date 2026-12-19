@@ -23,7 +23,7 @@ export const OverviewAllocation: React.FC<{
   const assetMix = useMemo(() => data.asset_mix || [], [data.asset_mix]);
   const capMix = useMemo(() => data.market_cap_mix || [], [data.market_cap_mix]);
   const sectorMix = useMemo(() => data.sector_mix || [], [data.sector_mix]);
-  const assetPalette = overviewPalette(themeKey);
+  const assetPalette = overviewPalette();
   const sectorBarOption = useMemo(
     () => buildSectorBarOption(sectorMix, privacy),
     [sectorMix, privacy]
@@ -99,7 +99,7 @@ export const OverviewAllocation: React.FC<{
               </div>
 
               {assetShowTable ? (
-                <div className="overflow-auto max-h-[240px] border border-[var(--cv-rule)] rounded-[6px]">
+                <div className="overflow-auto max-h-[240px] border border-[var(--cv-rule)] rounded-[6px]" tabIndex={0}>
                   <table className="cv-ledger-table cv-ledger-table-compact">
                     <thead>
                       <tr>
@@ -183,6 +183,7 @@ export const OverviewAllocation: React.FC<{
                 subtitle="Look-through equity sector breakdown"
                 ariaSummary="Equity breakdown by sector."
                 height={200}
+                headingLevel={2}
                 themeKey={`${themeKey}-sector-${privacy}`}
                 buildOption={sectorBarOption}
                 emptyMessage="No equity sector data in this scope yet. Run Sync Free Feeds or MF Monthly Holdings to populate sectors."
@@ -255,7 +256,7 @@ export const OverviewAllocation: React.FC<{
                 </div>
 
                 {capShowTable ? (
-                  <div className="overflow-auto max-h-[220px] border border-[var(--cv-rule)] rounded-[6px]">
+                  <div className="overflow-auto max-h-[220px] border border-[var(--cv-rule)] rounded-[6px]" tabIndex={0}>
                     <table className="cv-ledger-table cv-ledger-table-compact">
                       <thead>
                         <tr>

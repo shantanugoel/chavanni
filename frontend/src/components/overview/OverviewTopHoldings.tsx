@@ -58,7 +58,7 @@ export const OverviewTopHoldings: React.FC<{
               </div>
 
               {topHoldingsShowTable ? (
-                <div className="overflow-auto max-h-[240px] border border-[var(--cv-rule)] rounded-[6px]">
+                <div className="overflow-auto max-h-[240px] border border-[var(--cv-rule)] rounded-[6px]" tabIndex={0}>
                   <table className="cv-ledger-table cv-ledger-table-compact">
                     <thead>
                       <tr>
@@ -159,6 +159,7 @@ export const OverviewTopHoldings: React.FC<{
               subtitle={`Net 12M flow: ${fmtCompactInr(net12mInflow, privacy)}`}
               ariaSummary="Bar chart of monthly inflows and outflows over the past 12 months."
               height={236}
+              headingLevel={2}
               themeKey={`${themeKey}-cf-${privacy}`}
               buildOption={monthlyCashflowOption}
               tableHeaders={["Month", "Inflows (₹)", "Outflows (₹)", "Net (₹)"]}

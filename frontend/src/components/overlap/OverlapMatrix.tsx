@@ -69,7 +69,7 @@ export const OverlapMatrix: React.FC<{ data: LookThroughResponse }> = ({ data })
         </div>
       </div>
 
-      <div className="cv-card overflow-x-auto">
+      <div className="cv-card overflow-x-auto" tabIndex={0}>
         <table className="cv-ledger-table">
           <thead>
             <tr>

@@ -12,7 +12,7 @@ export const OverviewMarginNotes: React.FC<{
   onDismissNote: (noteKey: string, action: "dismiss" | "snooze") => void;
   onNavigate: OverviewNavigate;
 }> = ({ data, privacy, onDismissNote, onNavigate }) => (
-        <aside className="space-y-3 xl:sticky xl:top-[68px]">
+        <aside aria-label="Margin notes" className="space-y-3 xl:sticky xl:top-[68px]">
           <div className="flex items-center justify-between">
             <h2 className="text-[11px] font-semibold text-[var(--cv-ink-muted)] uppercase tracking-[0.08em]">
               Margin Notes

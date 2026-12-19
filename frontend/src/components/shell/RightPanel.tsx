@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
-import React, { useEffect } from "react";
+import React, { useRef } from "react";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 
 export interface RightPanelProps {
   open: boolean;
@@ -16,16 +17,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onClose,
   children,
 }) => {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  const panelRef = useRef<HTMLElement | null>(null);
+  useFocusTrap(open, panelRef, onClose);
 
   if (!open) return null;
 
@@ -38,8 +31,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         className="fixed inset-0 top-[52px] z-20 bg-black/25 min-[1440px]:hidden"
       />
       <aside
+        ref={panelRef}
         aria-label={title}
-        className="cv-panel-slide fixed top-[52px] bottom-0 right-0 z-30 w-full sm:w-[448px] min-[1440px]:sticky min-[1440px]:top-[52px] min-[1440px]:h-[calc(100vh-52px)] min-[1440px]:z-auto min-[1440px]:shrink-0 bg-[var(--cv-surface-raised)] border-l border-[var(--cv-rule-strong)] shadow-[var(--cv-shadow-raised)] flex flex-col"
+        tabIndex={-1}
+        className="cv-panel-slide fixed top-[52px] bottom-0 right-0 z-30 w-full sm:w-[448px] min-[1440px]:sticky min-[1440px]:top-[52px] min-[1440px]:h-[calc(100vh-52px)] min-[1440px]:z-auto min-[1440px]:shrink-0 bg-[var(--cv-surface-raised)] border-l border-[var(--cv-rule-strong)] shadow-[var(--cv-shadow-raised)] flex flex-col outline-none"
       >
         <div className="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)]/50 shrink-0">
           <div className="min-w-0">

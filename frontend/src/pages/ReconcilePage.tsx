@@ -213,7 +213,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
             </div>
           )}
 
-          <div className="cv-card overflow-x-auto">
+          <div className="cv-card overflow-x-auto" tabIndex={0} aria-label="Reconcile statement balances">
             <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
               <thead>
                 <tr>
@@ -225,7 +225,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                   <th className="num">Computed units</th>
                   <th className="num">Difference</th>
                   <th className="num">Statement value</th>
-                  <th className="sticky right-0 z-[4] bg-[var(--cv-surface-sunken)] shadow-[-6px_0_10px_-8px_rgba(0,0,0,0.25)]">Action</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -312,7 +312,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                         <td className="num">
                           <Money value={r.reported_value} privacy={privacy} />
                         </td>
-                        <td className="whitespace-nowrap pr-2 sticky right-0 z-[2] bg-[var(--cv-surface)] shadow-[-6px_0_10px_-8px_rgba(0,0,0,0.25)]">
+                        <td className="whitespace-nowrap pr-2">
                           {isMismatch && (
                             <button
                               type="button"
