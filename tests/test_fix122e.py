@@ -122,12 +122,10 @@ def test_fund_purchase_in_tradebook_and_detailed_cas_is_counted_once(tmp_path: P
         (holding,) = snapshot(conn)["holdings"]
         assert Decimal(holding[2]) == 1000, order
         (row,) = compute_reconcile(load_ledger(conn))
-        if order == (1, 0):
-            assert row.status == "match"
-        else:
-            # The folio's purchase was skipped as a copy: it is counted in the broker account.
-            assert row.status == "can't compare"
-            assert "100 units less here" in row.note and "(100 units)" in row.note
+        # Either order keeps the broker's copy: the folio's purchase is replaced/skipped as a
+        # copy, so its 100 units are counted in the broker account instead.
+        assert row.status == "can't compare", order
+        assert "100 units less here" in row.note and "(100 units)" in row.note, order
         conn.close()
 
 

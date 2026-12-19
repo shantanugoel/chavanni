@@ -1514,7 +1514,7 @@ def statement_bonus_difference_notes(
         if statement_total <= ZERO or bonus_total - statement_total < ONE:
             continue
         aid = gkey[0]
-        inst = ledger.instruments.get(inst_by_group.get(aid, -1))
+        inst = ledger.instruments.get(inst_by_group.get(gkey, -1))
         inst_name = inst.name if inst is not None else "Bonus"
         inst_kind = (
             inst.effective_kind

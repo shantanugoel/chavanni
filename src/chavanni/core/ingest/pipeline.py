@@ -539,6 +539,50 @@ def _cross_source_conflicts(
     return found
 
 
+def _tradebook_replaces_detailed_cas_folio_purchase(
+    conn: sqlite3.Connection,
+    *,
+    source_kind: str,
+    ev: ParsedEvent,
+    existing_event_id: int,
+) -> bool:
+    """A tradebook purchase that is the same purchase as a detailed CAS folio row.
+
+    The two import orders must keep one copy of the purchase: the broker's row (which later sales
+    can use). Replacing the CAS copy with the tradebook row gives that result in either order.
+    """
+    if source_kind != "zerodha_tradebook" or ev.event_type != "BUY":
+        return False
+    row = conn.execute(
+        """
+        SELECT le.event_type, le.trade_date, le.quantity, le.amount, le.source_kind,
+               json_extract(le.detail, '$.opening_balance_only') AS opening,
+               json_extract(le.detail, '$.demat_opening_balance') AS demat_open,
+               a.kind AS account_kind
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        WHERE le.id = ? AND le.event_type != 'REVERSAL'
+        """,
+        (existing_event_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    if (
+        row["event_type"] != "BUY"
+        or row["account_kind"] != "mf_folio"
+        or row["source_kind"] not in ("cas_cams", "cas_kfintech")
+        or row["opening"]
+        or row["demat_open"]
+    ):
+        return False
+    if date.fromisoformat(str(row["trade_date"])) != ev.trade_date:
+        return False
+    if abs(Decimal(str(row["quantity"]))) != abs(ev.quantity):
+        return False
+    camt = abs(Decimal(str(row["amount"])))
+    return abs(camt - abs(ev.amount)) <= Decimal("1.00") or camt == 0 or ev.amount == 0
+
+
 def _covering_folio_duplicates(
     conn: sqlite3.Connection,
     pan: str,
@@ -750,6 +794,7 @@ def preview_statement(
 
     diff_events: list[DiffEvent] = []
     incoming_rows: list[IncomingRow] = []
+    claimed_detailed_cas_purchases: set[int] = set()
     # With one PAN in the database a file whose owner is not yet confirmed is matched as that PAN's;
     # the commit repeats the matching with the PAN the user confirms.
     dedup_cache: dict[tuple[str, int, str], list[sqlite3.Row]] = {}
@@ -879,6 +924,7 @@ def preview_statement(
                     f"{crow['external_id']} (#{crow['id']})"
                 )
         clashing: list[int] = []
+        crows: list[sqlite3.Row] = []
         if (
             status == "new"
             and acc_id is not None
@@ -918,6 +964,43 @@ def preview_statement(
                     f"{crow['quantity']} units, ₹{crow['amount']})"
                 )
 
+        default_resolution = None
+        if (
+            status == "conflict"
+            and conflicting_id is not None
+            and parsed.source_kind == "zerodha_tradebook"
+            and ev.event_type == "BUY"
+        ):
+            crows_by_id = {int(r["id"]): r for r in crows}
+            matching = [
+                int(r["id"])
+                for r in crows
+                if _tradebook_replaces_detailed_cas_folio_purchase(
+                    conn,
+                    source_kind=parsed.source_kind,
+                    ev=ev,
+                    existing_event_id=int(r["id"]),
+                )
+            ]
+            unclaimed = [
+                cid for cid in matching if cid not in claimed_detailed_cas_purchases
+            ]
+            if unclaimed:
+                chosen = unclaimed[0]
+                if chosen != conflicting_id and chosen in crows_by_id:
+                    crow = crows_by_id[chosen]
+                    conflicting_id = chosen
+                    other_lbl = f"{crow['institution']} · {crow['external_id']}"
+                    reason = (
+                        f"Cross-source match in {other_lbl} (#{crow['id']} on "
+                        f"{crow['trade_date']}: {crow['quantity']} units, ₹{crow['amount']})"
+                    )
+                default_resolution = "replace_existing"
+                claimed_detailed_cas_purchases.add(chosen)
+            elif matching:
+                # More equal tradebook purchases than CAS copies: keep this extra row beside them.
+                default_resolution = "keep_both"
+
         diff_events.append(
             DiffEvent(
                 status=status,
@@ -941,6 +1024,7 @@ def preview_statement(
                 clashing_event_ids=tuple(clashing),
                 held_duplicate=status == "duplicate" and not covering_duplicate,
                 held_event_id=held_id,
+                default_resolution=default_resolution,
             )
         )
         if status == "new":
@@ -2285,33 +2369,23 @@ def _import_transaction(
                 )
 
     incoming_rows: list[IncomingRow] = []
-    conflict_actions = {
-        diff.row_index: resolutions.get(diff.row_index, "keep_both" if include_conflicts else "skip")
-        for diff in preview.diff_events
-        if diff.status == "conflict"
-    }
+    conflict_actions = {}
+    for diff in preview.diff_events:
+        if diff.status != "conflict":
+            continue
+        if diff.row_index in resolutions:
+            action = resolutions[diff.row_index]
+        elif diff.default_resolution:
+            action = diff.default_resolution
+        else:
+            action = "keep_both" if include_conflicts else "skip"
+        conflict_actions[diff.row_index] = action
     replaced_ids = frozenset(
         diff.conflicting_event_id
         for diff in preview.diff_events
         if conflict_actions.get(diff.row_index) == "replace_existing"
         and diff.conflicting_event_id is not None
     )
-    # A tradebook purchase skipped as a copy of a purchase already in another account (a detailed
-    # CAS folio): a later sale in the same tradebook can still use the lot that purchase holds.
-    skipped_purchase_accounts: dict[tuple[str, str], list[tuple[date, int]]] = defaultdict(list)
-    for diff in preview.diff_events:
-        if diff.status != "conflict" or conflict_actions.get(diff.row_index) != "skip":
-            continue
-        ev = diff.event
-        if ev.event_type not in ACQUISITION_TYPES or diff.conflicting_event_id is None:
-            continue
-        crow = conn.execute(
-            "SELECT account_id FROM ledger_events WHERE id = ?", (diff.conflicting_event_id,)
-        ).fetchone()
-        if crow is not None:
-            skipped_purchase_accounts[(diff.account_key, ev.instrument_key)].append(
-                (ev.trade_date, int(crow["account_id"]))
-            )
     for diff in preview.diff_events:
         ev = diff.event
         if diff.status == "duplicate":
@@ -2590,16 +2664,6 @@ def _import_transaction(
             skipped_dups += 1
             continue
         detail = dict(ev.detail)
-        if ev.event_type == "SELL":
-            lot_accounts = [
-                aid
-                for bought_on, aid in skipped_purchase_accounts.get(
-                    (ev.account_key, ev.instrument_key), ()
-                )
-                if ev.trade_date >= bought_on
-            ]
-            if lot_accounts:
-                detail["cross_source_lot_accounts"] = sorted(set(lot_accounts))
         if is_dep and gkey is not None and not dry_run:
             pg = expected_by_current.get(gkey)
             if (

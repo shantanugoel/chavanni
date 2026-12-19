@@ -3406,6 +3406,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 DiffEventDto(
                     row_index=d.row_index,
                     conflicting_event_id=d.conflicting_event_id,
+                    default_resolution=d.default_resolution,
                     status=d.status,
                     reason=d.reason,
                     account_key=d.account_key,

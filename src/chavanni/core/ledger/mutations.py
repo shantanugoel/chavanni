@@ -969,11 +969,12 @@ def edit_event(
         else:
             if (
                 ev_type == "TRANSFER_IN"
-                and old_detail.get("cdsl_depository_txn")
+                and (
+                    old_detail.get("cdsl_depository_txn")
+                    or old_detail.get("bonus_credit") is True
+                )
                 and px_changed
                 and not amt_changed
-                and amt_d == ZERO
-                and px_d > ZERO
             ):
                 with localcontext() as ctx:
                     ctx.prec = 60

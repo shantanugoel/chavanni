@@ -2127,6 +2127,11 @@ export interface components {
             row_index: number;
             /** Conflicting Event Id */
             conflicting_event_id?: number | null;
+            /**
+             * Default Resolution
+             * @description The conflict answer the app pre-selects when the user does not choose one.
+             */
+            default_resolution?: string | null;
             /** Status */
             status: string;
             /** Reason */

@@ -168,6 +168,8 @@ class DiffEvent:
     held_duplicate: bool = False
     # The active ledger row a duplicate is the same row as (the one it matched by dedup key).
     held_event_id: int | None = None
+    # The answer the app pre-selects for a conflict when the user does not choose one.
+    default_resolution: str | None = None
     # Depository rows (issue #14): how many units broker trades already settle, and for a
     # `question` row what the user is asked (credit | bonus | debit | market_sale).
     settled_quantity: Decimal = Decimal("0")

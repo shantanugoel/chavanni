@@ -699,21 +699,6 @@ def load_ledger(
             )
         )
 
-    no_data_rows: set[date] = set()
-    no_data_row = conn.execute(
-        "SELECT value FROM app_settings WHERE key = 'feed_state_nse_bhavcopy_no_data_days'"
-    ).fetchone()
-    if no_data_row is not None and no_data_row["value"]:
-        try:
-            loaded_days = json.loads(str(no_data_row["value"]))
-        except (TypeError, ValueError):
-            loaded_days = []
-        if isinstance(loaded_days, list):
-            for item in loaded_days:
-                try:
-                    no_data_rows.add(date.fromisoformat(str(item)))
-                except ValueError:
-                    continue
     ledger = Ledger(
         as_of=effective_as_of,
         pans=pans,
@@ -733,7 +718,6 @@ def load_ledger(
         memo={
             "_source_events": {ev.id: ev for ev in live_events},
             "_settlement_matches": settled.matches,
-            "_bhavcopy_no_data_days": no_data_rows,
         },
         settlement_remainders=settled.remainders,
     )
@@ -1864,18 +1848,23 @@ def _folio_balance_decision(
     own = _units_in_lots(lots_by_acc[aid])
     exact = folio_exactness(acc.external_id)
     covered_ids: list[int] = []
-    for oid in all_account_ids:
-        if oid == aid:
-            continue
-        other = ledger.accounts[oid]
-        role = _account_role(other)
-        if role in ("demat", "broker"):
-            covered_ids.append(oid)
-        elif exact == 0 and role in ("numbered_folio", "unnumbered_folio"):
-            if folio_covers(acc.external_id, other.external_id):
+    if exact == 0:
+        for oid in all_account_ids:
+            if oid == aid:
+                continue
+            other = ledger.accounts[oid]
+            role = _account_role(other)
+            if role in ("numbered_folio", "unnumbered_folio"):
+                if folio_covers(acc.external_id, other.external_id):
+                    covered_ids.append(oid)
+            elif role in ("demat", "broker"):
                 covered_ids.append(oid)
-        elif exact == 1 and role == "numbered_folio":
-            if folio_exactness(other.external_id) > exact and folio_covers(
+    elif exact == 1:
+        for oid in all_account_ids:
+            if oid == aid:
+                continue
+            other = ledger.accounts[oid]
+            if _account_role(other) == "numbered_folio" and folio_covers(
                 acc.external_id, other.external_id
             ):
                 covered_ids.append(oid)
@@ -1995,106 +1984,6 @@ def _weekday_settlement_date(trade_date: date) -> date:
         if d.weekday() < 5:
             remaining -= 1
     return d
-
-
-def _previous_weekday(d: date) -> date:
-    d -= timedelta(days=1)
-    while d.weekday() >= 5:
-        d -= timedelta(days=1)
-    return d
-
-
-def _next_weekday(d: date) -> date:
-    d += timedelta(days=1)
-    while d.weekday() >= 5:
-        d += timedelta(days=1)
-    return d
-
-
-def _market_closed_on(ledger: Ledger, day: date) -> bool:
-    """Whether the market was closed on `day`, from recorded no-data days or stored daily prices.
-
-    A stored price on the day proves it was open. Otherwise a short run of weekdays with no
-    stored feed price at all, bracketed by prices on the weekdays before and after for one
-    instrument, shows the feed skipped the day as a closing. Manual/trade prices are ignored.
-    """
-    cache = ledger.memo.setdefault("_market_closed_cache", {})
-    if day in cache:
-        return bool(cache[day])
-    closed = False
-    if day.weekday() < 5:
-        explicit = ledger.memo.get("_bhavcopy_no_data_days") or ()
-        if day in explicit:
-            closed = True
-        else:
-            feed = ledger.memo.get("_feed_price_dates")
-            if feed is None:
-                by_inst: dict[int, set[date]] = {}
-                all_dates: set[date] = set()
-                for iid, series in ledger.prices_by_inst.items():
-                    dates = {
-                        pt.as_of
-                        for pt in series
-                        if pt.source not in ("manual", "trade", "ledger")
-                    }
-                    if dates:
-                        by_inst[iid] = dates
-                        all_dates.update(dates)
-                feed = (by_inst, all_dates)
-                ledger.memo["_feed_price_dates"] = feed
-            by_inst, all_dates = feed
-            if by_inst and day not in all_dates:
-                start = end = day
-                count = 1
-                while count <= MAX_HOLIDAYS_IN_A_ROW:
-                    prev_day = _previous_weekday(start)
-                    if prev_day in all_dates:
-                        break
-                    start = prev_day
-                    count += 1
-                while count <= MAX_HOLIDAYS_IN_A_ROW:
-                    next_day = _next_weekday(end)
-                    if next_day in all_dates:
-                        break
-                    end = next_day
-                    count += 1
-                if count <= MAX_HOLIDAYS_IN_A_ROW:
-                    before = _previous_weekday(start)
-                    after = _next_weekday(end)
-                    closed = any(
-                        before in dates and after in dates for dates in by_inst.values()
-                    )
-    cache[day] = closed
-    return closed
-
-
-def _holidays_keep_unsettled(
-    ledger: Ledger,
-    trades: Iterable[LedgerEvent],
-    links: Mapping[int, date],
-    on: date,
-) -> bool:
-    """Whether proven market closing days alone keep every one of these trades unsettled by `on`."""
-    used_holiday = False
-    for ev in trades:
-        if ev.id in links:
-            if links[ev.id] <= on:
-                return False
-            continue
-        lag = 1 if ev.trade_date >= date(2023, 1, 27) else 2
-        day = ev.trade_date
-        remaining = lag
-        while remaining > 0:
-            day += timedelta(days=1)
-            if day.weekday() >= 5:
-                continue
-            if _market_closed_on(ledger, day):
-                used_holiday = True
-            else:
-                remaining -= 1
-        if day <= on:
-            return False
-    return used_holiday
 
 
 def _proven_late_settlements(
@@ -2296,7 +2185,6 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
 
 
 def _refine_statement_cut_schedule(
-    ledger: Ledger,
     plan: _CutPlan,
     schedule: dict[tuple[object, date], date],
     pre_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]],
@@ -2409,9 +2297,7 @@ def _refine_statement_cut_schedule(
                     if units_t is not None and units_t == _statement_total(t):
                         target = t
                         missing = _statement_total(baseline) - (_units(baseline) or ZERO)
-                        if missing > ZERO and not _holidays_keep_unsettled(
-                            ledger, moved, plan.links, D
-                        ):
+                        if missing > ZERO:
                             plan.assumed[(gkey, D)] = (
                                 tuple(
                                     sorted({ev.trade_date for ev in moved if ev.event_type == "SELL"})
@@ -3171,13 +3057,6 @@ def _replay_core(
                         ]
                         donors.sort(key=lambda oid: account_rank.get(oid, 999999))
                         source_aids.extend(donors)
-                    for extra_aid in ev.detail.get("cross_source_lot_accounts", ()) if isinstance(ev.detail, dict) else ():
-                        try:
-                            extra = int(extra_aid)
-                        except (TypeError, ValueError):
-                            continue
-                        if extra in lots_by_acc and extra not in source_aids:
-                            source_aids.append(extra)
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
                             break
@@ -3392,7 +3271,7 @@ def _replay(
             pre_boundary_sink=pre_sink,
             post_boundary_sink=post_sink,
         )
-        refined = _refine_statement_cut_schedule(ledger, plan, schedule, pre_sink, post_sink)
+        refined = _refine_statement_cut_schedule(plan, schedule, pre_sink, post_sink)
         if refined == schedule:
             break
         schedule = refined
@@ -4348,16 +4227,29 @@ def compute_reconcile(
                     if covered_labels
                     else ""
                 )
+                elsewhere = [
+                    (other, units)
+                    for other in live_accounts
+                    if _account_role(other) in ("demat", "broker")
+                    and (units := _computed(other.id, inst_id, sn.as_of)) > ZERO
+                ]
+                if status == "match" and elsewhere:
+                    # A folio balance and a broker/demat holding of the same fund cannot be proved
+                    # to be different units: do not call it a match or change any units.
+                    status = "can't compare"
+                    note = (f"{note}. " if note else "") + (
+                        "This folio's units match its statement, but the same fund is also held in "
+                        + ", ".join(
+                            f"{other.institution} · {other.external_id} "
+                            f"({_plain_decimal_text(units)} units)"
+                            for other, units in elsewhere
+                        )
+                        + ". Those units may be the same ones; the records can't tell them apart."
+                    )
                 if status == "mismatch" and diff_units < ZERO and exact > 0:
                     # An import skips a purchase the broker's tradebook already has, so the units
                     # can be counted there instead. The records can't prove it is the same purchase,
                     # and a broker holding smaller than the shortage cannot explain it all.
-                    elsewhere = [
-                        (other, units)
-                        for other in live_accounts
-                        if _account_role(other) in ("demat", "broker")
-                        and (units := _computed(other.id, inst_id, sn.as_of)) > ZERO
-                    ]
                     if elsewhere and sum((units for _other, units in elsewhere), ZERO) >= -diff_units:
                         status = "can't compare"
                         note = (f"{note}. " if note else "") + (

@@ -440,7 +440,6 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 if (dp_id or client_id)
                 else (acc_name or "DEMAT")
             )
-            account_complete = listing_complete
             if source_kind == "cas_nsdl" or inst_label == "NSDL":
                 holdings_sum = (
                     sum((abs(_dec(row.get("value"))) for row in equities), Decimal("0"))
@@ -448,13 +447,11 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                     + sum((abs(_dec(row.get("value"))) for row in bonds), Decimal("0"))
                 )
                 reported_balance = abs(_dec(acc.get("balance")))
-                if abs(holdings_sum - reported_balance) > Decimal("0.01"):
-                    account_complete = False
+                if reported_balance - holdings_sum > Decimal("1.00"):
                     warnings.append(
-                        f"{inst_label} Demat Account ({acc_name or ext_id}): the holdings listed "
+                        f"{inst_label} Demat Account ({acc_name or ext_id}): the holdings read "
                         f"add up to ₹{holdings_sum} but the statement total is ₹{reported_balance}. "
-                        "A holding row may be unreadable, so the list of shares is not complete "
-                        "and a missing share is not treated as zero."
+                        "A holding row or a whole section may not have been read."
                     )
             acc_key = f"demat:{inst_label}:{ext_id}"
             if acc_key not in accounts_by_key:
@@ -468,7 +465,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                     holder_names=holder_names,
                     coverage_start=cov_start,
                     coverage_end=cov_end,
-                    listing_complete=account_complete,
+                    listing_complete=listing_complete,
                 )
             seen_occ = seen_occ_by_acc[acc_key]
 
