@@ -141,7 +141,7 @@ def _same_typed_account(kind: str, own: str, typed: str) -> str | None:
         if parts is None or parts != folio_parts(normalize_folio(typed)):
             return None
         return "exact" if normalize_folio_key(own) == normalize_folio_key(typed) else "similar"
-    if any(sum(ch.isdigit() for ch in text) < 8 for text in (own, typed)):
+    if any(not t.isascii() or sum(ch.isdigit() for ch in t) < 8 for t in (own, typed)):
         return None
     own_number, typed_number = normalize_demat_id(own), normalize_demat_id(typed)
     if own_number == typed_number:
