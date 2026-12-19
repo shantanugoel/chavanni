@@ -15,6 +15,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.ledger.engine import (
     fy_bounds,
     indian_fy,
+    isin_for_sale,
     latest_price,
     replay_lots,
     scheme_class_on,
@@ -43,6 +44,7 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_SALE_NOTE,
     USER_ENTERED_COST_KEY,
     effective_fmv_2018_per_unit,
+    fmv_2018_value_for_instrument,
     is_bonus_credit,
 )
 from chavanni.core.rounding import to_paisa, without_noise
@@ -76,6 +78,7 @@ from chavanni.core.tax.rules import (
     ltcg_112a_rate,
     open_lot_term,
     rule_evidence_for,
+    rule_sentence,
     rules_for,
     rules_payload,
     section_label,
@@ -160,6 +163,11 @@ def _note_with_guess(note: str | None, source: str) -> str | None:
 SALE_PRICE_NOTE = (
     "Your depository statement shows this as a sale on the exchange but lists no price. Import the "
     "broker's tradebook to record the sale with its real price."
+)
+MERGER_FRACTION_NOTE = (
+    "The merger gave less than one new share, so no new share was credited. Enter the cash "
+    "received for the fraction (if any) to work out the gain; until then the cost and gain stay "
+    "unknown and are not lost."
 )
 
 
@@ -257,6 +265,10 @@ class IncompleteGainRow:
     unsupported: bool = False
     upper_limit: bool = False
     unsupported_note: str | None = None
+    sale_price_note: str | None = None
+    # Unknown-date units in the pool may have been sold first (issue #129).
+    order_uncertain: bool = False
+    order_source_event_id: int | None = None
 
     @property
     def status(self) -> str:
@@ -1123,9 +1135,16 @@ def realized_gains(
                     possibly_112a=basis == "equity_oriented",
                     reasons=sp_reasons,
                     note=_join_notes(
-                        SALE_PRICE_NOTE,
+                        (
+                            MERGER_FRACTION_NOTE
+                            if m.sell_event_type == "MERGER"
+                            else SALE_PRICE_NOTE
+                        ),
                         SGB_MATURITY_UNKNOWN_NOTE if sgb_missing else None,
                         m.bonus_stripping_note,
+                    ),
+                    sale_price_note=(
+                        MERGER_FRACTION_NOTE if m.sell_event_type == "MERGER" else None
                     ),
                     bonus_stripping_note=m.bonus_stripping_note,
                     bonus_stripping_pending=m.bonus_stripping_pending,
@@ -1145,6 +1164,8 @@ def realized_gains(
                         ),
                     ),
                     rule_evidence=rule_evidence_for(sp_rule_ids),
+                    order_uncertain=m.order_uncertain,
+                    order_source_event_id=m.order_source_event_id,
                 )
             )
             continue
@@ -1259,6 +1280,8 @@ def realized_gains(
                     unsupported_note=(
                         known_decision.unsupported_note if known_decision else None
                     ),
+                    order_uncertain=m.order_uncertain,
+                    order_source_event_id=m.order_source_event_id,
                 )
             )
             continue
@@ -1267,7 +1290,9 @@ def realized_gains(
         cost_of_acq = actual_cost
         fmv_total: Decimal | None = None
         grandfathered = False
-        fmv_source = ledger.nav_2018_source.get(m.instrument_id)
+        fmv_source_id = getattr(m, "fmv_2018_source_instrument_id", None) or m.instrument_id
+        fmv_value = fmv_2018_value_for_instrument(ledger, fmv_source_id)
+        fmv_source = fmv_value[1] if fmv_value is not None else None
         dual_listing_note: str | None = None
         user_value_note: str | None = None
         fmv_unit = effective_fmv_2018_per_unit(
@@ -1275,6 +1300,9 @@ def realized_gains(
             m.instrument_id,
             fmv_2018_per_unit=getattr(m, "fmv_2018_per_unit", None),
             fmv_2018_carried=getattr(m, "fmv_2018_carried", False),
+            fmv_2018_source_instrument_id=getattr(
+                m, "fmv_2018_source_instrument_id", None
+            ),
         )
 
         # Split shares: is this row a gain? (docs/tax-rules.md#corporate-actions-and-transfers,
@@ -1454,6 +1482,11 @@ def realized_gains(
                     dual_listing_note,
                     m.bonus_stripping_note,
                     user_value_note,
+                    (
+                        rule_sentence("fmv_2018_merger_demerger")
+                        if "fmv_2018_merger_demerger" in row_rule_ids_tuple
+                        else None
+                    ),
                 ),
                 bonus_stripping_loss_ignored=to_paisa(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=to_paisa(m.bonus_stripping_adjustment),
@@ -1591,6 +1624,19 @@ def realized_gains(
         r for r in incomplete if ledger.instruments[r.instrument_id].matches_bucket(bucket)
     ]
 
+    def _with_sale_isin(rows_in):
+        return [
+            replace(
+                r,
+                isin=isin_for_sale(ledger, r.instrument_id, r.sell_event_id, r.sell_date)
+                or r.isin,
+            )
+            for r in rows_in
+        ]
+
+    listed = _with_sale_isin(listed)
+    listed_incomplete = _with_sale_isin(listed_incomplete)
+    listed_speculative = _with_sale_isin(listed_speculative)
     return GainsReport(
         fy=fy,
         pan=pan,
@@ -2124,6 +2170,7 @@ class _Position:
     saw_short_term_loss: bool = False
     saw_dependent: bool = False
     saw_intraday: bool = False
+    saw_unknown_order: bool = False
     gain_room_unknown: bool = False
     loss_chosen: bool = False
     gain_chosen: bool = False
@@ -2273,14 +2320,28 @@ class _TrialEvaluator:
         gains = realized_gains(
             draft, self.fy, self.pan, replay=rep, _rows_only=True
         )
-        if any(ir.sell_event_id == event.id for ir in gains.incomplete_rows):
+        trial_incomplete = [
+            ir for ir in gains.incomplete_rows if ir.sell_event_id == event.id
+        ]
+        if trial_incomplete:
+            unknown_order = any(ir.order_uncertain for ir in trial_incomplete)
+            if unknown_order:
+                pos.saw_unknown_order = True
             result = (
                 _TrialMetrics(
                     valid=False,
-                    invalid_code="sale_not_matched",
+                    invalid_code=(
+                        "unknown_order" if unknown_order else "sale_not_matched"
+                    ),
                     invalid_reason=(
-                        "The trial sale could not be matched to known lots for the whole "
-                        "quantity, so no gain is guessed."
+                        "Older units with an unknown purchase date are open in the same pool, "
+                        "so a sale could take them first. Enter their purchase date and cost "
+                        "before selling the known units."
+                        if unknown_order
+                        else (
+                            "The trial sale could not be matched to known lots for the whole "
+                            "quantity, so no gain is guessed."
+                        )
                     ),
                 ),
                 (),
@@ -2873,6 +2934,9 @@ def _harvest_ignored_loss_note(
         lot.instrument_id,
         fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            lot, "fmv_2018_source_instrument_id", None
+        ),
     )
     if grandfathering_applies(lot.acq_date, lot.split_date) and fmv_unit is not None:
         cost = max(cost, min(fmv_unit * lot.remaining_units, market_value))
@@ -3766,6 +3830,22 @@ def tax_harvesting(
                     "A sale today in this account would match a same-day buy as speculative/"
                     "intraday, so no capital-gains option is suggested.",
                 )
+            if pos.saw_unknown_order:
+                order_message = (
+                    "Unknown-date units in the same account pool may have been bought before "
+                    "these known units and sold first, so no holding period, gain or loss is "
+                    "guessed until their purchase date and cost are entered."
+                )
+                existing = acc_reasons.get(key, [])
+                if any(r.code == "purchase_date_unknown" for r in existing):
+                    acc_reasons[key] = [
+                        HarvestReason(r.code, order_message)
+                        if r.code == "purchase_date_unknown"
+                        else r
+                        for r in existing
+                    ]
+                else:
+                    add_reason(key, "purchase_date_unknown", order_message)
             loss_sale = pos.saw_loss_sale or (
                 pos.may_loss and not pos.classified and not pos.statement_bonus_risk
             )

@@ -29,6 +29,7 @@ from chavanni.core.ingest.models import (
     ParsedEvent,
     ParsedInstrument,
 )
+from chavanni.core.ledger.isin_history import instrument_group_ids, stored_instrument_row_by_isin
 from chavanni.core.ledger.quality import (
     folio_covers,
 )
@@ -189,8 +190,10 @@ def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) 
                 if existing is not None and existing.tier == wanted.tier and existing.scheme_code == wanted.scheme_code:
                     return cand
         return None
+    # Storage follows the ISIN the file names: an import with an old ISIN stays on the old
+    # instrument even while an ISIN link makes both read as one share (issue #26).
     if inst.isin:
-        row = conn.execute("SELECT * FROM instruments WHERE isin = ?", (inst.isin,)).fetchone()
+        row = stored_instrument_row_by_isin(conn, inst.isin)
         if row:
             return row
     if inst.amfi_code:
@@ -199,7 +202,7 @@ def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) 
             return row
     if inst.ticker:
         row = conn.execute(
-            "SELECT * FROM instruments WHERE ticker = ? AND kind = ?",
+            "SELECT * FROM instruments WHERE ticker = ? AND kind = ? ORDER BY id LIMIT 1",
             (inst.ticker, inst.kind),
         ).fetchone()
         if row:
@@ -291,6 +294,7 @@ def _user_suppressed_events_for_dedup(
                 AND (
                     json_extract(rev.detail, '$.user_deleted') = 1
                     OR json_extract(rev.detail, '$.user_edited') = 1
+                    OR json_extract(rev.detail, '$.isin_link_id') IS NOT NULL
                 )
           )
         ORDER BY le.occurrence_index ASC, le.id ASC
@@ -309,15 +313,19 @@ def _same_day_conflicts(
     account_id: int,
     instrument_id: int,
     ev: ParsedEvent,
+    *,
+    group_ids: Sequence[int] | None = None,
 ) -> list[sqlite3.Row]:
     """Active same-day rows of the same type in the account under another dedup key."""
     incoming_trade_id = str(ev.detail.get("trade_id") or "").strip()
+    group = tuple(group_ids) if group_ids is not None else instrument_group_ids(conn, int(instrument_id))
+    marks = ",".join("?" for _ in group)
     found = []
     for srow in conn.execute(
-        """
+        f"""
         SELECT le.id, le.account_id, le.dedup_key, le.quantity, le.amount, le.detail
         FROM ledger_events le
-        WHERE le.account_id = ? AND le.instrument_id = ?
+        WHERE le.account_id = ? AND le.instrument_id IN ({marks})
           AND le.trade_date = ? AND le.event_type = ?
           AND le.dedup_key != ?
           AND le.event_type != 'REVERSAL'
@@ -328,7 +336,7 @@ def _same_day_conflicts(
           )
         ORDER BY le.id
         """,
-        (account_id, instrument_id, ev.trade_date.isoformat(), ev.event_type, ev.dedup_key),
+        (account_id, *group, ev.trade_date.isoformat(), ev.event_type, ev.dedup_key),
     ):
         try:
             sdetail = json.loads(srow["detail"] or "{}")
@@ -347,6 +355,8 @@ def _cross_source_conflicts(
     instrument_id: int,
     account_id: int | None,
     ev: ParsedEvent,
+    *,
+    group_ids: Sequence[int] | None = None,
 ) -> list[sqlite3.Row]:
     """Active rows of the PAN's other accounts within two days with the same units and amount.
 
@@ -362,6 +372,8 @@ def _cross_source_conflicts(
         # a possible copy of a purchase (fix122d point 4).
         return []
     placeholders = ",".join("?" for _ in target_types)
+    group = tuple(group_ids) if group_ids is not None else instrument_group_ids(conn, int(instrument_id))
+    group_marks = ",".join("?" for _ in group)
     try:
         low_date = (ev.trade_date - timedelta(days=2)).isoformat()
     except OverflowError:
@@ -372,7 +384,7 @@ def _cross_source_conflicts(
         high_date = date.max.isoformat()
     params: list[object] = [
         pan,
-        instrument_id,
+        *group,
         low_date,
         high_date,
         *sorted(target_types),
@@ -389,7 +401,7 @@ def _cross_source_conflicts(
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
         WHERE a.owner_pan = ? AND a.status = 'active'
-          AND le.instrument_id = ?
+          AND le.instrument_id IN ({group_marks})
           AND le.trade_date BETWEEN ? AND ?
           AND le.event_type IN ({placeholders})
           {"AND le.account_id != ?" if account_id is not None else ""}
@@ -420,6 +432,8 @@ def _covering_folio_duplicates(
     incoming: ParsedAccount,
     ev: ParsedEvent,
     existing_account_id: int | None = None,
+    *,
+    group_ids: Sequence[int] | None = None,
 ) -> list[sqlite3.Row]:
     """Active rows of covering folios that are the same transaction as `ev`.
 
@@ -432,14 +446,16 @@ def _covering_folio_duplicates(
     incoming_generic = is_unnamed_fund_house(incoming.institution)
     incoming_amc = amc_first_token(incoming.institution)
     found: list[sqlite3.Row] = []
+    group = tuple(group_ids) if group_ids is not None else instrument_group_ids(conn, int(instrument_id))
+    group_marks = ",".join("?" for _ in group)
     for crow in conn.execute(
-        """
+        f"""
         SELECT le.id, le.account_id, le.quantity, le.amount, le.detail,
                a.institution, a.external_id
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
         WHERE a.owner_pan = ? AND a.status = 'active' AND a.kind = 'mf_folio'
-          AND le.instrument_id = ? AND le.trade_date = ? AND le.event_type = ?
+          AND le.instrument_id IN ({group_marks}) AND le.trade_date = ? AND le.event_type = ?
           AND le.event_type != 'REVERSAL'
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events rev
@@ -447,7 +463,7 @@ def _covering_folio_duplicates(
           )
         ORDER BY le.id
         """,
-        (pan, instrument_id, ev.trade_date.isoformat(), ev.event_type),
+        (pan, *group, ev.trade_date.isoformat(), ev.event_type),
     ):
         if existing_account_id is not None and int(crow["account_id"]) == existing_account_id:
             continue

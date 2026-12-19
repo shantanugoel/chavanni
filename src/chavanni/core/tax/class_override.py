@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import indian_fy, replay_lots, scheme_class_on
+from chavanni.core.ledger.isin_history import canonical_instrument_id, instrument_group_ids
 from chavanni.core.ledger.models import Ledger, SchemeClassRow
 from chavanni.core.tax.fund_class import BASES, SOURCE_USER
 from chavanni.core.tax.gains import GainsReport, RealizedGainRow, realized_gains
@@ -62,26 +63,33 @@ def user_override(ledger: Ledger, instrument_id: int) -> tuple[str, str] | None:
 
 def set_user_override(conn: sqlite3.Connection, instrument_id: int, before: str, after: str) -> None:
     check_bases(before, after)
+    target = canonical_instrument_id(conn, int(instrument_id))
+    group = instrument_group_ids(conn, int(instrument_id))
     with write_tx(conn):
-        # Only the user's choice is stored now. Delete every old row for the instrument (whatever
-        # source an older version wrote), so a stale primary-key row can never block the insert.
+        # Only the user's choice is stored now, on the surviving instrument, deleting every old
+        # row of the linked group so a stale primary-key row can never block or override it.
         conn.execute(
-            "DELETE FROM scheme_classification WHERE instrument_id = ?",
-            (instrument_id,),
+            "DELETE FROM scheme_classification WHERE instrument_id IN ("
+            + ",".join("?" for _ in group)
+            + ")",
+            group,
         )
-        for row in _rows(instrument_id, before, after):
+        for row in _rows(target, before, after):
             conn.execute(
                 "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) "
                 "VALUES (?, ?, ?, ?)",
-                (instrument_id, row.effective_from.isoformat(), row.basis, row.source),
+                (target, row.effective_from.isoformat(), row.basis, row.source),
             )
 
 
 def clear_user_override(conn: sqlite3.Connection, instrument_id: int) -> bool:
+    group = instrument_group_ids(conn, int(instrument_id))
     with write_tx(conn):
         cur = conn.execute(
-            "DELETE FROM scheme_classification WHERE instrument_id = ?",
-            (instrument_id,),
+            "DELETE FROM scheme_classification WHERE instrument_id IN ("
+            + ",".join("?" for _ in group)
+            + ")",
+            group,
         )
     return cur.rowcount > 0
 

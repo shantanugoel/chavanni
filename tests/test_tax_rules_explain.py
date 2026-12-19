@@ -177,6 +177,18 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "the order across rate buckets, and across the 23 Jul 2024 split in FY 2024-25",
         ),
         "speculative_same_day": ("unverified", "same-day matching before FIFO"),
+        "share_merger": (
+            "verified",
+            "Merger into an Indian company, paid in its shares",
+        ),
+        "share_demerger": (
+            "verified",
+            "cost of acquisition of the shares in the resulting company",
+        ),
+        "fmv_2018_merger_demerger": (
+            "unverified",
+            "31-Jan-2018 value total moves with the lots",
+        ),
         "gift_or_inheritance": (
             "verified",
             "previous owner's cost and holding period",

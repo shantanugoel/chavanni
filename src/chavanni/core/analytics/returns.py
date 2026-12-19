@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from chavanni.core.ledger.models import (
     ReplayResult,
 )
 from chavanni.core.ledger.quality import (
+    CORPORATE_ACTION_SIDE,
     COST_UNKNOWN,
     DISPOSAL_VALUE_UNKNOWN,
     NPS_SCHEME_CHANGE,
@@ -46,13 +48,28 @@ INFLOW_TYPES = frozenset(
         "OPENING_LOT",
         "BUY",
         "SWITCH_IN",
+        "SWITCH_IN_MERGER",
         "SGB_ISSUE",
         "CONTRIBUTION",
         "TRANSFER_IN",
         "RSU_VEST",
     }
 )
-OUTFLOW_TYPES = frozenset({"SELL", "SWITCH_OUT", "REDEMPTION", "WITHDRAWAL", "DIVIDEND", "TRANSFER_OUT"})
+OUTFLOW_TYPES = frozenset(
+    {
+        "SELL",
+        "SWITCH_OUT",
+        "SWITCH_OUT_MERGER",
+        "REDEMPTION",
+        "WITHDRAWAL",
+        "DIVIDEND",
+        "TRANSFER_OUT",
+    }
+)
+_MERGER_TEXT_RE = re.compile(
+    r"\b(?:merger|merged|amalgamation|amalgamated|amalgamating|scheme\s+merger)\b",
+    re.IGNORECASE,
+)
 
 
 def _matched_moves_for(ledger: Ledger, cutoff: date | None = None):
@@ -72,6 +89,97 @@ def _known_move_event_ids(ledger: Ledger, cutoff: date | None = None) -> set[int
         if mv.cost_known:
             out.add(mv.out_event_id)
             out.add(mv.in_event_id)
+    return out
+
+
+def _suppressed_share_credit_ids(ledger: Ledger, replay: ReplayResult | None) -> set[int]:
+    """Statement credits of a new company that its merger/demerger action already explains."""
+    if replay is None:
+        return set()
+    out: set[int] = set()
+    remaining = getattr(replay, "statement_share_credit_remaining_units", {}) or {}
+    for event_id in getattr(replay, "matched_statement_share_credits", {}) or {}:
+        if remaining.get(event_id, ZERO) <= ZERO:
+            out.add(int(event_id))
+    return out
+
+
+def _merger_out_event(ev: LedgerEvent) -> bool:
+    if ev.event_type == "SWITCH_OUT_MERGER":
+        return True
+    if ev.event_type != "TRANSFER_OUT":
+        return False
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    if detail.get("merger"):
+        return True
+    text = " ".join(
+        str(detail.get(key) or "")
+        for key in ("description", "narration", "transfer_reason")
+    )
+    return bool(text and _MERGER_TEXT_RE.search(text))
+
+
+def _uncertain_merged_holdings(
+    ledger: Ledger,
+    cutoff: date,
+    moves,
+    *,
+    pan: str | None = None,
+) -> set[int]:
+    """Merged holdings whose own cost cannot safely count as money in.
+
+    A known-cost `SWITCH_IN_MERGER` row entered by the user counts as money in only when no
+    other merged-out fund without a matched partner exists for that person. If one exists, the
+    old fund could be that one, so only the merged holding is left out of XIRR (with a reason);
+    no other holding is ever left out and no old fund is guessed by date or amount.
+    """
+    matched_in = {
+        mv.in_event_id for mv in moves if mv.kind == "fund_merger" and mv.cost_known
+    }
+    matched_out = {
+        mv.out_event_id for mv in moves if mv.kind == "fund_merger" and mv.cost_known
+    }
+    incoming = [
+        ev
+        for ev in ledger.events
+        if ev.trade_date <= cutoff
+        and ev.event_type == "SWITCH_IN_MERGER"
+        and ev.id not in matched_in
+        and event_facts(ledger, ev).cost_known
+    ]
+    if not incoming:
+        return set()
+    accounts = ledger.accounts
+    out: set[int] = set()
+    for in_ev in incoming:
+        in_acc = accounts.get(in_ev.account_id)
+        if in_acc is None or (pan and in_acc.owner_pan != pan):
+            continue
+        in_inst = ledger.instruments.get(in_ev.instrument_id)
+        if in_inst is None or in_inst.kind != "mutual_fund":
+            continue
+        candidate = False
+        for ev in ledger.events:
+            if ev.instrument_id == in_ev.instrument_id:
+                continue
+            if ev.id in matched_in or ev.id in matched_out:
+                continue
+            if not _merger_out_event(ev):
+                continue
+            inst = ledger.instruments.get(ev.instrument_id)
+            if inst is None or inst.kind != "mutual_fund":
+                continue
+            acc = accounts.get(ev.account_id)
+            if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            if acc.owner_pan and in_acc.owner_pan and acc.owner_pan != in_acc.owner_pan:
+                continue
+            candidate = True
+            break
+        if candidate:
+            out.add(int(in_ev.instrument_id))
     return out
 
 
@@ -389,18 +497,44 @@ def _scope_return_reasons(
             merger_pairs.append((mv, out_ev, in_ev))
             pair_event_ids.update((mv.out_event_id, mv.in_event_id))
 
+    suppressed_share_credits = _suppressed_share_credit_ids(ledger, replay)
+    action_record_ids = set(getattr(replay, "statement_action_event_ids", ()) or ())
+    uncertain_merged = _uncertain_merged_holdings(ledger, cutoff, moves, pan=pan)
     base: dict[int, set[str]] = defaultdict(set)
     if not twr:
         for iid in nps_partial_instruments:
             base[iid].add(NPS_SCHEME_CHANGE)
     for ev in ledger.events:
-        if ev.id in own_event_ids or ev.id in pair_event_ids or ev.id in nps_group_events:
+        if (
+            ev.id in own_event_ids
+            or ev.id in pair_event_ids
+            or ev.id in nps_group_events
+            or ev.id in suppressed_share_credits
+            or ev.id in action_record_ids
+        ):
             continue
         codes = _event_scope_reason_codes(
             ledger, ev, cutoff=cutoff, pan=pan, instrument_ok=instrument_ok, twr=twr
         )
         if codes:
             base[ev.instrument_id].update(codes)
+    if not twr:
+        for merged_id in uncertain_merged:
+            if instrument_ok(merged_id):
+                base[merged_id].add(CORPORATE_ACTION_SIDE)
+    for m in replay.closed_matches:
+        if m.sale_price_known or m.sell_event_type not in ("MERGER",):
+            continue
+        acc = ledger.accounts.get(m.account_id)
+        if (
+            acc is None
+            or acc.status == "superseded"
+            or acc.superseded_by is not None
+            or (pan and acc.owner_pan != pan)
+            or not instrument_ok(m.instrument_id)
+        ):
+            continue
+        base[m.instrument_id].add(SALE_PRICE_UNKNOWN)
     for ud in replay.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
         if (
@@ -429,6 +563,52 @@ def _scope_return_reasons(
             continue
         if latest_price(ledger, inst_id, cutoff, max_step_back_days=None) is None:
             base[inst_id].add(PRICE_MISSING)
+
+    # Share mergers and demergers: neutral only when both instruments and accounts are counted.
+    share_links: set[tuple[int, int]] = set()
+    for eff in getattr(replay, "share_action_effects", ()) or ():
+        acc = ledger.accounts.get(eff.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        src_ok = instrument_ok(eff.source_instrument_id)
+        new_ok = instrument_ok(eff.new_instrument_id)
+        if only_instrument is not None:
+            relevant = only_instrument in (eff.source_instrument_id, eff.new_instrument_id)
+        else:
+            relevant = src_ok or new_ok
+        if not relevant:
+            continue
+        if not (src_ok and new_ok):
+            if src_ok:
+                base[eff.source_instrument_id].add(CORPORATE_ACTION_SIDE)
+            if new_ok:
+                base[eff.new_instrument_id].add(CORPORATE_ACTION_SIDE)
+        else:
+            share_links.add((eff.source_instrument_id, eff.new_instrument_id))
+    # A reason on either side of a share merger/demerger leaves both sides out: counting only one
+    # side would mix the old purchase with the new value or drop the cost of the new value. A
+    # company that received no shares and has no rows of its own is not a holding to list.
+    event_instruments = {ev.instrument_id for ev in ledger.events if ev.trade_date <= cutoff}
+
+    def _side_exists(iid: int) -> bool:
+        return iid in units_by_inst or iid in event_instruments
+
+    while True:
+        changed_share = False
+        for src_iid, new_iid in share_links:
+            combined = set(base.get(src_iid, ())) | set(base.get(new_iid, ()))
+            if not combined:
+                continue
+            if _side_exists(src_iid) and not combined <= base.get(src_iid, set()):
+                base[src_iid].update(combined)
+                changed_share = True
+            if _side_exists(new_iid) and not combined <= base.get(new_iid, set()):
+                base[new_iid].update(combined)
+                changed_share = True
+        if not changed_share:
+            break
 
     pair_contrib: dict[int, dict[int, set[str]]] = {}
     pair_counted: dict[int, bool] = {}
@@ -473,7 +653,7 @@ def _scope_return_reasons(
             continue
         for iid, codes in contrib.items():
             total.setdefault(iid, set()).update(codes)
-    internal_ids = set(own_event_ids) | nps_internal_ids
+    internal_ids = set(own_event_ids) | set(suppressed_share_credits) | nps_internal_ids
     for mv, _oev, _iev in merger_pairs:
         if mv.out_event_id in internal:
             internal_ids.update((mv.out_event_id, mv.in_event_id))
@@ -557,6 +737,8 @@ def portfolio_cashflows(
     cfs: list[tuple[date, Decimal]] = []
 
     source = ledger.events if instrument_id is None else _events_for_instrument(ledger, instrument_id)
+    rep_for_credits = replay_lots(ledger, cutoff)
+    suppressed_credits = _suppressed_share_credit_ids(ledger, rep_for_credits)
     if instrument_id is not None:
         internal_known = {
             eid
@@ -564,8 +746,9 @@ def portfolio_cashflows(
             if mv.cost_known and mv.kind == "own_transfer"
             for eid in (mv.out_event_id, mv.in_event_id)
         }
+        internal_known.update(suppressed_credits)
     else:
-        rep = replay_lots(ledger, cutoff)
+        rep = rep_for_credits
         _reasons, internal_set = _scope_return_reasons(
             ledger,
             rep,
@@ -576,12 +759,11 @@ def portfolio_cashflows(
             twr=False,
         )
         internal_known = set(internal_set)
+    internal_known.update(getattr(rep_for_credits, "statement_action_event_ids", ()) or ())
     for ev in source:
-        if ev.trade_date > cutoff:
+        if ev.trade_date > cutoff or ev.id in internal_known:
             continue
         if start_date and ev.trade_date < start_date:
-            continue
-        if ev.id in internal_known:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
@@ -815,12 +997,13 @@ def twr_and_series(
         ):
             known_move_by_event[mv.out_event_id] = mv
             known_move_by_event[mv.in_event_id] = mv
+    suppressed_share_credits = _suppressed_share_credit_ids(ledger, twr_rep)
     # Group external cashflows by date
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
     first_any_date: date | None = None  # including instruments left out, for the amounts on the chart
     for ev in ledger.events:
-        if ev.trade_date > end:
+        if ev.trade_date > end or ev.id in suppressed_share_credits:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":

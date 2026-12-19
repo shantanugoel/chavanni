@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import sqlite3
 import tempfile
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -16,6 +17,7 @@ from casparser_isin import MFISINDb
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import per_holding_lookups_enabled
+from chavanni.core.ledger.isin_history import isin_map
 from chavanni.core.ledger.scope import instruments_that_matter
 
 HISTORICAL_MF_RELEASE_API = (
@@ -34,10 +36,15 @@ def seed_2018_fmvs_offline(
     """Seed 31-Jan-2018 grandfathering NAVs for held MFs from offline casparser-isin DB."""
     matter = instruments_that_matter(conn).priced
     allowed = {int(i) for i in instrument_ids} if instrument_ids is not None else None
+    aliases: dict[int, list[str]] = defaultdict(list)
+    for code, row in isin_map(conn).items():
+        if row["kind"] == "mutual_fund":
+            aliases[int(row["id"])].append(code)
     mf_rows = [
         r
         for r in conn.execute(
-            "SELECT id, isin FROM instruments WHERE kind = 'mutual_fund' AND isin IS NOT NULL"
+            "SELECT id, isin FROM instruments "
+            "WHERE kind = 'mutual_fund' AND isin IS NOT NULL"
         )
         if int(r["id"]) in matter and (allowed is None or int(r["id"]) in allowed)
     ]
@@ -46,7 +53,11 @@ def seed_2018_fmvs_offline(
     updated = 0
     with MFISINDb() as isin_db, write_tx(conn):
         for r in mf_rows:
-            nav = isin_db.nav_lookup(r["isin"])
+            nav = None
+            for code in dict.fromkeys([*(aliases.get(int(r["id"]), [])), str(r["isin"]).upper()]):
+                nav = isin_db.nav_lookup(code)
+                if nav is not None:
+                    break
             if nav is not None and nav > Decimal("0"):
                 conn.execute(
                     """
@@ -181,7 +192,12 @@ def sync_historical_mf_navs(
         return {"fmv_2018_seeded": fmv_seeded, "held_schemes": 0, "prices_upserted": 0}
 
     amfi_to_id = {str(r["amfi_code"]): int(r["id"]) for r in held if r["amfi_code"]}
-    isin_to_id = {str(r["isin"]): int(r["id"]) for r in held if r["isin"]}
+    isin_to_id: dict[str, int] = {}
+    aliases = isin_map(conn)
+    for r in held:
+        for code, row in aliases.items():
+            if int(row["id"]) == int(r["id"]):
+                isin_to_id[code] = int(r["id"])
 
     today = today_ist()
     default_cutoff = today - timedelta(days=365 * lookback_years)

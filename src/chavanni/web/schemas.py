@@ -800,6 +800,18 @@ class CorporateActionDto(BaseModel):
     ratio_num: str
     ratio_den: str
     retained_cost_pct: str | None
+    new_instrument_id: int | None = Field(
+        default=None, description="Merger/demerger/ISIN change: the new company's instrument id."
+    )
+    new_isin: str | None = Field(
+        default=None, description="New company or successor ISIN, for pre-filling an edit."
+    )
+    new_name: str | None = Field(
+        default=None, description="New company or successor name, for pre-filling an edit."
+    )
+    new_cost_pct: str | None = Field(
+        default=None, description="Demerger: share of cost given to the new company."
+    )
     source: str
     source_label: str = Field(description="Where the action came from, in words.")
     created_at: str
@@ -2059,7 +2071,9 @@ class SgbDetailsUpdateRequest(BaseModel):
 
 class CorporateActionRequest(BaseModel):
     instrument_id: SqliteId
-    action_kind: str = Field(description="SPLIT, BONUS or DEMERGER.")
+    action_kind: str = Field(
+        description="SPLIT, BONUS, DEMERGER, MERGER or ISIN_CHANGE."
+    )
     ex_date: str = Field(description="YYYY-MM-DD, after 1989 and not in the future.")
     record_date: str | None = Field(
         default=None,
@@ -2070,14 +2084,44 @@ class CorporateActionRequest(BaseModel):
         description="Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.",
     )
     ratio_num: ActionNumber = Field(
-        description="Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal."
+        default="1",
+        description="Bonus: new shares received. Split/Merger/Demerger: new shares each old share became. Plain ASCII decimal.",
     )
     ratio_den: ActionNumber = Field(
-        description="Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal."
+        default="1",
+        description="Bonus: shares held for each ratio_num received. Split/Merger/Demerger: old shares. Plain ASCII decimal.",
     )
     retained_cost_pct: ActionNumber | None = Field(
         default=None,
-        description="Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.",
+        description="Demerger only: the share of cost that stays with the old shares. Required when the new company is named. Plain ASCII decimal.",
+    )
+    new_cost_pct: ActionNumber | None = Field(
+        default=None,
+        description="Demerger only: the share of cost that goes to the new company (alternative to retained_cost_pct). Plain ASCII decimal.",
+    )
+    new_instrument_id: SqliteId | None = Field(
+        default=None,
+        description="Merger/demerger: the new company's instrument id. Demerger may omit it (parent only).",
+    )
+    new_isin: str | None = Field(
+        default=None,
+        description="Merger/demerger: the new company's ISIN (matched or created). ISIN_CHANGE: the successor ISIN.",
+    )
+    new_name: str | None = Field(
+        default=None,
+        description="New company name when a merger/demerger names a new ISIN not in the catalogue.",
+    )
+    cash_consideration: ActionNumber | None = Field(
+        default=None,
+        description="Merger only: cash consideration is not supported; leave empty or 0.",
+    )
+    other_consideration: ActionNumber | str | None = Field(
+        default=None,
+        description="Merger only: other consideration is not supported; leave empty or 0.",
+    )
+    consideration: ActionNumber | str | None = Field(
+        default=None,
+        description="Merger only: only shares ('shares' or 0) are supported; anything else is refused.",
     )
 
 
@@ -2093,9 +2137,13 @@ class CorporateActionUpdateRequest(BaseModel):
     ex_date: str
     record_date: str | None = None
     allotment_date: str | None = None
-    ratio_num: ActionNumber
-    ratio_den: ActionNumber
+    ratio_num: ActionNumber = "1"
+    ratio_den: ActionNumber = "1"
     retained_cost_pct: ActionNumber | None = None
+    new_cost_pct: ActionNumber | None = None
+    new_instrument_id: SqliteId | None = None
+    new_isin: str | None = None
+    new_name: str | None = None
 
 
 class CorporateActionSavedResponse(BaseModel):
@@ -2114,6 +2162,16 @@ class CorporateActionPreviewAccountDto(BaseModel):
     fraction_note: str | None
 
 
+class CorporateActionPreviewCompanyDto(BaseModel):
+    role: str = Field(description="old or new company")
+    name: str
+    isin: str | None = None
+    units_before: str
+    units_after: str
+    avg_cost_before: str | None = None
+    avg_cost_after: str | None = None
+
+
 class CorporateActionPreviewResponse(BaseModel):
     description: str
     units_before: str
@@ -2127,6 +2185,7 @@ class CorporateActionPreviewResponse(BaseModel):
     date_used_note: str | None
     record_date: str | None = Field(default=None)
     record_date_note: str | None = Field(default=None)
+    companies: list[CorporateActionPreviewCompanyDto] = Field(default_factory=list)
 
 
 class JobRunDto(BaseModel):
