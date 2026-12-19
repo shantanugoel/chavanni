@@ -80,6 +80,17 @@ from chavanni.core.ledger.quality import (
     is_opening_balance,
     is_unnumbered_folio,
 )
+from chavanni.core.ledger.sale_order import (
+    InDoubt,
+    SaleSlice,
+    StatementUnits,
+    join_slices,
+    keep_sold_units_undated,
+    mark_sales_before_statements,
+    mark_undated_still_held,
+    put_oldest_first,
+    statement_not_before,
+)
 from chavanni.core.ledger.scope import instruments_that_matter
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
@@ -1547,7 +1558,7 @@ def _pending_units_for(
 
 
 def _join_notes(*notes: str | None) -> str | None:
-    kept = [n for n in notes if n]
+    kept = list(dict.fromkeys(n for n in notes if n))
     return " ".join(kept) if kept else None
 
 
@@ -3175,6 +3186,33 @@ def _replay_core(
             if _account_role(ledger.accounts[aid]) == "broker"
         ]
         next_lot_id = [-1]
+        # What sale_order.py needs to say which lots a sale used (issue #129).
+        held_so_far: set[int] = set()
+        has_undated = False
+        statement_units: list[StatementUnits] = []
+        not_before: dict[int, date | None] = {}
+        in_doubt = InDoubt()
+        group_match_start = len(closed_matches)
+        group_slices: list[SaleSlice] = []
+
+        def _same_demat(
+            one: int,
+            two: int,
+            _pools=pool_by_account,
+            _ledger=ledger,
+        ) -> bool:
+            """Whether two accounts can be one demat account, or folios of one fund holding."""
+            if one == two:
+                return True
+            first, second = _ledger.accounts[one], _ledger.accounts[two]
+            roles = {_account_role(first), _account_role(second)}
+            if roles <= {"numbered_folio", "unnumbered_folio"}:
+                return folio_covers(first.external_id, second.external_id) or folio_covers(
+                    second.external_id, first.external_id
+                )
+            pooled, pool_aids, _dep = _pools[one]
+            return pooled and two in pool_aids and "broker" in roles
+
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
         def _capture_boundary(
@@ -3206,6 +3244,7 @@ def _replay_core(
                     corporate_action_effects,
                 )
                 ca_idx += 1
+                in_doubt.clear()
             match_start = len(closed_matches)
             pre_taken = False
             post_taken = False
@@ -3405,6 +3444,34 @@ def _replay_core(
                                 queue_by_credit=carry_moves,
                             )
                         ]
+                    if opening_added is not None and opening_added > ZERO:
+                        statement_day = statement_original_date or ev.trade_date
+                        not_before[ev.id] = statement_not_before(
+                            ledger, aid, instrument_id, statement_day
+                        )
+                        extra = StatementUnits(
+                            account_id=aid,
+                            event_id=ev.id,
+                            statement_day=statement_day,
+                            units=opening_added,
+                            sales_before=len(group_slices),
+                            entered_on=acq_date if facts.acquired_known else None,
+                            not_before=not_before[ev.id],
+                        )
+                        statement_units.append(extra)
+                        if facts.acquired_known and group_slices:
+                            new_lots = [
+                                part
+                                for lot in new_lots
+                                for part in keep_sold_units_undated(
+                                    lot, extra, group_slices, _same_demat, actions, next_lot_id
+                                )
+                            ]
+                    has_undated = has_undated or any(not lot.acquired_known for lot in new_lots)
+                    held_so_far.add(aid)
+                    if carry_moves and ev.id in matched_in_ids:
+                        for lot in new_lots:
+                            lot.moved_in = ev.id
                     if (
                         instrument_kind == "nps"
                         and ev.event_type == "BUY"
@@ -3513,6 +3580,29 @@ def _replay_core(
 
                     if ev.id in matched_out_ids:
                         carried_slices[matches.out_to_in[ev.id]] = []
+                    sale_slices: list[SaleSlice] = []
+                    if (
+                        pooled_flag
+                        and len(source_aids) > 1
+                        and ev.id not in matched_out_ids
+                        and not same_day_own_move
+                    ):
+                        # One demat and one broker are one demat account, so FIFO runs over both.
+                        # A second demat counts from the start: the broker may be linked to it.
+                        live = [
+                            oid
+                            for oid in pool_account_ids
+                            if oid == aid
+                            or oid in held_so_far
+                            or _account_role(ledger.accounts[oid]) == "demat"
+                        ]
+                        if len(live) == 2 and {
+                            _account_role(ledger.accounts[oid]) for oid in live
+                        } == {"broker", "demat"}:
+                            twin = live[0] if live[1] == aid else live[1]
+                            lots_by_acc[aid], lots_by_acc[twin] = put_oldest_first(
+                                lots_by_acc[aid], lots_by_acc[twin], qty_to_close, next_lot_id
+                            )
                     charge_event = is_nps_charge(ev.detail)
                     nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
                     charge_carry_cost = ZERO
@@ -3648,23 +3738,52 @@ def _replay_core(
                                     else lot.lot_id
                                 ),
                                 transfer_rule_ids=lot.transfer_rule_ids,
+                                # The row to enter the date on, also after the units moved.
+                                order_source_event_id=(
+                                    None if lot.acquired_known else lot.origin_event_id
+                                ),
                             )
-                            closed_matches.append(match_obj)
-                            # Units that a short sender takes from another demat (as main does) are
-                            # not the ones that moved: their cost and date stay behind.
-                            if ev.id in matched_out_ids and (
-                                source_aid == aid
-                                or _account_role(ledger.accounts[source_aid]) != "demat"
-                            ):
-                                carried_slices[matches.out_to_in[ev.id]].append(
-                                    CarriedSlice.from_match(
-                                        match_obj,
-                                        full_lot=full_lot,
-                                        recorded_on=lot.recorded_on,
-                                        out_event_id=ev.id,
-                                    )
+                            sale_slices.append(
+                                SaleSlice(
+                                    match=match_obj,
+                                    queued_on=lot_queue_date(lot),
+                                    full_lot=full_lot,
+                                    recorded_on=lot.recorded_on,
+                                    # Units that a short sender takes from another demat (as main
+                                    # does) are not the ones that moved: their cost and date stay
+                                    # behind.
+                                    carried=ev.id in matched_out_ids
+                                    and (
+                                        source_aid == aid
+                                        or _account_role(ledger.accounts[source_aid]) != "demat"
+                                    ),
+                                    moved_in=lot.moved_in,
                                 )
+                            )
                             qty_to_close -= take
+
+                    if len(sale_slices) > 1:
+                        sale_slices = join_slices(sale_slices)
+                    if has_undated and not charge_event:
+                        sale_slices = mark_undated_still_held(
+                            sale_slices,
+                            (lot for oid in all_account_ids for lot in lots_by_acc[oid]),
+                            _same_demat,
+                            not_before,
+                            in_doubt,
+                        )
+                    for sl in sale_slices:
+                        closed_matches.append(sl.match)
+                        group_slices.append(sl)
+                        if sl.carried:
+                            carried_slices[matches.out_to_in[ev.id]].append(
+                                CarriedSlice.from_match(
+                                    sl.match,
+                                    full_lot=sl.full_lot,
+                                    recorded_on=sl.recorded_on,
+                                    out_event_id=ev.id,
+                                )
+                            )
 
                     if charge_event and (
                         charge_carry_cost != ZERO
@@ -3778,6 +3897,22 @@ def _replay_core(
                 corporate_action_effects,
             )
             ca_idx += 1
+        if statement_units:
+            closed_matches[group_match_start:] = [
+                sl.match
+                for sl in mark_sales_before_statements(
+                    [
+                        replace(sl, match=match)
+                        for sl, match in zip(
+                            group_slices, closed_matches[group_match_start:], strict=True
+                        )
+                    ],
+                    statement_units,
+                    _same_demat,
+                    actions,
+                    matches.out_to_in if carry_moves else {},
+                )
+            ]
         # Entitled at an ex-date on or before the cutoff, allotted after it: not in any lot yet.
         pending_bonus_credits.extend(
             p.effect for p in awaiting_credit.values() if p.effect.credited_units > ZERO

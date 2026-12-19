@@ -1317,7 +1317,10 @@ def test_round3_b2_earlier_credits_in_same_cdsl_file_route_correctly(env) -> Non
     do_import(env, raw, "c.csv", answers="add")
     assert units(conn, REL) == Decimal("6")
     rep = realized(conn, fy="2025-26")
-    assert len(rep.rows) == 1 and rep.rows[0].units == Decimal("3") and rep.rows[0].gain == Decimal("60.00")
+    # The broker and its demat are one queue (issue #129): the 25 May transfer out takes 5 of the
+    # oldest (known) units, so the sale takes the last 2 of them and 1 off-market unit.
+    assert len(rep.rows) == 1 and rep.rows[0].units == Decimal("2") and rep.rows[0].gain == Decimal("40.00")
+    assert [r.units for r in rep.incomplete_rows] == [Decimal("1")]
     assert all(r.status == "match" for r in reconcile(conn))
 
 

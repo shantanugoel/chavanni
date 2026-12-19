@@ -257,6 +257,9 @@ class IncompleteGainRow:
     unsupported: bool = False
     upper_limit: bool = False
     unsupported_note: str | None = None
+    # Unknown-date units in the pool may have been sold first (issue #129).
+    order_uncertain: bool = False
+    order_source_event_id: int | None = None
 
     @property
     def status(self) -> str:
@@ -1145,6 +1148,8 @@ def realized_gains(
                         ),
                     ),
                     rule_evidence=rule_evidence_for(sp_rule_ids),
+                    order_uncertain=m.order_uncertain,
+                    order_source_event_id=m.order_source_event_id,
                 )
             )
             continue
@@ -1259,6 +1264,8 @@ def realized_gains(
                     unsupported_note=(
                         known_decision.unsupported_note if known_decision else None
                     ),
+                    order_uncertain=m.order_uncertain,
+                    order_source_event_id=m.order_source_event_id,
                 )
             )
             continue
@@ -2124,6 +2131,7 @@ class _Position:
     saw_short_term_loss: bool = False
     saw_dependent: bool = False
     saw_intraday: bool = False
+    saw_unknown_order: bool = False
     gain_room_unknown: bool = False
     loss_chosen: bool = False
     gain_chosen: bool = False
@@ -2273,14 +2281,28 @@ class _TrialEvaluator:
         gains = realized_gains(
             draft, self.fy, self.pan, replay=rep, _rows_only=True
         )
-        if any(ir.sell_event_id == event.id for ir in gains.incomplete_rows):
+        trial_incomplete = [
+            ir for ir in gains.incomplete_rows if ir.sell_event_id == event.id
+        ]
+        if trial_incomplete:
+            unknown_order = any(ir.order_uncertain for ir in trial_incomplete)
+            if unknown_order:
+                pos.saw_unknown_order = True
             result = (
                 _TrialMetrics(
                     valid=False,
-                    invalid_code="sale_not_matched",
+                    invalid_code=(
+                        "unknown_order" if unknown_order else "sale_not_matched"
+                    ),
                     invalid_reason=(
-                        "The trial sale could not be matched to known lots for the whole "
-                        "quantity, so no gain is guessed."
+                        "Older units with an unknown purchase date are open in the same pool, "
+                        "so a sale could take them first. Enter their purchase date and cost "
+                        "before selling the known units."
+                        if unknown_order
+                        else (
+                            "The trial sale could not be matched to known lots for the whole "
+                            "quantity, so no gain is guessed."
+                        )
                     ),
                 ),
                 (),
@@ -3766,6 +3788,22 @@ def tax_harvesting(
                     "A sale today in this account would match a same-day buy as speculative/"
                     "intraday, so no capital-gains option is suggested.",
                 )
+            if pos.saw_unknown_order:
+                order_message = (
+                    "Unknown-date units in the same account pool may have been bought before "
+                    "these known units and sold first, so no holding period, gain or loss is "
+                    "guessed until their purchase date and cost are entered."
+                )
+                existing = acc_reasons.get(key, [])
+                if any(r.code == "purchase_date_unknown" for r in existing):
+                    acc_reasons[key] = [
+                        HarvestReason(r.code, order_message)
+                        if r.code == "purchase_date_unknown"
+                        else r
+                        for r in existing
+                    ]
+                else:
+                    add_reason(key, "purchase_date_unknown", order_message)
             loss_sale = pos.saw_loss_sale or (
                 pos.may_loss and not pos.classified and not pos.statement_bonus_risk
             )

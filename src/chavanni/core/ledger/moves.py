@@ -543,7 +543,13 @@ class CarriedSlice:
             fmv_2018_per_unit=m.fmv_2018_per_unit,
             fmv_2018_carried=m.fmv_2018_carried,
             fmv_2018_source_instrument_id=m.fmv_2018_source_instrument_id,
-            origin_event_id=m.origin_event_id if m.origin_event_id is not None else m.lot_id,
+            origin_event_id=(
+                m.order_source_event_id
+                if m.order_uncertain and m.order_source_event_id is not None
+                else m.origin_event_id
+                if m.origin_event_id is not None
+                else m.lot_id
+            ),
             transfer_rule_ids=m.transfer_rule_ids,
             statement_bonus_credit_id=m.statement_bonus_credit_id,
         )

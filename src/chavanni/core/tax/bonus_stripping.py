@@ -102,7 +102,7 @@ def _plain(value: Decimal) -> str:
 
 
 def _join_notes(*notes: str | None) -> str | None:
-    kept = [n for n in notes if n]
+    kept = list(dict.fromkeys(n for n in notes if n))
     return " ".join(kept) if kept else None
 
 
