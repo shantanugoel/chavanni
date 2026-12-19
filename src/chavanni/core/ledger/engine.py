@@ -2707,6 +2707,10 @@ def _replay_core(
         # True while a contribution or opening balance still backs the fund. Interest alone, however
         # old, says nothing about what later interest is earned on.
         has_base = False
+        # How far the last stated balance is from the balance of the rows. Interest entered later
+        # can explain a higher one when working out invested; the balance itself still rises by the
+        # interest (every later row counts from the stated balance).
+        unexplained = ZERO
         # Two or more stated balances on one day: say which one counts.
         val_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
         for v in evs:
@@ -2770,7 +2774,7 @@ def _replay_core(
                 balance_before = state.balance
                 state.total_withdrawals += ev.amount
                 if ev.amount > ZERO:
-                    if state.valuation_offset != ZERO or ev.amount > balance_before:
+                    if unexplained != ZERO or ev.amount > balance_before:
                         # The rows don't add up to the balance of that day (some interest was never
                         # entered), so what part was paid in isn't known; never guess.
                         state.invested_known = False
@@ -2795,8 +2799,8 @@ def _replay_core(
                     if exempt_corpus + unknown_corpus + taxable_corpus <= ZERO:
                         has_base = False
             elif ev.event_type == "INTEREST":
-                if state.valuation_offset > ZERO:
-                    state.valuation_offset = max(ZERO, state.valuation_offset - ev.amount)
+                if unexplained > ZERO:
+                    unexplained = max(ZERO, unexplained - ev.amount)
                 if inst.kind == "epf":
                     fy = indian_fy(ev.trade_date)
                     tot_c = exempt_corpus + taxable_corpus + unknown_corpus
@@ -2839,6 +2843,7 @@ def _replay_core(
                 # A stated balance is the balance on its day. Every later row counts from it,
                 # and rows entered later with an earlier date are behind this baseline.
                 state.valuation_offset = ev.amount - state.row_balance
+                unexplained = state.valuation_offset
                 state.valuation_date = ev.trade_date
         while len(cash_cps) < n_cps:
             bal = state.balance

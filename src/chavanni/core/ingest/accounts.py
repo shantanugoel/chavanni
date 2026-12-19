@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
 
@@ -25,6 +25,12 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.secrets import mask_pan
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
+_FOLIO_NUMBER_RE = re.compile(r"^\s*\d+\s*(?:/\s*\d+)?\s*$")
+
+
+def is_folio_number(text: str) -> bool:
+    """Whether typed account text is a folio number: digits, optionally with a /suffix."""
+    return bool(_FOLIO_NUMBER_RE.match(str(text or "")))
 
 
 def account_key(kind: str, institution: str, external_id: str) -> str:
@@ -114,6 +120,10 @@ def manual_account_identity(
         return "nps", inst, pran
     if nps_tier:
         raise IngestionError("NPS tier applies only to kind 'nps'.")
+    if inst_kind.strip().lower() == "mutual_fund" and is_folio_number(account):
+        folio_ext = normalize_folio(account)
+        fund_house = institution.strip() or "Mutual Fund"
+        return "mf_folio", fund_house, folio_ext
     ext_acc = account or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
     inst = institution or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
     acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"
@@ -174,18 +184,26 @@ def _chosen_manual_account(
 
 
 def _own_manual_account_by_name(
-    conn: sqlite3.Connection, name: str, pan: str, inst_kind: str, isins: object
+    conn: sqlite3.Connection,
+    name: str,
+    pan: str,
+    inst_kind: str,
+    isins: object,
+    planned_accounts: list[dict[str, object]] | None = None,
 ) -> object | None:
-    """This person's only account with this name or folio number, whatever its institution.
+    """This person's account carrying this typed text, whatever its institution.
 
-    Leading zeros are compared the same way for a broker account and a folio; a match that is
-    not exact asks the user to pick one. Of several accounts, the only one that holds funds of
-    the entry's fund house is meant; a folio is never used for another fund house's ISIN.
+    An exact match wins; only when no exact account exists does a match after normalising
+    leading zeros ask the user to pick one. Of several exact accounts, the only one that holds
+    funds of the entry's fund house is meant; a folio is never used for another fund house's
+    ISIN. Used by both hand entries and Chavanni CSV rows.
     """
     typed = " ".join(str(name or "").split())
+    is_mf = inst_kind.strip().lower() == "mutual_fund"
+    prefixes = _fund_prefixes(isins)
     found: list[tuple[object, bool]] = []
     for kind in _manual_account_kinds(inst_kind):
-        for row in _active_rows(conn, kind):
+        for row in _active_rows(conn, kind, planned_accounts):
             if str(row["owner_pan"] or "").strip().upper() != pan:
                 continue
             own = str(row["external_id"] or "").strip()
@@ -193,43 +211,53 @@ def _own_manual_account_by_name(
             if _lookup_number_key(row_kind, own) != _lookup_number_key(row_kind, typed):
                 continue
             found.append((row, _number_is_exact(row_kind, own, typed)))
-    if any(not exact for _row, exact in found):
+    exact_rows = [row for row, exact in found if exact]
+    if exact_rows:
+        rows = exact_rows
+        if len(rows) > 1 and is_mf:
+            same_house = [row for row in rows if _same_fund_house(conn, row, prefixes)]
+            if len(same_house) == 1:
+                return same_house[0]
+        if len(rows) > 1:
+            labels = ", ".join(
+                account_label(row["institution"], row["external_id"], row["kind"])
+                for row in rows
+            )
+            raise IngestionError(
+                f"PAN {mask_pan(pan)} has more than one account called {name} ({labels}). "
+                "Pick the right one from the list of accounts."
+            )
+        row = rows[0]
+        if (
+            is_mf
+            and row["kind"] == "mf_folio"
+            and prefixes
+            and (account_prefixes := _account_fund_prefixes(conn, row))
+            and not (account_prefixes & prefixes)
+        ):
+            return None
+        return row
+    similar = [row for row, _exact in found]
+    if is_mf and prefixes:
+        similar = [
+            row
+            for row in similar
+            if not (
+                row["kind"] == "mf_folio"
+                and (account_prefixes := _account_fund_prefixes(conn, row))
+                and not (account_prefixes & prefixes)
+            )
+        ]
+    if similar:
         labels = ", ".join(
             account_label(row["institution"], row["external_id"], row["kind"])
-            for row, _exact in found
+            for row in similar
         )
         raise IngestionError(
             f"PAN {mask_pan(pan)} has an account with a similar number ({labels}). "
             "Pick the right one from the list of accounts, or type its exact number."
         )
-    rows = [row for row, _exact in found]
-    is_mf = inst_kind.strip().lower() == "mutual_fund"
-    prefixes = _fund_prefixes(isins)
-    if len(rows) > 1 and is_mf:
-        same_house = [row for row in rows if _same_fund_house(conn, row, prefixes)]
-        if len(same_house) == 1:
-            return same_house[0]
-    if len(rows) > 1:
-        labels = ", ".join(
-            account_label(row["institution"], row["external_id"], row["kind"]) for row in rows
-        )
-        raise IngestionError(
-            f"PAN {mask_pan(pan)} has more than one account called {name} ({labels}). "
-            "Pick the right one from the list of accounts."
-        )
-    if not rows:
-        return None
-    row = rows[0]
-    if (
-        is_mf
-        and row["kind"] == "mf_folio"
-        and prefixes
-        and (account_prefixes := _account_fund_prefixes(conn, row))
-        and not (account_prefixes & prefixes)
-    ):
-        # This folio belongs to another fund house: do not put this ISIN in it.
-        return None
-    return row
+    return None
 
 
 def resolve_manual_account(
@@ -277,7 +305,7 @@ def resolve_manual_account(
         chosen is None
         and acc.kind != "nps"
         and (external_id or "").strip()
-        and not institution.strip()
+        and (not institution.strip() or inst_kind.strip().lower() == "mutual_fund")
     ):
         chosen = _own_manual_account_by_name(
             conn, " ".join(str(external_id).split()), clean_pan, inst_kind, file_isins
@@ -291,25 +319,6 @@ def resolve_manual_account(
                 external_id=str(chosen["external_id"]),
             ),
             chosen,
-        )
-    if (
-        acc.kind == "demat"
-        and inst_kind.strip().lower() == "mutual_fund"
-        and external_id
-        and not (
-            acc.institution in ("CDSL", "NSDL")
-            or DEPOSITORY_NUMBER_RE.match(normalize_demat_id(acc.external_id))
-        )
-    ):
-        # A fund entry with a typed account number is a folio, even before its CAS arrives.
-        folio_ext = normalize_folio(external_id)
-        fund_house = institution.strip() or "Mutual Fund"
-        acc = ParsedAccount(
-            account_key=f"{account_key('mf_folio', fund_house, folio_ext)}@{clean_pan}",
-            kind="mf_folio",
-            institution=fund_house,
-            external_id=folio_ext,
-            detected_pan=clean_pan,
         )
     if acc.kind == "demat" and acc.institution not in ("CDSL", "NSDL"):
         by_number = replace(acc, institution="CDSL")
@@ -903,6 +912,7 @@ def resolve_account(
     planned_accounts: list[dict[str, object]] | None = None,
     account_warnings: list[str] | None = None,
     allow_conflict: bool = False,
+    inst_kind: str | None = None,
 ) -> tuple[ParsedAccount, object | None]:
     """The account a statement account is filed under, and its row if it exists yet.
 
@@ -915,6 +925,30 @@ def resolve_account(
     manual = source_kind == "manual"
     chosen = confirmed_pan.strip().upper() if confirmed_pan else None
     person_pan = chosen or (acc.detected_pan.strip().upper() if acc.detected_pan else None)
+    if (
+        source_kind == "chavanni_csv"
+        and (inst_kind or "").strip().lower() == "mutual_fund"
+        and person_pan
+        and str(acc.external_id or "").strip()
+    ):
+        own = _own_manual_account_by_name(
+            conn,
+            acc.external_id,
+            person_pan,
+            "mutual_fund",
+            file_isins,
+            planned_accounts,
+        )
+        if own is not None:
+            return (
+                replace(
+                    acc,
+                    kind=str(own["kind"]),
+                    institution=str(own["institution"]),
+                    external_id=str(own["external_id"]),
+                ),
+                own,
+            )
     row = find_existing_account(
         conn,
         acc,
@@ -1004,25 +1038,68 @@ def _statement_account_isins(parsed: ParsedStatement) -> dict[str, set[str]]:
     return out
 
 
-def _joint_account_has_rows(conn: sqlite3.Connection, account_id: int) -> bool:
-    """Whether another live statement already supplies this joint account's rows or balances."""
-    if conn.execute(
-        """
-        SELECT 1 FROM ledger_events le
+def _statement_account_kinds(parsed: ParsedStatement) -> dict[str, str]:
+    """The kind of asset a statement's account rows belong to (a fund entry where it is a fund)."""
+    kinds: dict[str, set[str]] = {}
+    for ev in parsed.events:
+        inst = parsed.instruments.get(ev.instrument_key)
+        if inst is not None:
+            kinds.setdefault(ev.account_key, set()).add(inst.kind)
+    for snap in parsed.snapshots:
+        inst = parsed.instruments.get(snap.instrument_key)
+        if inst is not None:
+            kinds.setdefault(snap.account_key, set()).add(inst.kind)
+    return {
+        key: "mutual_fund" if "mutual_fund" in values else sorted(values)[0]
+        for key, values in kinds.items()
+        if values
+    }
+
+
+def statement_account_date(parsed: ParsedStatement, account_key: str) -> date | None:
+    """The statement date of one account in a parsed statement."""
+    dates: list[date] = []
+    for acc in parsed.accounts:
+        if acc.account_key == account_key and acc.coverage_end is not None:
+            dates.append(acc.coverage_end)
+    for snap in parsed.snapshots:
+        if snap.account_key == account_key:
+            dates.append(snap.as_of)
+    for ev in parsed.events:
+        if ev.account_key == account_key:
+            dates.append(ev.trade_date)
+    return max(dates) if dates else None
+
+
+def _joint_account_statement_date(conn: sqlite3.Connection, account_id: int) -> date | None:
+    """Newest date of a real statement of this account (never a hand entry or CSV row)."""
+    marks = ",".join("?" * len(REAL_STATEMENT_SOURCES))
+    sources = tuple(REAL_STATEMENT_SOURCES)
+    found: list[str] = []
+    for row in conn.execute(
+        f"""
+        SELECT MAX(le.trade_date) AS d FROM ledger_events le
         WHERE le.account_id = ? AND le.event_type != 'REVERSAL'
+          AND le.source_kind IN ({marks})
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events r
               WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
           )
-        LIMIT 1
+        UNION ALL
+        SELECT MAX(s.as_of) AS d FROM statement_snapshots s
+        WHERE s.account_id = ? AND s.source_kind IN ({marks})
+        UNION ALL
+        SELECT MAX(c.coverage_end) AS d FROM import_file_coverage c
+        JOIN import_files f ON f.id = c.import_file_id
+        WHERE c.account_id = ? AND f.status = 'committed' AND f.source_kind IN ({marks})
         """,
-        (int(account_id),),
-    ).fetchone() is not None:
-        return True
-    return conn.execute(
-        "SELECT 1 FROM statement_snapshots WHERE account_id = ? LIMIT 1",
-        (int(account_id),),
-    ).fetchone() is not None
+        (int(account_id), *sources, int(account_id), *sources, int(account_id), *sources),
+    ):
+        if row["d"]:
+            found.append(str(row["d"]))
+    if not found:
+        return None
+    return date.fromisoformat(max(found)[:10])
 
 
 def match_accounts(
@@ -1031,6 +1108,9 @@ def match_accounts(
     confirmations: dict[str, str],
     account_overrides: Mapping[str, int] | None = None,
     account_pins: Mapping[str, int] | None = None,
+    *,
+    forced_joint_secondary: Collection[str] = (),
+    forced_joint_primary: Collection[str] = (),
 ) -> AccountMatching:
     """Match a parsed statement's accounts to existing accounts and confirmed PANs."""
     overrides = clean_account_overrides(conn, account_overrides)
@@ -1046,6 +1126,7 @@ def match_accounts(
     secondary_joint_keys: set[str] = set()
     account_warnings: list[str] = []
     account_isins = _statement_account_isins(parsed)
+    account_kinds = _statement_account_kinds(parsed)
     planned_accounts: list[dict[str, object]] = []
     next_planned_id = -1
 
@@ -1142,6 +1223,7 @@ def match_accounts(
             file_isins=account_isins.get(key, ()),
             planned_accounts=planned_accounts,
             account_warnings=account_warnings,
+            inst_kind=account_kinds.get(key),
         )
         real_row = row if row is not None and int(row["id"]) > 0 else None
         existing_pan = real_row["owner_pan"] if real_row else None
@@ -1153,19 +1235,26 @@ def match_accounts(
         account_identities[key] = (target_kind, target_inst, target_ext)
 
         is_secondary = False
-        if (
+        if key in forced_joint_secondary:
+            is_secondary = True
+            secondary_joint_keys.add(key)
+        elif key not in forced_joint_primary and (
             acc.holding_pattern == "joint"
             and existing_pan
             and acc.detected_pan
             and existing_pan != acc.detected_pan
             and real_row is not None
-            and _joint_account_has_rows(conn, int(real_row["id"]))
         ):
-            # The first holder's statement already supplies this joint account; a second
-            # holder's copy adds nothing while it is there. With no rows left, the copy is the
-            # only statement and takes over.
-            is_secondary = True
-            secondary_joint_keys.add(key)
+            existing_date = _joint_account_statement_date(conn, int(real_row["id"]))
+            incoming_date = statement_account_date(parsed, key)
+            if existing_date is not None and (
+                incoming_date is None or incoming_date <= existing_date
+            ):
+                # Another holder's statement already supplies this joint account up to its date;
+                # a second holder's copy adds nothing while it is there. A newer statement takes
+                # over, and when no statement is left the copy is the only one.
+                is_secondary = True
+                secondary_joint_keys.add(key)
 
         needs_conf = existing_pan is None or (
             acc.detected_pan is not None

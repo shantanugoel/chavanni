@@ -310,27 +310,28 @@ def _event_scope_reason_codes(
     return codes
 
 
-def _unlinked_merger_candidates(
-    ledger: Ledger, ev: LedgerEvent, cutoff: date
-) -> set[int]:
-    """Other funds in the ledger that could be the old fund of an unlinked merger row.
+def _unlinked_merger_old_funds(
+    ledger: Ledger,
+    ev: LedgerEvent,
+    cutoff: date,
+    matched_out_ids: set[int],
+) -> dict[int, set[int]]:
+    """Real, still-unlinked merged-out funds of this person, by instrument and event ids.
 
-    A candidate is another mutual fund of the same person with an outgoing merger row, or with
-    an acquisition on the entered date for the entered amount. More than one means the app
-    cannot tell which purchase that cost belongs to.
+    Linked merger rows and ordinary purchases are never candidates. More than one candidate
+    means the app cannot tell which old fund the entered merger cost belongs to.
     """
     from chavanni.core.ledger.moves import _is_merger_out
 
     acc = ledger.accounts.get(ev.account_id)
     pan = acc.owner_pan if acc is not None else None
-    target_amount = ev.amount + ev.fees
-    target_date = acquisition_date(ev)
-    candidates: set[int] = set()
+    candidates: dict[int, set[int]] = {}
     for other in ledger.events:
         if (
             other.id == ev.id
             or other.trade_date > cutoff
             or other.instrument_id == ev.instrument_id
+            or other.id in matched_out_ids
         ):
             continue
         inst = ledger.instruments.get(other.instrument_id)
@@ -346,13 +347,7 @@ def _unlinked_merger_candidates(
         if pan and other_acc.owner_pan != pan:
             continue
         if _is_merger_out(other, ledger):
-            candidates.add(other.instrument_id)
-        elif other.event_type in ACQUISITION_EVENTS and not statement_balance_adds_nothing(other):
-            if (
-                other.amount + other.fees == target_amount
-                and acquisition_date(other) == target_date
-            ):
-                candidates.add(other.instrument_id)
+            candidates.setdefault(other.instrument_id, set()).add(other.id)
     return candidates
 
 
@@ -503,6 +498,9 @@ def _scope_return_reasons(
     # mean the app cannot tell: the new holding is left out and says so.
     unlinked_merger_skip_ids: set[int] = set()
     matched_in_ids = {mv.in_event_id for mv in moves}
+    matched_merger_out_ids = {
+        mv.out_event_id for mv in moves if mv.kind == "fund_merger"
+    }
     for ev in ledger.events:
         if (
             ev.event_type != "SWITCH_IN_MERGER"
@@ -515,11 +513,13 @@ def _scope_return_reasons(
         facts = event_facts(ledger, ev)
         if not (facts.cost_known and facts.acquired_known):
             continue
-        candidates = _unlinked_merger_candidates(ledger, ev, cutoff)
+        candidates = _unlinked_merger_old_funds(
+            ledger, ev, cutoff, matched_merger_out_ids
+        )
         if len(candidates) > 1:
             base[ev.instrument_id].add(FUND_MERGER_UNLINKED)
         elif len(candidates) == 1:
-            old_id = next(iter(candidates))
+            old_id, old_out_ids = next(iter(candidates.items()))
             old_left_out = bool(base.get(old_id)) or not instrument_ok(old_id)
             if not old_left_out and _has_counted_acquisition(
                 ledger,
@@ -530,6 +530,7 @@ def _scope_return_reasons(
             ):
                 # The old fund's purchase is already counted; do not count the same money twice.
                 unlinked_merger_skip_ids.add(ev.id)
+                unlinked_merger_skip_ids.update(old_out_ids)
 
     pair_contrib: dict[int, dict[int, set[str]]] = {}
     pair_counted: dict[int, bool] = {}
@@ -578,6 +579,23 @@ def _scope_return_reasons(
     for mv, _oev, _iev in merger_pairs:
         if mv.out_event_id in internal:
             internal_ids.update((mv.out_event_id, mv.in_event_id))
+    if twr:
+        from chavanni.core.ledger.moves import _is_merger_out
+
+        # An outgoing merger row is money out at market value on its day. Without a price on
+        # that day its value is unknown, so the old holding is left out rather than guessing.
+        for ev in ledger.events:
+            if (
+                ev.trade_date > cutoff
+                or ev.id in internal_ids
+                or not instrument_ok(ev.instrument_id)
+                or not account_ok(ev)
+            ):
+                continue
+            if not _is_merger_out(ev, ledger):
+                continue
+            if price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None:
+                total.setdefault(ev.instrument_id, set()).add(DISPOSAL_VALUE_UNKNOWN)
     reasons = {
         iid: frozenset(codes)
         for iid, codes in total.items()
@@ -920,6 +938,8 @@ def twr_and_series(
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
     first_any_date: date | None = None  # including instruments left out, for the amounts on the chart
+    from chavanni.core.ledger.moves import _is_merger_out
+
     for ev in ledger.events:
         if ev.trade_date > end:
             continue
@@ -956,6 +976,12 @@ def twr_and_series(
             continue
         if ev.id in twr_internal:
             # An unlinked merger whose old fund purchase is already counted is not outside money.
+            continue
+        if _is_merger_out(ev, ledger):
+            # The outgoing merger side is money out at its market value that day, not free loss.
+            pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+            if pt is not None:
+                flows_by_date[ev.trade_date] -= abs(ev.quantity) * pt.price
             continue
         if ev.event_type in INFLOW_TYPES:
             flows_by_date[ev.trade_date] += _inflow_value(ledger, ev, pan=pan)

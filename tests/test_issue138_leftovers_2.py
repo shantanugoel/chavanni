@@ -713,9 +713,10 @@ def test_epf_withdrawal_proportional_invested_and_gain_percentage(tmp_path: Path
         ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-31", 200),
           ("CONTRIBUTION", "2025-04-10", 500), ("WITHDRAWAL", "2025-06-01", 60),
           ("VALUATION", "2025-06-02", 640)], 640, None),
-        # Interest entered later explains the stated balance.
+        # Interest entered later explains the stated balance for invested, and adds to the
+        # balance: 150 stated + 50 interest = 200, less 120 = 80; 100 - 100*120/200 = 40.
         ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-30", 150),
-          ("INTEREST", "2025-03-31", 50), ("WITHDRAWAL", "2025-06-01", 120)], 30, 20),
+          ("INTEREST", "2025-03-31", 50), ("WITHDRAWAL", "2025-06-01", 120)], 80, 40),
         # A stated balance that the rows do explain changes nothing.
         ([("CONTRIBUTION", "2024-04-10", 100), ("INTEREST", "2025-03-31", 50),
           ("VALUATION", "2025-04-01", 150), ("WITHDRAWAL", "2025-06-01", 120)], 30, 20),

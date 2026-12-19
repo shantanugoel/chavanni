@@ -198,6 +198,7 @@ def _provident_calculator(
     )
     row_balance = D("0")
     offset = D("0")
+    unexplained = D("0")
     invested = D("0")
     known = True
     for _order, event_type, _day, amount in ordered:
@@ -207,19 +208,21 @@ def _provident_calculator(
             if known:
                 invested += a
         elif event_type == "INTEREST":
+            # Interest raises the balance; for invested it can explain a higher stated balance.
             row_balance += a
-            if offset > 0:
-                offset = max(D("0"), offset - a)
+            if unexplained > 0:
+                unexplained = max(D("0"), unexplained - a)
         elif event_type == "WITHDRAWAL":
             before = row_balance + offset
             if a > 0:
-                if offset != 0 or a > before:
+                if unexplained != 0 or a > before:
                     known = False
                 elif known:
                     invested = max(D("0"), invested - invested * a / before)
             row_balance -= a
         elif event_type == "VALUATION":
             offset = a - row_balance
+            unexplained = offset
     return row_balance + offset, (invested if known else None)
 
 
@@ -967,21 +970,29 @@ def test_unlinked_merger_not_counted_twice_with_old_fund_purchase(
         ledger, pan=t130.PAN,
         current_value=sum((h.market_value for h in holdings if h.market_value is not None), D("0")),
     )
-    # Only one -800: the old fund's purchase is already money in; the merger row is not another.
     nonzero = [(d, a) for d, a in flows if a != 0]
-    assert sorted(nonzero) == sorted(
-        [
-            (date(2019, 5, 1), D("-800")),
-            (date(2024, 1, 1), D("-1000")),
-            (date(2026, 12, 19), D("2700" if old_has_out else "3500")),
-        ]
-    )
-    expected = xirr(flows)
-    assert totals.xirr.rate_pct == expected.rate_pct
     if old_has_out:
-        assert expected.rate_pct == D("8.0")
+        # A real, still-unlinked merged-out fund is the old fund: one -800 only.
+        assert sorted(nonzero) == sorted(
+            [
+                (date(2019, 5, 1), D("-800")),
+                (date(2024, 1, 1), D("-1000")),
+                (date(2026, 12, 19), D("2700")),
+            ]
+        )
+        expected = xirr(flows)
+        assert totals.xirr.rate_pct == expected.rate_pct == D("8.0")
     else:
-        assert expected.rate_pct is not None
+        # An ordinary purchase is not a merged-out fund, so the entered cost counts too.
+        assert sorted(nonzero) == sorted(
+            [
+                (date(2019, 5, 1), D("-800")),
+                (date(2019, 5, 1), D("-800")),
+                (date(2024, 1, 1), D("-1000")),
+                (date(2026, 12, 19), D("3500")),
+            ]
+        )
+        assert totals.xirr.rate_pct == xirr(flows).rate_pct
 
 
 @pytest.mark.parametrize("linked", [True, False])
@@ -1024,6 +1035,8 @@ def test_unlinked_merger_with_two_possible_old_funds_is_left_out_and_says_so() -
     new = b.instrument("mutual_fund", "New Fund", "INF000T09318")
     b.event("BUY", "2019-05-01", "100", "800", acc=folio, inst=old1, price="8")
     b.event("BUY", "2019-05-01", "50", "800", acc=folio, inst=old2, price="16")
+    b.event("TRANSFER_OUT", "2025-06-01", "100", "0", acc=folio, inst=old1, detail={"merger": True})
+    b.event("TRANSFER_OUT", "2025-06-01", "50", "0", acc=folio, inst=old2, detail={"merger": True})
     b.price(old1, "2026-12-19", "8")
     b.price(old2, "2026-12-19", "16")
     b.event("BUY", "2024-01-01", "50", "1000", acc=folio, inst=new, price="20")
