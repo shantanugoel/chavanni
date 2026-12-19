@@ -350,3 +350,43 @@ describe("ColumnMappingPanel review fixes", () => {
     expect(sent.instruments["name:infotech"].ticker).toBeUndefined();
   });
 });
+
+
+describe("ColumnMappingPanel while the columns are checked", () => {
+  it("keeps the matching fields usable and focused while a new answer is checked", async () => {
+    let resolveSecond: ((value: unknown) => void) | undefined;
+    const second = new Promise((resolve) => {
+      resolveSecond = resolve;
+    });
+    apiJson.mockReset();
+    apiJson.mockResolvedValueOnce(plan());
+    apiJson.mockImplementationOnce(() => second);
+    render(
+      <ColumnMappingPanel
+        file={new File(["a"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        onContinue={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const select = await screen.findByLabelText("Meaning for Stock Name") as HTMLSelectElement;
+    expect(select.disabled).toBe(false);
+    select.focus();
+    fireEvent.change(select, { target: { value: "ticker" } });
+    await waitFor(() => expect(apiJson).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(document.activeElement).toBe(select);
+    expect((screen.getByLabelText("Date order") as HTMLSelectElement).disabled).toBe(false);
+    resolveSecond?.(
+      plan({
+        mapping: { ...plan().mapping, fields: ["date", "type", "ticker", "quantity", "price"] },
+        questions: { ...plan().questions, date_order: { needed: false, value: "dmy", reason: null } },
+        missing: [],
+        can_preview: true,
+      })
+    );
+    await waitFor(() => expect(select.value).toBe("ticker"));
+    expect(select.disabled).toBe(false);
+    expect(document.activeElement).toBe(select);
+  });
+});

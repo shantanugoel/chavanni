@@ -1484,6 +1484,17 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                 raise IngestionError(
                     "The ledger archive is damaged: an instrument link does not match its action."
                 )
+            try:
+                action_ex = date.fromisoformat(str(action_row["ex_date"]))
+            except (TypeError, ValueError) as exc:
+                raise IngestionError(
+                    "The ledger archive is damaged: a corporate action has a bad ex-date."
+                ) from exc
+            if changed_on_d != action_ex:
+                raise IngestionError(
+                    "The ledger archive is damaged: an instrument link date differs from its "
+                    "ISIN change action's ex-date."
+                )
             if row["undone_at"] is None:
                 if action_row["retired_at"] is not None:
                     raise IngestionError(

@@ -1760,9 +1760,18 @@ def test_extended_random_corporate_actions_and_previews(tmp_path: Path) -> None:
 
             # Every deletion's preview equals the result after deleting that action.
             with w.client() as client:
-                order = list(action_ids)
+                # A link whose ISINs both have trades cannot be deleted while an action entered
+                # while linked is live (review B9); retire those actions first.
+                link_aids = [
+                    int(r[0])
+                    for r in w.conn.execute(
+                        "SELECT id FROM corporate_actions WHERE action_kind = 'ISIN_CHANGE'"
+                    )
+                ]
+                order = [aid for aid in action_ids if aid not in link_aids]
                 rng = random.Random(seed)
                 rng.shuffle(order)
+                order.extend(link_aids)
                 for aid in order:
                     row = w.conn.execute(
                         "SELECT instrument_id FROM corporate_actions WHERE id = ?", (aid,)

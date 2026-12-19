@@ -1213,8 +1213,12 @@ def test_random_corporate_actions_match_a_small_independent_calculator(world: Wo
                     expected_cost = sum((c for c, _d in lots[(acc, name)] if c), Decimal("0"))
                     assert actual_cost == expected_cost, (seed, name, acc, actual_cost, expected_cost)
 
-            deletion_order = list(action_ids) + ([link_id] if link_id is not None else [])
+            # An action entered while linked stays until the link's actions are deleted if both
+            # ISINs have trades (review B9); delete the link after those actions.
+            deletion_order = list(action_ids)
             rng.shuffle(deletion_order)
+            if link_id is not None:
+                deletion_order.append(link_id)
             for aid in deletion_order:
                 delete_action(w2.conn, aid)
             _led2, rep2, _ = _holdings(w2.conn)

@@ -406,3 +406,593 @@ describe("column mapping previews keep the choices shown on screen", () => {
   });
 });
 
+
+
+describe("preview answers while a choice is being checked", () => {
+  it("ignores an older preview answer after a newer PAN choice", async () => {
+    const pending: Array<{ pan: string; resolve: (res: ImportPreviewResponse) => void }> = [];
+    const onPreview = vi.fn(
+      (form: FormData) =>
+        new Promise<ImportPreviewResponse>((resolve) => {
+          const confs = JSON.parse(String(form.get("pan_confirmations") ?? "{}"));
+          pending.push({ pan: confs[KEY] ?? "", resolve });
+        })
+    );
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["x"], "made-up.csv")]));
+    const opening = hook.result.current.handlePreview({
+      preventDefault: () => {},
+    } as React.FormEvent);
+    // The first preview has no PAN yet; resolve it with one account card.
+    expect(pending.length).toBe(1);
+    pending[0].resolve(previewOf(null));
+    await act(async () => {
+      await opening;
+    });
+    const card = KEY;
+    let first: Promise<void>;
+    let second: Promise<void>;
+    act(() => {
+      const firstChoice = hook.result.current.choosePan(card, ASHA);
+      first = hook.result.current.repreviewWithPanMap(firstChoice);
+    });
+    expect(pending.length).toBe(2);
+    act(() => {
+      const secondChoice = hook.result.current.choosePan(card, RAVI);
+      second = hook.result.current.repreviewWithPanMap(secondChoice);
+    });
+    expect(pending.length).toBe(3);
+    expect(hook.result.current.previewing).toBe(true);
+    const newer = previewOf(RAVI);
+    newer.conflict_count = 1;
+    pending[2].resolve(newer);
+    await act(async () => {
+      await second;
+    });
+    // A preview request is still running, so the app is still locked.
+    expect(hook.result.current.previewing).toBe(true);
+    expect(hook.result.current.previewReady).toBe(false);
+    expect(hook.result.current.batchItems[0].preview?.conflict_count).toBe(1);
+    const older = previewOf(ASHA);
+    older.conflict_count = 0;
+    pending[1].resolve(older);
+    await act(async () => {
+      await first;
+    });
+    expect(hook.result.current.previewing).toBe(false);
+    expect(hook.result.current.batchItems[0].preview?.conflict_count).toBe(1);
+    expect(hook.result.current.panMap[card]).toBe(RAVI);
+  });
+
+  it("keeps the account card and its wrong PAN when the column matching changes", async () => {
+    const onPreview = vi.fn(async (form: FormData) => {
+      const confs = JSON.parse(String(form.get("pan_confirmations") ?? "{}"));
+      if (confs[KEY] === "BADPAN") {
+        throw new ApiError(400, "Invalid PAN format for Manual", "Invalid PAN format for Manual", {});
+      }
+      return previewOf(null);
+    });
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["x"], "mapped.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const id = hook.result.current.batchItems[0].id;
+    act(() => void hook.result.current.choosePan(KEY, "BADPAN"));
+    await act(async () =>
+      hook.result.current.previewWithMapping(id, { kind: "shares_etf", account_name: "Manual" })
+    );
+    expect(hook.result.current.batchItems[0].preview).not.toBeNull();
+    expect(hook.result.current.batchItems[0].preview?.unconfirmed_accounts.map((a) => a.account_key)).toContain(KEY);
+    expect(hook.result.current.panMap[KEY]).toBe("BADPAN");
+    const form = onPreview.mock.calls[onPreview.mock.calls.length - 1][0];
+    expect(JSON.parse(String(form.get("pan_confirmations") ?? "{}"))[KEY]).toBeUndefined();
+  });
+});
+
+describe("one state number for two files while previews run or fail", () => {
+  const TWO = "demat:Manual:TWO";
+  const TWO_CARD = `${TWO}|${RAVI}`;
+
+  function previewFor(key: string, detected: string | null = null): ImportPreviewResponse {
+    const p = previewOf(detected);
+    p.unconfirmed_accounts = [
+      {
+        account_key: key,
+        institution: "Manual",
+        external_id: key.split(":")[2],
+        detected_pan: detected,
+      },
+    ] as ImportPreviewResponse["unconfirmed_accounts"];
+    return p;
+  }
+
+  function makeHook(onPreview: (form: FormData) => Promise<ImportPreviewResponse>, onCommit = vi.fn(async () => ({ inserted_events: 1, skipped_duplicates: 0, inserted_snapshots: 0 }))) {
+    return renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+  }
+
+  it("locks Continue while a slow PAN answer for another file runs, then commits with both answers", async () => {
+    let releaseSlow: ((res: ImportPreviewResponse) => void) | null = null;
+    const onPreview = vi.fn((form: FormData) => {
+      const name = (form.get("file") as File).name;
+      const confs = JSON.parse(String(form.get("pan_confirmations") ?? "{}"));
+      if (name === "two.csv" && confs[TWO] === RAVI && releaseSlow === null && !released) {
+        return new Promise<ImportPreviewResponse>((resolve) => {
+          releaseSlow = resolve;
+        });
+      }
+      const res =
+        name === "one.csv" ? previewFor(KEY) : previewFor(TWO, RAVI);
+      if (name === "two.csv" && confs[TWO] === RAVI) res.conflict_count = 1;
+      return Promise.resolve(res);
+    });
+    let released = false;
+    const onCommit = vi.fn(async (..._args: unknown[]) => ({
+      inserted_events: 2,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const { result } = makeHook(onPreview, onCommit);
+    act(() =>
+      result.current.addFiles([new File(["a"], "one.csv"), new File(["bb"], "two.csv")])
+    );
+    await act(async () =>
+      result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(result.current.previewReady).toBe(true);
+    const oneId = result.current.batchItems.find((it) => it.file.name === "one.csv")!.id;
+
+    let repreview: Promise<void>;
+    act(() => {
+      repreview = result.current.repreviewWithPanMap(result.current.choosePan(TWO_CARD, RAVI));
+    });
+    await vi.waitFor(() => expect(releaseSlow).not.toBeNull());
+    expect(result.current.previewing).toBe(true);
+    expect(result.current.previewReady).toBe(false);
+    const callsBefore = onPreview.mock.calls.length;
+    // The matching Continue button is locked while one preview is running.
+    await expect(
+      result.current.previewWithMapping(oneId, { kind: "shares_etf", account_name: "New" })
+    ).rejects.toThrow(/Wait for the preview/);
+    expect(onPreview.mock.calls.length).toBe(callsBefore);
+
+    released = true;
+    const slowAnswer = previewFor(TWO, RAVI);
+    slowAnswer.conflict_count = 1;
+    releaseSlow!(slowAnswer);
+    await act(async () => {
+      await repreview;
+    });
+    expect(result.current.previewing).toBe(false);
+    expect(result.current.previewReady).toBe(true);
+    expect(result.current.batchItems.find((it) => it.file.name === "two.csv")?.preview?.conflict_count).toBe(1);
+    await act(async () => result.current.handleCommit());
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    const confsSent = onCommit.mock.calls.map((c) => c[1] as Record<string, string>);
+    expect(confsSent).toContainEqual({ [TWO]: RAVI });
+  });
+
+  it("ignores a slow matching answer after a PAN change starts a newer preview", async () => {
+    let releaseSlow: ((res: ImportPreviewResponse) => void) | null = null;
+    const onPreview = vi
+      .fn()
+      .mockResolvedValueOnce(previewFor(KEY))
+      .mockResolvedValueOnce(previewFor(TWO, RAVI))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ImportPreviewResponse>((resolve) => {
+            releaseSlow = resolve;
+          })
+      )
+      .mockImplementation(async (form: FormData) => {
+        const name = (form.get("file") as File).name;
+        const confs = JSON.parse(String(form.get("pan_confirmations") ?? "{}"));
+        const res =
+          name === "one.csv" ? previewFor(KEY) : previewFor(TWO, RAVI);
+        if (name === "two.csv" && confs[TWO] === RAVI) res.conflict_count = 1;
+        return res;
+      });
+    const { result } = makeHook(onPreview);
+    act(() =>
+      result.current.addFiles([new File(["a"], "one.csv"), new File(["bb"], "two.csv")])
+    );
+    await act(async () =>
+      result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const one = result.current.batchItems.find((it) => it.file.name === "one.csv")!;
+    const mapping = { kind: "shares_etf", account_name: "Slow Map" };
+    let slowMatching: Promise<ImportPreviewResponse>;
+    let slowHandled: Promise<unknown>;
+    act(() => {
+      slowMatching = result.current.previewWithMapping(one.id, mapping);
+      slowHandled = slowMatching.catch((err) => err);
+    });
+    await vi.waitFor(() => expect(releaseSlow).not.toBeNull());
+    let repreview: Promise<void>;
+    act(() => {
+      repreview = result.current.repreviewWithPanMap(result.current.choosePan(TWO_CARD, RAVI));
+    });
+    await act(async () => {
+      await repreview;
+    });
+    expect(result.current.batchItems.find((it) => it.file.name === "one.csv")?.mapping).toEqual(mapping);
+    // The slow matching answer is still running, so nothing can be committed yet.
+    expect(result.current.previewReady).toBe(false);
+    const stale = previewFor(KEY);
+    stale.conflict_count = 99;
+    releaseSlow!(stale);
+    await act(async () => {
+      const failure = await slowHandled;
+      expect(String(failure)).toMatch(/choices changed/);
+    });
+    expect(result.current.batchItems.find((it) => it.file.name === "one.csv")?.preview?.conflict_count).toBe(0);
+    expect(result.current.previewReady).toBe(true);
+  });
+
+  it("does not let Commit use the old preview after a matching preview fails", async () => {
+    let failSecond = false;
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      if (failSecond && form.get("mapping")) throw new ApiError(502, "Request failed", "Request failed", {});
+      return previewFor(name === "one.csv" ? KEY : TWO);
+    });
+    const onCommit = vi.fn(async () => ({
+      inserted_events: 1,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const { result } = makeHook(onPreview, onCommit);
+    act(() =>
+      result.current.addFiles([new File(["a"], "one.csv"), new File(["bb"], "two.csv")])
+    );
+    await act(async () =>
+      result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const one = result.current.batchItems.find((it) => it.file.name === "one.csv")!;
+    expect(result.current.previewReady).toBe(true);
+    failSecond = true;
+    await act(async () => {
+      await expect(
+        result.current.previewWithMapping(one.id, { kind: "shares_etf", account_name: "New" })
+      ).rejects.toThrow(/Request failed/);
+    });
+    expect(result.current.previewReady).toBe(false);
+    expect(result.current.batchItems.find((it) => it.id === one.id)?.preview).not.toBeNull();
+    await act(async () => result.current.handleCommit());
+    expect(onCommit).not.toHaveBeenCalled();
+    failSecond = false;
+    await act(async () => {
+      await result.current.previewWithMapping(one.id, {
+        kind: "shares_etf",
+        account_name: "New",
+      });
+    });
+    expect(result.current.previewReady).toBe(true);
+  });
+
+  it("ignores a failing old matching answer in both resolution orders", async () => {
+    for (const staleFailsLast of [true, false]) {
+      let releaseOld: ((res: ImportPreviewResponse) => void) | null = null;
+      let rejectOld: ((err: unknown) => void) | null = null;
+      const onPreview = vi
+        .fn()
+        .mockResolvedValueOnce(previewFor(KEY))
+        .mockResolvedValueOnce(previewFor(TWO, RAVI))
+        .mockImplementationOnce(
+          () =>
+            new Promise<ImportPreviewResponse>((resolve, reject) => {
+              releaseOld = resolve;
+              rejectOld = reject;
+            })
+        )
+        .mockImplementation(async (form: FormData) => {
+          const name = (form.get("file") as File).name;
+          const res =
+            name === "one.csv" ? previewFor(KEY) : previewFor(TWO, RAVI);
+          if (name === "two.csv") res.conflict_count = 1;
+          return res;
+        });
+      const { result } = makeHook(onPreview);
+      act(() =>
+        result.current.addFiles([new File(["a"], "one.csv"), new File(["bb"], "two.csv")])
+      );
+      await act(async () =>
+        result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+      );
+      const one = result.current.batchItems.find((it) => it.file.name === "one.csv")!;
+      let oldHandled: Promise<unknown>;
+      act(() => {
+        const oldMapping = result.current.previewWithMapping(one.id, {
+          kind: "shares_etf",
+          account_name: "Old",
+        });
+        oldHandled = oldMapping.then(
+          () => null,
+          (err: unknown) => err
+        );
+      });
+      await vi.waitFor(() => expect(releaseOld).not.toBeNull());
+      let repreview: Promise<void>;
+      act(() => {
+        repreview = result.current.repreviewWithPanMap(result.current.choosePan(TWO_CARD, RAVI));
+      });
+      if (staleFailsLast) {
+        await act(async () => {
+          await repreview;
+        });
+        rejectOld!(new ApiError(502, "Old failed", "Old failed", {}));
+      } else {
+        rejectOld!(new ApiError(502, "Old failed", "Old failed", {}));
+        await act(async () => {
+          await repreview;
+        });
+      }
+      await act(async () => {
+        const failure = await oldHandled!;
+        expect(failure).toBeInstanceOf(Error);
+      });
+      expect(result.current.previewReady).toBe(true);
+      expect(result.current.batchItems.find((it) => it.file.name === "one.csv")?.error).toBeNull();
+      expect(result.current.batchItems.find((it) => it.file.name === "two.csv")?.preview?.conflict_count).toBe(1);
+    }
+  });
+});
+
+describe("answers of other files, saved matching and unreadable files", () => {
+  function fullPreview(overrides: Partial<ImportPreviewResponse> = {}): ImportPreviewResponse {
+    return {
+      preview_token: "tok",
+      file_sha256: "sha",
+      filename: "x.csv",
+      source_kind: "chavanni_csv",
+      parser_version: "v1",
+      already_imported: false,
+      existing_import_id: null,
+      new_count: 1,
+      duplicate_count: 0,
+      conflict_count: 0,
+      skipped_before_count: 0,
+      settles_count: 0,
+      question_count: 0,
+      snapshot_count: 0,
+      unconfirmed_accounts: [],
+      diff_events: [],
+      depository_groups: [],
+      settled_depository: [],
+      warnings: [],
+      used_saved_mapping: false,
+      ...overrides,
+    } as unknown as ImportPreviewResponse;
+  }
+
+  function conflictRow(quantity = "4", amount = "400") {
+    return {
+      row_index: 5,
+      status: "conflict",
+      reason: "Equal old row",
+      account_key: KEY,
+      account_label: "Manual · ACC-1",
+      instrument_key: "eq:INFY",
+      instrument_name: "Infosys Ltd",
+      isin: "INE009A01021",
+      event_type: "BUY",
+      trade_date: ["2026", "04", "10"].join("-"),
+      quantity,
+      price: "100",
+      amount,
+      fees: "0",
+      settled_quantity: "0",
+      skipped_before: false,
+    };
+  }
+
+  it("keeps Keep both on another file when only the first file's matching changes", async () => {
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      if (name === "one.csv") return fullPreview({ preview_token: "one", filename: name });
+      return fullPreview({
+        preview_token: "two",
+        filename: name,
+        new_count: 0,
+        conflict_count: 1,
+        diff_events: [conflictRow()] as ImportPreviewResponse["diff_events"],
+      });
+    });
+    const onCommit = vi.fn(async (..._args: unknown[]) => ({
+      inserted_events: 1,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const { result } = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => result.current.addFiles([new File(["a"], "one.csv"), new File(["bb"], "two.csv")]));
+    await act(async () =>
+      result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const two = result.current.batchItems.find((it) => it.file.name === "two.csv")!;
+    act(() => result.current.setAnswers(two.id, { conflictResolutions: { 5: "keep_both" } }));
+    const one = result.current.batchItems.find((it) => it.file.name === "one.csv")!;
+    await act(async () =>
+      result.current.previewWithMapping(one.id, { kind: "shares_etf", account_name: "One" })
+    );
+    const twoAfter = result.current.batchItems.find((it) => it.id === two.id)!;
+    expect(twoAfter.conflictResolutions[5]).toBe("keep_both");
+    expect(twoAfter.answerNotice).toBeNull();
+    expect(result.current.previewReady).toBe(true);
+    await act(async () => result.current.handleCommit());
+    const call = onCommit.mock.calls.find((args) => args[0] === "two");
+    expect(call).toBeTruthy();
+    expect(call![3]).toEqual({ 5: "keep_both" });
+  });
+
+  it("says visibly when a saved answer no longer fits a changed row", async () => {
+    let changed = false;
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      if (name === "one.csv") return fullPreview({ preview_token: "one", filename: name });
+      return fullPreview({
+        preview_token: "two",
+        filename: name,
+        new_count: 0,
+        conflict_count: 1,
+        diff_events: [
+          (changed ? conflictRow("5", "500") : conflictRow()) as ImportPreviewResponse["diff_events"][number],
+        ],
+      });
+    });
+    const { result } = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => result.current.addFiles([new File(["a"], "one.csv"), new File(["bb"], "two.csv")]));
+    await act(async () =>
+      result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const two = result.current.batchItems.find((it) => it.file.name === "two.csv")!;
+    act(() => result.current.setAnswers(two.id, { conflictResolutions: { 5: "keep_both" } }));
+    changed = true;
+    const one = result.current.batchItems.find((it) => it.file.name === "one.csv")!;
+    await act(async () =>
+      result.current.previewWithMapping(one.id, { kind: "shares_etf", account_name: "One" })
+    );
+    const twoAfter = result.current.batchItems.find((it) => it.id === two.id)!;
+    expect(twoAfter.conflictResolutions[5]).toBe("skip");
+    expect(twoAfter.answerNotice).toContain("Row 6");
+    expect(twoAfter.answerNotice).toContain("no longer fits");
+  });
+
+  it("previews a saved-matching file again beside a hand-matched file and commits both", async () => {
+    const savedMapping = { kind: "shares_etf", account_name: "Saved Account", fields: ["date", "type"] };
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      return fullPreview({
+        preview_token: name === "saved.csv" ? "saved" : "hand",
+        filename: name,
+        source_kind: "column_mapping",
+        column_mapping: name === "saved.csv" ? savedMapping : { kind: "shares_etf", account_name: "Hand" },
+      });
+    });
+    const onCommit = vi.fn(async (..._args: unknown[]) => ({
+      inserted_events: 1,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const { result } = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() =>
+      result.current.addFiles([new File(["a"], "saved.csv"), new File(["bb"], "hand.csv")])
+    );
+    await act(async () =>
+      result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const hand = result.current.batchItems.find((it) => it.file.name === "hand.csv")!;
+    await act(async () =>
+      result.current.previewWithMapping(hand.id, { kind: "shares_etf", account_name: "Hand" })
+    );
+    const savedCall = onPreview.mock.calls.find((args) => {
+      const form = args[0] as FormData;
+      return (form.get("file") as File).name === "saved.csv" && form.get("mapping");
+    });
+    expect(savedCall).toBeTruthy();
+    expect(JSON.parse(String((savedCall![0] as FormData).get("mapping"))).account_name).toBe(
+      "Saved Account"
+    );
+    expect(result.current.previewReady).toBe(true);
+    await act(async () => result.current.handleCommit());
+    expect(onCommit.mock.calls.map((args) => args[0]).sort()).toEqual(["hand", "saved"]);
+  });
+
+  it("commits good files beside an unreadable one and names the bad file", async () => {
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      if (name === "bad.csv") throw new ApiError(400, "This file can't be read", "This file can't be read", {});
+      return fullPreview({ preview_token: "good", filename: name });
+    });
+    const onCommit = vi.fn(async (..._args: unknown[]) => ({
+      inserted_events: 1,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const { result } = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => result.current.addFiles([new File(["a"], "good.csv"), new File(["bb"], "bad.csv")]));
+    await act(async () =>
+      result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(result.current.previewReady).toBe(true);
+    await act(async () => result.current.handleCommit());
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(result.current.commitResult).toContain("Could not read: bad.csv");
+  });
+
+  it("says why Commit is off when nothing could be read or the preview is pending", async () => {
+    const onPreview = vi.fn(async (_form: FormData) => {
+      throw new ApiError(400, "This file can't be read", "This file can't be read", {});
+    });
+    const { result } = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => result.current.addFiles([new File(["a"], "bad.csv")]));
+    await act(async () =>
+      result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(result.current.previewReady).toBe(false);
+    expect(result.current.commitBlockedReason).toContain("No file could be read");
+  });
+});

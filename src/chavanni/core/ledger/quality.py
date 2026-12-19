@@ -76,11 +76,30 @@ UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE = (
 
 _FOLIO_SEPARATOR_RE = re.compile(r"[\s/\-]+")
 _UNNUMBERED_FOLIO_KEYS = frozenset({"", "SOAMF", "UNKNOWN"})
+_DASH_TRANSLATION = str.maketrans(
+    {
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2015": "-",
+        "\u2212": "-",
+        "\ufe58": "-",
+        "\ufe63": "-",
+        "\uff0d": "-",
+    }
+)
+
+
+def normalize_dashes(text: str) -> str:
+    """Count non-breaking hyphens and the other dash forms as an ASCII hyphen."""
+    return str(text or "").translate(_DASH_TRANSLATION)
 
 
 def normalize_folio_key(folio: str) -> str:
     """Compare folio numbers without spaces, slashes or dashes."""
-    return _FOLIO_SEPARATOR_RE.sub("", str(folio or "")).upper()
+    return _FOLIO_SEPARATOR_RE.sub("", normalize_dashes(folio)).upper()
 
 
 def folio_parts(folio: str) -> tuple[str, str] | None:
@@ -89,7 +108,7 @@ def folio_parts(folio: str) -> tuple[str, str] | None:
     Spaces and dashes are ignored, letters are upper-cased and leading zeros in both parts are
     dropped. Suffix ``0`` is treated like no suffix, so ``12345678/0`` is base 12345678 only.
     """
-    raw = str(folio or "")
+    raw = normalize_dashes(str(folio or ""))
     key = normalize_folio_key(raw)
     if key in _UNNUMBERED_FOLIO_KEYS or key.startswith("SOAMF"):
         return None
@@ -136,7 +155,7 @@ _DEMAT_ID_JUNK_RE = re.compile(r"[^A-Za-z0-9]+")
 
 def normalize_demat_id(value: str) -> str:
     """Compare demat/depository account numbers without dashes, spaces or letter case."""
-    return _DEMAT_ID_JUNK_RE.sub("", str(value or "")).upper()
+    return _DEMAT_ID_JUNK_RE.sub("", normalize_dashes(str(value or ""))).upper()
 
 
 def plain_units(value: Decimal) -> str:
@@ -2349,14 +2368,16 @@ def holding_quality(
     from chavanni.core.analytics.returns import returns_left_out
 
     left = left_out if left_out is not None else returns_left_out(ledger, rep, pan=pan, bucket=bucket)
-    event_codes = set(left.reasons.get(h.instrument_id, ()))
+    scope_codes = set(left.reasons.get(h.instrument_id, ()))
+    event_codes = set(scope_codes)
     # A linked merger leaves one fund's own XIRR out, although the cost it carried is known: that is
     # no reason to call the holding's cost or date unknown.
-    event_codes.update(
-        code
-        for code in getattr(h, "xirr_left_out_reasons", ())
-        if code not in (COST_UNKNOWN, PURCHASE_DATE_UNKNOWN)
-    )
+    for code in getattr(h, "xirr_left_out_reasons", ()):
+        if code in (COST_UNKNOWN, PURCHASE_DATE_UNKNOWN):
+            continue
+        if code == CORPORATE_ACTION_SIDE and CORPORATE_ACTION_SIDE not in scope_codes:
+            continue
+        event_codes.add(code)
     if price is not None:
         event_codes.discard(PRICE_MISSING)
     event_details = _event_reason_breakdown_for_instrument(

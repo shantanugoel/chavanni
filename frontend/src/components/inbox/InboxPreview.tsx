@@ -12,7 +12,8 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, commitBlockedReason = "", confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, previewReady, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const previewNotReady = previewReady === false;
   const previewHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const firstMissingRef = useRef<HTMLLIElement | null>(null);
   const missingCountRef = useRef(missingPoints.length);
@@ -115,28 +116,40 @@ export const InboxPreview: React.FC<{
                       </span>
                     </label>
                   )}
+                  {commitBlockedReason && (
+                    <span
+                      role="status"
+                      className="max-w-[260px] text-[11.5px] text-[var(--cv-ink-muted)] self-center"
+                    >
+                      {commitBlockedReason}
+                    </span>
+                  )}
                   <button
                     type="button"
+                    title={commitBlockedReason || undefined}
                     disabled={
                       committableItems.length === 0 ||
                       committing ||
                       previewing ||
+                      previewNotReady ||
                       missingPoints.length > 0 ||
                       needsLostEditConfirmation
                     }
                     onClick={handleCommit}
                     className="px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold disabled:opacity-50 transition-colors"
                   >
-                    {committableItems.length === 0
+                    {committing
+                      ? "Committing…"
+                      : previewNotReady
+                      ? "Nothing to commit yet"
+                      : committableItems.length === 0
                       ? batchItems.some((it) => it.preview?.already_imported)
                         ? "Already imported"
-                        : "Nothing to commit"
+                        : "Nothing to commit yet"
                       : missingPoints.length > 0
                       ? `Fix ${missingPoints.length} missing point${missingPoints.length === 1 ? "" : "s"} first`
                       : needsLostEditConfirmation
                       ? `Confirm ${lostEditMessages.length} lost change${lostEditMessages.length === 1 ? "" : "s"} first`
-                      : committing
-                      ? "Committing…"
                       : rereadNothingChanges
                       ? "Commit re-read (nothing changes)"
                       : rereadHasChanges && totalCommitCount === 0
@@ -195,6 +208,7 @@ export const InboxPreview: React.FC<{
                             {!isCustom ? (
                               <select
                                 aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
+                                disabled={previewing || committing}
                                 value={panIdFor(panMap[key] || "")}
                                 onChange={(e) => {
                                   if (e.target.value === "__custom__") {
@@ -275,6 +289,7 @@ export const InboxPreview: React.FC<{
                                 {pans.length > 0 && (
                                   <button
                                     type="button"
+                                    disabled={previewing || committing}
                                     onClick={() =>
                                       setCustomPanAccounts((p) => ({
                                         ...p,
@@ -304,6 +319,7 @@ export const InboxPreview: React.FC<{
                               <span>Link to existing account</span>
                               <select
                                 value={accountOverrides[key] ?? ""}
+                                disabled={previewing || committing}
                                 onChange={(e) =>
                                   linkAccount(
                                     key,
@@ -372,6 +388,14 @@ export const InboxPreview: React.FC<{
                               Parse error
                             </span>
                           )}
+                          {item.answerNotice && (
+                            <span
+                              title={item.answerNotice}
+                              className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold"
+                            >
+                              Answer reset
+                            </span>
+                          )}
                           {item.commitError && (
                             <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] font-semibold">
                               Commit error
@@ -405,6 +429,7 @@ export const InboxPreview: React.FC<{
                           setDiffFilter={setDiffFilter}
                           diffFilter={diffFilter}
                           previewWithMapping={s.previewWithMapping}
+                          previewBusy={previewing || committing}
                         />
                       )}
                     </div>

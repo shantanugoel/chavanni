@@ -15,7 +15,16 @@ export const InboxPreviewItem: React.FC<{
   setDiffFilter: React.Dispatch<React.SetStateAction<Record<string, DiffFilter>>>;
   diffFilter: Record<string, DiffFilter>;
   previewWithMapping?: InboxImportState["previewWithMapping"];
-}> = ({ item, privacy, setAnswers, setDiffFilter, diffFilter, previewWithMapping }) => {
+  previewBusy?: boolean;
+}> = ({
+  item,
+  privacy,
+  setAnswers,
+  setDiffFilter,
+  diffFilter,
+  previewWithMapping,
+  previewBusy,
+}) => {
   const [mappingOpen, setMappingOpen] = useState(false);
   const prev = item.preview;
                   const activeDiffFilter = diffFilter[item.id] || "all";
@@ -74,6 +83,7 @@ export const InboxPreviewItem: React.FC<{
                                 null
                               }
                               onClose={() => setMappingOpen(false)}
+                              previewBusy={!!previewBusy}
                               onContinue={async (mapping) => {
                                 await previewWithMapping(item.id, mapping);
                                 setMappingOpen(false);
@@ -86,6 +96,14 @@ export const InboxPreviewItem: React.FC<{
                                 });
                               }}
                             />
+                          )}
+                          {item.answerNotice && (
+                            <div
+                              role="status"
+                              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[12px]"
+                            >
+                              {item.answerNotice}
+                            </div>
                           )}
                           {item.commitError && (
                             <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">

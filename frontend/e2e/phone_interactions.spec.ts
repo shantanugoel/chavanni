@@ -589,7 +589,7 @@ test("open panels, dialogs, menus, popups and forms fit and pass axe", async ({ 
     const panel = p.getByRole("complementary", { name: HOLDING.name });
     await expect(panel).toBeVisible();
     await check(`holding panel ${theme}`);
-    await panel.getByRole("button", { name: "Add split / bonus" }).click();
+    await panel.getByRole("button", { name: "Add corporate action" }).click();
     await expect(panel.getByRole("form", { name: "Add corporate action" })).toBeVisible();
     await check(`corporate action form ${theme}`);
     await p.keyboard.press("Escape");

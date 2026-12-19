@@ -626,7 +626,7 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
         create_action,
         delete_action,
         parse_draft,
-        preview_action,
+        preview_from_saved_change,
     )
     from chavanni.core.ledger.engine import load_ledger, replay_lots
 
@@ -647,6 +647,30 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
             out[aid] = (units, cost)
         return out
 
+    def live_new_preview(conn, draft):
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before = load_ledger(conn)
+            saved_id = create_action(conn, draft)
+            after = load_ledger(conn)
+            return preview_from_saved_change(
+                conn, before, after, action_id=saved_id, replaced_action_id=None
+            )
+        finally:
+            conn.execute("ROLLBACK")
+
+    def live_delete_preview(conn, action_id):
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before = load_ledger(conn)
+            delete_action(conn, action_id)
+            after = load_ledger(conn)
+            return preview_from_saved_change(
+                conn, before, after, action_id=None, replaced_action_id=action_id
+            )
+        finally:
+            conn.execute("ROLLBACK")
+
     # Review B: split before the statement date: preview must show 20 -> 20, same as saving.
     cfg, conn = setup(tmp_path / "split-before")
     import_file(
@@ -666,7 +690,6 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
         ),
     )
     inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
-    ledger = load_ledger(conn)
     draft = parse_draft(
         instrument_id=inst_id,
         action_kind="SPLIT",
@@ -674,7 +697,7 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
         ratio_num="2",
         ratio_den="1",
     )
-    preview = preview_action(ledger, instrument_id=inst_id, draft=draft)
+    preview = live_new_preview(conn, draft)
     assert preview.units_before == D("20") and preview.units_after == D("20")
     action_id = create_action(conn, draft)
     after_ledger = load_ledger(conn)
@@ -686,8 +709,7 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
     }
     assert preview_after == saved, (preview_after, saved)
     # Delete preview matches the saved result too.
-    ledger2 = load_ledger(conn)
-    del_preview = preview_action(ledger2, instrument_id=inst_id, draft=None, replacing_id=action_id)
+    del_preview = live_delete_preview(conn, action_id)
     assert del_preview.units_before == D("20")
     delete_action(conn, action_id)
     restored = states_from_replay(load_ledger(conn), inst_id)
@@ -734,7 +756,6 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
             ),
         )
         inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
-        ledger = load_ledger(conn)
         draft = parse_draft(
             instrument_id=inst_id,
             action_kind=kind,
@@ -743,7 +764,7 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
             ratio_num="2" if kind == "SPLIT" else "1",
             ratio_den="1",
         )
-        preview = preview_action(ledger, instrument_id=inst_id, draft=draft)
+        preview = live_new_preview(conn, draft)
         action_id = create_action(conn, draft)
         saved = states_from_replay(load_ledger(conn), inst_id)
         preview_after = {
@@ -753,8 +774,7 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
         }
         assert preview_after == saved, (kind, ex_day, opening_day, preview_after, saved)
         assert preview.units_after == sum((v[0] for v in saved.values()), D("0"))
-        ledger2 = load_ledger(conn)
-        del_preview = preview_action(ledger2, instrument_id=inst_id, draft=None, replacing_id=action_id)
+        del_preview = live_delete_preview(conn, action_id)
         delete_action(conn, action_id)
         restored = states_from_replay(load_ledger(conn), inst_id)
         assert {

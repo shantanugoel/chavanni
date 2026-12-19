@@ -18,6 +18,7 @@ import json
 import math
 import re
 import sqlite3
+import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -403,7 +404,20 @@ def parse_draft(
     if new_name not in (None, ""):
         if kind not in ("MERGER", "DEMERGER"):
             raise CorporateActionError("A new company name applies to a merger or demerger only.")
-        target_name = str(new_name).strip() or None
+        raw_name = str(new_name)
+        if any(unicodedata.category(ch) in ("Cc", "Cs") for ch in raw_name):
+            raise CorporateActionError(
+                "The new company name can't contain control characters."
+            )
+        target_name = " ".join(raw_name.split()) or None
+        if target_name is not None and len(target_name) > 200:
+            raise CorporateActionError(
+                "The new company name is too long (max 200 characters)."
+            )
+    if kind in ("MERGER", "DEMERGER") and target_id is None and target_isin is None and target_name:
+        raise CorporateActionError(
+            "The new company needs an ISIN: enter its ISIN. A name alone is not enough."
+        )
     if kind == "MERGER" and target_id is None and target_isin is None:
         raise CorporateActionError(
             "A merger must name the new company: give its instrument id or ISIN."
@@ -449,6 +463,16 @@ def parse_draft(
                 "with the old shares (retained_cost_pct, or new_cost_pct for the new company)."
             )
         retained = HUNDRED
+    if (
+        kind == "DEMERGER"
+        and target_id is None
+        and target_isin is None
+        and retained == HUNDRED
+    ):
+        raise CorporateActionError(
+            "A demerger must name the new company or say what share of the cost goes to it. "
+            "Nothing would change."
+        )
     if isinstance(instrument_id, bool) or not isinstance(instrument_id, int):
         raise CorporateActionError("The instrument id must be a whole number.")
     return ActionDraft(
@@ -510,6 +534,104 @@ def describe(
             return f"ISIN change: {old_isin} became {new_isin}"
         return f"ISIN change to {new_isin or 'the new ISIN'}"
     return kind.title()
+
+
+def _kind_phrase(kind: str) -> str:
+    label = {
+        "equity": "share",
+        "etf": "ETF",
+        "mutual_fund": "mutual fund",
+        "sgb": "SGB",
+        "epf": "EPF",
+        "ppf": "PPF",
+        "nps": "NPS",
+    }.get(str(kind), str(kind).replace("_", " "))
+    article = "an" if label[:1].lower() in "aeiou" else "a"
+    return f"{article} {label}"
+
+
+def _better_company_name(current: str, other: str) -> str:
+    """Keep the target's own name unless it looks like a short price-file symbol."""
+    current_text = " ".join(str(current or "").split())
+    other_text = " ".join(str(other or "").split())
+    if not current_text:
+        return other_text
+    if not other_text:
+        return current_text
+    looks_like_symbol = (
+        len(current_text.split()) == 1
+        and not any(ch.islower() for ch in current_text)
+        and any(ch.isalpha() for ch in current_text)
+    )
+    if looks_like_symbol and any(ch.islower() for ch in other_text):
+        return other_text
+    return current_text
+
+
+def _action_root_id(conn: sqlite3.Connection, action_id: int) -> int:
+    """The first version's id for an action; an edit keeps the entry order of the action."""
+    current = int(action_id)
+    seen: set[int] = set()
+    while current not in seen:
+        seen.add(current)
+        row = conn.execute(
+            "SELECT replaces_id FROM corporate_actions WHERE id = ?", (current,)
+        ).fetchone()
+        if row is None or row["replaces_id"] is None:
+            return current
+        current = int(row["replaces_id"])
+    return current
+
+
+def _link_delete_blockers(
+    conn: sqlite3.Connection, link: sqlite3.Row | Mapping[str, Any]
+) -> list[sqlite3.Row]:
+    """Live actions entered after the link that involve a company in its linked group."""
+    old_id = int(link["old_instrument_id"])
+    new_id = int(link["new_instrument_id"])
+    group = sorted(
+        set(instrument_group_ids(conn, old_id)) | set(instrument_group_ids(conn, new_id))
+    )
+    link_action_id = link["action_id"]
+    if link_action_id is None or not group:
+        return []
+    link_root = _action_root_id(conn, int(link_action_id))
+    marks = ",".join("?" for _ in group)
+    rows = conn.execute(
+        f"""
+        SELECT * FROM corporate_actions
+        WHERE retired_at IS NULL
+          AND action_kind IN ('SPLIT', 'BONUS', 'MERGER', 'DEMERGER')
+          AND (instrument_id IN ({marks}) OR new_instrument_id IN ({marks}))
+        ORDER BY id
+        """,
+        (*group, *group),
+    ).fetchall()
+    return [row for row in rows if _action_root_id(conn, int(row["id"])) > link_root]
+
+
+def _link_delete_refusal(conn: sqlite3.Connection, blockers: list[sqlite3.Row]) -> str:
+    parts: list[str] = []
+    for row in blockers:
+        draft = draft_of_row(row)
+        desc = describe(
+            draft.action_kind,
+            draft.ratio_num,
+            draft.ratio_den,
+            draft.retained_cost_pct,
+            new_label=draft.new_name,
+        )
+        parts.append(f"{desc} (#{int(row['id'])})")
+    if len(parts) == 1:
+        return (
+            f"Cannot delete this ISIN link while {parts[0]} involves its companies. "
+            "Delete that action first; it can be entered again after the link is gone."
+        )
+    return (
+        "Cannot delete this ISIN link while these actions involve its companies: "
+        f"{'; '.join(parts)}. Delete those actions first; they can be entered again after "
+        "the link is gone."
+    )
 
 
 def _effective_kind_of_row(row: sqlite3.Row | Mapping[str, Any]) -> str:
@@ -669,8 +791,8 @@ def _resolve_target_company(
         if not instruments_can_join(source, target_row):
             target_kind = _effective_kind_of_row(target_row)
             raise CorporateActionError(
-                f"Cannot merge a {source_kind} into a {target_kind}: the two instruments are "
-                "different kinds."
+                f"Cannot merge {_kind_phrase(source_kind)} into {_kind_phrase(target_kind)}: "
+                "the two instruments are different kinds."
             )
         _check_isin_prefix_join(
             source, target_row["isin"], action_word=KIND_WORDS[draft.action_kind]
@@ -687,11 +809,24 @@ def _resolve_target_company(
                 f"A {KIND_WORDS[draft.action_kind]} with the ex-date {draft.ex_date.isoformat()} "
                 "is already saved for the new company. Edit that one, or delete it first."
             )
+        target_name = str(target_row["name"]).strip() or target_isin or ""
+        wanted_name = (draft.new_name or "").strip()
+        # An edit may rename its own new company, never another one that its ISIN now leads to.
+        edited = conn.execute(
+            "SELECT new_instrument_id FROM corporate_actions WHERE id = ?", (ignoring_id,)
+        ).fetchone()
+        own_target = edited is not None and edited["new_instrument_id"] == target_row["id"]
+        if own_target and wanted_name and wanted_name != target_name:
+            conn.execute(
+                "UPDATE instruments SET name = ? WHERE id = ?",
+                (wanted_name, int(target_row["id"])),
+            )
+            target_name = wanted_name
         return replace(
             draft,
             new_instrument_id=int(target_row["id"]),
             new_isin=target_isin,
-            new_name=(str(target_row["name"]).strip() or target_isin),
+            new_name=target_name,
         )
     # New company given by ISIN only: create it in the catalogue, with the old one's stored kind
     # so the same stored-kind check passes later; refuse when the ISIN prefix contradicts it.
@@ -824,7 +959,8 @@ def _check_isin_link(
             tgt_kind = _effective_kind_of_row(target_by_id)
             raise CorporateActionError(
                 f"Cannot link {old_isin} to {new_isin}: they are different kinds of instrument "
-                f"({src_kind} and {tgt_kind})."
+                f"({_kind_phrase(src_kind).split(' ', 1)[1]} and "
+                f"{_kind_phrase(tgt_kind).split(' ', 1)[1]})."
             )
         _check_isin_prefix_join(source, new_isin)
         block = statement_blocks_link(conn, int(source["id"]), int(target_by_id["id"]))
@@ -856,7 +992,8 @@ def _check_isin_link(
             tgt_kind = _effective_kind_of_row(target)
             raise CorporateActionError(
                 f"Cannot link {old_isin} to {new_isin}: they are different kinds of instrument "
-                f"({src_kind} and {tgt_kind})."
+                f"({_kind_phrase(src_kind).split(' ', 1)[1]} and "
+                f"{_kind_phrase(tgt_kind).split(' ', 1)[1]})."
             )
         _check_isin_prefix_join(source, new_isin)
         block = statement_blocks_link(conn, int(source["id"]), int(target["id"]))
@@ -1178,6 +1315,18 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
         target = conn.execute(
             "SELECT * FROM instruments WHERE id = ?", (target_id,)
         ).fetchone()
+    if target is not None and int(target_id) != int(source_id):
+        source_name = str(source["name"]).strip()
+        target_name = str(target["name"]).strip()
+        better_name = _better_company_name(target_name, source_name)
+        if better_name and better_name != target_name:
+            conn.execute(
+                "UPDATE instruments SET name = ? WHERE id = ?",
+                (better_name, int(target_id)),
+            )
+            target = conn.execute(
+                "SELECT * FROM instruments WHERE id = ?", (target_id,)
+            ).fetchone()
     final = replace(
         draft,
         instrument_id=source_id,
@@ -1423,6 +1572,9 @@ def delete_action(conn: sqlite3.Connection, action_id: int) -> None:
                 (action_id,),
             ).fetchone()
             if link is not None:
+                blockers = _link_delete_blockers(conn, link)
+                if blockers:
+                    raise CorporateActionError(_link_delete_refusal(conn, blockers))
                 _undo_link(conn, link, now)
         conn.execute(
             "UPDATE corporate_actions SET retired_at = ?, retired_reason = 'deleted' WHERE id = ?",
@@ -1857,6 +2009,22 @@ def preview_from_saved_change(
     preview_record_date_note: str | None = None
     if is_delete:
         description = "Delete the action"
+        if row_kind == "DEMERGER" and stored_target is not None:
+            target_name, _target_isin = _row_identity(stored_target)
+            target_canon = _canon(before_ledger, stored_target)
+            has_own_rows = any(
+                ev.instrument_id == target_canon for ev in before_ledger.events
+            )
+            if has_own_rows:
+                warnings.append(
+                    f"Deleting this demerger removes the shares it gave in {target_name}; "
+                    "the company's other shares stay."
+                )
+            else:
+                warnings.append(
+                    f"Deleting this demerger removes the new company's holding ({target_name}) "
+                    "and its shares."
+                )
 
         def _unmatched_by_key(rep: ReplayResult) -> dict[tuple[int, date, int, int], Decimal]:
             out: dict[tuple[int, date, int, int], Decimal] = defaultdict(lambda: ZERO)
@@ -2000,7 +2168,7 @@ def preview_from_saved_change(
                 and a.share_credited is not None
                 and a.share_credited <= ZERO
             ):
-                verb = "keeps the whole cost" if "demerger" in a.share_fraction_note else "closes with an unknown cash value"
+                verb = "keep the whole cost" if "demerger" in a.share_fraction_note else "close with an unknown cash value"
                 warnings.append(f"{a.account_label}: {a.share_fraction_note} The old shares {verb}.")
         if not accounts:
             warnings.append(
@@ -2103,586 +2271,3 @@ def _fraction_note_text(dropped: Decimal, action_word: str) -> str:
     )
 
 
-def preview_action(
-    ledger: Ledger,
-    *,
-    instrument_id: int,
-    draft: ActionDraft | None,
-    replacing_id: int | None = None,
-    pan: str | None = None,
-) -> ActionPreview:
-    """Units and average cost per account before and after saving, editing or deleting an action.
-
-    `draft` with no `replacing_id` is a new action; with one, an edit of that action; `draft=None`
-    with `replacing_id` is a delete. With `pan`, only that PAN's accounts are listed.
-    """
-    # Actions are replayed on the surviving instrument when the source is linked.
-    if (ledger.link_resolution or ledger.memo.get("_link_resolution")) is not None:
-        instrument_id = ledger_instrument_id(ledger, instrument_id)
-    # A new company named by an ISIN not in the catalogue has no row yet (preview is read-only):
-    # give the replay a synthetic row so the very same code shows its lots too.
-    working_ledger = ledger
-    synthetic_target: int | None = None
-    if (
-        draft is not None
-        and draft.new_instrument_id is not None
-        and int(draft.new_instrument_id) not in ledger.instruments
-    ):
-        synthetic_target = int(draft.new_instrument_id)
-        source_inst = ledger.instruments.get(instrument_id)
-        from chavanni.core.ledger.models import Instrument
-
-        synth = Instrument(
-            id=synthetic_target,
-            kind=source_inst.kind if source_inst is not None else "equity",
-            isin=draft.new_isin,
-            amfi_code=None,
-            ticker=source_inst.ticker if source_inst is not None else None,
-            exchange=source_inst.exchange if source_inst is not None else None,
-            name=draft.new_name or draft.new_isin or "New company",
-            amc=None,
-            category=None,
-            sub_category=None,
-            plan_type=None,
-            option_type=None,
-            sector=None,
-            market_cap=None,
-            ter=None,
-            currency=source_inst.currency if source_inst is not None else "INR",
-            metadata={},
-        )
-        working_ledger = replace(
-            ledger,
-            instruments={**ledger.instruments, synthetic_target: synth},
-        )
-    saved = list(working_ledger.corporate_actions.get(instrument_id, []))
-    if replacing_id is not None and all(ca.id != replacing_id for ca in saved):
-        raise CorporateActionNotFound(f"Corporate action #{replacing_id} not found.")
-    kept = [ca for ca in saved if ca.id != replacing_id]
-    changed = list(kept)
-    draft_id: int | None = None
-    preview_targets: list[int] = []
-    if draft is not None and draft.new_instrument_id is not None:
-        preview_targets.append(int(draft.new_instrument_id))
-    if draft is not None:
-        # A saved edit gets the next id, so it sorts after the rows that exist now.
-        draft_id = max((ca.id for ca in saved), default=0) + 1
-        changed.append(_action_from_draft(draft, draft_id, instrument_id))
-    before_rep = _replay_actions(
-        working_ledger, instrument_id, saved, extra_instrument_ids=preview_targets
-    )
-    after_rep = _replay_actions(
-        working_ledger, instrument_id, changed, extra_instrument_ids=preview_targets
-    )
-    if draft is not None:
-        _check_units_limit(before_rep, after_rep)
-
-    target_id = draft.new_instrument_id if draft is not None else None
-    after_instrument_id = instrument_id
-    if draft is not None and draft.action_kind == "MERGER" and target_id is not None:
-        after_instrument_id = target_id
-    display_before_iid = instrument_id
-    display_after_iid = after_instrument_id
-    if draft is not None and draft.action_kind in ("SPLIT", "BONUS", "DEMERGER"):
-        display_before_iid = _final_company_after_mergers(working_ledger, instrument_id)
-        display_after_iid = _final_company_after_mergers(working_ledger, after_instrument_id)
-    before_lots = _lots_by_account(before_rep, display_before_iid)
-    after_lots = _lots_by_account(after_rep, display_after_iid)
-    if draft is not None and draft.action_kind == "ISIN_CHANGE":
-        # After saving the link, the old and new holdings read as one surviving instrument.
-        combined_after: dict[int, list[OpenLot]] = defaultdict(list)
-        for lot in before_rep.open_lots:
-            if (
-                lot.instrument_id in {instrument_id, target_id}
-                and lot.remaining_units > ZERO
-            ):
-                combined_after[lot.account_id].append(lot)
-        after_lots = dict(combined_after)
-    before_effect_list = [
-        e for e in before_rep.corporate_action_effects if e.instrument_id == instrument_id
-    ]
-    after_effect_list = [
-        e for e in after_rep.corporate_action_effects if e.instrument_id == instrument_id
-    ]
-    after_effects = {e.account_id: e for e in after_effect_list if e.action_id == draft_id}
-
-    # Accounts sold out since the ex-date still appear: include accounts with a bonus effect and
-    # accounts that held units just before the ex-date, not only today's open lots.
-    account_ids: set[int] = set(before_lots) | set(after_lots)
-    account_ids |= {e.account_id for e in after_rep.share_action_effects}
-    account_ids |= {e.account_id for e in before_effect_list}
-    account_ids |= {e.account_id for e in after_effect_list}
-    pre_ex_lots: dict[int, list[OpenLot]] = {}
-    if draft is not None and draft.ex_date > date.min:
-        pre_ex_rep = _replay_actions(
-            working_ledger,
-            instrument_id,
-            kept,
-            as_of=draft.ex_date - timedelta(days=1),
-            extra_instrument_ids=preview_targets,
-        )
-        pre_ex_lots = _lots_by_account(pre_ex_rep, instrument_id)
-        account_ids |= set(pre_ex_lots)
-
-    share_effects_by_account = {
-        e.account_id: e
-        for e in after_rep.share_action_effects
-        if draft_id is not None and e.action_id == draft_id
-    }
-    accounts: list[AccountPreview] = []
-    for account_id in sorted(account_ids):
-        account = working_ledger.accounts.get(account_id)
-        if account is None or (pan is not None and account.owner_pan != pan):
-            continue
-        before_lots_for_account = before_lots.get(account_id, [])
-        if draft is not None and draft.action_kind == "ISIN_CHANGE":
-            before_lots_for_account = [
-                lot
-                for lot in before_rep.open_lots
-                if lot.account_id == account_id
-                and lot.instrument_id == instrument_id
-                and lot.remaining_units > ZERO
-            ]
-        share_eff = share_effects_by_account.get(account_id)
-        share_fraction_note = None
-        if share_eff is not None and share_eff.dropped_units > ZERO:
-            with localcontext() as ctx:
-                ctx.prec = 40
-                dropped_text = format(share_eff.dropped_units.normalize(), "f")
-            if "." in dropped_text:
-                dropped_text = dropped_text.rstrip("0").rstrip(".")
-            share_fraction_note = (
-                f"{dropped_text} of a share was left out of the "
-                f"{'merger' if share_eff.action_kind == 'MERGER' else 'demerger'}; the company "
-                "normally pays cash for it. Chavanni does not know the amount and has not counted it."
-            )
-        accounts.append(
-            AccountPreview(
-                account_id=account_id,
-                account_label=format_account_label(account.institution, account.external_id, account.kind),
-                before=_state(before_lots_for_account),
-                after=_state(after_lots.get(account_id, [])),
-                bonus=after_effects.get(account_id),
-                share_credited=share_eff.units_after if share_eff is not None else None,
-                share_fraction_dropped=(
-                    share_eff.dropped_units
-                    if share_eff is not None and share_eff.dropped_units > ZERO
-                    else None
-                ),
-                share_fraction_note=share_fraction_note,
-            )
-        )
-    total_before = sum((a.before.units for a in accounts), ZERO)
-    total_after = sum((a.after.units for a in accounts), ZERO)
-    if draft is not None and draft.action_kind == "ISIN_CHANGE":
-        # The old instrument's own units before the link; the surviving company's units after.
-        old_total_before = sum(
-            (
-                lot.remaining_units
-                for lot in before_rep.open_lots
-                if lot.instrument_id == instrument_id
-                and lot.remaining_units > ZERO
-                and (
-                    pan is None
-                    or (
-                        (acc := working_ledger.accounts.get(lot.account_id)) is not None
-                        and acc.owner_pan == pan
-                    )
-                )
-            ),
-            ZERO,
-        )
-        new_total_before = sum(
-            (
-                lot.remaining_units
-                for lot in before_rep.open_lots
-                if target_id is not None
-                and lot.instrument_id == target_id
-                and lot.remaining_units > ZERO
-                and (
-                    pan is None
-                    or (
-                        (acc := working_ledger.accounts.get(lot.account_id)) is not None
-                        and acc.owner_pan == pan
-                    )
-                )
-            ),
-            ZERO,
-        )
-        total_before = old_total_before + new_total_before
-        total_after = total_before
-    whole = is_whole_unit_kind(
-        working_ledger.instruments[instrument_id].effective_kind
-    )
-
-    def _visible_account_ids() -> set[int]:
-        out: set[int] = set()
-        for aid in account_ids:
-            acc = working_ledger.accounts.get(aid)
-            if acc is not None and (pan is None or acc.owner_pan == pan):
-                out.add(aid)
-        return out
-
-    warnings: list[str] = []
-    date_used: str | None = None
-    date_used_note: str | None = None
-    preview_record_date: date | None = None
-    preview_record_date_note: str | None = None
-    if draft is None:
-        description = "Delete the action"
-        # A delete can leave a later sale with no matching purchase: say so before confirming.
-
-        def _unmatched_by_key(rep: ReplayResult) -> dict[tuple[int, date, int], Decimal]:
-            out: dict[tuple[int, date, int], Decimal] = defaultdict(lambda: ZERO)
-            for ud in rep.unmatched_disposals:
-                if ud.instrument_id != instrument_id:
-                    continue
-                acc = working_ledger.accounts.get(ud.account_id)
-                if acc is None or (pan is not None and acc.owner_pan != pan):
-                    continue
-                out[(ud.account_id, ud.date, ud.event_id)] += ud.units
-            return out
-
-        before_unmatched = _unmatched_by_key(before_rep)
-        after_unmatched = _unmatched_by_key(after_rep)
-        new_unmatched = [
-            (key[1], units - before_unmatched.get(key, ZERO))
-            for key, units in after_unmatched.items()
-            if units > before_unmatched.get(key, ZERO)
-        ]
-        if new_unmatched:
-            extra = sum((units for _, units in new_unmatched), ZERO)
-            first_date = min(d for d, _ in new_unmatched)
-            noun = "share" if whole else "unit"
-            if extra != 1:
-                noun += "s"
-            warnings.append(
-                f"Deleting this action leaves {plain(extra)} {noun} sold on "
-                f"{first_date.isoformat()} with no matching purchase (an unmatched sale)."
-            )
-    else:
-        source_inst = working_ledger.instruments.get(instrument_id)
-        target_inst = (
-            working_ledger.instruments.get(target_id)
-            if target_id is not None
-            else None
-        )
-        old_isin_text = clean_isin(source_inst.isin) if source_inst is not None else None
-        new_label = (
-            target_inst.name
-            if target_inst is not None
-            else (draft.new_name or draft.new_isin)
-        )
-        description = describe(
-            draft.action_kind,
-            draft.ratio_num,
-            draft.ratio_den,
-            draft.retained_cost_pct,
-            new_label=new_label,
-            old_isin=old_isin_text,
-            new_isin=draft.new_isin,
-        )
-        if (
-            draft.action_kind == "DEMERGER"
-            and draft.new_instrument_id is None
-            and not draft.new_isin
-        ):
-            warnings.append(
-                "The new company is not named, so only the old shares' cost changes; the new "
-                "holding is missing. Add the new company to create its lots."
-            )
-        if draft.action_kind == "ISIN_CHANGE":
-            warnings.append(
-                "This links the old ISIN to the new one. Lots and prices stay where they were "
-                "stored and read as one instrument; old statements find these rows as duplicates."
-            )
-        if draft.action_kind == "BONUS":
-            date_used = "allotment_date" if draft.allotment_date else "ex_date"
-            date_used_note = bonus_date_note(draft.ex_date, draft.allotment_date)
-            preview_record_date = draft.record_date
-            preview_record_date_note = record_date_note(draft.ex_date, draft.record_date)
-            becomes = draft.ratio_den + draft.ratio_num
-            if draft.ratio_num / draft.ratio_den >= UNUSUAL_BONUS_RATIO:
-                with localcontext() as ctx:
-                    ctx.prec = 40
-                    multiple = becomes / draft.ratio_den
-                warnings.append(
-                    f"{plain(draft.ratio_num)} new {_shares(draft.ratio_num)} for every "
-                    f"{plain(draft.ratio_den)} held: each {plain(draft.ratio_den)} "
-                    f"{_shares(draft.ratio_den)} you held becomes {plain(becomes)}, "
-                    f"{_format_decimal(multiple, 2)} times as many. A 1-for-1 bonus doubles "
-                    "a holding, so check this is the ratio the company announced."
-                )
-            warnings.extend(
-                statement_bonus_difference_notes(
-                    working_ledger, after_rep, action_id=draft_id, pan=pan
-                )
-            )
-        if draft.action_kind in ("BONUS", "SPLIT", "MERGER", "DEMERGER"):
-            warnings.extend(share_action_statement_notes(working_ledger, after_rep))
-        if draft.action_kind == "SPLIT" and draft.ratio_num < draft.ratio_den:
-            warnings.append(
-                "Fewer new shares than old ones: this is a consolidation (a reverse split), "
-                "so the number of shares goes down."
-            )
-        if (
-            draft.record_date is not None
-            and abs((draft.record_date - draft.ex_date).days) > 30
-        ):
-            warnings.append(
-                "The record date and ex-date are more than 30 days apart. Check both dates: "
-                "the bonus-stripping limits count from the record date."
-            )
-        waiting = [
-            a
-            for a in accounts
-            if a.bonus is not None
-            and a.bonus.credited_on > working_ledger.as_of
-            and a.bonus.credited_units > ZERO
-        ]
-        for a in waiting:
-            if a.bonus is not None:
-                warnings.append(
-                    f"{a.account_label}: {pending_bonus_note(a.bonus, whole_units=whole)} "
-                    "Their value is counted from the ex-date at today's price; the units are added "
-                    "on the allotment date."
-                )
-        # The warning is about the action itself doing nothing, not about an edit leaving a
-        # holding's total unchanged (for example changing only its allotment date).
-        visible = _visible_account_ids() if draft is not None else set()
-        held_before = any(
-            aid in visible
-            and any(lot.remaining_units > ZERO and lot.acq_date < draft.ex_date for lot in lots)
-            for aid, lots in pre_ex_lots.items()
-        ) if draft is not None else False
-        if draft is not None and draft.action_kind == "BONUS" and not held_before:
-            held_before = any(
-                e.action_id == draft_id
-                and e.account_id in visible
-                and e.units_held > ZERO
-                for e in after_effect_list
-            )
-        if (
-            draft.action_kind in ("SPLIT", "BONUS")
-            and accounts
-            and not waiting
-            and not held_before
-        ):
-            warnings.append(
-                "No account held units before the ex-date, so this changes nothing today."
-            )
-        if not accounts:
-            warnings.append(
-                "No account in this view holds this instrument, so there is nothing to show yet."
-            )
-
-    companies: list[CompanyPreview] = []
-    if draft is not None and draft.action_kind in ("MERGER", "DEMERGER", "ISIN_CHANGE"):
-        src_name, src_isin = _identity_from_draft(working_ledger, instrument_id, draft)
-        src_before_units, _src_before_cost, src_before_avg = _company_stats(
-            working_ledger, before_rep, instrument_id, pan=pan
-        )
-        src_after_units, _src_after_cost, src_after_avg = _company_stats(
-            working_ledger, after_rep, instrument_id, pan=pan
-        )
-        if draft.action_kind == "ISIN_CHANGE":
-            # The old instrument is hidden after the link; the surviving company holds both.
-            new_before_units, _nbc, new_before_avg = _company_stats(
-                working_ledger, before_rep, target_id, pan=pan
-            )
-            combined_units = src_before_units + new_before_units
-            combined_cost = ZERO
-            combined_known = True
-            for lot in before_rep.open_lots:
-                if (
-                    lot.instrument_id not in {instrument_id, target_id}
-                    or lot.remaining_units <= ZERO
-                    or (
-                        pan is not None
-                        and (
-                            (acc := working_ledger.accounts.get(lot.account_id)) is None
-                            or acc.owner_pan != pan
-                        )
-                    )
-                ):
-                    continue
-                if not lot.cost_known:
-                    combined_known = False
-                else:
-                    combined_cost += lot.cost_with_fees
-            combined_avg = (
-                combined_cost / combined_units
-                if combined_known and combined_units > ZERO
-                else None
-            )
-            companies.append(
-                CompanyPreview(
-                    role="old",
-                    name=src_name,
-                    isin=src_isin,
-                    units_before=src_before_units,
-                    units_after=ZERO,
-                    avg_cost_before=src_before_avg,
-                    avg_cost_after=None,
-                )
-            )
-            if target_id is not None:
-                tgt_name, tgt_isin = _identity_from_draft(
-                    working_ledger, target_id, draft
-                )
-                companies.append(
-                    CompanyPreview(
-                        role="new",
-                        name=tgt_name,
-                        isin=tgt_isin,
-                        units_before=new_before_units,
-                        units_after=combined_units,
-                        avg_cost_before=new_before_avg,
-                        avg_cost_after=combined_avg,
-                    )
-                )
-        else:
-            companies.append(
-                CompanyPreview(
-                    role="old",
-                    name=src_name,
-                    isin=src_isin,
-                    units_before=src_before_units,
-                    units_after=src_after_units,
-                    avg_cost_before=src_before_avg,
-                    avg_cost_after=src_after_avg,
-                )
-            )
-            if target_id is not None:
-                tgt_name, tgt_isin = _identity_from_draft(
-                    working_ledger, target_id, draft
-                )
-                new_before_units, _nbc, new_before_avg = _company_stats(
-                    working_ledger, before_rep, target_id, pan=pan
-                )
-                new_after_units, _nac, new_after_avg = _company_stats(
-                    working_ledger, after_rep, target_id, pan=pan
-                )
-                companies.append(
-                    CompanyPreview(
-                        role="new",
-                        name=tgt_name,
-                        isin=tgt_isin,
-                        units_before=new_before_units,
-                        units_after=new_after_units,
-                        avg_cost_before=new_before_avg,
-                        avg_cost_after=new_after_avg,
-                    )
-                )
-    return ActionPreview(
-        description=description,
-        accounts=accounts,
-        units_before=total_before,
-        units_after=total_after,
-        date_used=date_used,
-        date_used_note=date_used_note,
-        record_date=preview_record_date,
-        record_date_note=preview_record_date_note,
-        warnings=warnings,
-        companies=companies,
-    )
-
-
-def resolve_draft(
-    conn: sqlite3.Connection, draft: ActionDraft, *, replacing_id: int | None = None
-) -> ActionDraft:
-    """Resolve the new company or ISIN of a draft before previewing it (no writes)."""
-    if draft.action_kind in ("MERGER", "DEMERGER"):
-        resolved = _resolve_preview_target(conn, draft)
-        check_no_share_cycle(conn, resolved, ignoring_id=replacing_id)
-        _check_demerger_draft(conn, resolved, ignoring_id=replacing_id)
-        return resolved
-    if draft.action_kind == "ISIN_CHANGE":
-        source, target, old_isin, new_isin = _check_isin_link(conn, draft)
-        # A link leaves the source id as the stored instrument and names the target row (or no
-        # target yet, for a brand-new ISIN that preview does not create).
-        return replace(
-            draft,
-            instrument_id=int(source["id"]),
-            new_instrument_id=int(target["id"]) if target is not None else -1,
-            new_isin=new_isin,
-            new_name=(
-                str(target["name"]).strip()
-                if target is not None
-                else (draft.new_name or new_isin)
-            ),
-        )
-    return draft
-
-
-def _resolve_preview_target(conn: sqlite3.Connection, draft: ActionDraft) -> ActionDraft:
-    """Like `_resolve_target_company` but never creates an instrument (preview is read-only)."""
-    if draft.action_kind not in ("MERGER", "DEMERGER"):
-        return draft
-    if (
-        draft.action_kind == "DEMERGER"
-        and draft.new_instrument_id is None
-        and draft.new_isin is None
-    ):
-        return draft
-    source = conn.execute(
-        "SELECT * FROM instruments WHERE id = ?", (draft.instrument_id,)
-    ).fetchone()
-    if source is None:
-        raise CorporateActionNotFound("Instrument not found.")
-    source_kind = _effective_kind_of_row(source)
-    if source_kind not in ("equity", "etf"):
-        raise CorporateActionError(
-            "A merger or demerger corporate action is supported for shares and ETFs only."
-        )
-    target_row: sqlite3.Row | None = None
-    target_isin = clean_isin(draft.new_isin)
-    if draft.new_instrument_id is not None:
-        if int(draft.new_instrument_id) < 0:
-            return draft
-        if draft.new_instrument_id == draft.instrument_id:
-            raise CorporateActionError("The new company must be a different instrument.")
-        target_row = conn.execute(
-            "SELECT * FROM instruments WHERE id = ?", (draft.new_instrument_id,)
-        ).fetchone()
-        if target_row is None:
-            raise CorporateActionNotFound("New company instrument not found.")
-        if target_isin is None:
-            target_isin = clean_isin(target_row["isin"])
-        elif clean_isin(target_row["isin"]) != target_isin:
-            raise CorporateActionError(
-                "The new company instrument does not have that ISIN. Check the instrument or ISIN."
-            )
-    elif target_isin is not None:
-        target_row = resolve_isin_row(conn, target_isin)
-        if target_row is not None and int(target_row["id"]) == int(source["id"]):
-            raise CorporateActionError(
-                "The new company cannot be the same instrument as the old one."
-            )
-    if target_row is not None:
-        if not instruments_can_join(source, target_row):
-            target_kind = _effective_kind_of_row(target_row)
-            raise CorporateActionError(
-                f"Cannot merge a {source_kind} into a {target_kind}: the two instruments are "
-                "different kinds."
-            )
-        _check_isin_prefix_join(
-            source, target_row["isin"], action_word=KIND_WORDS[draft.action_kind]
-        )
-        resolved = replace(
-            draft,
-            new_instrument_id=int(target_row["id"]),
-            new_isin=target_isin or clean_isin(target_row["isin"]),
-            new_name=(str(target_row["name"]).strip() or target_isin),
-        )
-        return resolved
-    if target_isin is None:
-        raise CorporateActionError("Name the new company: give its instrument id or ISIN.")
-    _check_isin_prefix_join(source, target_isin, action_word=KIND_WORDS[draft.action_kind])
-    # A brand-new ISIN: the preview shows a synthetic new company (saving creates the row).
-    return replace(
-        draft,
-        new_instrument_id=-1,
-        new_isin=target_isin,
-        new_name=draft.new_name or target_isin,
-    )

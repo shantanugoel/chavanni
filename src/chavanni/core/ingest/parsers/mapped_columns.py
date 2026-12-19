@@ -24,6 +24,7 @@ from chavanni.core.ingest.file_guidance import (
     XLSX_MAX_COLUMNS,
     XLSX_MAX_ROWS,
     XLSX_MAX_UNPACKED_BYTES,
+    XLSX_MAX_USED_COLUMNS,
     decode_csv_text,
     detect_csv_delimiter,
     find_heading_row,
@@ -277,7 +278,9 @@ def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
         raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
     sheet_path = str(found.get("path") or "")
     try:
-        max_row, max_col, formula_count = xlsx_sheet_scan(raw_bytes, sheet_path)
+        max_row, max_col, used_col, formula_count = xlsx_sheet_scan(raw_bytes, sheet_path)
+    except IngestionError:
+        raise
     except Exception as exc:  # noqa: BLE001 - invalid sheet XML is a plain read refusal
         raise IngestionError(
             "Could not read the Excel file: the sheet is damaged or not valid XML."
@@ -290,6 +293,12 @@ def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
         raise IngestionError(
             f"This sheet has more than {XLSX_MAX_COLUMNS:,} columns; it was refused before reading."
         )
+    if used_col > XLSX_MAX_USED_COLUMNS:
+        raise IngestionError(
+            f"This sheet uses more than {XLSX_MAX_USED_COLUMNS} columns "
+            f"({used_col:,} columns have values); it was refused before reading. "
+            "Delete the unused columns or save only the table."
+        )
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
     except Exception as exc:  # noqa: BLE001 - damaged workbook gets a plain refusal
@@ -301,7 +310,10 @@ def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
         if hasattr(ws, "reset_dimensions"):
             ws.reset_dimensions()
         raw_rows: list[RawRow] = []
-        for row_number, values in enumerate(ws.iter_rows(values_only=True), start=1):
+        max_used = max(used_col, 1)
+        for row_number, values in enumerate(
+            ws.iter_rows(min_col=1, max_col=max_used, values_only=True), start=1
+        ):
             cells = [_cell_text(v) for v in values]
             if not any(c.strip() for c in cells):
                 continue

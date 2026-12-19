@@ -1024,6 +1024,22 @@ def bulk_remove_events(
     return BulkDeleteEventsResponse(reversed_events=cnt, message=message)
 
 
+
+def _keep_unchanged_new_company(conn: sqlite3.Connection, row: sqlite3.Row, payload: dict) -> None:
+    """Keep the saved new company when an edit leaves its ISIN as it is.
+
+    Looking the ISIN up again would give the other side of an ISIN link made after the action.
+    """
+    if row["new_instrument_id"] is None or payload.get("new_instrument_id") is not None:
+        return
+    target = conn.execute(
+        "SELECT isin FROM instruments WHERE id = ?", (row["new_instrument_id"],)
+    ).fetchone()
+    requested = clean_isin(payload.get("new_isin"))
+    if target is not None and requested and requested == clean_isin(target["isin"]):
+        payload["new_instrument_id"] = row["new_instrument_id"]
+
+
 @router.post(
     "/api/instruments/{instrument_id}/remove",
     response_model=RemoveInstrumentResponse,
@@ -1193,6 +1209,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     account_id=body.account_id,
                     file_isins=(body.isin,) if body.isin else None,
                     now=now,
+                    confirm_shared_folio=body.confirm_shared_folio,
                 )
                 assert acc_row is not None
                 acc_id = int(acc_row["id"])
@@ -1270,8 +1287,17 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             account_kind_out = str(acc_row["kind"])
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        from chavanni.core.ingest.models import SharedFolioConfirmationRequired
+
+        if isinstance(exc, SharedFolioConfirmationRequired):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "shared_folio", "message": str(exc)},
+            ) from exc
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise
     schedule_price_refresh_if_needed(cfg, conn)
     return {
         "event_id": ev_id,
@@ -1340,27 +1366,29 @@ def update_corporate_action(
     row = conn.execute("SELECT * FROM corporate_actions WHERE id = ?", (action_id,)).fetchone()
     if row is None or row["retired_at"] is not None:
         raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
-    old_detail = json.loads(row["detail"] or "{}")
     merged_body = body.model_dump()
-    old_target_isin = None
-    if row["new_instrument_id"] is not None:
-        trow = conn.execute(
-            "SELECT isin FROM instruments WHERE id = ?", (row["new_instrument_id"],)
-        ).fetchone()
-        old_target_isin = trow["isin"] if trow is not None else None
-    if old_target_isin is None:
-        old_target_isin = old_detail.get("new_isin")
-    if merged_body.get("new_instrument_id") is None:
-        requested_isin = merged_body.get("new_isin")
-        if requested_isin in (None, "") or clean_isin(requested_isin) == clean_isin(old_target_isin):
-            merged_body["new_instrument_id"] = row["new_instrument_id"]
-        else:
-            moved_to_new = merged_body.pop("new_instrument_id", None)
-            merged_body["new_instrument_id"] = moved_to_new
-    if merged_body.get("new_isin") is None:
-        merged_body["new_isin"] = old_detail.get("new_isin")
-    if merged_body.get("new_name") is None:
-        merged_body["new_name"] = old_detail.get("new_name")
+    if (
+        row["action_kind"] in ("MERGER", "DEMERGER")
+        and row["new_instrument_id"] is not None
+        and merged_body.get("new_instrument_id") is None
+        and not str(merged_body.get("new_isin") or "").strip()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="The new company needs an ISIN. An edit can't clear it; delete this action "
+            "and add it again.",
+        )
+    if (
+        row["action_kind"] == "ISIN_CHANGE"
+        and not str(merged_body.get("new_isin") or "").strip()
+        and merged_body.get("new_instrument_id") is None
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="An ISIN change needs the new ISIN. An edit can't clear it; delete this "
+            "action and add it again.",
+        )
+    _keep_unchanged_new_company(conn, row, merged_body)
     draft = _draft_from(
         CorporateActionRequest(
             instrument_id=row["instrument_id"],
@@ -1444,23 +1472,28 @@ def preview_corporate_action(
         payload = body.model_dump()
         if from_target:
             payload["instrument_id"] = old_source
-        old_detail = json.loads(old["detail"] or "{}")
-        old_target_isin = None
-        if old["new_instrument_id"] is not None:
-            trow = conn.execute(
-                "SELECT isin FROM instruments WHERE id = ?", (old["new_instrument_id"],)
-            ).fetchone()
-            old_target_isin = trow["isin"] if trow is not None else None
-        if old_target_isin is None:
-            old_target_isin = old_detail.get("new_isin")
-        if payload.get("new_instrument_id") is None:
-            requested_isin = payload.get("new_isin")
-            if requested_isin in (None, "") or clean_isin(requested_isin) == clean_isin(old_target_isin):
-                payload["new_instrument_id"] = old["new_instrument_id"]
-        if payload.get("new_isin") is None:
-            payload["new_isin"] = old_detail.get("new_isin")
-        if payload.get("new_name") is None:
-            payload["new_name"] = old_detail.get("new_name")
+        if (
+            old["action_kind"] in ("MERGER", "DEMERGER")
+            and old["new_instrument_id"] is not None
+            and payload.get("new_instrument_id") is None
+            and not str(payload.get("new_isin") or "").strip()
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="The new company needs an ISIN. An edit can't clear it; delete this "
+                "action and add it again.",
+            )
+        if (
+            old["action_kind"] == "ISIN_CHANGE"
+            and not str(payload.get("new_isin") or "").strip()
+            and payload.get("new_instrument_id") is None
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="An ISIN change needs the new ISIN. An edit can't clear it; delete this "
+                "action and add it again.",
+            )
+        _keep_unchanged_new_company(conn, old, payload)
         body = CorporateActionPreviewRequest(**payload)
     draft = _draft_from(body)
     as_of = ledger_cache.get().as_of

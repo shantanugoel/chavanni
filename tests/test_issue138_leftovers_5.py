@@ -632,8 +632,8 @@ def test_same_trades_under_a_linked_new_isin_are_not_added_again(
             (old_id, new_id),
         )
     prev = _answer_all(conn, cfg, _infy(*order, isin="INE009A01039"), "new.csv", answer)
-    assert [d.status for d in prev.diff_events] == ["conflict"] * 3
-    assert len({d.conflicting_event_id for d in prev.diff_events}) == 3
+    assert [d.status for d in prev.diff_events] == ["duplicate"] * 3
+    assert len({d.held_event_id for d in prev.diff_events}) == 3
     assert sum(_buys(conn)) == Decimal("70")
     conn.close()
 

@@ -43,7 +43,7 @@ export const HoldingDetailSummary: React.FC<{
 }) => (
   <>
           <div className="grid grid-cols-2 gap-3 p-3.5 rounded-[8px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
                 Market value
               </div>
@@ -62,7 +62,7 @@ export const HoldingDetailSummary: React.FC<{
                 )}
               </div>
             </div>
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
                 Unrealized P&amp;L
               </div>
@@ -84,11 +84,12 @@ export const HoldingDetailSummary: React.FC<{
                     signed
                     showArrow
                     pct={detail.holding.unrealized_gain_pct}
+                    wrapPct
                   />
                 )}
               </div>
             </div>
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
                 Cost basis
               </div>
@@ -107,7 +108,7 @@ export const HoldingDetailSummary: React.FC<{
                 )}
               </div>
             </div>
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0">
               <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
                 XIRR Return
               </div>
@@ -124,6 +125,15 @@ export const HoldingDetailSummary: React.FC<{
           </div>
 
 
+
+          {detail.holding.quality_note && (
+            <div
+              role="note"
+              className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] text-[12px] text-[var(--cv-ink-muted)] leading-snug"
+            >
+              {detail.holding.quality_note}
+            </div>
+          )}
 
           {detail.holding.kind === "sgb" && (
             <SgbDetailsPanel
