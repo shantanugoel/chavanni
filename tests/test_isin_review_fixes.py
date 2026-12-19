@@ -427,7 +427,7 @@ def test_switch_in_merger_with_other_funds_leaves_only_the_merged_holding_unknow
         world.acc_a,
         new,
         "SWITCH_IN_MERGER",
-        "2025-06-15",
+        "2019-05-03",
         "200",
         "800",
         detail={

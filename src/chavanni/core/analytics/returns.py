@@ -143,6 +143,8 @@ def _uncertain_merged_holdings(
     old fund could be that one, so only the merged holding is left out of XIRR (with a reason);
     no other holding is ever left out and no old fund is guessed by date or amount.
     """
+    from chavanni.core.ledger.moves import FUND_MERGER_MATCH_DAYS
+
     matched_in = {
         mv.in_event_id for mv in moves if mv.kind == "fund_merger" and mv.cost_known
     }
@@ -175,6 +177,8 @@ def _uncertain_merged_holdings(
             if ev.id in matched_in or ev.id in matched_out:
                 continue
             if not _merger_out_event(ev):
+                continue
+            if not 0 <= (in_ev.trade_date - ev.trade_date).days <= FUND_MERGER_MATCH_DAYS:
                 continue
             inst = ledger.instruments.get(ev.instrument_id)
             if inst is None or inst.kind != "mutual_fund":
@@ -636,32 +640,56 @@ def _scope_return_reasons(
             and account_ok(in_ev)
         )
 
-    internal: set[int] = {
-        out_id for out_id, counted in pair_counted.items() if counted
-    }
-    while True:
+    # An outgoing merger row that isn't internal would turn the old fund into a cash withdrawal (or
+    # lose it) when its purchase is counted, so XIRR leaves the old fund out with a reason.
+    always_internal = set(own_event_ids) | set(suppressed_share_credits) | nps_internal_ids
+    merger_outs: dict[int, int] = {}
+    if not twr:
+        from chavanni.core.ledger.moves import _is_merger_out
+
+        counted_rows = [
+            ev
+            for ev in ledger.events
+            if ev.trade_date <= cutoff and account_ok(ev) and instrument_ok(ev.instrument_id)
+        ]
+        bought = {
+            ev.instrument_id
+            for ev in counted_rows
+            if ev.event_type in INFLOW_TYPES and not statement_balance_adds_nothing(ev)
+        }
+        merger_outs = {
+            ev.id: ev.instrument_id
+            for ev in counted_rows
+            if ev.instrument_id in bought
+            and ev.id not in always_internal
+            and _is_merger_out(ev, ledger)
+        }
+
+    def left_out_with(internal: set[int]) -> dict[int, set[str]]:
         total: dict[int, set[str]] = {i: set(codes) for i, codes in base.items()}
         for out_id, contrib in pair_contrib.items():
-            if out_id in internal:
-                continue
-            for iid, codes in contrib.items():
-                total.setdefault(iid, set()).update(codes)
-        drop: set[int] = set()
-        by_out = {mv.out_event_id: mv for mv, _oev, _iev in merger_pairs}
-        for out_id in internal:
-            mv = by_out[out_id]
-            if total.get(mv.out_instrument_id) or total.get(mv.in_instrument_id):
-                drop.add(out_id)
+            if out_id not in internal:
+                for iid, codes in contrib.items():
+                    total.setdefault(iid, set()).update(codes)
+        for out_id, iid in merger_outs.items():
+            if out_id not in internal:
+                total.setdefault(iid, set()).add(CORPORATE_ACTION_SIDE)
+        return total
+
+    # Leaving one fund out takes the mergers into and out of it with it, along a whole chain.
+    internal: set[int] = {out_id for out_id, counted in pair_counted.items() if counted}
+    while True:
+        total = left_out_with(internal)
+        drop = {
+            mv.out_event_id
+            for mv, _oev, _iev in merger_pairs
+            if mv.out_event_id in internal
+            and (total.get(mv.out_instrument_id) or total.get(mv.in_instrument_id))
+        }
         if not drop:
             break
         internal -= drop
-    total = {i: set(codes) for i, codes in base.items()}
-    for out_id, contrib in pair_contrib.items():
-        if out_id in internal:
-            continue
-        for iid, codes in contrib.items():
-            total.setdefault(iid, set()).update(codes)
-    internal_ids = set(own_event_ids) | set(suppressed_share_credits) | nps_internal_ids
+    internal_ids = set(always_internal)
     for mv, _oev, _iev in merger_pairs:
         if mv.out_event_id in internal:
             internal_ids.update((mv.out_event_id, mv.in_event_id))
@@ -1042,6 +1070,13 @@ def twr_and_series(
                     flows_by_date[ev.trade_date] -= value
                 else:
                     flows_by_date[ev.trade_date] += value
+            continue
+        if _merger_out_event(ev) and inst.effective_kind == "mutual_fund":
+            # An outgoing merger row is internal only when its credit is internal too (handled
+            # above); otherwise it is money out at market value that day, not at a zero amount.
+            pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+            value = abs(ev.quantity) * pt.price if pt is not None else max(ZERO, ev.amount - ev.fees)
+            flows_by_date[ev.trade_date] -= value
             continue
         if ev.event_type in INFLOW_TYPES:
             flows_by_date[ev.trade_date] += _inflow_value(ledger, ev, pan=pan)

@@ -748,7 +748,7 @@ def test_switch_in_merger_with_entered_cost_counts_money_in_once(world: World) -
         world.acc_a,
         new,
         "SWITCH_IN_MERGER",
-        "2025-06-15",
+        "2019-05-03",
         "200",
         "800",
         detail={

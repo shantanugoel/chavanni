@@ -12,6 +12,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
+from chavanni.core.ledger.account_links import account_links, account_role
 from chavanni.core.ledger.engine import (
     connected_shares,
     fy_bounds,
@@ -1078,15 +1079,47 @@ def realized_gains(
     }
     # A sale after a same-day buy/sell match of the same person's shares depends on that
     # matching: the old lots are still there only because the same-day trade matched first.
-    # Same-day matching is not per account: one demat and one broker of a person are one FIFO
-    # queue, and an own transfer carries the lots. The dependence also carries through a saved
-    # merger/demerger (and a split with a new ISIN if the ids differ) in date order, old company
-    # to new company only, when the old share's first same-day day is on or before the ex-date.
-    first_speculative_day: dict[tuple[str, int], date] = {}
+    # One demat and its linked brokers are one FIFO queue; a same-day trade in a demat known to be
+    # separate does not affect the other demat's sales. An own transfer carries the lots, so the
+    # dependency follows accounts joined by a matched move. The dependence also carries through a
+    # saved merger/demerger (and a split with a new ISIN if the ids differ) in date order, old
+    # company to new company only, when the old share's first same-day day is on or before the
+    # ex-date.
+    links = account_links(ledger)
+    parent: dict[tuple[str, int], tuple[str, int]] = {}
+
+    def node(aid: int) -> tuple[str, int]:
+        acc = ledger.accounts.get(aid)
+        if acc is not None:
+            role = account_role(acc)
+            if role == "demat":
+                return ("demat", aid)
+            if role == "broker":
+                demat = links.demat_of(aid)
+                if demat is not None:
+                    return ("demat", demat)
+        return ("account", aid)
+
+    def root(key: tuple[str, int]) -> tuple[str, int]:
+        while parent.setdefault(key, key) != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    for mv in rep.matched_moves:
+        out_ev = events_by_id.get(mv.out_event_id)
+        in_ev = events_by_id.get(mv.in_event_id)
+        if out_ev is None or in_ev is None:
+            continue
+        a, b = root(node(out_ev.account_id)), root(node(in_ev.account_id))
+        if a != b:
+            parent[b] = a
+
+    first_speculative_day: dict[tuple[str, int, tuple[str, int]], date] = {}
     for sm in rep.speculative_matches:
         if sm.owner_pan != pan:
             continue
-        key = (pan, sm.instrument_id)
+        key = (pan, sm.instrument_id, root(node(sm.account_id)))
         earlier = first_speculative_day.get(key)
         if earlier is None or sm.trade_date < earlier:
             first_speculative_day[key] = sm.trade_date
@@ -1110,20 +1143,22 @@ def realized_gains(
     for _ in range(len(actions) + 2):
         changed = False
         for ex_date, _aid, source_id, target_id in actions:
-            old_key = (pan, source_id)
-            old_day = chained_speculative_day.get(old_key)
-            if old_day is None or old_day > ex_date:
-                continue
-            new_key = (pan, target_id)
-            current = chained_speculative_day.get(new_key)
-            if current is None or ex_date < current:
-                chained_speculative_day[new_key] = ex_date
-                changed = True
+            for (p_key, inst_id, group_key), old_day in list(chained_speculative_day.items()):
+                if p_key != pan or inst_id != source_id or old_day > ex_date:
+                    continue
+                new_key = (pan, target_id, group_key)
+                current = chained_speculative_day.get(new_key)
+                if current is None or ex_date < current:
+                    chained_speculative_day[new_key] = ex_date
+                    changed = True
         if not changed:
             break
 
-    def _same_day_matching_before(instrument_id: int, sell_date: date) -> bool:
-        first = chained_speculative_day.get((pan, instrument_id))
+    def _same_day_matching_before(
+        instrument_id: int, sell_date: date, account_id: int
+    ) -> bool:
+        key = (pan, instrument_id, root(node(account_id)))
+        first = chained_speculative_day.get(key)
         return first is not None and first <= sell_date
 
     # See docs/tax-rules.md#intraday-speculative (issue #16): speculative/intraday matches are
@@ -1255,7 +1290,7 @@ def realized_gains(
             if m.sell_event_id in order_sale_ids and "holding_undated_units" not in sp_rules_list:
                 sp_rules_list.append("holding_undated_units")
             if _same_day_matching_before(
-                m.instrument_id, m.sell_date
+                m.instrument_id, m.sell_date, m.account_id
             ) and "speculative_same_day" not in sp_rules_list:
                 sp_rules_list.append("speculative_same_day")
             if (
@@ -1376,7 +1411,7 @@ def realized_gains(
             ):
                 incomplete_rule_ids_list.append("holding_undated_units")
             if (
-                _same_day_matching_before(m.instrument_id, m.sell_date)
+                _same_day_matching_before(m.instrument_id, m.sell_date, m.account_id)
                 and "speculative_same_day" not in incomplete_rule_ids_list
             ):
                 incomplete_rule_ids_list.append("speculative_same_day")
@@ -1589,7 +1624,7 @@ def realized_gains(
         ):
             row_rule_ids.append("holding_undated_units")
         if (
-            _same_day_matching_before(m.instrument_id, m.sell_date)
+            _same_day_matching_before(m.instrument_id, m.sell_date, m.account_id)
             and "speculative_same_day" not in row_rule_ids
         ):
             row_rule_ids.append("speculative_same_day")

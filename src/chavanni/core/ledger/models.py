@@ -696,8 +696,12 @@ class CashBalanceState:
     # record (no balance, unknown opening composition, or credited after a full withdrawal).
     # Its taxable part is never treated as 0 (issue #22 fix round).
     unknown_interest: Decimal = ZERO
-    manual_valuation: Decimal | None = None
-    manual_valuation_date: date | None = None
+    # A stated balance (VALUATION) is the balance on its day: this is how far the last stated
+    # balance sits from the balance the rows add up to. Positive difference is explained by
+    # interest entered later; it stays part of the balance for every later row.
+    valuation_offset: Decimal = ZERO
+    valuation_date: date | None = None
+    valuation_note: str | None = None
     fy_employee_contrib: dict[str, Decimal] = field(default_factory=dict)
     fy_interest: dict[str, FyInterestSplit] = field(default_factory=dict)
     # Per EPF INTEREST event: the exact taxable/exempt split computed when that credit accrued
@@ -718,9 +722,8 @@ class CashBalanceState:
         return max(ZERO, self.total_contributions - self.total_withdrawals)
 
     @property
-    def balance(self) -> Decimal:
-        if self.manual_valuation is not None:
-            return self.manual_valuation
+    def row_balance(self) -> Decimal:
+        """What the contributions, withdrawals and interest rows add up to."""
         return (
             self.total_contributions
             - self.total_withdrawals
@@ -728,6 +731,10 @@ class CashBalanceState:
             + self.taxable_interest
             + self.unknown_interest
         )
+
+    @property
+    def balance(self) -> Decimal:
+        return self.row_balance + self.valuation_offset
 
 
 @dataclass(slots=True)

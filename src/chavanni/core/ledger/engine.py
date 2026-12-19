@@ -238,9 +238,49 @@ def _epf_phase(ev: LedgerEvent) -> int:
 
 
 def _epf_local_order_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
-    """Content-based same-day order for one EPF account (never entry order or ev.id)."""
+    """Same-day order for one EPF/PPF account.
+
+    Contributions, interest and withdrawals keep their content order. Two stated balances
+    (`VALUATION`) on one day count in the order they were entered or imported: the last one is
+    the balance on that day (issue #138).
+    """
     acc = ledger.accounts.get(ev.account_id)
-    return (ev.trade_date, _epf_phase(ev), event_content_hash(ev, acc))
+    phase = _epf_phase(ev)
+    if phase == 4:
+        return (ev.trade_date, phase, 0, ev.id, "")
+    return (ev.trade_date, phase, 1, 0, event_content_hash(ev, acc))
+
+
+def _provident_same_day_note(day: date, rows: Sequence[LedgerEvent]) -> str:
+    ordered = sorted(rows, key=lambda e: e.id)
+    winner = ordered[-1]
+    losers = ", ".join(_plain_decimal_text(e.amount) for e in ordered[:-1])
+    return (
+        f"Stated balances on {day.isoformat()}: {_plain_decimal_text(winner.amount)} "
+        f"(last entered or imported) counts; {losers} "
+        f"{'is' if len(ordered) == 2 else 'are'} ignored."
+    )
+
+
+def provident_valuation_note(ledger: Ledger, ev: LedgerEvent) -> str | None:
+    """The note on one of two or more stated EPF/PPF balances on the same day."""
+    if ev.event_type != "VALUATION":
+        return None
+    inst = ledger.instruments.get(ev.instrument_id)
+    if inst is None or inst.kind not in ("epf", "ppf"):
+        return None
+    rows = [
+        e
+        for e in ledger.events
+        if e.event_type == "VALUATION"
+        and e.account_id == ev.account_id
+        and e.instrument_id == ev.instrument_id
+        and e.trade_date == ev.trade_date
+        and e.trade_date <= ledger.as_of
+    ]
+    if len(rows) < 2:
+        return None
+    return _provident_same_day_note(ev.trade_date, rows)
 
 
 def _epf_account_content(ledger: Ledger, key: tuple[int, int]) -> tuple[object, ...]:
@@ -2855,16 +2895,24 @@ def _reorder_matched_day(
     matches: EventPairMatches,
     same_day_ids: set[int],
 ) -> list[LedgerEvent]:
-    """Reorder only same-day matched rows: out before in, after the sender's own purchases."""
+    """Reorder matched rows: out after the sender's own purchases, before any same-day credit.
+
+    An outgoing row whose credit is on a later day also runs after the purchases of its account
+    that day, so it finds the units in its own demat instead of leaving an unmatched disposal.
+    """
     day_ids = {ev.id for ev in day_events}
     by_id = {ev.id: ev for ev in day_events}
     moving: set[int] = set()
     links: list[tuple[int, int]] = []
     for out_id, in_id in matches.out_to_in.items():
-        if out_id in day_ids and out_id in same_day_ids and in_id in day_ids:
+        if out_id not in day_ids:
+            continue
+        if out_id in same_day_ids and in_id in day_ids:
             moving.update((out_id, in_id))
             links.append((out_id, in_id))
-    if not links:
+        elif in_id not in day_ids:
+            moving.add(out_id)
+    if not moving:
         return day_events
     original_pos = {ev.id: i for i, ev in enumerate(day_events)}
     rest = [ev for ev in day_events if ev.id not in moving]
@@ -2957,8 +3005,8 @@ def _ordered_replay_events(
         )
         cats[4].sort(key=lambda e: e.printed_date or day)
         for part in ([*cats[0], *cats[1], *cats[2], *cats[3]], cats[4]):
-            if matches is not None and same_day_ids:
-                part = _reorder_matched_day(part, matches, same_day_ids)
+            if matches is not None:
+                part = _reorder_matched_day(part, matches, same_day_ids or set())
             out.extend(part)
     return out
 
@@ -3934,8 +3982,21 @@ def _replay_core(
         # old, says nothing about what later interest is earned on.
         has_base = False
         # How far the last stated balance is from the balance of the rows. Interest entered later
-        # can explain a higher one; until then nobody knows what a withdrawal was made of.
+        # can explain a higher one when working out invested; the balance itself still rises by the
+        # interest (every later row counts from the stated balance).
         unexplained = ZERO
+        # Two or more stated balances on one day: say which one counts.
+        val_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
+        for v in evs:
+            if v.event_type == "VALUATION":
+                val_by_day[v.trade_date].append(v)
+        val_notes = [
+            _provident_same_day_note(day, rows)
+            for day, rows in sorted(val_by_day.items())
+            if len(rows) > 1
+        ]
+        if val_notes:
+            state.valuation_note = " ".join(val_notes)
         if inst.kind == "epf":
             state.epf_missing_employee_events = set(epf_missing_by_key.get(key, set()))
         cash_cps: list[Checkpoint] = []
@@ -3945,7 +4006,6 @@ def _replay_core(
                 net_in = state.net_invested
                 cash_cps.append((bal, net_in, bal, net_in, ZERO))
             if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
-                state.manual_valuation = None
                 state.total_contributions += ev.amount
                 if state.invested_known:
                     state.invested += ev.amount
@@ -3985,7 +4045,6 @@ def _replay_core(
                             state.fy_employee_contrib.get(fy, ZERO) + emp_ex + emp_tax
                         )
             elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
-                state.manual_valuation = None
                 balance_before = state.balance
                 state.total_withdrawals += ev.amount
                 if ev.amount > ZERO:
@@ -4014,7 +4073,6 @@ def _replay_core(
                     if exempt_corpus + unknown_corpus + taxable_corpus <= ZERO:
                         has_base = False
             elif ev.event_type == "INTEREST":
-                state.manual_valuation = None
                 if unexplained > ZERO:
                     unexplained = max(ZERO, unexplained - ev.amount)
                 if inst.kind == "epf":
@@ -4056,10 +4114,11 @@ def _replay_core(
                         taxable=prev.taxable, exempt=prev.exempt + ev.amount
                     )
             elif ev.event_type == "VALUATION":
-                state.manual_valuation = None
-                unexplained = ev.amount - state.balance
-                state.manual_valuation = ev.amount
-                state.manual_valuation_date = ev.trade_date
+                # A stated balance is the balance on its day. Every later row counts from it,
+                # and rows entered later with an earlier date are behind this baseline.
+                state.valuation_offset = ev.amount - state.row_balance
+                unexplained = state.valuation_offset
+                state.valuation_date = ev.trade_date
         while len(cash_cps) < n_cps:
             bal = state.balance
             net_in = state.net_invested
@@ -6405,14 +6464,14 @@ def compute_holdings(
                     scheme_basis_source=SOURCE_KIND,
                     cost_known=cost_known,
                     acquired_known=True,
-                    quality_note=(
-                        UNMATCHED_SALE_NOTE
-                        if unmatched_by_inst.get(inst_id)
-                        else (
+                    quality_note=_join_notes(
+                        UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None,
+                        (
                             "The withdrawal could not be split between contributions and interest, so invested is unknown."
                             if not cost_known
                             else None
-                        )
+                        ),
+                        *(s.valuation_note for s in states if s.valuation_note),
                     ),
                     unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),
                     pending_bonus_units=pending_units,

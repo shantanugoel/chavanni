@@ -7,7 +7,7 @@ import hashlib
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -352,6 +352,7 @@ def preview_statement(
     ask_depository: bool = True,
     account_overrides: Mapping[str, int] | None = None,
     account_pins: Mapping[str, int] | None = None,
+    joint_primary_account_ids: Collection[int] | None = None,
 ) -> ImportPreview:
     """Preview an already parsed statement. Undo replays stored statements through this.
 
@@ -376,7 +377,12 @@ def preview_statement(
     pins = clean_account_overrides(conn, account_pins)
     acc_by_key = {a.account_key: a for a in parsed.accounts}
     matching = parser_registry.match_accounts(
-        conn, parsed, confirmations, overrides, account_pins=pins
+        conn,
+        parsed,
+        confirmations,
+        overrides,
+        account_pins=pins,
+        joint_primary_account_ids=joint_primary_account_ids,
     )
     assumed_pan = matching.assumed_pan
     unconfirmed = matching.unconfirmed
