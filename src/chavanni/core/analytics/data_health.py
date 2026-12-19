@@ -1563,7 +1563,13 @@ def build_data_health(
                     )
                     where = f" ({', '.join(labels)})" if labels else ""
                     prefix = "Sales on " + ", ".join(dates) + where + "."
-                    bucket_detail = f"{prefix} {bucket_detail}" if bucket_detail else prefix
+                    clean = str(bucket_detail or "").strip()
+                    clean = clean.removeprefix("Not verified: ")
+                    sentence = "This sale may have used shares from another demat."
+                    if clean.startswith(sentence):
+                        prefix = prefix[:-1] + " may have used shares from another demat."
+                        clean = clean[len(sentence) :].strip()
+                    bucket_detail = f"{prefix} {clean}".strip() if clean else prefix
             if (
                 code == SALE_PRICE_UNKNOWN
                 and bucket_detail

@@ -30,6 +30,10 @@ from chavanni.core.ledger.settlement import (
 LINK_UNVERIFIED_REASON = (
     "This sale may have used shares from another demat. Choose the demat of {broker} in Settings."
 )
+LINK_UNVERIFIED_HOLDING_REASON = (
+    "This holding's cost may depend on shares from another demat. "
+    "Choose the demat of {broker} in Settings."
+)
 
 
 def account_role(acc: Account) -> str:
@@ -103,6 +107,7 @@ class AccountLinks:
         self._info: dict[int, LinkInfo] = {}
         self._labels: dict[int, str] = {}
         self._reasons: dict[int, str] = {}
+        self._holding_reasons: dict[int, str] = {}
 
     def _demats_for(self, pan: str | None) -> tuple[int, ...]:
         if not pan:
@@ -122,14 +127,14 @@ class AccountLinks:
         if self._proven is not None:
             return self._proven
         accounts = self.ledger.accounts
-        source_map = self.ledger.memo.get("_source_events")
+        source_map = self.ledger.source_events or self.ledger.memo.get("_source_events")
         events = (
             list(source_map.values())
             if isinstance(source_map, Mapping) and source_map
             else [ev for ev in self.ledger.events if ev.event_type != "REVERSAL"]
         )
         by_id = {ev.id: ev for ev in events}
-        matches = self.ledger.memo.get("_settlement_matches")
+        matches = self.ledger.settlement_matches or self.ledger.memo.get("_settlement_matches")
         if not isinstance(matches, Mapping):
             if not any(
                 isinstance(ev.detail, dict)
@@ -240,6 +245,18 @@ class AccountLinks:
             return acc.id
         return self.info(account_id).demat_id
 
+    def proven_demat(self, account_id: int) -> int | None:
+        """The demat the files prove for this broker, even when a stored choice overrides it."""
+        acc = self.ledger.accounts.get(account_id)
+        if (
+            acc is None
+            or not _live(acc)
+            or account_role(acc) != "broker"
+            or not acc.owner_pan
+        ):
+            return None
+        return self._proven_links().get(account_id)
+
     def source(self, account_id: int) -> str | None:
         return self.info(account_id).source
 
@@ -327,6 +344,15 @@ class AccountLinks:
         label = self.label(broker_id) or f"account {broker_id}"
         reason = "Not verified: " + LINK_UNVERIFIED_REASON.format(broker=label)
         self._reasons[broker_id] = reason
+        return reason
+
+    def holding_reason_for(self, broker_id: int) -> str:
+        cached = self._holding_reasons.get(broker_id)
+        if cached is not None:
+            return cached
+        label = self.label(broker_id) or f"account {broker_id}"
+        reason = "Not verified: " + LINK_UNVERIFIED_HOLDING_REASON.format(broker=label)
+        self._holding_reasons[broker_id] = reason
         return reason
 
     def label(self, account_id: int) -> str:
@@ -423,46 +449,69 @@ def set_account_link(
 
 
 @dataclass(frozen=True, slots=True)
-class LinkReplayPlan:
-    """How unknown broker links are tried for one replay (issue #154)."""
+class ShareLinkGroup:
+    """One person's holding group (a share and shares joined to it) with unknown broker links."""
 
-    # Per person PAN: the possible assignment maps (broker -> demat) to try.
-    combos_by_pan: dict[str, tuple[dict[int, int], ...]]
-    # Brokers whose combinations exceed 8: every sale of theirs is not verified.
-    unverified_brokers: frozenset[int]
-    # Unknown brokers that can matter for a person (for naming a sale's question).
-    brokers_by_pan: dict[str, tuple[int, ...]]
+    owner_pan: str
+    instruments: frozenset[int]
+    # Unknown brokers of the holder with rows of this share group, in account order.
+    brokers: tuple[int, ...]
+    # All possible demat assignments for these brokers (empty when too_many).
+    combos: tuple[dict[int, int], ...]
+    too_many: bool
+
+
+@dataclass(frozen=True, slots=True)
+class LinkReplayPlan:
+    """The possible demat choices to replay for unknown broker links, per holding group."""
+
+    groups: tuple[ShareLinkGroup, ...]
 
     @property
-    def runs(self) -> int:
-        return max((len(c) for c in self.combos_by_pan.values()), default=1)
-
-    def forced_for_run(self, run: int) -> dict[int, int | None]:
-        forced: dict[int, int | None] = {b: None for b in self.unverified_brokers}
-        for combos in self.combos_by_pan.values():
-            combo = combos[run % len(combos)]
-            forced.update(combo)
-        return forced
+    def needs_plan(self) -> bool:
+        return bool(self.groups)
 
 
 _DISPOSAL_TYPES = frozenset(
     {"SELL", "REDEMPTION", "SWITCH_OUT", "SWITCH_OUT_MERGER", "TRANSFER_OUT"}
 )
+_ACQUISITION_TYPES = frozenset(
+    {
+        "OPENING_LOT",
+        "BUY",
+        "DIVIDEND_REINVEST",
+        "SWITCH_IN",
+        "SWITCH_IN_MERGER",
+        "SEGREGATION",
+        "SGB_ISSUE",
+        "TRANSFER_IN",
+        "RSU_VEST",
+    }
+)
 
 
 def _share_groups(ledger: Ledger) -> dict[int, frozenset[int]]:
-    """Shares joined by saved mergers and demergers, in either direction."""
+    """Shares joined by saved mergers, demergers, ISIN changes and ISIN links."""
     joined: dict[int, set[int]] = defaultdict(set)
     for iid, actions in ledger.corporate_actions.items():
         for ca in actions:
             if (
-                ca.action_kind in ("MERGER", "DEMERGER")
+                ca.action_kind in ("MERGER", "DEMERGER", "ISIN_CHANGE")
                 and ca.new_instrument_id is not None
                 and int(ca.new_instrument_id) in ledger.instruments
             ):
                 target = int(ca.new_instrument_id)
                 joined[iid].add(target)
                 joined[target].add(iid)
+    raw_links = ledger.instrument_links or ledger.memo.get("_instrument_links")
+    if isinstance(raw_links, (list, tuple)):
+        for entry in raw_links:
+            if len(entry) < 2:
+                continue
+            old_id, new_id = int(entry[0]), int(entry[1])
+            if old_id in ledger.instruments and new_id in ledger.instruments:
+                joined[old_id].add(new_id)
+                joined[new_id].add(old_id)
     groups: dict[int, frozenset[int]] = {}
     for iid in ledger.instruments:
         if iid in groups:
@@ -482,11 +531,16 @@ def _share_groups(ledger: Ledger) -> dict[int, frozenset[int]]:
 
 
 def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
-    """The possible demat choices to replay for unknown broker links, if any can matter."""
-    base = account_links(ledger)
-    # Fast path: with no person having both a broker and two demats, no link can be unknown.
+    """The possible demat choices to replay for unknown broker links, per holding group.
+
+    Only a share (and the shares joined to it) with rows in at least one unlinked broker and
+    whose purchases are in more than one demat group can depend on a broker's demat. The
+    combinations are counted per holding group, only with the unlinked brokers that have rows
+    of that share (or a joined share).
+    """
+    # Fast path: with no person having more than one live demat, no link needs choosing.
     demats_by_pan: dict[str, int] = defaultdict(int)
-    brokers_by_pan_active: set[str] = set()
+    brokers_by_pan: set[str] = set()
     for acc in ledger.accounts.values():
         if not _live(acc) or not acc.owner_pan:
             continue
@@ -494,70 +548,87 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
         if role == "demat":
             demats_by_pan[acc.owner_pan] += 1
         elif role == "broker":
-            brokers_by_pan_active.add(acc.owner_pan)
-    if not any(demats_by_pan.get(pan, 0) > 1 for pan in brokers_by_pan_active):
+            brokers_by_pan.add(acc.owner_pan)
+    if not any(demats_by_pan.get(pan, 0) > 1 for pan in brokers_by_pan):
         return None
-    has_events: set[tuple[int, int]] = set()
-    disposals: set[tuple[int, int]] = set()
+    base = account_links(ledger)
+    share_groups = _share_groups(ledger)
+
+    rows: dict[tuple[str, frozenset[int]], set[int]] = defaultdict(set)
+    acquisitions: dict[tuple[str, frozenset[int]], set[tuple[str, int]]] = defaultdict(set)
+    acquisition_accounts: dict[tuple[str, frozenset[int]], set[int]] = defaultdict(set)
+    disposals: set[tuple[str, frozenset[int]]] = set()
     for ev in ledger.events:
         if ev.trade_date > cutoff or ev.event_type == "REVERSAL":
             continue
         acc = ledger.accounts.get(ev.account_id)
         inst = ledger.instruments.get(ev.instrument_id)
-        if acc is None or inst is None or inst.kind not in POOLED_INSTRUMENT_KINDS:
-            continue
-        if not _live(acc):
-            continue
-        key = (ev.account_id, ev.instrument_id)
-        has_events.add(key)
-        if ev.event_type in _DISPOSAL_TYPES:
-            disposals.add(key)
-    share_groups = _share_groups(ledger)
-    unknown_by_pan: dict[str, list[int]] = defaultdict(list)
-    for acc in sorted(ledger.accounts.values(), key=_account_key):
         if (
-            not _live(acc)
-            or account_role(acc) != "broker"
+            acc is None
+            or inst is None
             or not acc.owner_pan
+            or not _live(acc)
+            or inst.kind not in POOLED_INSTRUMENT_KINDS
+            or account_role(acc) not in ("demat", "broker")
         ):
             continue
-        info = base.info(acc.id)
-        if not info.unknown:
+        group = share_groups.get(ev.instrument_id, frozenset({ev.instrument_id}))
+        key = (acc.owner_pan, group)
+        rows[key].add(acc.id)
+        if ev.event_type in _ACQUISITION_TYPES:
+            acquisition_accounts[key].add(acc.id)
+            role = account_role(acc)
+            if role == "demat":
+                account_group = ("demat", acc.id)
+            else:
+                demat = base.info(acc.id).demat_id
+                account_group = (
+                    ("demat", demat) if demat is not None else ("account", acc.id)
+                )
+            acquisitions[key].add(account_group)
+        if ev.event_type in _DISPOSAL_TYPES:
+            disposals.add(key)
+
+    groups: list[ShareLinkGroup] = []
+    for key in sorted(rows, key=lambda k: (k[0], sorted(k[1]))):
+        pan, share_group = key
+        if key not in disposals or (
+            len(acquisitions.get(key, ())) <= 1
+            and len(acquisition_accounts.get(key, ())) <= 1
+        ):
             continue
-        demats = info.possible_demats
-        broker_instruments = {
-            iid for (aid, iid) in has_events if aid == acc.id
-        }
-        relevant = False
-        for iid in broker_instruments:
-            for share in share_groups.get(iid, frozenset({iid})):
-                key_b = (acc.id, share)
-                candidate_keys = [(d, share) for d in demats]
-                if key_b not in has_events and not any(
-                    k in has_events for k in candidate_keys
-                ):
-                    continue
-                if key_b in disposals or any(k in disposals for k in candidate_keys):
-                    relevant = True
-                    break
-            if relevant:
-                break
-        if relevant:
-            unknown_by_pan[acc.owner_pan].append(acc.id)
-    if not unknown_by_pan:
-        return None
-    combos_by_pan: dict[str, tuple[dict[int, int], ...]] = {}
-    unverified: set[int] = set()
-    brokers_by_pan: dict[str, tuple[int, ...]] = {}
-    for pan, brokers in sorted(unknown_by_pan.items()):
-        brokers = sorted(brokers, key=lambda bid: _account_key(ledger.accounts[bid]))
-        brokers_by_pan[pan] = tuple(brokers)
-        choices = [base.info(b).possible_demats for b in brokers]
+        brokers = tuple(
+            sorted(
+                (
+                    aid
+                    for aid in rows[key]
+                    if _live(ledger.accounts.get(aid))
+                    and account_role(ledger.accounts[aid]) == "broker"
+                    and base.info(aid).unknown
+                ),
+                key=lambda aid: _account_key(ledger.accounts[aid]),
+            )
+        )
+        if not brokers:
+            continue
+        choices = [base.info(broker_id).possible_demats for broker_id in brokers]
         count = 1
-        for c in choices:
-            count *= len(c)
-        if count > 8:
-            unverified.update(brokers)
+        too_many = False
+        for candidates in choices:
+            count *= max(1, len(candidates))
+            if count > 8:
+                too_many = True
+                break
+        if too_many:
+            groups.append(
+                ShareLinkGroup(
+                    owner_pan=pan,
+                    instruments=share_group,
+                    brokers=brokers,
+                    combos=(),
+                    too_many=True,
+                )
+            )
             continue
         combos: list[dict[int, int]] = []
         todo: list[dict[int, int]] = [{}]
@@ -568,9 +639,15 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
                     next_todo.append({**combo, broker_id: demat})
             todo = next_todo
         combos = todo
-        combos_by_pan[pan] = tuple(combos)
-    return LinkReplayPlan(
-        combos_by_pan=combos_by_pan,
-        unverified_brokers=frozenset(unverified),
-        brokers_by_pan=brokers_by_pan,
-    )
+        groups.append(
+            ShareLinkGroup(
+                owner_pan=pan,
+                instruments=share_group,
+                brokers=brokers,
+                combos=tuple(combos),
+                too_many=False,
+            )
+        )
+    if not groups:
+        return None
+    return LinkReplayPlan(groups=tuple(groups))

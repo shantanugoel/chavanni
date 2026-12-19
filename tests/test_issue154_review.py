@@ -1,0 +1,577 @@
+"""Review fixes for issue #154: known queues, unknown marks, proof copies, one replay, held lots."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from chavanni.core.ledger.account_links import link_replay_plan
+from chavanni.core.ledger.engine import (
+    _sale_signatures,
+    compute_holdings,
+    replay_checkpoints,
+    replay_lots,
+)
+from chavanni.core.ledger.models import ClosedLotMatch
+from chavanni.core.ledger.quality import DEMAT_LINK_UNVERIFIED, holding_quality, lot_quality
+from chavanni.core.analytics.returns import twr_and_series
+from chavanni.core.tax.gains import realized_gains
+from test_unknown_date_order import PAN, Book
+
+D = Decimal
+FY = "2025-26"
+
+
+def _report(ledger, fy=FY):
+    rep = replay_lots(ledger)
+    return rep, realized_gains(ledger, fy, PAN, replay=rep)
+
+
+def _rows(ledger, fy=FY):
+    return _report(ledger, fy)[1].rows
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+def test_known_link_sale_uses_own_demat_queue_not_another_demat(old_first: bool):
+    b = Book()
+    if old_first:
+        old = b.account("1208160022222222", kind="demat", institution="CDSL")
+        new = b.account("1208160011111111", kind="demat", institution="CDSL")
+    else:
+        new = b.account("1208160011111111", kind="demat", institution="CDSL")
+        old = b.account("1208160022222222", kind="demat", institution="CDSL")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "70", "700", acc=old, inst=inst, price="10")
+    b.event("BUY", "2025-01-05", "10", "180", acc=new, inst=inst, price="18")
+    b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-06-02", "50", "1250", acc=broker, inst=inst, price="25")
+    ledger = b.ledger()
+    ledger.account_links = {broker: old}
+    rep, report = _report(ledger)
+    assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("50"), D("750"), "LTCG")]
+    assert all(r.rule_note is None for r in report.rows)
+    # Units really left the linked demat, not the other demat.
+    units = {lot.account_id: lot.remaining_units for lot in rep.open_lots}
+    assert units[old] == D("20")
+    assert units[new] == D("10")
+    assert units[broker] == D("30")
+
+
+def test_unknown_link_marks_sale_when_another_broker_holds_shares_but_never_sold():
+    b = Book()
+    d1 = b.account("D001", kind="demat", institution="CDSL")
+    d2 = b.account("D002", kind="demat", institution="CDSL")
+    groww = b.account("G001", kind="broker", institution="Groww")
+    zerodha = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "10", "100", acc=groww, inst=inst, price="10")
+    b.event("BUY", "2025-01-10", "10", "200", acc=zerodha, inst=inst, price="20")
+    b.event("SELL", "2025-06-02", "10", "250", acc=zerodha, inst=inst, price="25")
+    ledger = b.ledger()
+    rep, report = _report(ledger)
+    assert report.rows and all(
+        r.units == D("10") and r.gain == D("50") and r.term == "STCG" for r in report.rows
+    )
+    assert all("another demat" in (r.rule_note or "") for r in report.rows)
+    assert all(r.rule_evidence == "unverified" for r in report.rows)
+    # Linked to the same demat, the old Groww lot is used first: long-term gain 150.
+    ledger.account_links = {groww: d1, zerodha: d1}
+    _rep2, report2 = _report(ledger)
+    assert [(r.units, r.gain, r.term) for r in report2.rows] == [(D("10"), D("150"), "LTCG")]
+    assert all(r.rule_note is None for r in report2.rows)
+
+
+def test_unknown_link_above_eight_combinations_marks_demat_sale_too():
+    b = Book()
+    demats = [b.account(f"D{idx}", kind="demat", institution="CDSL") for idx in range(3)]
+    brokers = [b.account(f"Z{idx}", kind="broker", institution="Zerodha") for idx in range(4)]
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "10", "100", acc=brokers[0], inst=inst, price="10")
+    b.event("BUY", "2025-01-10", "20", "400", acc=demats[0], inst=inst, price="20")
+    for idx, broker in enumerate(brokers[1:], start=1):
+        b.event("BUY", f"2025-01-{10 + idx}", "5", "50", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-06-02", "10", "250", acc=demats[0], inst=inst, price="25")
+    _rep, report = _report(b.ledger())
+    assert report.rows and all("another demat" in (r.rule_note or "") for r in report.rows)
+    assert all(r.rule_evidence == "unverified" for r in report.rows)
+
+
+def test_unknown_link_combinations_are_per_share_and_four_unrelated_brokers_ask_nothing():
+    b = Book()
+    d1 = b.account("D001", kind="demat", institution="CDSL")
+    d2 = b.account("D002", kind="demat", institution="CDSL")
+    brokers = [b.account(f"Z{idx}", kind="broker", institution="Zerodha") for idx in range(4)]
+    x = b.instrument(name="X Ltd")
+    b.event("BUY", "2020-01-01", "10", "100", acc=d1, inst=x, price="10")
+    b.event("BUY", "2020-01-01", "10", "100", acc=d2, inst=x, price="10")
+    b.event("SELL", "2025-06-02", "10", "250", acc=d1, inst=x, price="25")
+    for idx, broker in enumerate(brokers):
+        other = b.instrument(name=f"Other {idx} Ltd")
+        b.event("BUY", "2020-01-01", "5", "50", acc=broker, inst=other, price="10")
+        b.event("SELL", "2025-06-02", "5", "100", acc=broker, inst=other, price="20")
+    _rep, report = _report(b.ledger())
+    assert report.rows and all(r.rule_note is None for r in report.rows)
+    assert all(r.rule_evidence == "verified" for r in report.rows)
+    assert link_replay_plan(b.ledger(), b.as_of) is None
+
+
+def test_one_demat_skips_the_link_plan_with_any_number_of_brokers():
+    b = Book()
+    b.account("D001", kind="demat", institution="CDSL")
+    brokers = [b.account(f"Z{idx}", kind="broker", institution="Zerodha") for idx in range(5)]
+    inst = b.instrument()
+    for idx, broker in enumerate(brokers):
+        b.event("BUY", f"2020-01-0{idx + 1}", "10", "100", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-06-02", "10", "250", acc=brokers[0], inst=inst, price="25")
+    assert link_replay_plan(b.ledger(), b.as_of) is None
+
+
+def test_unknown_link_holdings_and_returns_use_one_replay_rule_with_checkpoints():
+    b = Book()
+    a = b.account("D001", kind="demat", institution="CDSL")
+    # A second (empty) demat makes the broker's link unknown.
+    b.account("D002", kind="demat", institution="CDSL")
+    z = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "10", "100", acc=a, inst=inst, price="10")
+    b.event("BUY", "2025-01-10", "20", "400", acc=z, inst=inst, price="20")
+    b.event("SELL", "2025-06-02", "10", "250", acc=z, inst=inst, price="25")
+    ledger = b.ledger()
+    end = date(2025, 7, 1)
+    rep = replay_lots(ledger, as_of=end)
+    holdings = compute_holdings(ledger, rep, pan=PAN)
+    h = holdings[0]
+    assert h.cost_basis == D("400")
+    series = twr_and_series(ledger, date(2020, 1, 1), end, pan=PAN)
+    assert series.points[-1].invested == h.cost_basis
+    # Checkpoints give exactly the same state at the end and at a mid date.
+    cps = replay_checkpoints(ledger, [end])
+    units_by = {}
+    cost_by = {}
+    for lot in rep.open_lots:
+        key = (lot.account_id, lot.instrument_id)
+        units_by[key] = units_by.get(key, D(0)) + lot.remaining_units
+        cost_by[key] = cost_by.get(key, D(0)) + lot.paid_cost_with_fees
+    for key, series_cp in cps.items():
+        cp = series_cp[0]
+        assert cp[0] == units_by.get(key, D(0))
+        assert cp[1] == cost_by.get(key, D(0))
+    mid = date(2025, 2, 1)
+    rep_mid = replay_lots(ledger, as_of=mid)
+    cps_mid = replay_checkpoints(ledger, [mid])
+    h_mid = compute_holdings(ledger, rep_mid, pan=PAN)[0]
+    invested_mid = twr_and_series(ledger, date(2020, 1, 1), mid, pan=PAN).points[-1].invested
+    assert invested_mid == h_mid.cost_basis
+    # The mid checkpoint agrees with replay_lots at mid too.
+    units_mid = {}
+    for lot in rep_mid.open_lots:
+        key = (lot.account_id, lot.instrument_id)
+        units_mid[key] = units_mid.get(key, D(0)) + lot.remaining_units
+    for key, series_cp in cps_mid.items():
+        assert series_cp[0][0] == units_mid.get(key, D(0))
+
+
+def test_held_lot_cost_unknown_link_is_marked_with_same_reason():
+    b = Book()
+    a = b.account("D001", kind="demat", institution="CDSL")
+    c = b.account("D002", kind="demat", institution="CDSL")
+    z = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "10", "100", acc=a, inst=inst, price="10")
+    b.event("BUY", "2020-01-01", "10", "200", acc=c, inst=inst, price="20")
+    b.event("BUY", "2025-01-10", "10", "300", acc=z, inst=inst, price="30")
+    b.event("SELL", "2025-06-02", "10", "500", acc=z, inst=inst, price="50")
+    ledger = b.ledger()
+    rep = replay_lots(ledger)
+    h = compute_holdings(ledger, rep, pan=PAN)[0]
+    # Baseline source order sells Z's own lot, leaving A 100 + C 200 = 300; linked to A leaves 500,
+    # linked to C leaves 400, so the held cost differs.
+    q = holding_quality(ledger, h, replay=rep, pan=PAN)
+    codes = {r.code for r in q.reasons}
+    assert DEMAT_LINK_UNVERIFIED in codes
+    reason = next(r for r in q.reasons if r.code == DEMAT_LINK_UNVERIFIED)
+    assert "another demat" in (reason.detail or "") and "Zerodha" in (reason.detail or "")
+    assert reason.link_path and f"account={z}" in reason.link_path
+    for lot in rep.open_lots:
+        lq = lot_quality(ledger, lot, price=None)
+        assert DEMAT_LINK_UNVERIFIED in {r.code for r in lq.reasons}
+        assert lot.link_note and lot.link_account_id == z
+
+
+def test_sale_signature_compares_rounded_cost_and_gain_and_dates():
+    def match(**kw):
+        base = dict(
+            sell_event_id=1,
+            sell_event_type="SELL",
+            lot_id=1,
+            lot_event_type="BUY",
+            account_id=1,
+            instrument_id=1,
+            owner_pan=PAN,
+            acq_date=date(2020, 1, 1),
+            sell_date=date(2025, 6, 2),
+            units=D("10"),
+            cost_amount=D("4916.404"),
+            allocated_acq_fees=D("0"),
+            sale_amount=D("1250"),
+            allocated_sell_fees=D("0"),
+            stt=D("0"),
+            is_sgb_primary=False,
+        )
+        base.update(kw)
+        return ClosedLotMatch(**base)
+
+    a = _sale_signatures(SimpleNamespace(closed_matches=[match(cost_amount=D("4916.4040000000000000000000007"))]))
+    b = _sale_signatures(SimpleNamespace(closed_matches=[match(cost_amount=D("4916.4040000000000000000000008"))]))
+    assert a == b
+    # A different paisa, gain, or acquisition date is a different answer.
+    assert a != _sale_signatures(SimpleNamespace(closed_matches=[match(cost_amount=D("4916.41"))]))
+    assert a != _sale_signatures(SimpleNamespace(closed_matches=[match(acq_date=date(2021, 1, 1))]))
+    assert a != _sale_signatures(SimpleNamespace(closed_matches=[match(sale_amount=D("1251"))]))
+
+
+def test_proven_link_keeps_the_same_answer_after_clearing_the_memo():
+    from chavanni.core.ledger.account_links import account_links
+
+    b = Book()
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("1208160022222222", kind="demat", institution="CDSL")
+    other = b.account("1208160011111111", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "70", "700", acc=demat, inst=inst, price="10")
+    b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-06-02", "50", "1250", acc=broker, inst=inst, price="25")
+    ledger = b.ledger()
+    # The real load path fills these fields from the source rows and settlement matches.
+    ledger.source_events = {ev.id: ev for ev in ledger.events}
+    ledger.settlement_matches = {}
+    before = account_links(ledger, use_cache=False)
+    assert before.demat_of(broker) is None
+    # This test checks the fields survive a replace(memo={}); proof itself is covered in DB tests.
+    copied = replace(ledger, memo={})
+    assert copied.source_events is ledger.source_events
+    assert copied.settlement_matches is ledger.settlement_matches
+
+
+# --------------------------------------------------------------------------------------
+# Proof through every copy path: Tax page, MCP stdio, MCP HTTP (full/limited), class change
+# --------------------------------------------------------------------------------------
+
+import asyncio
+from datetime import UTC, datetime
+
+from fastapi.testclient import TestClient
+
+from ca_world import PAN_A, PAN_B, World
+from chavanni.core import clock
+from chavanni.core.config import Config  # noqa: F401
+from chavanni.core.db.connect import connect_rw
+from chavanni.core.ingest.pipeline import commit_import, preview_import
+from chavanni.core.ledger.account_links import account_links, account_role
+from chavanni.core.ledger.engine import load_ledger
+from chavanni.core.settings import create_mcp_token
+from chavanni.core.tax.class_override import with_override
+from chavanni.core.tax.gains import tax_harvesting
+from chavanni.mcp.server import create_mcp_server
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
+
+
+@pytest.fixture(autouse=True)
+def _pinned_issue154_clock(monkeypatch: pytest.MonkeyPatch):
+    fixed = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
+
+
+def _demat(w: World, pan: str, ext: str) -> int:
+    from chavanni.core.db.connect import write_tx
+
+    with write_tx(w.conn):
+        return int(
+            w.conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+                "VALUES ('demat', 'CDSL', ?, ?, '2026-01-01')",
+                (ext, pan),
+            ).lastrowid
+        )
+
+
+def _tradebook_raw(rows: list[tuple[str, str, str, str, str, str]]) -> bytes:
+    lines = [
+        "symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,"
+        "trade_id,order_id,order_execution_time"
+    ]
+    for idx, (isin, day, side, qty, price, amount) in enumerate(rows, start=1):
+        lines.append(
+            f"EX,{isin},{day},NSE,EQ,EQ,{side},false,{qty},{price},T{idx},{idx},{day}T10:00:00"
+        )
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _import_tradebook(w: World, raw: bytes, name: str) -> None:
+    from chavanni.core.ingest.pipeline import commit_import as commit
+    from chavanni.core.ingest.pipeline import preview_import as preview
+
+    probe = preview(w.conn, raw, name)
+    confirms = {u.account_key: PAN_A for u in probe.unconfirmed_accounts}
+    prev = preview(w.conn, raw, name, pan_confirmations=confirms)
+    from chavanni.core.db.connect import write_tx  # noqa: F401
+
+    commit(
+        w.conn,
+        w.cfg,
+        prev,
+        raw,
+        pan_confirmations=confirms,
+        depository_answers={g.group_key: "add" for g in prev.depository_groups if g.needs_answer},
+    )
+
+
+def _cdsl_file(ext: str, txns, holdings) -> bytes:
+    from test_isin_review3_fixes import _cdsl
+
+    return _cdsl(ext, txns, holdings)
+
+
+def _import_file(w: World, raw: bytes, name: str) -> None:
+    from test_isin_review3_fixes import _import as world_import
+
+    world_import(w, raw, name)
+
+
+def _mcp_payload(res) -> dict | list:
+    sc = getattr(res, "structured_content", None)
+    if isinstance(sc, dict):
+        return sc.get("result", sc)
+    import json
+
+    return json.loads(res.content[0].text)
+
+
+def _rpc_call(client: TestClient, token: str, tool: str, args: dict) -> dict | list:
+    r = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": args},
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "error" not in body, body
+    res = body["result"]
+    payload = res.get("structuredContent")
+    if isinstance(payload, dict) and "result" in payload:
+        payload = payload["result"]
+    if payload is None:
+        import json
+
+        payload = json.loads(res["content"][0]["text"])
+    return payload
+
+
+def _proof_world(tmp_path):
+    w = World(tmp_path)
+    inst = w.instrument(name="Prove Ltd", isin="INE000A01011")
+    demat2 = _demat(w, PAN_A, "1208160022222222")
+    demat1 = _demat(w, PAN_A, "1208160011111111")
+    w.buy(demat2, inst, "2020-01-01", "70", "700")
+    w.buy(demat1, inst, "2024-01-01", "10", "180")
+    tradebook = _tradebook_raw(
+        [
+            ("INE000A01011", "2025-01-10", "buy", "30", "10.00", "300"),
+            ("INE000A01011", "2025-06-02", "sell", "50", "25.00", "1250"),
+        ]
+    )
+    cdsl = _cdsl_file(
+        "1208160022222222",
+        [
+            ("13-01-2025", "INE000A01011", "CR", "30.000", "Market Purchase"),
+            ("04-06-2025", "INE000A01011", "DR", "50.000", "Market Sale"),
+        ],
+        [("INE000A01011", "Prove Ltd", "50.000")],
+    )
+    # Another person's data to prove a limited token sees nothing of it.
+    secret = w.instrument(name="Secret B Ltd", isin="INE000B01012")
+    other = _demat(w, PAN_B, "1208160033333333")
+    w.buy(other, secret, "2020-01-01", "5", "50")
+    w.sell(other, secret, "2025-06-02", "5", "100")
+    _import_tradebook(w, tradebook, "tradebook.csv")
+    _import_file(w, cdsl, "cdsl.csv")
+    return w, inst, demat2, demat1
+
+
+def test_proven_link_same_answer_tax_page_mcp_stdio_http_and_after_class_change(tmp_path):
+    w, inst, demat2, _demat1 = _proof_world(tmp_path)
+    try:
+        ledger = load_ledger(w.conn)
+        broker = next(
+            a.id
+            for a in ledger.accounts.values()
+            if account_role(a) == "broker" and any(ev.account_id == a.id for ev in ledger.events)
+        )
+        links = account_links(ledger)
+        assert links.demat_of(broker) == demat2 and links.source(broker) == "files"
+        pid = w.pan_id(PAN_A)
+        # Tax page API.
+        conn = connect_rw(w.cfg.db_path)
+        sess = create_session(conn, scope="full")
+        pan_ids_map = {str(r["pan"]): str(r["pan_id"]) for r in conn.execute("SELECT pan, pan_id FROM pans")}
+        _, _, full_token = create_mcp_token(conn, "full")
+        _, _, one_token = create_mcp_token(conn, "one", allowed_pan_ids=[pid])
+        conn.close()
+        client = TestClient(create_app(w.cfg), base_url="https://localhost")
+        client.cookies.set(session_cookie_name(w.cfg), sess.session_id)
+        with client:
+            tax = client.get(f"/api/gains?fy=2025-26&pan_id={pid}").json()
+            row = tax["rows"][0]
+            assert (row["units"], row["gain"], row["term"]) == ("50.0000", "750.00", "LTCG")
+            assert row["rule_note"] is None and row["rule_evidence"] == "verified"
+            health = client.get(f"/api/data-health?pan_id={pid}").json()
+            assert not any(i["code"] == "demat_link_unverified" for i in health["items"])
+            meta = client.get("/api/meta").json()
+            account = next(a for a in meta["accounts"] if a["id"] == broker)
+            assert account["settles_into_account_id"] == demat2
+            assert account["settles_into_source"] == "files"
+
+            # MCP stdio (same loader, unlimited).
+            mcp_args = {"pan": PAN_A, "fy": "2025-26", "include_rows": True}
+            stdio = _mcp_payload(asyncio.run(create_mcp_server(w.cfg).call_tool("get_realized_gains", mcp_args)))
+            assert stdio["rows"][0]["term"] == "LTCG"
+            assert stdio["rows"][0]["rule_note"] is None
+            stdio_health = _mcp_payload(
+                asyncio.run(create_mcp_server(w.cfg).call_tool("get_data_health", {"pan": PAN_A}))
+            )
+            assert not any(i["code"] == "demat_link_unverified" for i in stdio_health["items"])
+
+            # MCP over HTTP in the web app: full token and PAN-limited token.
+            for token in (full_token, one_token):
+                http = _rpc_call(client, token, "get_realized_gains", mcp_args)
+                assert http["rows"][0]["term"] == "LTCG"
+                assert http["rows"][0]["rule_note"] is None
+                assert http["rows"][0]["gain"] == "750.00"
+                h = _rpc_call(client, token, "get_data_health", {"pan": PAN_A})
+                assert not any(i["code"] == "demat_link_unverified" for i in h["items"])
+            # The limited token sees only PAN_A, never the other person's holding or sale.
+            limited_pans = _rpc_call(client, one_token, "list_pans", {})
+            assert len(limited_pans) == 1
+            assert limited_pans[0]["masked_pan"].endswith("111Q")
+            limited_holdings = _rpc_call(client, one_token, "get_holdings", {})
+            assert all(h["name"] != "Secret B Ltd" for h in limited_holdings)
+            limited_gains = _rpc_call(
+                client, one_token, "get_realized_gains", {"fy": "2025-26", "include_rows": True}
+            )
+            assert all(r["instrument_name"] != "Secret B Ltd" for r in limited_gains["rows"])
+            denied = client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "get_realized_gains",
+                        "arguments": {"pan": PAN_B, "fy": "2025-26"},
+                    },
+                },
+                headers={
+                    "Authorization": f"Bearer {one_token}",
+                    "Accept": "application/json, text/event-stream",
+                },
+            ).json()
+            assert denied["result"].get("isError") is True
+
+        # A stored choice that differs from the files is exposed so Settings can say so.
+        client2 = TestClient(create_app(w.cfg), base_url="https://localhost")
+        client2.cookies.set(session_cookie_name(w.cfg), sess.session_id)
+        with client2:
+            r = client2.put(
+                f"/api/settings/accounts/{broker}/link",
+                json={"holds_in_account_id": _demat1},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
+            row2 = next(
+                a for a in client2.get("/api/meta").json()["accounts"] if a["id"] == broker
+            )
+            assert row2["settles_into_account_id"] == _demat1
+            assert row2["settles_into_source"] == "user"
+            assert row2["stored_link_account_id"] == _demat1
+            assert row2["proven_link_account_id"] == demat2
+            assert "2222222" in (row2["proven_link_label"] or "")
+
+        # A tax class change copies the ledger with memo={}; the proven link must survive.
+        fund = w.instrument(kind="mutual_fund", name="Fund Ltd", isin="INF000A01013")
+        changed = with_override(ledger, fund, ("equity_oriented", "equity_oriented"))
+        assert changed.memo == {}
+        report = realized_gains(changed, "2025-26", PAN_A, replay=replay_lots(changed))
+        rows = [r for r in report.rows if r.instrument_id == inst]
+        assert [(r.units, r.gain, r.term) for r in rows] == [(D("50"), D("750"), "LTCG")]
+        assert all(r.rule_note is None for r in rows)
+    finally:
+        w.conn.close()
+
+
+def test_proven_link_survives_harvesting_trial_replay_with_bonus(tmp_path):
+    w = World(tmp_path)
+    inst = w.instrument(name="Bonus Ltd", isin="INE000A01011")
+    demat2 = _demat(w, PAN_A, "1208160022222222")
+    _demat1 = _demat(w, PAN_A, "1208160011111111")
+    w.buy(demat2, inst, "2020-01-01", "70", "700")
+    w.buy(_demat1, inst, "2024-01-01", "10", "100")
+    tradebook = _tradebook_raw(
+        [
+            ("INE000A01011", "2026-06-10", "buy", "30", "10.00", "300"),
+            ("INE000A01011", "2026-07-02", "sell", "10", "25.00", "250"),
+        ]
+    )
+    cdsl = _cdsl_file(
+        "1208160022222222",
+        [
+            ("12-06-2026", "INE000A01011", "CR", "30.000", "Market Purchase"),
+            ("04-07-2026", "INE000A01011", "DR", "10.000", "Market Sale"),
+        ],
+        [("INE000A01011", "Bonus Ltd", "90.000")],
+    )
+    gainer = w.instrument(name="Gainer Ltd", isin="INE000B01012")
+    w.buy(demat2, gainer, "2021-01-01", "100", "1000")
+    w.sell(demat2, gainer, "2026-08-01", "100", "5000")
+    _import_tradebook(w, tradebook, "tradebook.csv")
+    _import_file(w, cdsl, "cdsl.csv")
+    # A 1:1 bonus after the sale and a price for harvesting today (18 Dec 2026).
+    from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+
+    create_action(w.conn, parse_draft(instrument_id=inst, action_kind="BONUS", ex_date="2026-09-01", ratio_num="1", ratio_den="1"))
+    w.price(inst, "60", on="2026-12-18")
+    try:
+        ledger = load_ledger(w.conn, as_of=date(2026, 12, 18))
+        broker = next(
+            a.id
+            for a in ledger.accounts.values()
+            if account_role(a) == "broker" and any(ev.account_id == a.id for ev in ledger.events)
+        )
+        assert account_links(ledger).source(broker) == "files"
+        proven = tax_harvesting(ledger, "2026-27", PAN_A)
+        # The same explicit choice gives the same harvesting suggestions.
+        chosen = replace(ledger, account_links={broker: demat2}, memo={})
+        chosen_rep = tax_harvesting(chosen, "2026-27", PAN_A)
+        key = lambda r: sorted((s.account_id, s.instrument_id, str(s.units)) for s in r.gain_suggestions)
+        assert key(proven) == key(chosen_rep)
+        assert len(proven.gain_suggestions) >= 2
+        assert not any(
+            reason.code == "demat_link_unverified"
+            for opt in proven.left_out
+            for reason in getattr(opt, "reasons", ())
+        )
+    finally:
+        w.conn.close()

@@ -419,7 +419,7 @@ def capture_state(
         | {int(iid) for _pan, iid in specs.values() if iid is not None}
     )
     ledger = load_ledger(conn, as_of=as_of, instrument_ids=ids)
-    source_events = ledger.memo.get("_source_events")
+    source_events = ledger.source_events
     if isinstance(source_events, dict):
         source_by_id = {int(k): v for k, v in source_events.items()}
     else:
@@ -427,7 +427,7 @@ def capture_state(
     labels = {
         aid: format_account_label(acc.institution, acc.external_id, acc.kind) for aid, acc in ledger.accounts.items()
     }
-    matches = ledger.memo.get("_settlement_matches")
+    matches = ledger.settlement_matches
     if not isinstance(matches, dict):
         matches = {}
     live = LiveState(
@@ -449,7 +449,7 @@ def capture_state(
             fy_bounds(fy)
             gains_by_pan_fy[(pan, fy)] = realized_gains(ledger, fy, pan, replay=rep)
 
-    resolution = ledger.memo.get("_link_resolution")
+    resolution = ledger.link_resolution or ledger.memo.get("_link_resolution")
     snapshots: dict[str, GroupSnapshot] = {}
     for group_key, (pan, instrument_id) in specs.items():
         if instrument_id is None:

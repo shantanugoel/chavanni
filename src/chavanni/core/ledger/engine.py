@@ -959,30 +959,29 @@ def load_ledger(
         import_latest_dates=import_latest_dates,
         import_coverage=import_coverage,
         statement_account_lists=account_lists,
-        memo={
-            "_source_events": {ev.id: ev for ev in live_events},
-            "_settlement_matches": settled.matches,
-            "_link_resolution": resolution,
-            "_instrument_isins": {
-                int(iid): (row["isin"] if row is not None else None)
-                for iid, row in all_rows.items()
-            } | {
-                int(r["id"]): r["isin"]
-                for r in conn.execute(
-                    "SELECT id, isin FROM instruments WHERE id IN ("
-                    + ",".join("?" for _ in set(instruments))
-                    + ")"
-                    if instruments
-                    else "SELECT id, isin FROM instruments WHERE 0",
-                    tuple(set(instruments)),
-                )
-            },
-            "_instrument_links": [
-                (int(r["old_instrument_id"]), int(r["new_instrument_id"]), str(r["changed_on"]))
-                for r in resolution_links
-            ],
-            "_fmv_2018_by_stored": fmv_by_stored,
+        source_events={ev.id: ev for ev in live_events},
+        settlement_matches=settled.matches,
+        link_resolution=resolution,
+        instrument_links=tuple(
+            (int(r["old_instrument_id"]), int(r["new_instrument_id"]), str(r["changed_on"]))
+            for r in resolution_links
+        ),
+        instrument_isins={
+            int(iid): (row["isin"] if row is not None else None)
+            for iid, row in all_rows.items()
+        } | {
+            int(r["id"]): r["isin"]
+            for r in conn.execute(
+                "SELECT id, isin FROM instruments WHERE id IN ("
+                + ",".join("?" for _ in set(instruments))
+                + ")"
+                if instruments
+                else "SELECT id, isin FROM instruments WHERE 0",
+                tuple(set(instruments)),
+            )
         },
+        fmv_2018_by_stored=fmv_by_stored,
+        memo={},
         settlement_remainders=settled.remainders,
         account_links=account_links_map,
     )
@@ -1020,10 +1019,10 @@ def load_ledger(
             else:
                 new_events.append(ev)
         ledger.events = new_events
-        source_map = ledger.memo.get("_source_events")
-        if isinstance(source_map, dict):
-            ledger.memo["_source_events"] = {
-                eid: adjusted_by_id.get(int(eid), ev) for eid, ev in source_map.items()
+        if ledger.source_events:
+            ledger.source_events = {
+                eid: adjusted_by_id.get(int(eid), ev)
+                for eid, ev in ledger.source_events.items()
             }
     return ledger
 
@@ -1042,7 +1041,7 @@ def _units_at_day_end(
 
 def ledger_instrument_id(ledger: Ledger, instrument_id: int) -> int:
     """The surviving instrument id a stored instrument is read as in this loaded ledger."""
-    resolution = ledger.memo.get("_link_resolution")
+    resolution = ledger.link_resolution or ledger.memo.get("_link_resolution")
     if resolution is not None:
         return int(resolution.survivor(int(instrument_id)))
     return int(instrument_id)
@@ -1052,8 +1051,8 @@ def isin_for_sale(
     ledger: Ledger, instrument_id: int, sell_event_id: int | None, sell_date: date
 ) -> str | None:
     """The ISIN a sale is listed under on its sale date (old ISIN before an ISIN change)."""
-    inst_isins = ledger.memo.get("_instrument_isins") or {}
-    links = ledger.memo.get("_instrument_links") or []
+    inst_isins = ledger.instrument_isins or ledger.memo.get("_instrument_isins") or {}
+    links = ledger.instrument_links or ledger.memo.get("_instrument_links") or []
     stored: int | None = None
     if sell_event_id is not None:
         for ev in ledger.events:
@@ -1510,7 +1509,7 @@ def _isin_instrument_on_reference(ledger: Ledger, stored_iid: int) -> int:
     a lot recorded under the old ISIN with a later link keeps the old ISIN's own value, and a lot
     recorded under the new ISIN with an earlier link uses the new ISIN's value.
     """
-    links = ledger.memo.get("_instrument_links")
+    links = ledger.instrument_links or ledger.memo.get("_instrument_links")
     if not links:
         return int(stored_iid)
     parsed: list[tuple[int, int, date]] = []
@@ -2100,7 +2099,7 @@ def _run_action_step(
                 closed_matches,
             )
         return
-    resolution = ledger.memo.get("_link_resolution") if ledger is not None else None
+    resolution = (ledger.link_resolution or ledger.memo.get("_link_resolution")) if ledger is not None else None
     linked_split = bool(
         resolution is not None
         and source_instrument_id is not None
@@ -2653,12 +2652,7 @@ def replay_with_actions(
         ledger,
         events=raw_events,
         corporate_actions=action_map,
-        memo={
-            k: v
-            for k, v in ledger.memo.items()
-            if k
-            in ("_source_events", "_settlement_matches", "_link_resolution", "_instrument_links")
-        },
+        memo={},
     )
     settle_replaced_share_rows(scoped, _units_at_day_end)
     rep, _ = _replay(scoped, as_of or ledger.as_of, None)
@@ -3373,7 +3367,7 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
         if ev.trade_date <= cutoff:
             events_by_inst[ev.instrument_id].append(ev)
     # The depository's own rows before any of them was settled against a broker trade.
-    source_map = ledger.memo.get("_source_events")
+    source_map = ledger.source_events
     source_rows: dict[int, list[LedgerEvent]] = defaultdict(list)
     if isinstance(source_map, Mapping):
         for ev in source_map.values():
@@ -4425,7 +4419,7 @@ def _replay_core(
                 adjusted_actions.append(ca)
             actions = adjusted_actions
         action_steps = _action_steps(actions, cutoff)
-        link_resolution = ledger.memo.get("_link_resolution")
+        link_resolution = ledger.link_resolution or ledger.memo.get("_link_resolution")
         linked_here = bool(
             link_resolution is not None and len(link_resolution.group_of(instrument_id)) > 1
         )
@@ -4522,39 +4516,24 @@ def _replay_core(
             if _account_role(ledger.accounts[aid]) == "broker"
         ]
         next_lot_id = [-1]
+        known_group_of: dict[int, tuple[str, int]] = {}
+        group_members: dict[tuple[str, int], list[int]] = {}
+        unknown_brokers_here: list[int] = []
         if instrument_kind in POOLED_INSTRUMENT_KINDS:
-            demat_group_key: dict[int, tuple[str, int]] = {}
             for aid in all_account_ids:
                 acc_role = _account_role(ledger.accounts[aid])
                 if acc_role == "demat":
-                    demat_group_key[aid] = ("demat", aid)
+                    gkey_a = ("demat", aid)
+                    known_group_of[aid] = gkey_a
+                    group_members.setdefault(gkey_a, []).append(aid)
                 elif acc_role == "broker":
                     demat = links.demat_of(aid)
-                    demat_group_key[aid] = (
-                        ("demat", demat) if demat is not None else ("account", aid)
-                    )
-                else:
-                    demat_group_key[aid] = ("account", aid)
-        else:
-            demat_group_key = {aid: ("account", aid) for aid in all_account_ids}
-        # Demat groups of each possible selling account, in its source order (own first, then
-        # the pool account order); only groups with more than one account need lots exchanged.
-        pool_key_order = sorted(all_account_ids, key=lambda a: account_rank.get(a, 999999))
-        groups_for_aid: dict[int, list[list[int]]] = {}
-        if instrument_kind in POOLED_INSTRUMENT_KINDS:
-            for aid in all_account_ids:
-                aid_key = demat_group_key.get(aid)
-                if aid_key is None or aid_key[0] != "demat":
-                    continue
-                source_order = [aid, *[x for x in pool_key_order if x != aid]]
-                by_key: dict[tuple[str, int], list[int]] = {}
-                for oid in source_order:
-                    key = demat_group_key.get(oid, ("account", oid))
-                    if key[0] == "demat":
-                        by_key.setdefault(key, []).append(oid)
-                groups = [g for g in by_key.values() if len(g) > 1]
-                if groups:
-                    groups_for_aid[aid] = groups
+                    if demat is not None:
+                        gkey_a = ("demat", demat)
+                        known_group_of[aid] = gkey_a
+                        group_members.setdefault(gkey_a, []).append(aid)
+                    else:
+                        unknown_brokers_here.append(aid)
         split_credit_units: dict[tuple[int, int], Decimal] = {}
         # What sale_order.py needs to say which lots a sale used (issue #129).
         held_so_far: set[int] = set()
@@ -4942,7 +4921,7 @@ def _replay_core(
                                 queue_by_credit=carry_moves,
                             )
                         ]
-                    if ledger.memo.get("_instrument_links") or any(
+                    if (ledger.instrument_links or ledger.memo.get("_instrument_links")) or any(
                         lot.fmv_2018_source_instrument_id is not None for lot in new_lots
                     ):
                         lot_source_stored = (
@@ -5096,226 +5075,250 @@ def _replay_core(
                     if ev.id in matched_out_ids:
                         carried_slices[matches.out_to_in[ev.id]] = []
                     sale_slices: list[SaleSlice] = []
+                    group_accounts: list[int] = []
+                    legacy_today = False
+                    if pooled_flag and instrument_kind in POOLED_INSTRUMENT_KINDS:
+                        aid_role = _account_role(ledger.accounts[aid])
+                        known_key = known_group_of.get(aid)
+                        if known_key is None:
+                            # A broker whose link is unknown: today's source order.
+                            legacy_today = True
+                        elif aid_role == "demat" and unknown_brokers_here:
+                            # A demat when a broker of this share has an unknown link: today's order.
+                            legacy_today = True
+                        else:
+                            group_accounts = list(group_members.get(known_key, ()))
                     if (
-                        pooled_flag
+                        legacy_today
                         and len(source_aids) > 1
                         and ev.id not in matched_out_ids
                         and not same_day_own_move
                     ):
-                        # Accounts that settle into one demat are one queue, oldest purchase first.
-                        # Accounts of different demats are never one queue for lots. Source order
-                        # (which account loses the units) stays as today; only lots are exchanged.
-                        groups = groups_for_aid.get(aid, ())
-                        if groups and any(
-                            any(lot.remaining_units > ZERO for lot in lots_by_acc[oid])
-                            for group in groups
-                            for oid in group
-                        ):
-                            take_caps: dict[int, Decimal] = {}
-                            left_units = qty_to_close
-                            for oid in source_aids:
-                                if left_units <= ZERO:
-                                    break
-                                cap = ZERO
-                                for lot in lots_by_acc[oid]:
-                                    if lot.remaining_units > ZERO:
-                                        cap += lot.remaining_units
-                                        if cap >= left_units:
-                                            break
-                                take = min(left_units, cap)
-                                take_caps[oid] = take
-                                left_units -= take
-                            for group in groups:
-                                anchor = next(
-                                    (
-                                        oid
-                                        for oid in group
-                                        if any(
-                                            lot.remaining_units > ZERO
-                                            for lot in lots_by_acc[oid]
-                                        )
-                                    ),
-                                    None,
-                                )
-                                if anchor is None:
-                                    continue
-                                other_queues = {
-                                    oid: lots_by_acc[oid]
-                                    for oid in group
-                                    if oid != anchor
-                                }
-                                new_own, new_others = put_oldest_first(
-                                    lots_by_acc[anchor],
-                                    other_queues,
-                                    qty_to_close,
-                                    next_lot_id,
-                                    own_id=anchor,
-                                    take_caps={
-                                        oid: take_caps.get(oid, ZERO) for oid in group
-                                    },
-                                )
-                                lots_by_acc[anchor] = new_own
-                                for oid, queue in new_others.items():
-                                    lots_by_acc[oid] = queue
+                        # Main's one-demat-and-one-broker queue exchange, kept so a sale with an
+                        # unknown link keeps today's figures and units per account.
+                        live = [
+                            oid
+                            for oid in pool_account_ids
+                            if oid == aid
+                            or oid in held_so_far
+                            or _account_role(ledger.accounts[oid]) == "demat"
+                        ]
+                        if len(live) == 2 and {
+                            _account_role(ledger.accounts[oid]) for oid in live
+                        } == {"broker", "demat"}:
+                            twin = live[0] if live[1] == aid else live[1]
+                            lots_by_acc[aid], lots_by_acc[twin] = put_oldest_first(
+                                lots_by_acc[aid], lots_by_acc[twin], qty_to_close, next_lot_id
+                            )
                     charge_event = is_nps_charge(ev.detail)
                     nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
                     charge_carry_cost = ZERO
                     charge_carry_fees = ZERO
                     charge_carry_adj = ZERO
                     charge_carry_unknown = False
-                    for source_aid in source_aids:
-                        if qty_to_close <= ZERO:
-                            break
+                    fallback_index = 0
+                    group_queue = list(group_accounts)
+                    while qty_to_close > ZERO:
+                        source_aid: int | None = None
+                        if group_queue:
+                            best_day = None
+                            best_fkey = None
+                            best_own = 0
+                            best_rank = 0
+                            for oid in group_queue:
+                                queue = lots_by_acc[oid]
+                                if not queue:
+                                    continue
+                                lot = queue[0]
+                                qday = lot.queue_date or lot.acq_date
+                                if source_aid is None or qday < best_day:
+                                    source_aid = oid
+                                    best_day = qday
+                                    best_fkey = None
+                                    best_own = 0 if oid == aid else 1
+                                    best_rank = account_rank.get(oid, 999999)
+                                elif qday == best_day:
+                                    fkey = lot.fifo_key or (lot.acq_date, 0, lot.lot_id)
+                                    if best_fkey is None:
+                                        best_lot = lots_by_acc[source_aid][0]
+                                        best_fkey = best_lot.fifo_key or (
+                                            best_lot.acq_date,
+                                            0,
+                                            best_lot.lot_id,
+                                        )
+                                    own = 0 if oid == aid else 1
+                                    rank = account_rank.get(oid, 999999)
+                                    if (fkey, own, rank) < (best_fkey, best_own, best_rank):
+                                        source_aid = oid
+                                        best_fkey = fkey
+                                        best_own = own
+                                        best_rank = rank
+                            if source_aid is None:
+                                group_queue = []
+                        if source_aid is None:
+                            while fallback_index < len(source_aids):
+                                cand = source_aids[fallback_index]
+                                if (
+                                    lots_by_acc[cand]
+                                    and lots_by_acc[cand][0].remaining_units > ZERO
+                                ):
+                                    source_aid = cand
+                                    break
+                                fallback_index += 1
+                            if source_aid is None:
+                                break
                         source_lots = lots_by_acc[source_aid]
-                        while qty_to_close > ZERO and source_lots:
-                            lot = source_lots[0]
-                            take = min(qty_to_close, lot.remaining_units)
-                            if take <= ZERO:
-                                source_lots.popleft()
+                        lot = source_lots[0]
+                        take = min(qty_to_close, lot.remaining_units)
+                        if take <= ZERO:
+                            source_lots.popleft()
+                            if group_queue and source_aid in group_queue:
                                 continue
-                            full_lot = take == lot.remaining_units
-                            source_bonus_note = lot.bonus_stripping_note
+                            fallback_index += 1
+                            continue
+                        full_lot = take == lot.remaining_units
+                        source_bonus_note = lot.bonus_stripping_note
 
-                            if charge_event:
-                                # A charge cancels units but keeps their cost on the remaining
-                                # units, so the holding shows the loss in value.
-                                if full_lot:
-                                    charge_carry_cost += lot.remaining_cost
-                                    charge_carry_fees += lot.remaining_fees
-                                    charge_carry_adj += lot.bonus_stripping_adjustment
-                                    if not lot.cost_known:
-                                        charge_carry_unknown = True
-                                    lot.remaining_units = ZERO
-                                    lot.remaining_cost = ZERO
-                                    lot.remaining_fees = ZERO
-                                    lot.bonus_stripping_adjustment = ZERO
-                                    source_lots.popleft()
-                                else:
-                                    lot.remaining_units -= take
-                                    if lot.remaining_units > ZERO:
-                                        lot.unit_cost = lot.remaining_cost / lot.remaining_units
-                                cost_amt = ZERO
-                                acq_fee = ZERO
-                                adj_amt = ZERO
-                            elif full_lot:
-                                cost_amt = lot.remaining_cost
-                                acq_fee = lot.remaining_fees
-                                adj_amt = lot.bonus_stripping_adjustment
+                        if charge_event:
+                            # A charge cancels units but keeps their cost on the remaining
+                            # units, so the holding shows the loss in value.
+                            if full_lot:
+                                charge_carry_cost += lot.remaining_cost
+                                charge_carry_fees += lot.remaining_fees
+                                charge_carry_adj += lot.bonus_stripping_adjustment
+                                if not lot.cost_known:
+                                    charge_carry_unknown = True
                                 lot.remaining_units = ZERO
                                 lot.remaining_cost = ZERO
                                 lot.remaining_fees = ZERO
                                 lot.bonus_stripping_adjustment = ZERO
                                 source_lots.popleft()
                             else:
-                                frac = take / lot.remaining_units
-                                cost_amt = lot.remaining_cost * frac
-                                acq_fee = lot.remaining_fees * frac
-                                adj_amt = lot.bonus_stripping_adjustment * frac
-                                if nps_change_out:
-                                    # NPS scheme changes carry cost in paise. Rounding each
-                                    # partial slice to paise and subtracting that exact amount
-                                    # keeps source + destination cost equal to what was paid,
-                                    # with no sub-paise dust left on the source lot.
-                                    cost_amt = to_paisa(cost_amt)
-                                    acq_fee = to_paisa(acq_fee)
-                                    adj_amt = to_paisa(adj_amt)
-                                    if cost_amt > lot.remaining_cost:
-                                        cost_amt = lot.remaining_cost
-                                    if acq_fee > lot.remaining_fees:
-                                        acq_fee = lot.remaining_fees
-                                    if adj_amt > lot.bonus_stripping_adjustment:
-                                        adj_amt = lot.bonus_stripping_adjustment
                                 lot.remaining_units -= take
-                                lot.remaining_cost -= cost_amt
-                                lot.remaining_fees -= acq_fee
-                                lot.bonus_stripping_adjustment -= adj_amt
-                                if adj_amt > ZERO and lot.bonus_stripping_note:
-                                    # The note quotes what is left on this lot, not what was sold,
-                                    # even when the lot's cost is unknown (issue #125).
-                                    lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
-                                        lot.bonus_stripping_note,
-                                        lot.bonus_stripping_adjustment,
-                                    )
-                            if full_lot or adj_amt <= ZERO or not source_bonus_note:
-                                slice_bonus_note = source_bonus_note
-                            else:
-                                slice_bonus_note = updated_bonus_cost_adjustment_note(
-                                    source_bonus_note, adj_amt
+                                if lot.remaining_units > ZERO:
+                                    lot.unit_cost = lot.remaining_cost / lot.remaining_units
+                            cost_amt = ZERO
+                            acq_fee = ZERO
+                            adj_amt = ZERO
+                        elif full_lot:
+                            cost_amt = lot.remaining_cost
+                            acq_fee = lot.remaining_fees
+                            adj_amt = lot.bonus_stripping_adjustment
+                            lot.remaining_units = ZERO
+                            lot.remaining_cost = ZERO
+                            lot.remaining_fees = ZERO
+                            lot.bonus_stripping_adjustment = ZERO
+                            source_lots.popleft()
+                        else:
+                            frac = take / lot.remaining_units
+                            cost_amt = lot.remaining_cost * frac
+                            acq_fee = lot.remaining_fees * frac
+                            adj_amt = lot.bonus_stripping_adjustment * frac
+                            if nps_change_out:
+                                # NPS scheme changes carry cost in paise. Rounding each
+                                # partial slice to paise and subtracting that exact amount
+                                # keeps source + destination cost equal to what was paid,
+                                # with no sub-paise dust left on the source lot.
+                                cost_amt = to_paisa(cost_amt)
+                                acq_fee = to_paisa(acq_fee)
+                                adj_amt = to_paisa(adj_amt)
+                                if cost_amt > lot.remaining_cost:
+                                    cost_amt = lot.remaining_cost
+                                if acq_fee > lot.remaining_fees:
+                                    acq_fee = lot.remaining_fees
+                                if adj_amt > lot.bonus_stripping_adjustment:
+                                    adj_amt = lot.bonus_stripping_adjustment
+                            lot.remaining_units -= take
+                            lot.remaining_cost -= cost_amt
+                            lot.remaining_fees -= acq_fee
+                            lot.bonus_stripping_adjustment -= adj_amt
+                            if adj_amt > ZERO and lot.bonus_stripping_note:
+                                # The note quotes what is left on this lot, not what was sold,
+                                # even when the lot's cost is unknown (issue #125).
+                                lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
+                                    lot.bonus_stripping_note,
+                                    lot.bonus_stripping_adjustment,
                                 )
-
-                            if take == qty_to_close:
-                                slice_sale = sale_amt_rem
-                                slice_sell_fee = sell_fees_rem
-                                slice_stt = stt_rem
-                            else:
-                                sell_frac = take / total_sell_qty
-                                slice_sale = total_sale_amt * sell_frac
-                                slice_sell_fee = total_sell_fees * sell_frac
-                                slice_stt = total_stt * sell_frac
-                                sale_amt_rem -= slice_sale
-                                sell_fees_rem -= slice_sell_fee
-                                stt_rem -= slice_stt
-
-                            match_obj = ClosedLotMatch(
-                                sell_event_id=ev.id,
-                                sell_event_type=ev.event_type,
-                                lot_id=lot.lot_id,
-                                lot_event_type=lot.event_type,
-                                account_id=aid,
-                                instrument_id=instrument_id,
-                                owner_pan=group_owner_pan,
-                                acq_date=lot.acq_date,
-                                sell_date=ev.trade_date,
-                                units=take,
-                                cost_amount=cost_amt,
-                                allocated_acq_fees=acq_fee,
-                                sale_amount=slice_sale,
-                                allocated_sell_fees=slice_sell_fee,
-                                stt=slice_stt,
-                                is_sgb_primary=lot.is_sgb_primary,
-                                cost_known=lot.cost_known,
-                                acquired_known=lot.acquired_known,
-                                quality_note=lot.quality_note,
-                                sale_price_known=sale_price_known,
-                                split_date=lot.split_date,
-                                bonus_action_id=lot.bonus_action_id,
-                                lot_account_id=lot.account_id,
-                                bonus_stripping_adjustment=adj_amt,
-                                bonus_stripping_note=slice_bonus_note,
-                                statement_bonus_credit_id=lot.statement_bonus_credit_id,
-                                fmv_2018_per_unit=lot.fmv_2018_per_unit,
-                                fmv_2018_carried=lot.fmv_2018_carried,
-                                fmv_2018_source_instrument_id=lot.fmv_2018_source_instrument_id,
-                                origin_event_id=(
-                                    lot.origin_event_id
-                                    if lot.origin_event_id is not None
-                                    else lot.lot_id
-                                ),
-                                transfer_rule_ids=lot.transfer_rule_ids,
-                                fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
-                                # The row to enter the date on, also after the units moved.
-                                order_source_event_id=(
-                                    None if lot.acquired_known else lot.origin_event_id
-                                ),
+                        if full_lot or adj_amt <= ZERO or not source_bonus_note:
+                            slice_bonus_note = source_bonus_note
+                        else:
+                            slice_bonus_note = updated_bonus_cost_adjustment_note(
+                                source_bonus_note, adj_amt
                             )
-                            sale_slices.append(
-                                SaleSlice(
-                                    match=match_obj,
-                                    queued_on=lot_queue_date(lot),
-                                    full_lot=full_lot,
-                                    recorded_on=lot.recorded_on,
-                                    # Units that a short sender takes from another demat (as main
-                                    # does) are not the ones that moved: their cost and date stay
-                                    # behind.
-                                    carried=ev.id in matched_out_ids
-                                    and (
-                                        source_aid == aid
-                                        or _account_role(ledger.accounts[source_aid]) != "demat"
-                                    ),
-                                    moved_in=lot.moved_in,
-                                )
+
+                        if take == qty_to_close:
+                            slice_sale = sale_amt_rem
+                            slice_sell_fee = sell_fees_rem
+                            slice_stt = stt_rem
+                        else:
+                            sell_frac = take / total_sell_qty
+                            slice_sale = total_sale_amt * sell_frac
+                            slice_sell_fee = total_sell_fees * sell_frac
+                            slice_stt = total_stt * sell_frac
+                            sale_amt_rem -= slice_sale
+                            sell_fees_rem -= slice_sell_fee
+                            stt_rem -= slice_stt
+
+                        match_obj = ClosedLotMatch(
+                            sell_event_id=ev.id,
+                            sell_event_type=ev.event_type,
+                            lot_id=lot.lot_id,
+                            lot_event_type=lot.event_type,
+                            account_id=aid,
+                            instrument_id=instrument_id,
+                            owner_pan=group_owner_pan,
+                            acq_date=lot.acq_date,
+                            sell_date=ev.trade_date,
+                            units=take,
+                            cost_amount=cost_amt,
+                            allocated_acq_fees=acq_fee,
+                            sale_amount=slice_sale,
+                            allocated_sell_fees=slice_sell_fee,
+                            stt=slice_stt,
+                            is_sgb_primary=lot.is_sgb_primary,
+                            cost_known=lot.cost_known,
+                            acquired_known=lot.acquired_known,
+                            quality_note=lot.quality_note,
+                            sale_price_known=sale_price_known,
+                            split_date=lot.split_date,
+                            bonus_action_id=lot.bonus_action_id,
+                            lot_account_id=lot.account_id,
+                            bonus_stripping_adjustment=adj_amt,
+                            bonus_stripping_note=slice_bonus_note,
+                            statement_bonus_credit_id=lot.statement_bonus_credit_id,
+                            fmv_2018_per_unit=lot.fmv_2018_per_unit,
+                            fmv_2018_carried=lot.fmv_2018_carried,
+                            fmv_2018_source_instrument_id=lot.fmv_2018_source_instrument_id,
+                            origin_event_id=(
+                                lot.origin_event_id
+                                if lot.origin_event_id is not None
+                                else lot.lot_id
+                            ),
+                            transfer_rule_ids=lot.transfer_rule_ids,
+                            fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
+                            # The row to enter the date on, also after the units moved.
+                            order_source_event_id=(
+                                None if lot.acquired_known else lot.origin_event_id
+                            ),
+                        )
+                        sale_slices.append(
+                            SaleSlice(
+                                match=match_obj,
+                                queued_on=lot_queue_date(lot),
+                                full_lot=full_lot,
+                                recorded_on=lot.recorded_on,
+                                # Units that a short sender takes from another demat (as main
+                                # does) are not the ones that moved: their cost and date stay
+                                # behind.
+                                carried=ev.id in matched_out_ids
+                                and (
+                                    source_aid == aid
+                                    or _account_role(ledger.accounts[source_aid]) != "demat"
+                                ),
+                                moved_in=lot.moved_in,
                             )
-                            qty_to_close -= take
+                        )
+                        qty_to_close -= take
 
                     if len(sale_slices) > 1:
                         sale_slices = join_slices(sale_slices)
@@ -5605,153 +5608,306 @@ def _replay_with_links(
     return rep, cp
 
 
-def _simple_link_signatures(
+_SIG_PAISE = Decimal("0.01")
+
+
+def _sig_paisa(value: Decimal) -> Decimal:
+    return value.quantize(_SIG_PAISE, rounding=ROUND_HALF_UP)
+
+
+def _closed_match_sig_key(
+    acq_date: date,
+    acquired_known: bool,
+    cost_known: bool,
+    split_date: date | None,
+    lot_event_type: str,
+    bonus_action_id: int | None,
+    fmv_2018_per_unit: Decimal | None,
+    fmv_2018_carried: bool,
+    fmv_2018_source_instrument_id: int | None,
+    is_sgb_primary: bool,
+    sale_price_known: bool,
+    transfer_rule_ids: tuple[str, ...],
+    statement_bonus_credit_id: int | None,
+    quality_note: str | None,
+    order_uncertain: bool,
+    order_source_event_id: int | None,
+) -> tuple[object, ...]:
+    """What must match for a sale: its lot dates, flags and term inputs (never amounts)."""
+    return (
+        acq_date.toordinal() if acquired_known else 0,
+        acquired_known,
+        cost_known,
+        split_date.toordinal() if split_date is not None else 0,
+        lot_event_type,
+        bonus_action_id or 0,
+        str(fmv_2018_per_unit) if fmv_2018_per_unit is not None else "",
+        fmv_2018_carried,
+        fmv_2018_source_instrument_id or 0,
+        is_sgb_primary,
+        sale_price_known,
+        tuple(transfer_rule_ids),
+        statement_bonus_credit_id or 0,
+        quality_note or "",
+        order_uncertain,
+        order_source_event_id or 0,
+    )
+
+
+def _sale_signatures(rep: ReplayResult) -> dict[int, tuple[object, ...]]:
+    """Each sale's dates/flags and cost, proceeds, fees, tax and gain rounded to the paisa."""
+    grouped: dict[int, dict[str, object]] = {}
+    for m in rep.closed_matches:
+        if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
+            continue
+        slot = grouped.setdefault(
+            m.sell_event_id,
+            {
+                "keys": set(),
+                "cost": ZERO,
+                "sale": ZERO,
+                "sell_fees": ZERO,
+                "stt": ZERO,
+            },
+        )
+        keys: set[tuple[object, ...]] = slot["keys"]  # type: ignore[assignment]
+        keys.add(
+            _closed_match_sig_key(
+                m.acq_date,
+                m.acquired_known,
+                m.cost_known,
+                m.split_date,
+                m.lot_event_type,
+                m.bonus_action_id,
+                m.fmv_2018_per_unit,
+                m.fmv_2018_carried,
+                m.fmv_2018_source_instrument_id,
+                m.is_sgb_primary,
+                m.sale_price_known,
+                tuple(m.transfer_rule_ids),
+                m.statement_bonus_credit_id,
+                m.quality_note,
+                m.order_uncertain,
+                m.order_source_event_id,
+            )
+        )
+        slot["cost"] = Decimal(slot["cost"]) + m.cost_amount + m.allocated_acq_fees  # type: ignore[arg-type]
+        slot["sale"] = Decimal(slot["sale"]) + m.sale_amount  # type: ignore[arg-type]
+        slot["sell_fees"] = Decimal(slot["sell_fees"]) + m.allocated_sell_fees  # type: ignore[arg-type]
+        slot["stt"] = Decimal(slot["stt"]) + m.stt  # type: ignore[arg-type]
+    out: dict[int, tuple[object, ...]] = {}
+    for sale, slot in grouped.items():
+        cost = _sig_paisa(Decimal(slot["cost"]))  # type: ignore[arg-type]
+        sale_amt = _sig_paisa(Decimal(slot["sale"]))  # type: ignore[arg-type]
+        sell_fees = _sig_paisa(Decimal(slot["sell_fees"]))  # type: ignore[arg-type]
+        stt = _sig_paisa(Decimal(slot["stt"]))  # type: ignore[arg-type]
+        keys_out = tuple(sorted(slot["keys"]))  # type: ignore[arg-type]
+        out[sale] = (
+            keys_out,
+            cost,
+            sale_amt,
+            sell_fees,
+            stt,
+            sale_amt - sell_fees - cost,
+        )
+    return out
+
+
+def _held_signatures(rep: ReplayResult) -> dict[tuple[str, int], tuple[object, ...]]:
+    """Each holding's remaining units and paid/tax cost (rounded to the paisa)."""
+    grouped: dict[tuple[str, int], dict[str, object]] = {}
+    for lot in rep.open_lots:
+        if lot.remaining_units <= ZERO:
+            continue
+        key = (lot.owner_pan or "", lot.instrument_id)
+        slot = grouped.setdefault(
+            key,
+            {
+                "units": ZERO,
+                "paid": ZERO,
+                "tax": ZERO,
+                "adj": ZERO,
+                "cost_known": True,
+                "acquired_known": True,
+            },
+        )
+        slot["units"] = Decimal(slot["units"]) + lot.remaining_units  # type: ignore[arg-type]
+        slot["paid"] = Decimal(slot["paid"]) + lot.paid_cost_with_fees  # type: ignore[arg-type]
+        slot["tax"] = Decimal(slot["tax"]) + lot.cost_with_fees  # type: ignore[arg-type]
+        slot["adj"] = Decimal(slot["adj"]) + lot.bonus_stripping_adjustment  # type: ignore[arg-type]
+        if not lot.cost_known:
+            slot["cost_known"] = False
+        if not lot.acquired_known:
+            slot["acquired_known"] = False
+    return {
+        key: (
+            str(slot["units"]),
+            _sig_paisa(Decimal(slot["paid"])),  # type: ignore[arg-type]
+            _sig_paisa(Decimal(slot["tax"])),  # type: ignore[arg-type]
+            _sig_paisa(Decimal(slot["adj"])),  # type: ignore[arg-type]
+            bool(slot["cost_known"]),
+            bool(slot["acquired_known"]),
+        )
+        for key, slot in grouped.items()
+    }
+
+
+def _prepare_simple_group(
     ledger: Ledger,
     cutoff: date,
-    links: AccountLinks,
-) -> dict[int, dict[tuple[object, ...], tuple[Decimal, ...]]] | None:
-    """Sales' lot signatures for a simple complete ledger (only BUY/SELL, no fees/actions).
-
-    Used only for the alternative demat links of an unknown broker: the baseline result is the
-    real replay. Returns None when the ledger has anything this small calculator does not cover,
-    so the caller falls back to the real replay.
-    """
-    if (
-        any(ledger.corporate_actions.values())
-        or ledger.snapshots
-        or ledger.statement_account_lists
-        or ledger.memo.get("_instrument_links")
-    ):
+    instruments: frozenset[int],
+    owner_pan: str,
+    group_events: list[LedgerEvent],
+) -> tuple[list[LedgerEvent], list[int]] | None:
+    """Validate a simple BUY/SELL share group once; None when a full replay is needed."""
+    if any(ledger.corporate_actions.get(iid) for iid in instruments):
+        return None
+    if any(snap.instrument_id in instruments for snap in ledger.snapshots):
+        return None
+    if ledger.statement_account_lists or ledger.instrument_links or ledger.memo.get("_instrument_links"):
         return None
     live_events: list[LedgerEvent] = []
-    seen_dates: set[tuple[str, int, date]] = set()
-    for ev in ledger.events:
-        if ev.trade_date > cutoff:
+    dates_with_sells: set[date] = set()
+    date_event_count: dict[date, int] = defaultdict(int)
+    for ev in group_events:
+        if ev.trade_date > cutoff or ev.instrument_id not in instruments:
+            continue
+        if ev.event_type == "REVERSAL":
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        inst = ledger.instruments.get(ev.instrument_id)
+        if (
+            acc is None
+            or inst is None
+            or not acc.owner_pan
+            or acc.owner_pan != owner_pan
+            or acc.status == "superseded"
+            or acc.superseded_by is not None
+            or acc.kind not in DEPOSITORY_ACCOUNT_KINDS
+            or inst.kind not in POOLED_INSTRUMENT_KINDS
+        ):
             continue
         if ev.event_type not in ("BUY", "SELL"):
             return None
-        if ev.fees != ZERO:
+        if ev.fees != ZERO or ev.quantity <= ZERO:
             return None
         detail = ev.detail if isinstance(ev.detail, dict) else {}
         if detail.get("stt") not in (None, "", "0", "0.0"):
             return None
         if detail.get(DEPOSITORY_TXN_KEY):
             return None
-        acc = ledger.accounts.get(ev.account_id)
-        inst = ledger.instruments.get(ev.instrument_id)
-        if (
-            acc is None
-            or inst is None
-            or acc.status == "superseded"
-            or acc.superseded_by is not None
-            or acc.kind not in DEPOSITORY_ACCOUNT_KINDS
-            or not acc.owner_pan
-            or inst.kind not in POOLED_INSTRUMENT_KINDS
-        ):
-            return None
-        if ev.quantity <= ZERO:
-            return None
         if ev.event_type == "BUY":
             facts = event_facts(ledger, ev)
             if not (facts.cost_known and facts.acquired_known):
                 return None
-        key = (acc.owner_pan, ev.instrument_id, ev.trade_date)
-        if key in seen_dates:
-            return None
-        seen_dates.add(key)
+        date_event_count[ev.trade_date] += 1
+        if ev.event_type == "SELL":
+            dates_with_sells.add(ev.trade_date)
         live_events.append(ev)
-    groups: dict[tuple[int, str], list[LedgerEvent]] = defaultdict(list)
-    for ev in live_events:
-        acc = ledger.accounts[ev.account_id]
-        assert acc.owner_pan is not None
-        groups[(ev.instrument_id, acc.owner_pan)].append(ev)
-    signatures: dict[int, dict[tuple[object, ...], tuple[Decimal, ...]]] = {}
-    for (_iid, _pan), evs in groups.items():
-        evs.sort(key=lambda e: e.trade_date)
-        account_ids = sorted(
-            {ev.account_id for ev in evs}, key=lambda aid: _account_order_key(ledger, aid)
-        )
-        units_by_acc = {aid: ZERO for aid in account_ids}
-        demat_key: dict[int, int] = {}
+    if any(date_event_count[day] > 1 for day in dates_with_sells):
+        # Same-day matching owns buy/sell pairs; keep this path for plain FIFO ledgers.
+        return None
+    if not live_events:
+        return [], []
+    live_events.sort(key=_event_sort_key)
+    account_ids = sorted(
+        {ev.account_id for ev in live_events}, key=lambda aid: _account_order_key(ledger, aid)
+    )
+    return live_events, account_ids
+
+
+def _simple_link_outcomes(
+    ledger: Ledger,
+    base_links: AccountLinks,
+    forced: dict[int, int],
+    prepared: tuple[list[LedgerEvent], list[int]],
+    instruments: frozenset[int],
+    owner_pan: str,
+) -> tuple[
+    dict[int, tuple[object, ...]],
+    dict[tuple[str, int], tuple[tuple[object, ...], ...]],
+]:
+    """Sale and held-lot signatures for a simple BUY/SELL ledger group (no replays)."""
+    live_events, account_ids = prepared
+    with localcontext() as ctx:
+        ctx.prec = 60
+        group_of: dict[int, tuple[str, int]] = {}
         for aid in account_ids:
             acc = ledger.accounts[aid]
             if _account_role(acc) == "demat":
-                demat_key[aid] = aid
+                group_of[aid] = ("demat", aid)
             else:
-                demat = links.demat_of(aid)
-                demat_key[aid] = demat if demat is not None else aid
-        queues: dict[int, deque[list[object]]] = {aid: deque() for aid in set(demat_key.values())}
-        for ev in evs:
-            qty = abs(ev.quantity)
+                demat = forced[aid] if aid in forced else base_links.demat_of(aid)
+                if demat is not None:
+                    group_of[aid] = ("demat", demat)
+        group_accounts: dict[tuple[str, int], list[int]] = defaultdict(list)
+        for aid, gk in group_of.items():
+            group_accounts[gk].append(aid)
+        queues: dict[int, deque[list[object]]] = {aid: deque() for aid in account_ids}
+        sales_sig: dict[int, tuple[object, ...]] = {}
+        for ev in live_events:
             aid = ev.account_id
+            qty = abs(ev.quantity)
             if ev.event_type == "BUY":
-                units_by_acc[aid] += qty
-                queues[demat_key[aid]].append([ev.trade_date, qty, ev.amount])
+                queues[aid].append([ev.trade_date, qty, ev.amount, ev.id])
                 continue
-            # A sale draws its units in the replay's source order; each demat group sells its
-            # oldest lots first, in the order its accounts draw them.
-            source_order = [aid, *[x for x in account_ids if x != aid]]
-            take_by_acc: dict[int, Decimal] = {}
             left = qty
-            for src in source_order:
-                if left <= ZERO:
-                    break
-                take = min(left, units_by_acc[src])
-                if take > ZERO:
-                    take_by_acc[src] = take
-                    units_by_acc[src] -= take
-                    left -= take
-            group_order: list[int] = []
-            for src in source_order:
-                gk = demat_key[src]
-                if gk not in group_order and take_by_acc.get(src, ZERO) > ZERO:
-                    group_order.append(gk)
-            per_account_slices: dict[int, list[tuple[date, Decimal, Decimal]]] = defaultdict(list)
-            for gk in group_order:
-                need = sum(
-                    (take_by_acc.get(src, ZERO) for src in source_order if demat_key[src] == gk),
-                    ZERO,
-                )
-                popped: list[tuple[date, Decimal, Decimal]] = []
-                queue = queues[gk]
-                while need > ZERO and queue:
-                    lot_day, lot_units, lot_cost = queue[0]
-                    take = min(need, lot_units)
-                    cost = lot_cost if take >= lot_units else lot_cost * take / lot_units
-                    if take >= lot_units:
+            slices: list[tuple[date, Decimal]] = []
+            gk = group_of.get(aid)
+            fallback = [aid, *[x for x in account_ids if x != aid]]
+
+            def take_account(source_aid: int) -> None:
+                nonlocal left
+                queue = queues[source_aid]
+                while left > ZERO and queue:
+                    lot_day, lot_units, lot_cost, ev_id = queue[0]
+                    piece = min(left, lot_units)
+                    if piece >= lot_units:
                         queue.popleft()
+                        cost_piece = lot_cost
                     else:
-                        queue[0] = [lot_day, lot_units - take, lot_cost - cost]
-                    popped.append((lot_day, take, cost))
-                    need -= take
-                for src in source_order:
-                    if demat_key[src] != gk:
-                        continue
-                    need_src = take_by_acc.get(src, ZERO)
-                    while need_src > ZERO and popped:
-                        lot_day, units, cost = popped[0]
-                        if units <= need_src:
-                            popped.pop(0)
-                            per_account_slices[src].append((lot_day, units, cost))
-                            need_src -= units
-                        else:
-                            cost_part = cost * need_src / units
-                            popped[0] = (lot_day, units - need_src, cost - cost_part)
-                            per_account_slices[src].append((lot_day, need_src, cost_part))
-                            need_src = ZERO
-            sale_amount_rem = ev.amount
-            total_qty = qty
-            left_qty = qty
-            lots: dict[tuple[object, ...], list[Decimal]] = {}
-            for src in source_order:
-                for lot_day, units, cost in per_account_slices.get(src, ()):
-                    if units >= left_qty:
-                        amount = sale_amount_rem
+                        frac = piece / lot_units
+                        cost_piece = lot_cost * frac
+                        queue[0] = [lot_day, lot_units - piece, lot_cost - cost_piece, ev_id]
+                    slices.append((lot_day, cost_piece))
+                    left -= piece
+
+            if gk is not None:
+                group_aids = group_accounts.get(gk, [aid])
+                while left > ZERO:
+                    candidates = [a for a in group_aids if queues[a]]
+                    if not candidates:
+                        break
+                    best = min(
+                        candidates,
+                        key=lambda a: (
+                            queues[a][0][0],
+                            queues[a][0][3],
+                            0 if a == aid else 1,
+                        ),
+                    )
+                    queue = queues[best]
+                    lot_day, lot_units, lot_cost, ev_id = queue[0]
+                    piece = min(left, lot_units)
+                    if piece >= lot_units:
+                        queue.popleft()
+                        cost_piece = lot_cost
                     else:
-                        amount = ev.amount * units / total_qty
-                    sale_amount_rem -= amount
-                    left_qty -= units
-                    key = (
+                        frac = piece / lot_units
+                        cost_piece = lot_cost * frac
+                        queue[0] = [lot_day, lot_units - piece, lot_cost - cost_piece, ev_id]
+                    slices.append((lot_day, cost_piece))
+                    left -= piece
+            if left > ZERO:
+                # Other accounts as today: source account first, then account order.
+                for source_aid in fallback:
+                    if left <= ZERO:
+                        break
+                    take_account(source_aid)
+            cost_total = sum((cost for _day, cost in slices), ZERO)
+            keys_out = tuple(
+                sorted(
+                    _closed_match_sig_key(
                         lot_day,
                         True,
                         True,
@@ -5769,126 +5925,191 @@ def _simple_link_signatures(
                         False,
                         None,
                     )
-                    values = lots.setdefault(key, [ZERO] * 9)
-                    values[0] += units
-                    values[1] += cost
-                    values[3] += amount
-            if lots:
-                signatures[ev.id] = {k: tuple(v) for k, v in lots.items()}
-    return signatures
-
-
-def _sale_signatures(rep: ReplayResult) -> dict[int, tuple[object, ...]]:
-    """Each sale's lots by their dates, cost, money and flags, ignoring lot/account ids."""
-    grouped: dict[int, dict[tuple[object, ...], list[Decimal]]] = defaultdict(dict)
-    for m in rep.closed_matches:
-        if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
-            continue
-        key = (
-            m.acq_date if m.acquired_known else None,
-            m.acquired_known,
-            m.cost_known,
-            m.split_date,
-            m.lot_event_type,
-            m.bonus_action_id,
-            m.fmv_2018_per_unit,
-            m.fmv_2018_carried,
-            m.fmv_2018_source_instrument_id,
-            m.is_sgb_primary,
-            m.sale_price_known,
-            tuple(m.transfer_rule_ids),
-            m.statement_bonus_credit_id,
-            m.quality_note,
-            m.order_uncertain,
-            m.order_source_event_id,
-        )
-        sums = grouped.setdefault(m.sell_event_id, {}).setdefault(
-            key,
-            [ZERO] * 9,
-        )
-        for idx, value in enumerate(
-            (
-                m.units,
-                m.cost_amount,
-                m.allocated_acq_fees,
-                m.sale_amount,
-                m.allocated_sell_fees,
-                m.stt,
-                m.bonus_stripping_adjustment,
-                m.bonus_stripping_loss_ignored,
-                m.bonus_stripping_unallocated_loss,
+                    for lot_day, _cost in slices
+                )
             )
-        ):
-            sums[idx] += value
-    return {
-        sale: {key: tuple(values) for key, values in lots.items()}
-        for sale, lots in grouped.items()
+            cost_q = _sig_paisa(cost_total)
+            sale_q = _sig_paisa(ev.amount)
+            sales_sig[ev.id] = (keys_out, cost_q, sale_q, ZERO, ZERO, sale_q - cost_q)
+        held_units = ZERO
+        held_cost = ZERO
+        for aid in account_ids:
+            for _lot_day, lot_units, lot_cost, _ev_id in queues[aid]:
+                if lot_units <= ZERO:
+                    continue
+                held_units += lot_units
+                held_cost += lot_cost
+        held_key = (owner_pan, next(iter(instruments)))
+        held_sig = {
+            held_key: (
+                str(held_units),
+                _sig_paisa(held_cost),
+                _sig_paisa(held_cost),
+                ZERO,
+                True,
+                True,
+            )
+        }
+        return sales_sig, held_sig
+
+
+def _scope_ledger_for_shares(ledger: Ledger, instruments: frozenset[int]) -> Ledger:
+    """A copy with only these shares' rows/actions/snapshots, keeping every proof field."""
+    events = [ev for ev in ledger.events if ev.instrument_id in instruments]
+    snapshots = [sn for sn in ledger.snapshots if sn.instrument_id in instruments]
+    actions = {
+        iid: list(acts)
+        for iid, acts in ledger.corporate_actions.items()
+        if iid in instruments
     }
+    return replace(
+        ledger,
+        events=events,
+        snapshots=snapshots,
+        corporate_actions=actions,
+        moved_rows={
+            eid: ev for eid, ev in ledger.moved_rows.items() if ev.instrument_id in instruments
+        },
+        settlement_remainders={
+            eid: ev
+            for eid, ev in ledger.settlement_remainders.items()
+            if ev.instrument_id in instruments
+        },
+        statement_action_records=tuple(
+            rec for rec in ledger.statement_action_records if rec[1] in instruments
+        ),
+        memo={},
+    )
 
 
 def _broker_for_sale(
     ledger: Ledger,
     base_links: AccountLinks,
-    plan: LinkReplayPlan,
+    group,
     sale_account: int,
-    match,
-) -> int | None:
+    sale_demat: int | None = None,
+) -> int:
     acc = ledger.accounts.get(sale_account)
-    pan = acc.owner_pan if acc is not None else None
-    if not pan:
-        pan = match.owner_pan
-    candidates = plan.brokers_by_pan.get(pan or "", ())
-    if account_role := _account_role(acc) if acc is not None else "":
-        if account_role == "broker" and sale_account in candidates:
+    if acc is not None:
+        role = _account_role(acc)
+        if role == "broker" and sale_account in group.brokers:
             return sale_account
-        if sale_account in plan.unverified_brokers:
-            return sale_account
-    sale_demat = base_links.demat_of(sale_account)
-    for broker_id in candidates:
-        info = base_links.info(broker_id)
-        if sale_demat is not None and sale_demat in info.possible_demats:
-            return broker_id
-    if sale_account in plan.unverified_brokers:
-        return sale_account
-    return candidates[0] if candidates else None
+        if sale_demat is None:
+            sale_demat = base_links.demat_of(sale_account)
+        if sale_demat is not None:
+            for broker_id in group.brokers:
+                if sale_demat in base_links.info(broker_id).possible_demats:
+                    return broker_id
+    return group.brokers[0]
 
 
 def _mark_link_uncertainty(
     ledger: Ledger,
     cutoff: date,
     baseline: ReplayResult,
-    runs: list[ReplayResult],
     plan: LinkReplayPlan,
     base_links: AccountLinks,
-    signatures: list[dict[int, dict[tuple[object, ...], tuple[Decimal, ...]]]] | None = None,
 ) -> None:
-    """Mark each sale whose lots differ under another possible demat link (issue #154)."""
-    if signatures is None:
-        signatures = [_sale_signatures(rep) for rep in runs]
-    base_sig = signatures[0]
-    uncertain = {
-        sale
-        for sale, sig in base_sig.items()
-        if any(other.get(sale) != sig for other in signatures[1:])
-    }
-    if plan.unverified_brokers:
-        for m in baseline.closed_matches:
-            if m.account_id in plan.unverified_brokers:
-                uncertain.add(m.sell_event_id)
-    if not uncertain:
-        return
-    broker_cache: dict[int, int | None] = {}
+    """Mark each sale/held lot whose outcome differs under another possible demat link."""
+    baseline.link_notes = {}
+    base_sales = _sale_signatures(baseline)
+    base_held = _held_signatures(baseline)
     notes: dict[int, tuple[str, int]] = {}
-    for m in baseline.closed_matches:
-        if m.sell_event_id not in uncertain:
+    events_by_key: dict[tuple[str, int], list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        if ev.trade_date > cutoff or ev.event_type == "REVERSAL":
             continue
-        if m.account_id not in broker_cache:
-            broker_cache[m.account_id] = _broker_for_sale(
-                ledger, base_links, plan, m.account_id, m
-            )
-        broker = broker_cache[m.account_id]
-        if broker is not None:
-            notes[m.sell_event_id] = (base_links.reason_for(broker), broker)
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is not None and acc.owner_pan:
+            events_by_key[(acc.owner_pan, ev.instrument_id)].append(ev)
+    for group in plan.groups:
+        group_matches = [
+            m
+            for m in baseline.closed_matches
+            if m.instrument_id in group.instruments and m.owner_pan == group.owner_pan
+        ]
+        sale_ids = {m.sell_event_id for m in group_matches}
+        sale_account = {m.sell_event_id: m.account_id for m in group_matches}
+        held_keys = {
+            key
+            for key in base_held
+            if key[0] == group.owner_pan and key[1] in group.instruments
+        }
+        if group.too_many:
+            broker = group.brokers[0]
+            reason = base_links.reason_for(broker)
+            for sid in sale_ids:
+                notes[sid] = (reason, broker)
+            if held_keys:
+                hreason = base_links.holding_reason_for(broker)
+                for key in held_keys:
+                    for lot in baseline.open_lots:
+                        if lot.remaining_units > ZERO and (
+                            (lot.owner_pan or "", lot.instrument_id) == key
+                        ):
+                            lot.link_note = hreason
+                            lot.link_account_id = broker
+            continue
+        if not group.combos:
+            continue
+        uncertain: set[int] = set()
+        held_uncertain = False
+        group_events = [
+            ev for iid in group.instruments for ev in events_by_key.get((group.owner_pan, iid), ())
+        ]
+        prepared = _prepare_simple_group(
+            ledger, cutoff, group.instruments, group.owner_pan, group_events
+        )
+        scoped: Ledger | None = None
+        for combo in group.combos:
+            forced = dict(combo)
+            if prepared is not None:
+                alt_sales, alt_held = _simple_link_outcomes(
+                    ledger,
+                    base_links,
+                    forced,
+                    prepared,
+                    group.instruments,
+                    group.owner_pan,
+                )
+            else:
+                if scoped is None:
+                    scoped = _scope_ledger_for_shares(ledger, group.instruments)
+                alt_links = AccountLinks(scoped, forced)
+                alt_rep, _ = _replay_with_links(
+                    scoped,
+                    cutoff,
+                    None,
+                    links=alt_links,
+                    opening_adjustments=None,
+                    carry_moves=True,
+                )
+                alt_sales = _sale_signatures(alt_rep)
+                alt_held = _held_signatures(alt_rep)
+            for sid in sale_ids:
+                if base_sales.get(sid) != alt_sales.get(sid):
+                    uncertain.add(sid)
+            for key in held_keys:
+                if base_held.get(key) != alt_held.get(key):
+                    held_uncertain = True
+            if len(uncertain) >= len(sale_ids) and (not held_keys or held_uncertain):
+                break
+        for sid in uncertain:
+            aid = sale_account.get(sid)
+            if aid is None:
+                continue
+            broker = _broker_for_sale(ledger, base_links, group, aid)
+            notes[sid] = (base_links.reason_for(broker), broker)
+        if held_uncertain and held_keys:
+            broker = group.brokers[0]
+            hreason = base_links.holding_reason_for(broker)
+            for key in held_keys:
+                for lot in baseline.open_lots:
+                    if lot.remaining_units > ZERO and (
+                        (lot.owner_pan or "", lot.instrument_id) == key
+                    ):
+                        lot.link_note = hreason
+                        lot.link_account_id = broker
     baseline.link_notes = notes
 
 
@@ -5903,66 +6124,20 @@ def _replay(
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
     """Replay with statement cut points and unknown demat links (fix122d point 2, issue #154)."""
     base_links = account_links(ledger)
-    plan = link_replay_plan(ledger, cutoff) if verify_links and checkpoints is None else None
-    if plan is None or (plan.runs <= 1 and not plan.unverified_brokers):
-        return _replay_with_links(
-            ledger,
-            cutoff,
-            checkpoints,
-            links=base_links,
-            opening_adjustments=opening_adjustments,
-            carry_moves=carry_moves,
-        )
-    baseline: ReplayResult | None = None
-    baseline_cp: dict[tuple[int, int], list[Checkpoint]] | None = None
-    runs: list[ReplayResult] = []
-    signatures: list[dict[int, dict[tuple[object, ...], tuple[Decimal, ...]]]] | None = None
-    links0 = AccountLinks(ledger, plan.forced_for_run(0))
-    rep0, cp0 = _replay_with_links(
+    baseline, baseline_cp = _replay_with_links(
         ledger,
         cutoff,
         checkpoints,
-        links=links0,
+        links=base_links,
         opening_adjustments=opening_adjustments,
         carry_moves=carry_moves,
     )
-    baseline, baseline_cp = rep0, cp0
-    runs.append(rep0)
-    simple: list[dict] | None = None
-    if plan.runs > 1:
-        base_sig = _sale_signatures(rep0)
-        cheap = _simple_link_signatures(ledger, cutoff, links0)
-        if cheap is not None and cheap == base_sig:
-            simple = [base_sig]
-            for run in range(1, plan.runs):
-                alt = _simple_link_signatures(
-                    ledger, cutoff, AccountLinks(ledger, plan.forced_for_run(run))
-                )
-                if alt is None:
-                    simple = None
-                    break
-                simple.append(alt)
-        if simple is None:
-            simple = [base_sig]
-            for run in range(1, plan.runs):
-                links = AccountLinks(ledger, plan.forced_for_run(run))
-                rep, _cp = _replay_with_links(
-                    ledger,
-                    cutoff,
-                    checkpoints,
-                    links=links,
-                    opening_adjustments=None,
-                    carry_moves=carry_moves,
-                )
-                runs.append(rep)
-                simple.append(_sale_signatures(rep))
-        signatures = simple
-    assert baseline is not None and baseline_cp is not None
-    _mark_link_uncertainty(
-        ledger, cutoff, baseline, runs, plan, base_links, signatures=signatures
-    )
-    if carry_moves:
-        ledger.memo[("matched_moves", cutoff)] = baseline.matched_moves
+    if verify_links and checkpoints is None:
+        plan = link_replay_plan(ledger, cutoff)
+        if plan is not None:
+            _mark_link_uncertainty(ledger, cutoff, baseline, plan, base_links)
+            if carry_moves:
+                ledger.memo[("matched_moves", cutoff)] = baseline.matched_moves
     return baseline, baseline_cp
 
 
@@ -6540,6 +6715,11 @@ def compute_holdings(
             if tax_cost_basis is not None and tax_cost_units > ZERO
             else None
         )
+        link_lots = [lot for lot in inst_lots if getattr(lot, "link_note", None)]
+        link_note = link_lots[0].link_note if link_lots else None
+        link_account_id = (
+            getattr(link_lots[0], "link_account_id", None) if link_lots else None
+        )
         bonus_note = _join_notes(
             *list(
                 dict.fromkeys(
@@ -6676,6 +6856,8 @@ def compute_holdings(
                 paid_unrealized_gain=paid_unrealized,
                 paid_unrealized_gain_pct=paid_unrealized_pct,
                 bonus_stripping_note=bonus_note,
+                demat_link_note=link_note,
+                demat_link_account_id=link_account_id,
             )
         )
 

@@ -164,6 +164,18 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         account_links={
             k: v for k, v in ledger.account_links.items() if k in accounts and v in accounts
         },
+        source_events={
+            eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts
+        },
+        settlement_matches={
+            eid: match
+            for eid, match in ledger.settlement_matches.items()
+            if (row := ledger.source_events.get(eid)) is None or row.account_id in accounts
+        },
+        link_resolution=ledger.link_resolution,
+        instrument_links=ledger.instrument_links,
+        instrument_isins=ledger.instrument_isins,
+        fmv_2018_by_stored=ledger.fmv_2018_by_stored,
         memo={_RESTRICTED_KEY: True},
     )
 
@@ -785,6 +797,12 @@ def create_mcp_server(
                                         for cid in links.holder_demats(a.id)
                                     ],
                                     "stored_link_account_id": ledger.account_links.get(a.id),
+                                    "proven_link_account_id": links.proven_demat(a.id),
+                                    "proven_link_label": (
+                                        links.label(proven)
+                                        if (proven := links.proven_demat(a.id)) is not None
+                                        else None
+                                    ),
                                 }
                                 if account_role(a) == "broker"
                                 else {}

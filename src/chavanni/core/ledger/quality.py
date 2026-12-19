@@ -559,8 +559,8 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     DEMAT_LINK_UNVERIFIED: ReasonSpec(
         DEMAT_LINK_UNVERIFIED,
         "Demat link not known",
-        "This sale may have used shares from another demat because the broker's demat is not "
-        "known. Choose the demat of the broker in Settings so the right purchases are used.",
+        "A sale or held lot may have used shares from another demat because the broker's demat "
+        "is not known. Choose the demat of the broker in Settings so the right purchases are used.",
         ESTIMATED,
         "/settings?tab=family",
         "Choose the demat",
@@ -825,8 +825,8 @@ _FIGURE_LEFTOUT_SENTENCE = {
     "unrealized_gain": "Unrealized gain covers priced units with a known cost; the affected units are left out.",
     "xirr": "XIRR leaves out the affected instruments and their cashflows.",
     "twr": "TWR leaves out the affected instruments and their value history.",
-    "realized_gains": "Realized gains leave out the affected sales.",
-    "tax_totals": "These tax totals leave out the affected sales or units; the tax shown is an estimate until they are resolved.",
+    "realized_gains": "Realized gains leave out sales whose cost, date or price is unknown.",
+    "tax_totals": "These tax totals leave out sales whose cost, date or price is unknown; the tax shown is an estimate until they are resolved.",
     "harvesting": "Harvesting and the 112A room leave out the affected sales or units.",
     "ltcg_112a_room": "The 112A room leaves out the affected sales or units.",
     "look_through": "Look-through coverage leaves the affected holdings out of covered value; they remain in the total base as uncovered.",
@@ -1005,6 +1005,17 @@ def _figure_note(
     # An estimated figure counts everything, so it has no "left out" sentence.
     if figure and figure in _FIGURE_LEFTOUT_SENTENCE and state in (INCOMPLETE, UNKNOWN):
         sentence = _FIGURE_LEFTOUT_SENTENCE[figure]
+        if figure in ("realized_gains", "tax_totals") and any(
+            r.code == DEMAT_LINK_UNVERIFIED for r in reasons
+        ):
+            sentence = (
+                "These tax totals count sales whose broker's demat is not known; "
+                "sales whose cost, date or price is unknown are left out, and the tax shown "
+                "is an estimate until they are resolved."
+                if figure == "tax_totals"
+                else "Realized gains count sales whose broker's demat is not known; "
+                "sales whose cost, date or price is unknown are left out."
+            )
         body = f"{body} {sentence}" if body else sentence
     if state == UNKNOWN:
         if figure_known or not reasons:
@@ -1342,7 +1353,7 @@ def fmv_2018_value_for_instrument(ledger, instrument_id: int) -> tuple[Decimal, 
     Linked shares keep the value of the ISIN the share had on 31 Jan 2018, so a lot recorded
     under the old ISIN must not fall back to the survivor's own value.
     """
-    by_stored = ledger.memo.get("_fmv_2018_by_stored")
+    by_stored = ledger.fmv_2018_by_stored or ledger.memo.get("_fmv_2018_by_stored")
     if isinstance(by_stored, dict):
         return by_stored.get(int(instrument_id))
     value = ledger.nav_2018.get(int(instrument_id))
@@ -1782,6 +1793,18 @@ def lot_quality(
         )
     if bonus_note := getattr(lot, "bonus_stripping_note", None):
         _add_bonus_stripping(reasons, {bonus_note}, value=value)
+    if link_note := getattr(lot, "link_note", None):
+        account_id = getattr(lot, "link_account_id", None)
+        link = "/settings?tab=family" + (f"&account={account_id}" if account_id else "")
+        reasons.append(
+            make_reason(
+                DEMAT_LINK_UNVERIFIED,
+                value=value,
+                detail=link_note,
+                link_path=link,
+                link_label="Choose the demat",
+            )
+        )
     return build_quality(
         reasons,
         pan_id=pan_id,
@@ -2130,6 +2153,24 @@ def holding_quality(
             {n for _u, n in bonus_parts},
             count=len(bonus_parts),
             value=units * price if price is not None else None,
+        )
+
+    link_note = getattr(h, "demat_link_note", None)
+    if link_note:
+        link_account_id = getattr(h, "demat_link_account_id", None)
+        link = "/settings?tab=family" + (
+            f"&account={link_account_id}" if link_account_id else ""
+        )
+        link_lots = [lot for lot in lots if getattr(lot, "link_note", None)]
+        reasons.append(
+            make_reason(
+                DEMAT_LINK_UNVERIFIED,
+                count=max(1, len(link_lots)),
+                value=market_value,
+                detail=link_note,
+                link_path=link,
+                link_label="Choose the demat",
+            )
         )
 
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.

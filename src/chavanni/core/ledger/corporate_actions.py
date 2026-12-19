@@ -2117,7 +2117,7 @@ def preview_action(
     with `replacing_id` is a delete. With `pan`, only that PAN's accounts are listed.
     """
     # Actions are replayed on the surviving instrument when the source is linked.
-    if ledger.memo.get("_link_resolution") is not None:
+    if (ledger.link_resolution or ledger.memo.get("_link_resolution")) is not None:
         instrument_id = ledger_instrument_id(ledger, instrument_id)
     # A new company named by an ISIN not in the catalogue has no row yet (preview is read-only):
     # give the replay a synthetic row so the very same code shows its lots too.

@@ -1,8 +1,9 @@
-"""Seeded random ledgers with several demats and brokers (issue #154).
+"""Seeded random ledgers with several demats and brokers (issue #154, review fixes).
 
-Units per account never change with links; with known links the lots a sale uses equal a plain
-first-in-first-out calculator per demat, written separately here; and a sale the app shows as
-verified has the same gain and term under every possible link.
+Units per share never change with links; with known links each demat with its brokers is one
+plain first-in-first-out queue, and other demats are touched only when it is empty. Unknown
+links: every possible link assignment is replayed independently, and each sale that differs is
+marked, while a sale that gives the same rounded figures under every assignment is not.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import os
 import random
 from collections import defaultdict, deque
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 import pytest
 
@@ -24,10 +25,15 @@ SEEDS = int(os.environ.get("SALE_ORDER_SEEDS", "35"))
 D = Decimal
 FY = "2025-26"
 START = date(2023, 1, 2)
+PAISE = D("0.01")
 
 
 def _day(step: int) -> date:
     return START + timedelta(days=step * 3)
+
+
+def _paisa(value: Decimal) -> Decimal:
+    return value.quantize(PAISE, rounding=ROUND_HALF_UP)
 
 
 class Story:
@@ -37,54 +43,60 @@ class Story:
         rng = random.Random(f"links{seed}-{demats}-{brokers}")
         self.rng = rng
         self.demats, self.brokers = demats, brokers
-        self.links: dict[str, str] = {}
-        for b in range(brokers):
-            self.links[f"B{b}"] = f"D{rng.randrange(demats)}"
-        accounts = [f"D{d}" for d in range(demats)] + [f"B{b}" for b in range(brokers)]
-        # The replay's account order: brokers first (by institution/external id), then demats.
-        self.order = sorted(
-            accounts,
-            key=lambda name: (
-                0 if name.startswith("B") else 1,
-                "broker" if name.startswith("B") else "demat",
-                "Broker" if name.startswith("B") else "CDSL",
-                name,
-            ),
-        )
+        self.links: dict[str, str] = {
+            f"B{b}": f"D{rng.randrange(demats)}" for b in range(brokers)
+        }
+        self.accounts = [f"D{d}" for d in range(demats)] + [f"B{b}" for b in range(brokers)]
         self.steps: list[tuple[str, str, int]] = []
-        units = {name: 0 for name in accounts}
+        group_units: dict[str, int] = {f"D{d}": 0 for d in range(demats)}
         for _idx in range(rng.randint(12, 24)):
-            acc = rng.choice(accounts)
-            total = sum(units.values())
-            if total > 2 and rng.random() < 0.45:
-                qty = rng.randint(1, total)
+            acc = rng.choice(self.accounts)
+            d = self.demat_of(acc)
+            # A sale never exceeds its own demat group's queue; other demats stay untouched.
+            if group_units[d] > 2 and rng.random() < 0.45:
+                qty = rng.randint(1, group_units[d])
                 self.steps.append(("sell", acc, qty))
-                left = qty
-                source_order = [acc, *[x for x in self.order if x != acc]]
-                for src in source_order:
-                    take = min(left, units[src])
-                    units[src] -= take
-                    left -= take
-                    if left <= 0:
-                        break
+                group_units[d] -= qty
             else:
                 qty = rng.randint(1, 25)
                 self.steps.append(("buy", acc, qty))
-                units[acc] += qty
-        self.held = units
+                group_units[d] += qty
+        self.held = sum(group_units.values())
 
     def demat_of(self, account: str, links: dict[str, str] | None = None) -> str:
         if account.startswith("D"):
             return account
-        return (links if links is not None else self.links)[account]
+        mapping = links if links is not None else self.links
+        return mapping.get(account, account)
 
-    def book(self, links: dict[str, str] | None = None) -> tuple[Book, dict[int, int], dict[str, int], dict[str, str]]:
+    def _account_id_order(self, variant: int) -> tuple[list[str], dict[str, str]]:
+        """Account creation order and external numbers for one id/number permutation."""
+        names = list(self.accounts)
+        if variant == 0:
+            return names, {name: name for name in names}
+        if variant == 1:
+            return list(reversed(names)), {name: name for name in names}
+        # Put external numbers in another order too (still unique names in the ledger).
+        numbers = list(names)
+        random.Random(f"numbers-{variant}-{self.demats}-{self.brokers}").shuffle(numbers)
+        ext = dict(zip(names, numbers, strict=True))
+        random.Random(f"order-{variant}-{self.demats}-{self.brokers}").shuffle(names)
+        return names, ext
+
+    def book(
+        self,
+        links: dict[str, str] | None = None,
+        *,
+        variant: int = 0,
+    ) -> tuple[Book, dict[str, int], dict[int, int], dict[str, str]]:
         b = Book()
+        order, ext = self._account_id_order(variant)
         ids: dict[str, int] = {}
-        for name in [f"D{d}" for d in range(self.demats)]:
-            ids[name] = b.account(name, kind="demat", institution="CDSL")
-        for name in [f"B{b}" for b in range(self.brokers)]:
-            ids[name] = b.account(name, kind="broker", institution="Broker")
+        for name in order:
+            if name.startswith("D"):
+                ids[name] = b.account(ext[name], kind="demat", institution="CDSL")
+            else:
+                ids[name] = b.account(ext[name], kind="broker", institution="Broker")
         inst = b.instrument(name="Links Ltd")
         step_of: dict[int, int] = {}
         for idx, (kind, acc, qty) in enumerate(self.steps):
@@ -99,45 +111,37 @@ class Story:
             )
             step_of[ev] = idx
         ledger = b.ledger()
-        mapping = links if links is not None else self.links
-        ledger.account_links = {
-            ids[broker]: ids[demat] for broker, demat in mapping.items()
-        }
+        mapping = dict(self.links if links is None else links)
+        ledger.account_links = {ids[broker]: ids[demat] for broker, demat in mapping.items()}
         return ledger, ids, step_of, mapping
 
     def calculator(self, links: dict[str, str] | None = None):
-        """Plain FIFO per demat, with the replay's unit source order for each sale."""
-        mapping = links if links is not None else self.links
-        units = {name: 0 for name in [*[f"D{d}" for d in range(self.demats)], *[f"B{b}" for b in range(self.brokers)]]}
-        queues: dict[str, deque[list[object]]] = defaultdict(deque)
+        """Plain FIFO per demat with its brokers; other demats are not touched."""
+        mapping = dict(self.links if links is None else links)
+        queues: dict[str, deque[list[object]]] = {
+            f"D{d}": deque() for d in range(self.demats)
+        }
+        remaining = {name: 0 for name in self.accounts}
         sold: dict[tuple[int, int], Decimal] = defaultdict(Decimal)
         for idx, (kind, acc, qty) in enumerate(self.steps):
+            d = self.demat_of(acc, mapping)
             if kind == "buy":
-                units[acc] += qty
-                queues[self.demat_of(acc, mapping)].append([idx, D(qty)])
-            else:
-                left = D(qty)
-                taken_by_demat: dict[str, Decimal] = defaultdict(Decimal)
-                for src in [acc, *[x for x in self.order if x != acc]]:
-                    if left <= 0:
-                        break
-                    take = min(left, D(units[src]))
-                    units[src] -= int(take)
-                    taken_by_demat[self.demat_of(src, mapping)] += take
-                    left -= take
-                for demat, amount in taken_by_demat.items():
-                    leave = amount
-                    queue = queues[demat]
-                    while leave > 0 and queue:
-                        origin, have = queue[0]
-                        take = min(leave, have)
-                        sold[idx, int(origin)] += take
-                        queue[0][1] = have - take
-                        leave -= take
-                        if queue[0][1] <= 0:
-                            queue.popleft()
-                    assert leave == 0
-        return sold, units
+                remaining[acc] += qty
+                queues[d].append([idx, D(qty), acc])
+                continue
+            left = D(qty)
+            queue = queues[d]
+            while left > 0 and queue:
+                origin, have, origin_acc = queue[0]
+                take = min(left, have)
+                sold[idx, int(origin)] += take
+                remaining[str(origin_acc)] -= int(take)
+                queue[0][1] = have - take
+                left -= take
+                if queue[0][1] <= 0:
+                    queue.popleft()
+            assert left == 0, (idx, acc, left, self.steps)
+        return sold, remaining
 
 
 def _app_sales(ledger, step_of: dict[int, int]):
@@ -156,80 +160,190 @@ def _app_sales(ledger, step_of: dict[int, int]):
 
 
 @pytest.mark.parametrize(("demats", "brokers"), [(2, 2), (3, 2), (2, 3), (3, 3)])
-def test_known_links_match_plain_fifo_per_demat_and_keep_units_per_account(
+def test_known_links_match_plain_fifo_per_demat_and_units_follow_lots(
     demats: int, brokers: int
 ) -> None:
     for seed in range(SEEDS):
         story = Story(seed, demats, brokers)
         sold, want_units = story.calculator()
-        ledger, ids, step_of, _links = story.book()
-        rep, known, got_units = _app_sales(ledger, step_of)
-        assert rep.unmatched_disposals == []
-        assert known == sold, (seed, story.steps)
-        assert {ids[name]: D(units) for name, units in want_units.items() if units} == {
-            aid: units for aid, units in got_units.items() if units
-        }, seed
-        # Without links the units per account are the same too.
-        ledger2 = story.book(links={})[0]
-        ledger2.account_links = {}
-        rep2 = replay_lots(ledger2)
-        units2: dict[int, Decimal] = defaultdict(Decimal)
-        for lot in rep2.open_lots:
-            units2[lot.account_id] += lot.remaining_units
-        assert {aid: units for aid, units in units2.items() if units} == {
-            aid: units for aid, units in got_units.items() if units
-        }, seed
+        for variant in (0, 1, 2):
+            ledger, ids, step_of, _links = story.book(variant=variant)
+            rep, known, got_units = _app_sales(ledger, step_of)
+            assert rep.unmatched_disposals == []
+            assert known == sold, (seed, variant, story.steps)
+            # Units leave the account that really held the lots taken from the demat queue.
+            assert {
+                ids[name]: D(units) for name, units in want_units.items() if units
+            } == {aid: units for aid, units in got_units.items() if units}, (seed, variant)
+            assert sum(got_units.values()) == story.held
 
 
-@pytest.mark.parametrize(("demats", "brokers"), [(2, 2), (2, 1), (3, 1)])
-def test_a_sale_shown_as_verified_has_the_same_gain_under_every_possible_link(
+def _outcome(ledger) -> dict[int, tuple[object, ...]]:
+    rep = replay_lots(ledger)
+    report = realized_gains(ledger, FY, PAN, replay=rep)
+    by: dict[int, list[tuple[object, ...]]] = defaultdict(list)
+    for row in report.rows:
+        by[row.sell_event_id].append(
+            (
+                row.acq_date,
+                row.term,
+                row.units,
+                _paisa(row.cost_of_acquisition),
+                _paisa(row.gain),
+                _paisa(row.sale_consideration),
+            )
+        )
+    out = {
+        sid: tuple(sorted(rows, key=repr)) for sid, rows in by.items()
+    }
+    for row in report.incomplete_rows:
+        out[row.sell_event_id] = (("incomplete",),)
+    return out
+
+
+@pytest.mark.parametrize(("demats", "brokers"), [(2, 2), (3, 1), (2, 1)])
+def test_unknown_links_mark_each_differing_sale_and_leave_same_ones_unmarked(
     demats: int, brokers: int
 ) -> None:
-    for seed in range(SEEDS):
+    for seed in range(60):
         story = Story(seed, demats, brokers)
-        ledger, ids, step_of, _ = story.book(links={})
-        ledger.account_links = {}
-        rep = replay_lots(ledger)
-        report = realized_gains(ledger, FY, PAN, replay=rep)
-        by_sale = defaultdict(list)
-        for row in report.rows:
-            by_sale[row.sell_event_id].append(row)
-        incomplete_sales = {r.sell_event_id for r in report.incomplete_rows}
-        uncertain = {
-            sid
-            for sid, rows in by_sale.items()
-            if any(r.demat_link_note for r in rows)
-        } | incomplete_sales
-        # All possible link assignments for the unknown brokers.
-        demat_names = [f"D{d}" for d in range(demats)]
-        broker_names = [f"B{b}" for b in range(brokers)]
-        combos = []
-        for choices in itertools.product(demat_names, repeat=brokers):
-            combos.append(dict(zip(broker_names, choices, strict=True)))
-        assert len(combos) <= 8
-        def outcome(rows) -> tuple:
-            return tuple(
-                sorted(
-                    (row.units, row.acquired_known, row.gain, row.term, row.acq_date)
-                    for row in rows
-                )
+        ledger0 = story.book(links={})[0]
+        base_report = realized_gains(ledger0, FY, PAN, replay=replay_lots(ledger0))
+        base_outcome = _outcome(ledger0)
+        marked: dict[int, bool] = {}
+        for row in base_report.rows:
+            marked[row.sell_event_id] = bool(row.rule_note)
+        for row in base_report.incomplete_rows:
+            marked[row.sell_event_id] = bool(
+                row.note and "another demat" in row.note
+            )
+        # Every possible assignment of the brokers that have rows of this share.
+        brokers_here = sorted(
+            {
+                acc
+                for kind, acc, _qty in story.steps
+                if kind == "buy" and acc.startswith("B")
+            }
+        )
+        all_assignments = list(
+            itertools.product([f"D{d}" for d in range(demats)], repeat=len(brokers_here))
+        )
+        outcomes = [base_outcome]
+        for assignment in all_assignments:
+            mapping = dict(zip(brokers_here, assignment, strict=True))
+            ledger = story.book(links=mapping)[0]
+            outcomes.append(_outcome(ledger))
+        for sid, shown in base_outcome.items():
+            differing = any(other.get(sid) != shown for other in outcomes[1:]) or len(
+                {repr(other.get(sid)) for other in outcomes}
+            ) > 1
+            assert marked.get(sid, False) == differing, (
+                seed,
+                sid,
+                story.steps,
+                base_report.rows,
             )
 
-        outcomes: dict[int, list[tuple]] = defaultdict(list)
-        for combo in combos:
-            led = story.book(links=combo)[0]
-            led.account_links = {}
-            rep_c = replay_lots(led)
-            r_c = realized_gains(led, FY, PAN, replay=rep_c)
-            by_sell = defaultdict(list)
-            for row in r_c.rows:
-                by_sell[step_of[row.sell_event_id]].append(row)
-            for sid, step in step_of.items():
-                if step >= len(story.steps) or story.steps[step][0] != "sell":
-                    continue
-                outcomes[sid].append(outcome(by_sell.get(step, [])))
-        for sid, rows in by_sale.items():
-            differing = len(set(outcomes[sid])) > 1
-            assert (sid in uncertain) == differing, (seed, sid, outcomes[sid], rows)
-            if not differing:
-                assert outcome(rows) == outcomes[sid][0], (seed, sid, rows)
+
+def _rich_story(seed: int):
+    rng = random.Random(f"rich{seed}")
+    b = Book()
+    d0 = b.account("D0", kind="demat", institution="CDSL")
+    d1 = b.account("D1", kind="demat", institution="CDSL")
+    z0 = b.account("Z0", kind="broker", institution="Zerodha")
+    z1 = b.account("Z1", kind="broker", institution="Groww")
+    accounts = [d0, d1, z0, z1]
+    inst = b.instrument(name="Rich Ltd")
+    day = date(2020, 1, 1)
+    for idx in range(8):
+        acc = rng.choice(accounts)
+        qty = rng.randint(1, 15)
+        price = D(rng.choice(["10.00", "33.33", "12.34", "7.77", "18.50"]))
+        amount = qty * price
+        fee = D(rng.choice(["0", "7.50", "12.34"]))
+        b.event(
+            "BUY",
+            (day + timedelta(days=idx * 5)).isoformat(),
+            str(qty),
+            str(amount),
+            acc=acc,
+            inst=inst,
+            price=str(price),
+            fees=str(fee),
+        )
+    action_day = (day + timedelta(days=19)).isoformat()
+    if seed % 3 == 0:
+        b.action(inst, "SPLIT", action_day, "2", "1")
+    elif seed % 3 == 1:
+        b.action(inst, "BONUS", action_day, "1", "1")
+    for idx in range(4):
+        acc = rng.choice(accounts)
+        qty = rng.randint(1, 3)
+        price = D("25.00")
+        b.event(
+            "SELL",
+            (day + timedelta(days=50 + idx * 5)).isoformat(),
+            str(qty),
+            str(qty * price),
+            acc=acc,
+            inst=inst,
+            price=str(price),
+            fees="5.25",
+            detail={"stt": "1.75"},
+        )
+    return b, [d0, d1], [z0, z1], inst
+
+
+def test_rich_random_unknown_links_mark_only_rounded_differences():
+    from chavanni.core.ledger.engine import compute_holdings
+    from chavanni.core.ledger.quality import DEMAT_LINK_UNVERIFIED, holding_quality
+
+    for seed in range(80):
+        b, demats, brokers, inst = _rich_story(seed)
+        ledger0 = b.ledger()
+        rep0 = replay_lots(ledger0)
+        report0 = realized_gains(ledger0, FY, PAN, replay=rep0)
+        base_outcome = _outcome(ledger0)
+        base_held = {
+            h.instrument_id: _paisa(h.cost_basis) if h.cost_basis is not None else None
+            for h in compute_holdings(ledger0, rep0, pan=PAN)
+        }
+        marked = {r.sell_event_id: bool(r.rule_note) for r in report0.rows}
+        outcomes = [base_outcome]
+        held_outcomes = [base_held]
+        for assignment in itertools.product(range(len(demats)), repeat=len(brokers)):
+            mapping = {}
+            ledger = b.ledger()
+            ids = sorted(ledger.accounts, key=lambda aid: ledger.accounts[aid].external_id)
+            # Find account ids by external id: D0,D1,Z0,Z1
+            by_ext = {a.external_id: aid for aid, a in ledger.accounts.items()}
+            for idx, broker_name in enumerate(["Z0", "Z1"]):
+                mapping[by_ext[broker_name]] = by_ext[f"D{assignment[idx]}"]
+            ledger.account_links = mapping
+            outcomes.append(_outcome(ledger))
+            held_outcomes.append(
+                {
+                    h.instrument_id: _paisa(h.cost_basis) if h.cost_basis is not None else None
+                    for h in compute_holdings(ledger, replay_lots(ledger), pan=PAN)
+                }
+            )
+        for sid, shown in base_outcome.items():
+            differing = len({repr(o.get(sid)) for o in outcomes}) > 1
+            assert marked.get(sid, False) == differing, (
+                seed,
+                sid,
+                b.actions,
+                report0.rows,
+            )
+        # Held cost too: marked exactly when the holding's cost figure differs.
+        assert set(base_held) == {inst}
+        held_differs = len({repr(o.get(inst)) for o in held_outcomes}) > 1
+        h = compute_holdings(ledger0, rep0, pan=PAN)[0]
+        q = holding_quality(ledger0, h, replay=rep0, pan=PAN)
+        codes = {r.code for r in q.reasons}
+        assert (DEMAT_LINK_UNVERIFIED in codes) == held_differs, (
+            seed,
+            base_held,
+            held_outcomes,
+            q,
+        )

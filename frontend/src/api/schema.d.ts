@@ -1508,6 +1508,13 @@ export interface components {
              * @description The person's stored choice of demat for this broker account, or null.
              */
             stored_link_account_id?: number | null;
+            /**
+             * Proven Link Account Id
+             * @description The demat proven by the files for this broker account, or null.
+             */
+            proven_link_account_id?: number | null;
+            /** Proven Link Label */
+            proven_link_label?: string | null;
         };
         /** AccountLinkResponse */
         AccountLinkResponse: {

@@ -86,6 +86,7 @@ from chavanni.web.schemas import (
     SessionDto,
     SettingsSummaryResponse,
     SignOutOthersResponse,
+    SqliteId,
 )
 
 log = logging.getLogger(__name__)
@@ -327,7 +328,7 @@ def reassign_account_pan(
     tags=["settings"],
 )
 def put_account_link(
-    account_id: int,
+    account_id: SqliteId,
     body: AccountLinkUpdateRequest,
     request: Request,
     conn: DbDep,

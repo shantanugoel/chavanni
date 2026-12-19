@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import type { components } from "../../api/schema";
 import { PanText } from "../common/PanText";
 import { accountNameWithOwner, maskPan, maskPanText } from "../../lib/pan";
@@ -16,6 +16,7 @@ function isBrokerAccount(a: AccountDto): boolean {
 export const SettingsFamilyTab: React.FC<{
   pans: PanDto[];
   accounts: AccountDto[];
+  focusAccountId?: number | null;
   privacy: boolean;
   panForm: { pan: string; label: string; isPrimary: boolean };
   setPanForm: React.Dispatch<React.SetStateAction<{ pan: string; label: string; isPrimary: boolean }>>;
@@ -29,6 +30,7 @@ export const SettingsFamilyTab: React.FC<{
 }> = ({
   pans,
   accounts,
+  focusAccountId,
   privacy,
   panForm,
   setPanForm,
@@ -39,7 +41,17 @@ export const SettingsFamilyTab: React.FC<{
   onSetAccountLink,
   setErrMsg,
   setStatusMsg,
-}) => (
+}) => {
+  useEffect(() => {
+    if (focusAccountId === null || focusAccountId === undefined) return;
+    const row = document.querySelector(`[data-account-id="${focusAccountId}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: "center", inline: "center" });
+    const choice = row.querySelector("select") as HTMLElement | null;
+    choice?.focus();
+  }, [focusAccountId, accounts]);
+
+  return (
         <div className="space-y-5">
           <div className="cv-card p-5 space-y-3">
             <h2 className="text-[15px] font-semibold">Add or rename family PAN</h2>
@@ -161,7 +173,15 @@ export const SettingsFamilyTab: React.FC<{
                 </thead>
                 <tbody>
                   {accounts.map((a) => (
-                    <tr key={a.id}>
+                    <tr
+                      key={a.id}
+                      data-account-id={a.id}
+                      className={
+                        focusAccountId === a.id
+                          ? "outline outline-2 outline-[var(--cv-accent)] outline-offset-[-2px]"
+                          : undefined
+                      }
+                    >
                       <td>{a.kind}</td>
                       <td className="font-semibold">{a.institution}</td>
                       <td className="font-mono-code text-[12px]">
@@ -177,16 +197,28 @@ export const SettingsFamilyTab: React.FC<{
                               {a.settles_into_account_id !== null && a.settles_into_label ? (
                                 <>
                                   Settles into: <span className="font-semibold">{a.settles_into_label}</span>{" "}
-                                  ({a.settles_into_source === "user" ? "your choice" : "from your files"})
+                                  ({a.settles_into_source === "user"
+                                    ? "your choice"
+                                    : a.settles_into_source === "files"
+                                      ? "from your files"
+                                      : "only demat"})
                                 </>
                               ) : (
                                 <>Settles into: not known</>
                               )}
                             </div>
+                            {a.settles_into_source === "user" &&
+                              a.stored_link_account_id !== null &&
+                              a.proven_link_account_id !== null &&
+                              a.proven_link_account_id !== a.stored_link_account_id && (
+                                <div className="text-[11px] text-[var(--cv-warning)]">
+                                  Your files show {a.proven_link_label}; your choice is used.
+                                </div>
+                              )}
                             <select
                               aria-label={`Settles into for ${a.institution} ${a.external_id}`}
                               value={
-                                a.settles_into_source === "user" && a.settles_into_account_id !== null
+                                a.settles_into_account_id !== null
                                   ? String(a.settles_into_account_id)
                                   : ""
                               }
@@ -206,7 +238,16 @@ export const SettingsFamilyTab: React.FC<{
                               }}
                               className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
                             >
-                              <option value="">Not known</option>
+                              <option
+                                value=""
+                                disabled={a.settles_into_source !== "user"}
+                              >
+                                {a.settles_into_source === "files"
+                                  ? "From your files"
+                                  : a.settles_into_source === "only"
+                                    ? "Only demat"
+                                    : "Not known"}
+                              </option>
                               {(a.demat_choices ?? []).map((c) => (
                                 <option key={c.account_id} value={c.account_id}>
                                   {c.label}
@@ -269,3 +310,4 @@ export const SettingsFamilyTab: React.FC<{
           </div>
         </div>
   );
+};

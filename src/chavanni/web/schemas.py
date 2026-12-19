@@ -166,10 +166,15 @@ class AccountDto(BaseModel):
         default=None,
         description="The person's stored choice of demat for this broker account, or null.",
     )
+    proven_link_account_id: int | None = Field(
+        default=None,
+        description="The demat proven by the files for this broker account, or null.",
+    )
+    proven_link_label: str | None = None
 
 
 class AccountLinkUpdateRequest(BaseModel):
-    holds_in_account_id: int | None = Field(
+    holds_in_account_id: SqliteId | None = Field(
         default=None, description="Demat account id, or null to remove the stored choice."
     )
 

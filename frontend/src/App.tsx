@@ -177,6 +177,7 @@ export const App: React.FC = () => {
   const [settingsSubTabRequest, setSettingsSubTabRequest] = useState<
     "family" | "system" | "security" | "mcp" | null
   >(null);
+  const [settingsAccountRequest, setSettingsAccountRequest] = useState<number | null>(null);
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
   const [holdingsNotice, setHoldingsNotice] = useState<string | null>(null);
@@ -494,6 +495,10 @@ export const App: React.FC = () => {
       } else {
         setSettingsSubTabRequest(null);
       }
+      const account = params.get("account");
+      setSettingsAccountRequest(account && /^\d+$/.test(account) ? Number(account) : null);
+    } else {
+      setSettingsAccountRequest(null);
     }
     if (target === "holdings" || target === "tax") {
       const inst = params.get("instrument");
@@ -1070,6 +1075,7 @@ export const App: React.FC = () => {
               privacy={privacy}
               dataMode={dataMode}
               initialSubTab={settingsSubTabRequest ?? undefined}
+              initialAccountId={settingsAccountRequest}
               onUpdatePreferences={async (prefs, confirmBackupSecondDir = false) => {
                 const res = await apiJson<PreferencesUpdateResponse>("/api/settings/preferences", {
                   method: "PATCH",

@@ -83,14 +83,14 @@ def _stored(ev: LedgerEvent) -> int:
 
 
 def _replaced_shares(ledger: Ledger) -> list[_Replaced]:
-    resolution = ledger.memo.get("_link_resolution")
+    resolution = ledger.link_resolution or ledger.memo.get("_link_resolution")
 
     def group(iid: int) -> frozenset[int]:
         return frozenset(resolution.group_of(iid)) if resolution is not None else frozenset({iid})
 
     links = [
         (int(old), int(new), date.fromisoformat(str(day)[:10]))
-        for old, new, day in ledger.memo.get("_instrument_links") or ()
+        for old, new, day in ledger.instrument_links or ledger.memo.get("_instrument_links") or ()
     ]
     out: list[_Replaced] = []
     for iid, actions in ledger.corporate_actions.items():

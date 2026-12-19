@@ -255,9 +255,6 @@ def test_issue_example_is_not_exact_until_the_link_is_chosen():
     b, broker, a, other, _inst = _example_book()
     ledger = b.ledger()
     rep, report = _gains(ledger)
-    assert [(m.units, m.acq_date) for m in rep.closed_matches] == [(D("30"), date(2020, 1, 1)), (D("20"), date(2020, 1, 1))] or [
-        (m.units, m.acq_date) for m in rep.closed_matches
-    ] == [(D("50"), date(2020, 1, 1))]
     assert report.rows, report.incomplete_rows
     assert all("another demat" in (r.rule_note or "") for r in report.rows)
     assert all(
@@ -281,22 +278,42 @@ def test_issue_example_is_not_exact_until_the_link_is_chosen():
     assert all("another demat" in (r.rule_note or "") for r in report4.rows)
 
 
-def test_units_per_account_are_the_same_with_and_without_links():
+def test_units_per_share_are_the_same_with_links_but_leave_the_traded_demat():
     b, broker, a, other, inst = _example_book()
-    # A transfer out and a sale in each account.
+    # A later purchase and a sale in the demat.
     b.event("BUY", "2025-02-01", "15", "150", acc=a, inst=inst, price="10")
     b.event("SELL", "2025-07-01", "40", "1000", acc=a, inst=inst, price="25")
-    b.event("TRANSFER_OUT", "2025-08-01", "5", "0", acc=other, inst=inst,
-            detail={"cost_known": True, "acquired_known": True, "original_acq_date": "2024-01-01"})
     unlinked = b.ledger()
     r0 = replay_lots(unlinked)
-    units0 = {(lot.account_id, lot.instrument_id): lot.remaining_units for lot in r0.open_lots}
-    for links in ({broker: a}, {broker: other}, {a: broker}):
+    total0 = sum(lot.remaining_units for lot in r0.open_lots if lot.instrument_id == inst)
+    for links in ({broker: a}, {broker: other}):
         led = b.ledger()
         led.account_links = links
         r = replay_lots(led)
-        units = {(lot.account_id, lot.instrument_id): lot.remaining_units for lot in r.open_lots}
-        assert units == units0, links
+        # The person's total units per share never change; the known queue's lots leave the
+        # account that really held them.
+        total = sum(lot.remaining_units for lot in r.open_lots if lot.instrument_id == inst)
+        assert total == total0 == D("35"), links
+    # Chosen demat A: the broker's sale takes 50 from A's queue (the 50 oldest A units), then
+    # A's sale takes the rest of A's oldest units and then the broker's Jan-2025 lot (older than
+    # A's Feb-2025 lot): A 15, broker 10, other 10 left.
+    led = b.ledger()
+    led.account_links = {broker: a}
+    r = replay_lots(led)
+    by_acc = {
+        aid: sum((lot.remaining_units for lot in r.open_lots if lot.account_id == aid), D(0))
+        for aid in (a, other, broker)
+    }
+    assert by_acc == {a: D("15"), other: D("10"), broker: D("10")}
+    # Chosen demat C (the other demat): broker's 50 takes C's 10 + its own 30 + 10 of A's oldest,
+    # then A's sale takes A's 40; A is left 35.
+    led.account_links = {broker: other}
+    r = replay_lots(led)
+    by_acc = {
+        aid: sum((lot.remaining_units for lot in r.open_lots if lot.account_id == aid), D(0))
+        for aid in (a, other, broker)
+    }
+    assert by_acc == {a: D("35"), other: D("0"), broker: D("0")}
 
 
 def test_same_lots_under_every_link_show_no_question():
@@ -333,16 +350,12 @@ def test_two_brokers_one_demat_and_two_demats():
     report = realized_gains(ledger, FY, PAN, replay=rep)
     # The sale takes the oldest 50 from demat A (2020), long-term.
     assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("50"), D("1000"), "LTCG")]
-    # Two brokers into two different demats: br1 linked to A, br2 to the other demat. The
-    # shortfall units still come from br2 as the replay would take them today; only br1's 30
-    # units come from its demat A (oldest).
+    # Two brokers into two different demats: br1's sale takes its linked A queue first (oldest
+    # purchases) for the whole 50 units, and only then other accounts.
     ledger.account_links = {br1: a, br2: other}
     rep = replay_lots(ledger)
     report = realized_gains(ledger, FY, PAN, replay=rep)
-    assert sorted((r.units, r.gain, r.term) for r in report.rows) == sorted([
-        (D("30"), D("600"), "LTCG"),
-        (D("20"), D("400"), "LTCG"),
-    ])
+    assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("50"), D("1000"), "LTCG")]
     # When each broker sells only units it holds, each takes its own demat's oldest lot.
     b2 = Book()
     br1 = b2.account("Z001", kind="broker", institution="Zerodha")
@@ -479,6 +492,19 @@ def test_settings_meta_api_mcp_show_and_change_the_link(tmp_path: Path):
                 headers={"Origin": "https://localhost"},
             )
             assert r.status_code == 400
+            # An id outside SQLite's signed 64-bit range is a 4xx, never a server error.
+            r = client.put(
+                f"/api/settings/accounts/{broker}/link",
+                json={"holds_in_account_id": 2**70},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 422
+            r = client.put(
+                f"/api/settings/accounts/{2**70}/link",
+                json={"holds_in_account_id": a},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 422
             r = client.put(
                 f"/api/settings/accounts/{a}/link",
                 json={"holds_in_account_id": broker},
@@ -538,6 +564,8 @@ def test_tax_page_api_csv_mcp_and_data_health_mark_and_resolve_the_sale(tmp_path
             )
             assert "2025-06-02" in (item["detail"] or "")
             assert "Zerodha" in (item["detail"] or "")
+            assert "Not verified:" not in (item["detail"] or "")
+            assert "This sale may have" not in (item["detail"] or "")
             assert item["link_path"].startswith("/settings")
             assert f"account={broker}" in item["link_path"]
             assert item["link_label"] == "Choose the demat"

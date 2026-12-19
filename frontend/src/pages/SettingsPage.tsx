@@ -31,6 +31,8 @@ export interface SettingsPageProps {
   dataMode?: "real" | "sample";
   /** Open a specific tab when arriving from a Data Health fix link. */
   initialSubTab?: "family" | "system" | "security" | "mcp";
+  /** Scroll to and focus one account's link choice when arriving from Data Health. */
+  initialAccountId?: number | null;
   onUpdatePreferences: (
     prefs: Record<string, string>,
     confirmBackupSecondDir?: boolean
@@ -85,6 +87,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacy,
   dataMode = "real",
   initialSubTab,
+  initialAccountId,
   summary,
   mcpTokens,
   passkeys,
@@ -365,6 +368,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <SettingsFamilyTab
           pans={pans}
           accounts={accounts}
+          focusAccountId={initialAccountId}
           privacy={privacy}
           panForm={panForm}
           setPanForm={setPanForm}

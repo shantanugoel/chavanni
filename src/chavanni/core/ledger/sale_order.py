@@ -209,275 +209,65 @@ def _comes_first(lot: OpenLot, own: OpenLot) -> bool:
 
 
 def put_oldest_first(
-    own: deque[OpenLot],
-    others: Mapping[int, deque[OpenLot]],
-    units: Decimal,
-    next_lot_id: list[int],
-    *,
-    own_id: int | None = None,
-    take_caps: Mapping[int, Decimal] | None = None,
-) -> tuple[deque[OpenLot], dict[int, deque[OpenLot]]]:
-    """Exchange lots of one demat's accounts so a sale in `own` takes the oldest units first.
+    own: deque[OpenLot], other: deque[OpenLot], units: Decimal, next_lot_id: list[int]
+) -> tuple[deque[OpenLot], deque[OpenLot]]:
+    """Exchange lots of one demat's two accounts so that `own` holds the oldest units to sell.
 
-    All accounts in the same demat are one queue. Each account keeps the units it has; only the
-    lots move, unit for unit. On one day the selling account (`own`) comes first, as in the replay.
-    The queues are in queue order, so only the lots that the sale needs are looked at.
+    Both accounts keep the units they have. On one day `own` comes first, as in the replay. Both
+    queues are in queue order, so only the lots that the sale needs are looked at.
     """
-    if own_id is None:
-        if not own:
-            return own, dict(others)
-        own_id = own[0].account_id
-    if units <= ZERO or not own:
-        return own, dict(others)
-    if take_caps is not None and len(others) == 1:
-        other_id, other = next(iter(others.items()))
-        wanted = take_caps.get(own_id, ZERO)
-        if wanted > ZERO and other:
-            front: list[OpenLot] = []
-            borrowed = ZERO
-            left = wanted
-            while left > ZERO:
-                from_other = bool(other) and (not own or _comes_first(other[0], own[0]))
-                queue = other if from_other else own
-                if not queue:
-                    break
-                lot = queue[0]
-                take = min(left, lot.remaining_units)
-                left -= take
-                if from_other:
-                    borrowed += take
-                if take == lot.remaining_units:
-                    queue.popleft()
-                    front.append(
-                        replace(lot, account_id=own_id) if from_other else lot
-                    )
-                elif from_other or borrowed > ZERO:
-                    front.append(replace(_part(lot, take), account_id=own_id))
-                else:
-                    break
-            returned: list[OpenLot] = []
-            while borrowed > ZERO and own:
-                lot = own[0]
-                take = min(borrowed, lot.remaining_units)
-                borrowed -= take
-                if take == lot.remaining_units:
-                    own.popleft()
-                    returned.append(replace(lot, account_id=other_id))
-                else:
-                    returned.append(
-                        replace(
-                            _part(lot, take),
-                            lot_id=next_lot_id[0],
-                            account_id=other_id,
-                        )
-                    )
-                    next_lot_id[0] -= 1
-            own.extendleft(reversed(front))
-            if returned:
-                other = deque([*other, *returned])
-                moved = any(lot.fifo_key for lot in other)
-                other = deque(sorted(other, key=lot_order_key if moved else lot_queue_date))
-            return own, {other_id: other}
-    queues: dict[int, deque[OpenLot]] = {own_id: own, **others}
-    order = [own_id, *[aid for aid in others if aid != own_id]]
-    caps: dict[int, Decimal] = {}
-    total = ZERO
-    for aid in order:
-        queue = queues.get(aid)
-        cap = sum((lot.remaining_units for lot in queue), ZERO) if queue else ZERO
-        caps[aid] = cap
-        total += cap
-    if take_caps is not None:
-        target_caps = {aid: min(take_caps.get(aid, ZERO), caps[aid]) for aid in order}
-        need = min(total, sum(target_caps.values(), ZERO))
-    else:
-        target_caps = {aid: caps[aid] for aid in order}
-        need = min(units, total)
-    if need <= ZERO:
-        return own, dict(others)
-    # Walk the fronts of the accounts' queues together, without changing them yet.
-    cursors: list[list[object]] = []
-    for aid in order:
-        queue = queues.get(aid) or deque()
-        if queue:
-            it = iter(queue)
-            lot = next(it, None)
-            if lot is not None:
-                cursors.append([aid, it, lot, lot.remaining_units])
-    selected: list[tuple[int, OpenLot, Decimal]] = []
-    left = need
-    while left > ZERO and cursors:
-        best_idx = 0
-        best = cursors[0]
-        for idx in range(1, len(cursors)):
-            cur = cursors[idx]
-            cand, top = cur[2], best[2]
-            d_c, d_b = lot_queue_date(cand), lot_queue_date(top)
-            if d_c < d_b:
-                best_idx, best = idx, cur
-                continue
-            if d_c > d_b:
-                continue
-            if cand.fifo_key and top.fifo_key:
-                if lot_order_key(cand) < lot_order_key(top):
-                    best_idx, best = idx, cur
-                continue
-            if cur[0] == own_id and best[0] != own_id:
-                best_idx, best = idx, cur
-        aid, it, lot, avail = best
-        take = min(left, avail)
-        selected.append((aid, lot, take))
+    if not own or not other:
+        return own, other
+    account_id, other_id = own[0].account_id, other[0].account_id
+    # The units that the sale takes from `own`; the rest of it comes from `other` anyway.
+    wanted = ZERO
+    for lot in own:
+        wanted += lot.remaining_units
+        if wanted >= units:
+            wanted = units
+            break
+    front: list[OpenLot] = []
+    borrowed = ZERO
+    left = wanted
+    while left > ZERO:
+        from_other = bool(other) and (not own or _comes_first(other[0], own[0]))
+        queue = other if from_other else own
+        if not queue:
+            break
+        lot = queue[0]
+        take = min(left, lot.remaining_units)
         left -= take
-        best[3] = avail - take
-        if best[3] <= ZERO:
-            nxt = next(it, None)
-            if nxt is None:
-                cursors.pop(best_idx)
-            else:
-                cursors[best_idx] = [aid, it, nxt, nxt.remaining_units]
-
-    # Give the prefix to the accounts in the order a sale draws from them (own first, then the
-    # other accounts of the same demat in source order).
-    allocations: list[tuple[int, int, OpenLot, Decimal]] = []
-    target_pos = 0
-    target_left = target_caps[order[0]]
-    p: dict[int, Decimal] = {aid: ZERO for aid in order}
-    q: dict[int, Decimal] = {aid: ZERO for aid in order}
-    for orig, lot, take in selected:
-        q[orig] += take
-        while take > ZERO:
-            while target_pos < len(order) and target_left <= ZERO:
-                target_pos += 1
-                if target_pos < len(order):
-                    target_left = target_caps[order[target_pos]]
-            if target_pos >= len(order):
-                break
-            give = min(take, target_left)
-            target = order[target_pos]
-            allocations.append((orig, target, lot, give))
-            p[target] += give
-            target_left -= give
-            take -= give
-    if all(orig == target for orig, target, _lot, _u in allocations):
-        return own, dict(others)
-
-    # Every account keeps its units. Usually a moved lot goes only to accounts that receive no
-    # units of their own from the selected prefix; then the kept units stay in their lots and only
-    # the moved units are split off. Otherwise the selected prefix is split per account.
-    allocs_by_key: dict[tuple[int, int], list[tuple[int, Decimal]]] = defaultdict(list)
-    selected_order: list[tuple[int, OpenLot]] = []
-    seen_keys: set[tuple[int, int]] = set()
-    for orig, lot, _take in selected:
-        key = (orig, id(lot))
-        if key not in seen_keys:
-            seen_keys.add(key)
-            selected_order.append((orig, lot))
-    target_has_moved: set[int] = set()
-    target_has_own: set[int] = set()
-    for orig, target, lot, give in allocations:
-        allocs_by_key[(orig, id(lot))].append((target, give))
-        if target == orig:
-            target_has_own.add(target)
+        if from_other:
+            borrowed += take
+        if take == lot.remaining_units:
+            queue.popleft()
+            front.append(replace(lot, account_id=account_id) if from_other else lot)
+        elif from_other or borrowed > ZERO:
+            # This part is sold at once, so it can share the lot's id with what stays.
+            front.append(replace(_part(lot, take), account_id=account_id))
         else:
-            target_has_moved.add(target)
-    suffix: dict[int, deque[OpenLot]] = {aid: deque(queues[aid]) for aid in order}
-    prefix_for: dict[int, deque[OpenLot]] = {aid: deque() for aid in order}
-    if not (target_has_moved & target_has_own):
-        for orig, lot in selected_order:
-            moves = [
-                (target, give)
-                for target, give in allocs_by_key[(orig, id(lot))]
-                if target != orig
-            ]
-            if not moves:
-                continue
-            total_moved = sum((give for _target, give in moves), ZERO)
-            queue = suffix[orig]
-            if total_moved >= lot.remaining_units:
-                if queue and queue[0] is lot:
-                    queue.popleft()
-                else:
-                    queue.remove(lot)
-                cursor = lot
-            else:
-                cursor = _part(lot, total_moved)
-            for target, give in moves:
-                if give >= cursor.remaining_units:
-                    piece = cursor
-                else:
-                    piece = _part(cursor, give)
-                prefix_for[target].append(replace(piece, account_id=target))
-    else:
-        for orig, lot in selected_order:
-            pieces = allocs_by_key[(orig, id(lot))]
-            queue = suffix[orig]
-            if not queue or queue[0] is not lot:
-                if lot in queue:
-                    queue.remove(lot)
-                queue.appendleft(lot)
-            full = sum((give for _t, give in pieces), ZERO) >= lot.remaining_units
-            cursor = lot
-            for target, give in pieces:
-                if give >= cursor.remaining_units:
-                    piece = cursor
-                    if full and queue and queue[0] is cursor:
-                        queue.popleft()
-                else:
-                    piece = _part(cursor, give)
-                if piece.account_id != target:
-                    piece = replace(piece, account_id=target)
-                prefix_for[target].append(piece)
-
-    # Accounts that received more prefix units than they gave (`p > q`) give their earliest
-    # suffix units to accounts with `p < q`.
-    donated: deque[OpenLot] = deque()
-    for donor in order:
-        excess = p[donor] - q[donor]
-        if excess <= ZERO:
-            continue
-        queue = suffix[donor]
-        need_out = excess
-        while need_out > ZERO and queue:
-            lot = queue[0]
-            take = min(need_out, lot.remaining_units)
-            if take >= lot.remaining_units:
-                queue.popleft()
-                piece = lot
-            else:
-                piece = replace(_part(lot, take), lot_id=next_lot_id[0])
-                next_lot_id[0] -= 1
-            donated.append(piece)
-            need_out -= take
-    for receiver in order:
-        deficit = q[receiver] - p[receiver]
-        if deficit <= ZERO:
-            continue
-        queue = suffix[receiver]
-        while deficit > ZERO and donated:
-            lot = donated[0]
-            take = min(deficit, lot.remaining_units)
-            if take >= lot.remaining_units:
-                piece = donated.popleft()
-            else:
-                piece = replace(_part(lot, take), lot_id=next_lot_id[0])
-                next_lot_id[0] -= 1
-            queue.append(replace(piece, account_id=receiver))
-            deficit -= take
-        if any(lot.fifo_key for lot in queue):
-            suffix[receiver] = deque(sorted(queue, key=lot_order_key))
-        elif queue:
-            suffix[receiver] = deque(sorted(queue, key=lot_queue_date))
-
-    result_others: dict[int, deque[OpenLot]] = {}
-    result_own: deque[OpenLot] | None = None
-    for aid in order:
-        full = prefix_for[aid]
-        full.extend(suffix[aid])
-        if aid == own_id:
-            result_own = full
+            break  # the sale ends inside one of its own lots, with nothing borrowed
+    # What the other account gave is replaced by this account's next units.
+    returned: list[OpenLot] = []
+    while borrowed > ZERO and own:
+        lot = own[0]
+        take = min(borrowed, lot.remaining_units)
+        borrowed -= take
+        if take == lot.remaining_units:
+            own.popleft()
+            returned.append(replace(lot, account_id=other_id))
         else:
-            result_others[aid] = full
-    return result_own if result_own is not None else own, result_others
+            returned.append(
+                replace(_part(lot, take), lot_id=next_lot_id[0], account_id=other_id)
+            )
+            next_lot_id[0] -= 1
+    own.extendleft(reversed(front))
+    if returned:
+        other = deque([*other, *returned])
+        # Ordinary purchases of one day stay as they are: row numbers depend on the import order.
+        moved = any(lot.fifo_key for lot in other)
+        other = deque(sorted(other, key=lot_order_key if moved else lot_queue_date))
+    return own, other
 
 
 def join_slices(slices: list[SaleSlice]) -> list[SaleSlice]:

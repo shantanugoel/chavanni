@@ -260,6 +260,14 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                 stored_link_account_id=(
                     ledger.account_links.get(int(r["id"])) if broker else None
                 ),
+                proven_link_account_id=(
+                    links.proven_demat(int(r["id"])) if broker else None
+                ),
+                proven_link_label=(
+                    links.label(proven)
+                    if broker and (proven := links.proven_demat(int(r["id"]))) is not None
+                    else None
+                ),
             )
         )
     today = today_ist()
@@ -941,7 +949,7 @@ def patch_event(
     after = load_ledger(conn)
     updated_id = int(updated["id"])
     fresh = next((ev for ev in after.listed_events if ev.id == updated_id), None)
-    source_event = after.memo.get("_source_events", {}).get(updated_id)
+    source_event = after.source_events.get(updated_id)
     ev = fresh or source_event
     if fresh is not None:
         return _event_dto(after, fresh)
