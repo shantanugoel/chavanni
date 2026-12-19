@@ -242,3 +242,50 @@ def test_random_suggestions_match_the_entered_sales(tmp_path: Path) -> None:
         suggested += _check(_ledger(w))
         w.conn.close()
     assert suggested >= 12
+
+
+def _suggested(w: World) -> list[tuple[Decimal, Decimal]]:
+    report = tax_harvesting(_ledger(w), FY, PAN_A)
+    return [
+        (o.units, o.total_gain)
+        for options in (report.loss_suggestions, report.gain_suggestions)
+        for o in options
+        if o.instrument_id == w.new
+    ]
+
+
+def test_harvesting_suggests_the_same_units_as_without_the_merger(tmp_path: Path) -> None:
+    """Person B's shares go through the same merger, which numbers the lots differently."""
+    partial = 0
+    for seed in range(30):
+        rng = random.Random(seed)
+        rows = []
+        if seed == 0:
+            # The reviewer's case: 35,000 of losses are needed, 250 units give them.
+            rows = [("B", 0, 50, 100), ("A", 60, 100, 300), ("A", 425, 500, 100)]
+            price, other = 40, 160000
+        else:
+            for n in range(rng.randint(2, 7)):
+                who = rng.choice("AAB") if n else "A"
+                rows.append((who, rng.randint(0, 1200), rng.randint(5, 60) * 10, rng.randint(40, 400)))
+            price, other = rng.randint(30, 400), rng.randint(126, 200) * 1000
+        found = []
+        for merged in (True, False):
+            w = _world(tmp_path / f"{seed}{merged}")
+            demats = {"A": _demat(w, BO_A), "B": _demat(w, BO_B, PAN_B)}
+            w.buy(demats["A"], w.third, "2024-01-10", "1000", "100000")
+            w.sell(demats["A"], w.third, "2026-06-10", "1000", str(100000 + other))
+            for who, days, units, each in rows:
+                day = (date(2020, 1, 5) + timedelta(days=days)).isoformat()
+                w.buy(demats[who], w.old if merged else w.new, day, str(units), str(units * each))
+            if merged:
+                _act(w, "MERGER", "2023-06-05")
+            w.price(w.new, str(price))
+            found.append(_suggested(w))
+            w.conn.close()
+        assert found[0] == found[1], seed
+        if seed == 0:
+            assert found[0][0] == (D(250), D(-35000))
+        held = sum(units for who, _days, units, _each in rows if who == "A")
+        partial += any(units != held for units, _gain in found[0])
+    assert partial >= 5

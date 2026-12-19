@@ -2287,6 +2287,27 @@ class _TrialEvaluator:
         elif m.sale_long_gain > ZERO:
             pos.saw_long_non112a_gain = True
 
+    def _draft(self, *trial: LedgerEvent) -> Ledger:
+        return replace(
+            self.ledger,
+            events=[*self.mini_events, *trial],
+            corporate_actions=self.actions,
+            memo=dict(self.ledger.memo),
+        )
+
+    def lots(self) -> dict[int, object]:
+        """The position's lots by id, with the ids that the rows of a trial sale have.
+
+        Lots that a move, merger or demerger made get running numbers, which can mean another
+        lot in a replay of the whole ledger.
+        """
+        pos = self.pos
+        return {
+            lot.lot_id: lot
+            for lot in replay_lots(self._draft(), as_of=self.eval_date).open_lots
+            if (lot.account_id, lot.instrument_id) == (pos.account_id, pos.instrument_id)
+        }
+
     def run(self, qty: Decimal) -> tuple[_TrialMetrics, tuple[RealizedGainRow, ...]]:
         if qty in self.result_cache:
             return self.result_cache[qty]
@@ -2294,12 +2315,7 @@ class _TrialEvaluator:
             return self.state_metrics, ()
         pos = self.pos
         event = _trial_sale_event(pos, self.eval_date, qty, self.trial_event_id)
-        draft = replace(
-            self.ledger,
-            events=[*self.mini_events, event],
-            corporate_actions=self.actions,
-            memo=dict(self.ledger.memo),
-        )
+        draft = self._draft(event)
         rep = replay_lots(draft, as_of=self.eval_date)
         if any(
             m.sell_event_id == event.id and m.units > ZERO
@@ -3139,7 +3155,10 @@ def _ensure_fast_data(
         return
     pos.full_rows = rows
     _classify_position(pos, rows)
-    lots_by_id = {lot.lot_id: lot for lot in pos.prefix_lots}
+    if any(row.lot_id < 0 for row in rows):
+        lots_by_id = evaluator.lots()
+    else:
+        lots_by_id = {lot.lot_id: lot for lot in pos.prefix_lots}
     pos.fast_slices = _SliceData(
         rows,
         pos.step,
@@ -3415,7 +3434,6 @@ def tax_harvesting(
             acc_units[key] = max(acc_units.get(key, ZERO), blocked_units)
 
     trial_event_id = max((ev.id for ev in ledger.events), default=0) + 1
-    split_by_lot = {lot.lot_id: lot.split_date for lot in rep.open_lots}
     rate_pct = ltcg_112a_rate(fy)
 
     def fallback_exact(
@@ -3725,7 +3743,7 @@ def tax_harvesting(
             sold_lots=tuple(
                 (
                     r.acq_date,
-                    r.split_date if r.split_date is not None else split_by_lot.get(r.lot_id),
+                    r.split_date,
                     r.fmv_2018_per_unit,
                     r.fmv_2018_carried,
                     r.fmv_2018_source_instrument_id,

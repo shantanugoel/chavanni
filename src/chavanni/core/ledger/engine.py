@@ -1553,7 +1553,7 @@ def _share_units_for_account(
 
 
 def _fraction_note(dropped: Decimal, action_word: str) -> str:
-    shown = dropped.quantize(Decimal("0.0001"))
+    shown = dropped.quantize(Decimal("0.0001"), rounding=ROUND_FLOOR)
     text = format(shown.normalize(), "f") if shown else "Less than 0.0001"
     return (
         f"{text} of a share was left out of the {action_word}; the company normally pays cash "
