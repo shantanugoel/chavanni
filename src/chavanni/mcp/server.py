@@ -160,6 +160,9 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         snapshots=[sn for sn in ledger.snapshots if sn.account_id in accounts],
         import_coverage=coverage,
         import_latest_dates=latest_imports,
+        account_links={
+            k: v for k, v in ledger.account_links.items() if k in accounts and v in accounts
+        },
         memo={_RESTRICTED_KEY: True},
     )
 
@@ -755,7 +758,7 @@ def create_mcp_server(
                                     "settles_into_source": links.info(a.id).source,
                                     "demat_choices": [
                                         {"account_id": cid, "label": links.label(cid)}
-                                        for cid in links.info(a.id).possible_demats
+                                        for cid in links.holder_demats(a.id)
                                     ],
                                     "stored_link_account_id": ledger.account_links.get(a.id),
                                 }

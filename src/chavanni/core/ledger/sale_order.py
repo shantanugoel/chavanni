@@ -229,28 +229,10 @@ def put_oldest_first(
         own_id = own[0].account_id
     if units <= ZERO or not own:
         return own, dict(others)
-    queues: dict[int, deque[OpenLot]] = {own_id: own, **others}
-    order = [own_id, *[aid for aid in others if aid != own_id]]
-    caps: dict[int, Decimal] = {}
-    total = ZERO
-    for aid in order:
-        queue = queues.get(aid)
-        cap = sum((lot.remaining_units for lot in queue), ZERO) if queue else ZERO
-        caps[aid] = cap
-        total += cap
-    if take_caps is not None:
-        target_caps = {aid: min(take_caps.get(aid, ZERO), caps[aid]) for aid in order}
-        need = min(total, sum(target_caps.values(), ZERO))
-    else:
-        target_caps = {aid: caps[aid] for aid in order}
-        need = min(units, total)
-    if need <= ZERO:
-        return own, dict(others)
-    if take_caps is not None and len(order) == 2:
-        other_id = order[1]
-        other = queues.get(other_id) or deque()
-        wanted = min(take_caps.get(own_id, ZERO), caps[own_id])
-        if wanted > ZERO:
+    if take_caps is not None and len(others) == 1:
+        other_id, other = next(iter(others.items()))
+        wanted = take_caps.get(own_id, ZERO)
+        if wanted > ZERO and other:
             front: list[OpenLot] = []
             borrowed = ZERO
             left = wanted
@@ -295,10 +277,24 @@ def put_oldest_first(
                 other = deque([*other, *returned])
                 moved = any(lot.fifo_key for lot in other)
                 other = deque(sorted(other, key=lot_order_key if moved else lot_queue_date))
-            result = {aid: queues[aid] for aid in order if aid != own_id}
-            result[other_id] = other
-            return own, result
-
+            return own, {other_id: other}
+    queues: dict[int, deque[OpenLot]] = {own_id: own, **others}
+    order = [own_id, *[aid for aid in others if aid != own_id]]
+    caps: dict[int, Decimal] = {}
+    total = ZERO
+    for aid in order:
+        queue = queues.get(aid)
+        cap = sum((lot.remaining_units for lot in queue), ZERO) if queue else ZERO
+        caps[aid] = cap
+        total += cap
+    if take_caps is not None:
+        target_caps = {aid: min(take_caps.get(aid, ZERO), caps[aid]) for aid in order}
+        need = min(total, sum(target_caps.values(), ZERO))
+    else:
+        target_caps = {aid: caps[aid] for aid in order}
+        need = min(units, total)
+    if need <= ZERO:
+        return own, dict(others)
     # Walk the fronts of the accounts' queues together, without changing them yet.
     cursors: list[list[object]] = []
     for aid in order:

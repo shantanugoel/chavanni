@@ -239,13 +239,6 @@ _RULES: tuple[TaxRule, ...] = (
         ("No official source states how the 31-Jan-2018 value maps onto the resulting company's shares; a demerger never doubles the value.",),
     ),
     TaxRule(
-        "demat_link_unknown", None, None, date(2017, 4, 1), None,
-        "not verified: broker's demat not known",
-        "unverified", "corporate-actions-and-transfers",
-        "Not verified: which lots a broker sale used is not known until the broker's demat is proven by the files or chosen in Settings.",
-        ("FIFO runs per demat account; a broker account settles into one of the person's demat accounts.",),
-    ),
-    TaxRule(
         "own_account_transfer", None, None, date(2017, 4, 1), None,
         "cost and holding period kept",
         "unverified", "corporate-actions-and-transfers",

@@ -290,12 +290,12 @@ def test_units_per_account_are_the_same_with_and_without_links():
             detail={"cost_known": True, "acquired_known": True, "original_acq_date": "2024-01-01"})
     unlinked = b.ledger()
     r0 = replay_lots(unlinked)
-    units0 = {(l.account_id, l.instrument_id): l.remaining_units for l in r0.open_lots}
+    units0 = {(lot.account_id, lot.instrument_id): lot.remaining_units for lot in r0.open_lots}
     for links in ({broker: a}, {broker: other}, {a: broker}):
         led = b.ledger()
         led.account_links = links
         r = replay_lots(led)
-        units = {(l.account_id, l.instrument_id): l.remaining_units for l in r.open_lots}
+        units = {(lot.account_id, lot.instrument_id): lot.remaining_units for lot in r.open_lots}
         assert units == units0, links
 
 
@@ -455,6 +455,23 @@ def test_settings_meta_api_mcp_show_and_change_the_link(tmp_path: Path):
             assert row["settles_into_account_id"] == a
             assert row["settles_into_source"] == "user"
             assert "CDSL" in row["settles_into_label"]
+            assert {c["account_id"] for c in row["demat_choices"]} == {a, other}
+            # Choosing another demat replaces the choice.
+            r = client.put(
+                f"/api/settings/accounts/{broker}/link",
+                json={"holds_in_account_id": other},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
+            meta = client.get("/api/meta").json()
+            row = next(x for x in meta["accounts"] if x["id"] == broker)
+            assert row["settles_into_account_id"] == other
+            r = client.put(
+                f"/api/settings/accounts/{broker}/link",
+                json={"holds_in_account_id": a},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
             # Bad links are refused and leave it unchanged.
             r = client.put(
                 f"/api/settings/accounts/{broker}/link",
@@ -551,7 +568,7 @@ def test_undo_of_a_user_link_action_survives_and_owner_change_drops_it(tmp_path:
     w = World(tmp_path)
     broker = _broker(w, PAN_A, "Z001")
     a = _demat_db(w, PAN_A, "D001")
-    other = _demat_db(w, PAN_B, "D002")
+    _demat_db(w, PAN_B, "D002")
     try:
         set_account_link(w.conn, broker, a)
         # Reassigning the demat to another person drops the link.
@@ -571,7 +588,8 @@ def test_undo_of_a_user_link_action_survives_and_owner_change_drops_it(tmp_path:
 # Real imports: a CDSL file proves the link in both orders; undo removes the proof
 # --------------------------------------------------------------------------------------
 
-from test_isin_review3_fixes import _cdsl, _import as _world_import  # noqa: E402
+from test_isin_review3_fixes import _cdsl  # noqa: E402
+from test_isin_review3_fixes import _import as _world_import  # noqa: E402
 
 
 def _tradebook_raw(isin: str) -> bytes:
@@ -648,11 +666,43 @@ def test_cdsl_file_proves_the_link_in_both_import_orders_and_undo_removes_it(
         links = account_links(ledger)
         assert links.demat_of(broker) is None
         assert links.source(broker) is None
-        # A user's link survives the undo and re-import.
-        set_account_link(w.conn, broker, demat)
+        # Re-importing the proved file brings the proof back; a user's choice wins over it and
+        # survives undoing the file again and re-importing it.
         _world_import(w, cdsl_raw, "cdsl-again.csv")
+        assert account_links(load_ledger(w.conn)).source(broker) == "files"
+        set_account_link(w.conn, broker, other)
+        file_id = w.conn.execute(
+            "SELECT id FROM import_files WHERE filename = 'cdsl-again.csv' AND status = 'committed'"
+        ).fetchone()[0]
+        reverse_import(w.conn, int(file_id))
         ledger = load_ledger(w.conn)
-        assert account_links(ledger).demat_of(broker) == demat
+        assert account_links(ledger).demat_of(broker) == other
+        assert account_links(ledger).source(broker) == "user"
+        _world_import(w, cdsl_raw, "cdsl-third.csv")
+        ledger = load_ledger(w.conn)
+        assert account_links(ledger).demat_of(broker) == other
         assert account_links(ledger).source(broker) == "user"
     finally:
         w.conn.close()
+
+
+def test_unknown_link_follows_shares_through_a_merger():
+    b = Book()
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    a = b.account("D001", kind="demat", institution="CDSL")
+    other = b.account("D002", kind="demat", institution="CDSL")
+    old, new = b.instrument(name="Old Ltd"), b.instrument(name="New Ltd")
+    b.event("BUY", "2020-01-01", "70", "700", acc=a, inst=old, price="10")
+    b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=old, price="10")
+    b.event("BUY", "2024-01-01", "10", "100", acc=other, inst=old, price="10")
+    b.action(old, "MERGER", "2025-03-01", "1", "1")
+    b.actions[old] = [replace(b.actions[old][0], new_instrument_id=new)]
+    b.event("SELL", "2025-06-02", "50", "1250", acc=broker, inst=new, price="25")
+    ledger = b.ledger()
+    _rep, before = _gains(ledger)
+    assert before.rows
+    assert all("another demat" in (r.rule_note or "") for r in before.rows)
+    ledger.account_links = {broker: a}
+    _rep, after = _gains(ledger)
+    assert [(r.units, r.gain, r.term) for r in after.rows] == [(D("50"), D("750"), "LTCG")]
+    assert after.rows[0].rule_note is None

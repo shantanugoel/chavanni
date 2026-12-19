@@ -26,9 +26,9 @@ from chavanni.core.ledger.account_links import (
     AccountLinks,
     LinkReplayPlan,
     account_links,
-    account_role as _account_role,
     link_replay_plan,
 )
+from chavanni.core.ledger.account_links import account_role as _account_role
 from chavanni.core.ledger.action_rows import ACTION_WORDS_RE, settle_replaced_share_rows
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
@@ -90,7 +90,6 @@ from chavanni.core.ledger.quality import (
     folio_covers,
     folio_exactness,
     is_opening_balance,
-    is_unnumbered_folio,
 )
 from chavanni.core.ledger.sale_order import (
     Companies,
@@ -4479,6 +4478,24 @@ def _replay_core(
                     demat_group_key[aid] = ("account", aid)
         else:
             demat_group_key = {aid: ("account", aid) for aid in all_account_ids}
+        # Demat groups of each possible selling account, in its source order (own first, then
+        # the pool account order); only groups with more than one account need lots exchanged.
+        pool_key_order = sorted(all_account_ids, key=lambda a: account_rank.get(a, 999999))
+        groups_for_aid: dict[int, list[list[int]]] = {}
+        if instrument_kind in POOLED_INSTRUMENT_KINDS:
+            for aid in all_account_ids:
+                aid_key = demat_group_key.get(aid)
+                if aid_key is None or aid_key[0] != "demat":
+                    continue
+                source_order = [aid, *[x for x in pool_key_order if x != aid]]
+                by_key: dict[tuple[str, int], list[int]] = {}
+                for oid in source_order:
+                    key = demat_group_key.get(oid, ("account", oid))
+                    if key[0] == "demat":
+                        by_key.setdefault(key, []).append(oid)
+                groups = [g for g in by_key.values() if len(g) > 1]
+                if groups:
+                    groups_for_aid[aid] = groups
         split_credit_units: dict[tuple[int, int], Decimal] = {}
         # What sale_order.py needs to say which lots a sale used (issue #129).
         held_so_far: set[int] = set()
@@ -5029,13 +5046,7 @@ def _replay_core(
                         # Accounts that settle into one demat are one queue, oldest purchase first.
                         # Accounts of different demats are never one queue for lots. Source order
                         # (which account loses the units) stays as today; only lots are exchanged.
-                        groups_by_key: dict[tuple[str, int], list[int]] = {}
-                        for oid in source_aids:
-                            key = demat_group_key.get(oid, ("account", oid))
-                            if key[0] not in ("demat",):
-                                continue
-                            groups_by_key.setdefault(key, []).append(oid)
-                        groups = [g for g in groups_by_key.values() if len(g) > 1]
+                        groups = groups_for_aid.get(aid, ())
                         if groups and any(
                             any(lot.remaining_units > ZERO for lot in lots_by_acc[oid])
                             for group in groups
@@ -5535,6 +5546,179 @@ def _replay_with_links(
     return rep, cp
 
 
+def _simple_link_signatures(
+    ledger: Ledger,
+    cutoff: date,
+    links: AccountLinks,
+) -> dict[int, dict[tuple[object, ...], tuple[Decimal, ...]]] | None:
+    """Sales' lot signatures for a simple complete ledger (only BUY/SELL, no fees/actions).
+
+    Used only for the alternative demat links of an unknown broker: the baseline result is the
+    real replay. Returns None when the ledger has anything this small calculator does not cover,
+    so the caller falls back to the real replay.
+    """
+    if (
+        any(ledger.corporate_actions.values())
+        or ledger.snapshots
+        or ledger.statement_account_lists
+        or ledger.memo.get("_instrument_links")
+    ):
+        return None
+    live_events: list[LedgerEvent] = []
+    seen_dates: set[tuple[str, int, date]] = set()
+    for ev in ledger.events:
+        if ev.trade_date > cutoff:
+            continue
+        if ev.event_type not in ("BUY", "SELL"):
+            return None
+        if ev.fees != ZERO:
+            return None
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if detail.get("stt") not in (None, "", "0", "0.0"):
+            return None
+        if detail.get(DEPOSITORY_TXN_KEY):
+            return None
+        acc = ledger.accounts.get(ev.account_id)
+        inst = ledger.instruments.get(ev.instrument_id)
+        if (
+            acc is None
+            or inst is None
+            or acc.status == "superseded"
+            or acc.superseded_by is not None
+            or acc.kind not in DEPOSITORY_ACCOUNT_KINDS
+            or not acc.owner_pan
+            or inst.kind not in POOLED_INSTRUMENT_KINDS
+        ):
+            return None
+        if ev.quantity <= ZERO:
+            return None
+        if ev.event_type == "BUY":
+            facts = event_facts(ledger, ev)
+            if not (facts.cost_known and facts.acquired_known):
+                return None
+        key = (acc.owner_pan, ev.instrument_id, ev.trade_date)
+        if key in seen_dates:
+            return None
+        seen_dates.add(key)
+        live_events.append(ev)
+    groups: dict[tuple[int, str], list[LedgerEvent]] = defaultdict(list)
+    for ev in live_events:
+        acc = ledger.accounts[ev.account_id]
+        assert acc.owner_pan is not None
+        groups[(ev.instrument_id, acc.owner_pan)].append(ev)
+    signatures: dict[int, dict[tuple[object, ...], tuple[Decimal, ...]]] = {}
+    for (_iid, _pan), evs in groups.items():
+        evs.sort(key=lambda e: e.trade_date)
+        account_ids = sorted(
+            {ev.account_id for ev in evs}, key=lambda aid: _account_order_key(ledger, aid)
+        )
+        units_by_acc = {aid: ZERO for aid in account_ids}
+        demat_key: dict[int, int] = {}
+        for aid in account_ids:
+            acc = ledger.accounts[aid]
+            if _account_role(acc) == "demat":
+                demat_key[aid] = aid
+            else:
+                demat = links.demat_of(aid)
+                demat_key[aid] = demat if demat is not None else aid
+        queues: dict[int, deque[list[object]]] = {aid: deque() for aid in set(demat_key.values())}
+        for ev in evs:
+            qty = abs(ev.quantity)
+            aid = ev.account_id
+            if ev.event_type == "BUY":
+                units_by_acc[aid] += qty
+                queues[demat_key[aid]].append([ev.trade_date, qty, ev.amount])
+                continue
+            # A sale draws its units in the replay's source order; each demat group sells its
+            # oldest lots first, in the order its accounts draw them.
+            source_order = [aid, *[x for x in account_ids if x != aid]]
+            take_by_acc: dict[int, Decimal] = {}
+            left = qty
+            for src in source_order:
+                if left <= ZERO:
+                    break
+                take = min(left, units_by_acc[src])
+                if take > ZERO:
+                    take_by_acc[src] = take
+                    units_by_acc[src] -= take
+                    left -= take
+            group_order: list[int] = []
+            for src in source_order:
+                gk = demat_key[src]
+                if gk not in group_order and take_by_acc.get(src, ZERO) > ZERO:
+                    group_order.append(gk)
+            per_account_slices: dict[int, list[tuple[date, Decimal, Decimal]]] = defaultdict(list)
+            for gk in group_order:
+                need = sum(
+                    (take_by_acc.get(src, ZERO) for src in source_order if demat_key[src] == gk),
+                    ZERO,
+                )
+                popped: list[tuple[date, Decimal, Decimal]] = []
+                queue = queues[gk]
+                while need > ZERO and queue:
+                    lot_day, lot_units, lot_cost = queue[0]
+                    take = min(need, lot_units)
+                    cost = lot_cost if take >= lot_units else lot_cost * take / lot_units
+                    if take >= lot_units:
+                        queue.popleft()
+                    else:
+                        queue[0] = [lot_day, lot_units - take, lot_cost - cost]
+                    popped.append((lot_day, take, cost))
+                    need -= take
+                for src in source_order:
+                    if demat_key[src] != gk:
+                        continue
+                    need_src = take_by_acc.get(src, ZERO)
+                    while need_src > ZERO and popped:
+                        lot_day, units, cost = popped[0]
+                        if units <= need_src:
+                            popped.pop(0)
+                            per_account_slices[src].append((lot_day, units, cost))
+                            need_src -= units
+                        else:
+                            cost_part = cost * need_src / units
+                            popped[0] = (lot_day, units - need_src, cost - cost_part)
+                            per_account_slices[src].append((lot_day, need_src, cost_part))
+                            need_src = ZERO
+            sale_amount_rem = ev.amount
+            total_qty = qty
+            left_qty = qty
+            lots: dict[tuple[object, ...], list[Decimal]] = {}
+            for src in source_order:
+                for lot_day, units, cost in per_account_slices.get(src, ()):
+                    if units >= left_qty:
+                        amount = sale_amount_rem
+                    else:
+                        amount = ev.amount * units / total_qty
+                    sale_amount_rem -= amount
+                    left_qty -= units
+                    key = (
+                        lot_day,
+                        True,
+                        True,
+                        None,
+                        "BUY",
+                        None,
+                        None,
+                        False,
+                        None,
+                        False,
+                        True,
+                        (),
+                        None,
+                        None,
+                        False,
+                        None,
+                    )
+                    values = lots.setdefault(key, [ZERO] * 9)
+                    values[0] += units
+                    values[1] += cost
+                    values[3] += amount
+            if lots:
+                signatures[ev.id] = {k: tuple(v) for k, v in lots.items()}
+    return signatures
+
+
 def _sale_signatures(rep: ReplayResult) -> dict[int, tuple[object, ...]]:
     """Each sale's lots by their dates, cost, money and flags, ignoring lot/account ids."""
     grouped: dict[int, dict[tuple[object, ...], list[Decimal]]] = defaultdict(dict)
@@ -5617,9 +5801,11 @@ def _mark_link_uncertainty(
     runs: list[ReplayResult],
     plan: LinkReplayPlan,
     base_links: AccountLinks,
+    signatures: list[dict[int, dict[tuple[object, ...], tuple[Decimal, ...]]]] | None = None,
 ) -> None:
     """Mark each sale whose lots differ under another possible demat link (issue #154)."""
-    signatures = [_sale_signatures(rep) for rep in runs]
+    if signatures is None:
+        signatures = [_sale_signatures(rep) for rep in runs]
     base_sig = signatures[0]
     uncertain = {
         sale
@@ -5632,23 +5818,19 @@ def _mark_link_uncertainty(
                 uncertain.add(m.sell_event_id)
     if not uncertain:
         return
-    marked: list[ClosedLotMatch] = []
     broker_cache: dict[int, int | None] = {}
+    notes: dict[int, tuple[str, int]] = {}
     for m in baseline.closed_matches:
-        if m.sell_event_id in uncertain and not m.order_uncertain:
-            if m.account_id not in broker_cache:
-                broker_cache[m.account_id] = _broker_for_sale(
-                    ledger, base_links, plan, m.account_id, m
-                )
-            broker = broker_cache[m.account_id]
-            if broker is not None:
-                m = replace(
-                    m,
-                    link_note=base_links.reason_for(broker),
-                    link_account_id=broker,
-                )
-        marked.append(m)
-    baseline.closed_matches = marked
+        if m.sell_event_id not in uncertain:
+            continue
+        if m.account_id not in broker_cache:
+            broker_cache[m.account_id] = _broker_for_sale(
+                ledger, base_links, plan, m.account_id, m
+            )
+        broker = broker_cache[m.account_id]
+        if broker is not None:
+            notes[m.sell_event_id] = (base_links.reason_for(broker), broker)
+    baseline.link_notes = notes
 
 
 def _replay(
@@ -5672,25 +5854,54 @@ def _replay(
             opening_adjustments=opening_adjustments,
             carry_moves=carry_moves,
         )
-    runs: list[ReplayResult] = []
     baseline: ReplayResult | None = None
     baseline_cp: dict[tuple[int, int], list[Checkpoint]] | None = None
-    for run in range(plan.runs):
-        links = AccountLinks(ledger, plan.forced_for_run(run))
-        rep, cp = _replay_with_links(
-            ledger,
-            cutoff,
-            checkpoints,
-            links=links,
-            opening_adjustments=opening_adjustments if run == 0 else None,
-            carry_moves=carry_moves,
-        )
-        runs.append(rep)
-        if run == 0:
-            baseline = rep
-            baseline_cp = cp
+    runs: list[ReplayResult] = []
+    signatures: list[dict[int, dict[tuple[object, ...], tuple[Decimal, ...]]]] | None = None
+    links0 = AccountLinks(ledger, plan.forced_for_run(0))
+    rep0, cp0 = _replay_with_links(
+        ledger,
+        cutoff,
+        checkpoints,
+        links=links0,
+        opening_adjustments=opening_adjustments,
+        carry_moves=carry_moves,
+    )
+    baseline, baseline_cp = rep0, cp0
+    runs.append(rep0)
+    simple: list[dict] | None = None
+    if plan.runs > 1:
+        base_sig = _sale_signatures(rep0)
+        cheap = _simple_link_signatures(ledger, cutoff, links0)
+        if cheap is not None and cheap == base_sig:
+            simple = [base_sig]
+            for run in range(1, plan.runs):
+                alt = _simple_link_signatures(
+                    ledger, cutoff, AccountLinks(ledger, plan.forced_for_run(run))
+                )
+                if alt is None:
+                    simple = None
+                    break
+                simple.append(alt)
+        if simple is None:
+            simple = [base_sig]
+            for run in range(1, plan.runs):
+                links = AccountLinks(ledger, plan.forced_for_run(run))
+                rep, _cp = _replay_with_links(
+                    ledger,
+                    cutoff,
+                    checkpoints,
+                    links=links,
+                    opening_adjustments=None,
+                    carry_moves=carry_moves,
+                )
+                runs.append(rep)
+                simple.append(_sale_signatures(rep))
+        signatures = simple
     assert baseline is not None and baseline_cp is not None
-    _mark_link_uncertainty(ledger, cutoff, baseline, runs, plan, base_links)
+    _mark_link_uncertainty(
+        ledger, cutoff, baseline, runs, plan, base_links, signatures=signatures
+    )
     if carry_moves:
         ledger.memo[("matched_moves", cutoff)] = baseline.matched_moves
     return baseline, baseline_cp

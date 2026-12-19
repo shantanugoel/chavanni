@@ -861,6 +861,8 @@ class ReplayResult:
     statement_bonus_credit_totals_by_action: dict[tuple[int, int], Decimal] = field(
         default_factory=dict
     )
+    # sale event id -> (not verified note, broker account id) when a demat link is unknown (#154).
+    link_notes: dict[int, tuple[str, int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1549,7 +1549,20 @@ def build_data_health(
                     }
                 )
                 if dates:
-                    prefix = "Sales on " + ", ".join(dates) + "."
+                    labels = sorted(
+                        {
+                            format_account_label(
+                                ledger.accounts[sale_events[sid].account_id].institution,
+                                ledger.accounts[sale_events[sid].account_id].external_id,
+                                ledger.accounts[sale_events[sid].account_id].kind,
+                            )
+                            for sid in bucket_data["sales"]
+                            if sid in sale_events
+                            and sale_events[sid].account_id in ledger.accounts
+                        }
+                    )
+                    where = f" ({', '.join(labels)})" if labels else ""
+                    prefix = "Sales on " + ", ".join(dates) + where + "."
                     bucket_detail = f"{prefix} {bucket_detail}" if bucket_detail else prefix
             if (
                 code == SALE_PRICE_UNKNOWN

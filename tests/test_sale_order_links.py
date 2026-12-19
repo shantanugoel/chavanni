@@ -53,7 +53,7 @@ class Story:
         )
         self.steps: list[tuple[str, str, int]] = []
         units = {name: 0 for name in accounts}
-        for idx in range(rng.randint(12, 24)):
+        for _idx in range(rng.randint(12, 24)):
             acc = rng.choice(accounts)
             total = sum(units.values())
             if total > 2 and rng.random() < 0.45:
@@ -207,33 +207,29 @@ def test_a_sale_shown_as_verified_has_the_same_gain_under_every_possible_link(
         for choices in itertools.product(demat_names, repeat=brokers):
             combos.append(dict(zip(broker_names, choices, strict=True)))
         assert len(combos) <= 8
+        def outcome(rows) -> tuple:
+            return tuple(
+                sorted(
+                    (row.units, row.acquired_known, row.gain, row.term, row.acq_date)
+                    for row in rows
+                )
+            )
+
         outcomes: dict[int, list[tuple]] = defaultdict(list)
         for combo in combos:
             led = story.book(links=combo)[0]
             led.account_links = {}
             rep_c = replay_lots(led)
             r_c = realized_gains(led, FY, PAN, replay=rep_c)
-            sale_steps = {step_of[r.sell_event_id]: r for r in r_c.rows}
+            by_sell = defaultdict(list)
+            for row in r_c.rows:
+                by_sell[step_of[row.sell_event_id]].append(row)
             for sid, step in step_of.items():
                 if step >= len(story.steps) or story.steps[step][0] != "sell":
                     continue
-                row = sale_steps.get(step)
-                outcomes[sid].append(
-                    None
-                    if row is None
-                    else (
-                        row.units,
-                        row.acquired_known,
-                        row.gain,
-                        row.term,
-                        row.acq_date,
-                    )
-                )
+                outcomes[sid].append(outcome(by_sell.get(step, [])))
         for sid, rows in by_sale.items():
-            if sid in uncertain:
-                continue
-            assert len(set(outcomes[sid])) == 1, (seed, sid, outcomes[sid])
-        # Every sale the app marked as uncertain really differs under some other possible link.
-        for sid in uncertain:
-            if sid in outcomes and len(outcomes[sid]) > 1:
-                assert len(set(outcomes[sid])) > 1
+            differing = len(set(outcomes[sid])) > 1
+            assert (sid in uncertain) == differing, (seed, sid, outcomes[sid], rows)
+            if not differing:
+                assert outcome(rows) == outcomes[sid][0], (seed, sid, rows)

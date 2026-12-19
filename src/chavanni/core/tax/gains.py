@@ -889,6 +889,19 @@ def _transfer_rule_ids(m) -> tuple[str, ...]:
     return tuple(getattr(m, "transfer_rule_ids", ()) or ())
 
 
+def _match_link(rep, m) -> tuple[str | None, int | None]:
+    """The demat-link note of a match, unless undated units keep their own mark (#154)."""
+    note = getattr(m, "link_note", None)
+    account = getattr(m, "link_account_id", None)
+    if note is None and not getattr(m, "order_uncertain", False):
+        linked = getattr(rep, "link_notes", {}).get(m.sell_event_id)
+        if linked is not None:
+            note, account = linked
+    if getattr(m, "order_uncertain", False):
+        return None, None
+    return note, account
+
+
 def _cost_source_for_match(m, *, grandfathered: bool = False, event=None) -> str:
     """Where a row's acquisition cost came from (#23 fix round)."""
     # Unknown first: a bonus lot whose cost cannot be worked out is unknown, never nil.
@@ -1158,7 +1171,7 @@ def realized_gains(
                             if m.sell_event_type == "MERGER"
                             else SALE_PRICE_NOTE
                         ),
-                        getattr(m, "link_note", None),
+                        _match_link(rep, m)[0],
                         SGB_MATURITY_UNKNOWN_NOTE if sgb_missing else None,
                         m.bonus_stripping_note,
                     ),
@@ -1270,7 +1283,7 @@ def realized_gains(
                     reasons=reasons,
                     note=_join_notes(
                         m.quality_note,
-                        getattr(m, "link_note", None),
+                        _match_link(rep, m)[0],
                         SGB_MATURITY_UNKNOWN_NOTE if sgb_missing else None,
                         m.bonus_stripping_note,
                     ),
@@ -1440,9 +1453,7 @@ def realized_gains(
             or m.bonus_stripping_note
         ) and "bonus_stripping" not in row_rule_ids:
             row_rule_ids.append("bonus_stripping")
-        link_note = getattr(m, "link_note", None)
-        if link_note and "demat_link_unknown" not in row_rule_ids:
-            row_rule_ids.append("demat_link_unknown")
+        link_note, link_account_id = _match_link(rep, m)
         row_rule_ids_tuple = tuple(dict.fromkeys(row_rule_ids))
         row_cost_source = _cost_source_for_match(
             m, grandfathered=grandfathered, event=_origin_event(m, events_by_id)
@@ -1495,7 +1506,9 @@ def realized_gains(
                 assumptions=_assumptions_for(
                     row_rule_ids_tuple, row_cost_source, cost_assumption=cost_assumption
                 ),
-                rule_evidence=rule_evidence_for(row_rule_ids_tuple),
+                rule_evidence=(
+                    "unverified" if link_note else rule_evidence_for(row_rule_ids_tuple)
+                ),
                 unsupported=decision.unsupported,
                 upper_limit=decision.upper_limit,
                 unsupported_note=decision.unsupported_note,
@@ -1513,7 +1526,7 @@ def realized_gains(
                     ),
                 ),
                 demat_link_note=link_note,
-                demat_link_account_id=getattr(m, "link_account_id", None),
+                demat_link_account_id=link_account_id,
                 bonus_stripping_loss_ignored=to_paisa(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=to_paisa(m.bonus_stripping_adjustment),
                 bonus_stripping_unallocated_loss=to_paisa(m.bonus_stripping_unallocated_loss),
@@ -3776,7 +3789,11 @@ def tax_harvesting(
                 for r in rows
             ),
             rule_ids=tuple(rule_ids),
-            rule_evidence=rule_evidence_for(tuple(rule_ids)),
+            rule_evidence=(
+                "unverified"
+                if any(r.demat_link_note for r in rows)
+                else rule_evidence_for(tuple(rule_ids))
+            ),
             assumptions=tuple(assumptions),
             section_labels=tuple(section_labels),
         )

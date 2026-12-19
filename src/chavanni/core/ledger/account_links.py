@@ -15,7 +15,7 @@ from __future__ import annotations
 import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from chavanni.core.account_labels import account_label as format_account_label
@@ -249,6 +249,13 @@ class AccountLinks:
             return ()
         return self.info(account_id).possible_demats or self._demats_for(acc.owner_pan)
 
+    def holder_demats(self, account_id: int) -> tuple[int, ...]:
+        """All active demats of the broker account's holder (the choices in Settings)."""
+        acc = self.ledger.accounts.get(account_id)
+        if acc is None or account_role(acc) != "broker" or not acc.owner_pan:
+            return ()
+        return self._demats_for(acc.owner_pan)
+
     def same_demat(
         self,
         one: int,
@@ -318,7 +325,7 @@ class AccountLinks:
         if cached is not None:
             return cached
         label = self.label(broker_id) or f"account {broker_id}"
-        reason = "Not verified: " + LINK_UNVERIFIED_REASON.format(broker=self.label(broker_id))
+        reason = "Not verified: " + LINK_UNVERIFIED_REASON.format(broker=label)
         self._reasons[broker_id] = reason
         return reason
 
@@ -443,6 +450,37 @@ _DISPOSAL_TYPES = frozenset(
 )
 
 
+def _share_groups(ledger: Ledger) -> dict[int, frozenset[int]]:
+    """Shares joined by saved mergers and demergers, in either direction."""
+    joined: dict[int, set[int]] = defaultdict(set)
+    for iid, actions in ledger.corporate_actions.items():
+        for ca in actions:
+            if (
+                ca.action_kind in ("MERGER", "DEMERGER")
+                and ca.new_instrument_id is not None
+                and int(ca.new_instrument_id) in ledger.instruments
+            ):
+                target = int(ca.new_instrument_id)
+                joined[iid].add(target)
+                joined[target].add(iid)
+    groups: dict[int, frozenset[int]] = {}
+    for iid in ledger.instruments:
+        if iid in groups:
+            continue
+        seen: set[int] = set()
+        todo = [iid]
+        while todo:
+            cur = todo.pop()
+            if cur in seen or cur not in ledger.instruments:
+                continue
+            seen.add(cur)
+            todo.extend(joined.get(cur, ()))
+        group = frozenset(seen)
+        for member in group:
+            groups[member] = group
+    return groups
+
+
 def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
     """The possible demat choices to replay for unknown broker links, if any can matter."""
     base = account_links(ledger)
@@ -474,6 +512,7 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
         has_events.add(key)
         if ev.event_type in _DISPOSAL_TYPES:
             disposals.add(key)
+    share_groups = _share_groups(ledger)
     unknown_by_pan: dict[str, list[int]] = defaultdict(list)
     for acc in sorted(ledger.accounts.values(), key=_account_key):
         if (
@@ -486,16 +525,22 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
         if not info.unknown:
             continue
         demats = info.possible_demats
+        broker_instruments = {
+            iid for (aid, iid) in has_events if aid == acc.id
+        }
         relevant = False
-        for iid in ledger.instruments:
-            key_b = (acc.id, iid)
-            if key_b not in has_events:
-                continue
-            candidate_keys = [(d, iid) for d in demats]
-            if not any(k in has_events for k in candidate_keys):
-                continue
-            if key_b in disposals or any(k in disposals for k in candidate_keys):
-                relevant = True
+        for iid in broker_instruments:
+            for share in share_groups.get(iid, frozenset({iid})):
+                key_b = (acc.id, share)
+                candidate_keys = [(d, share) for d in demats]
+                if key_b not in has_events and not any(
+                    k in has_events for k in candidate_keys
+                ):
+                    continue
+                if key_b in disposals or any(k in disposals for k in candidate_keys):
+                    relevant = True
+                    break
+            if relevant:
                 break
         if relevant:
             unknown_by_pan[acc.owner_pan].append(acc.id)

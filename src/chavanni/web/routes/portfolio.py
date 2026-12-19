@@ -221,6 +221,7 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
         for r in conn.execute("SELECT * FROM pans ORDER BY is_primary DESC, label ASC")
     ]
     from chavanni.core.ledger.account_links import account_links, account_role
+    from chavanni.core.log_redaction import register_known_pran
 
     ledger = get_ledger_cache(request).get()
     links = account_links(ledger)
@@ -254,7 +255,7 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                 settles_into_source=link_info.source if broker and link_info else None,
                 demat_choices=[
                     AccountDematChoiceDto(account_id=a_id, label=links.label(a_id))
-                    for a_id in (link_info.possible_demats if broker and link_info else ())
+                    for a_id in (links.holder_demats(int(r["id"])) if broker else ())
                 ],
                 stored_link_account_id=(
                     ledger.account_links.get(int(r["id"])) if broker else None
