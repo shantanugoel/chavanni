@@ -1,6 +1,7 @@
 import { Lock } from "lucide-react";
 import React from "react";
 import { maskPan } from "../../lib/pan";
+import { showsEventAmount } from "../../lib/holdingsPanel";
 import { Money, ReturnBadge } from "../money/Money";
 import { ToggleSwitch } from "../common/ToggleSwitch";
 import type { NpsAccount, NpsEvent, NpsHolding } from "./npsShared";
@@ -76,7 +77,7 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
     )}
 
     {holdings.length > 0 && (
-      <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+      <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
         <table className="cv-ledger-table cv-ledger-table-compact text-[12px] w-full sm:min-w-[780px] [&_th]:px-1 [&_td]:px-1 sm:[&_th]:px-2 sm:[&_td]:px-2">
           <thead>
             <tr>
@@ -210,7 +211,11 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
           <span key={ev.id} className="inline-block mr-3">
             {ev.trade_date} · {ev.event_type} · {ev.instrument_name} ·{" "}
             {Number(ev.quantity).toLocaleString("en-IN", { maximumFractionDigits: 3 })} units ·{" "}
-            <Money value={ev.amount} privacy={privacy} decimals={2} />
+            {showsEventAmount(ev) ? (
+              <Money value={ev.amount} privacy={privacy} decimals={2} />
+            ) : (
+              <span>—</span>
+            )}
             {ev.voluntary_amount ? (
               <>
                 {" "}

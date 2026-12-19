@@ -64,22 +64,49 @@ def read_active_mode(config: Config) -> str:
     return mode if mode in VALID_MODES else "real"
 
 
+def _check_active_mode_target(config: Config) -> Path:
+    """Refuse an active-mode path that is not a plain file (or a missing path)."""
+    path = active_mode_path(config)
+    try:
+        exists = path.exists() or path.is_symlink()
+        is_file = path.is_file() and not path.is_symlink()
+    except OSError as exc:
+        raise DataModeError(
+            f"Cannot use {path} as the active data mode file ({exc}). Nothing was changed."
+        ) from exc
+    if exists and not is_file:
+        raise DataModeError(
+            f"Cannot use {path} as the active data mode file: it is in the way and was not "
+            "created by Chavanni. Move it aside; nothing was deleted."
+        )
+    return path
+
+
 def write_active_mode(config: Config, mode: str) -> None:
     """Atomically save the active web data mode in the data folder (never inside a database)."""
     if mode not in VALID_MODES:
         raise DataModeError(f"Unknown data mode '{mode}'.")
     if config.sample_mode:
         raise DataModeError("The active-mode file belongs to the real installation, not sample data.")
-    ensure_private_dir(config.data_dir)
-    path = active_mode_path(config)
+    path = _check_active_mode_target(config)
     tmp = config.data_dir / f".{ACTIVE_MODE_FILENAME}.{os.getpid()}.{threading.get_ident()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
     try:
-        os.write(fd, (mode + "\n").encode("ascii"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        ensure_private_dir(config.data_dir)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+        try:
+            os.write(fd, (mode + "\n").encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise DataModeError(
+            f"Could not save the active data mode in {path} ({exc}). Nothing was changed."
+        ) from exc
 
 
 def sample_data_dir(config: Config) -> Path:
@@ -259,8 +286,10 @@ def ensure_sample_database(config: Config, *, fresh: bool = False) -> Config:
     _check_sample_folder_for_creation(real_cfg)
     _drop_sample_folder(real_cfg)
     try:
-        cfg.ensure_dirs()
+        # Write the marker before any subfolder, so a crash in between leaves a folder the app
+        # recognises as its own and can rebuild, not an unmarked folder it has to refuse.
         _write_sample_marker(real_cfg.data_dir / SAMPLE_DIRNAME)
+        cfg.ensure_dirs()
         migrate(cfg.db_path)
         from chavanni.core.seed_demo import seed_demo_data
 
@@ -369,14 +398,24 @@ class DataModeController:
                 return "sample"
             self._switching = True
         try:
+            # Check the mode file before creating the sample folder, so a folder named
+            # active-mode is refused with a clear 400 and no sample folder is left behind.
+            _check_active_mode_target(self.real_config)
             ensure_sample_database(self.real_config, fresh=True)
-            with self._cond:
-                write_active_mode(self.real_config, "sample")
-                self._mode = "sample"
-                self._generation += 1
-                self._sample_cache = LedgerCache(
-                    sample_config(self.real_config).db_path
-                )
+            try:
+                with self._cond:
+                    write_active_mode(self.real_config, "sample")
+                    self._mode = "sample"
+                    self._generation += 1
+                    self._sample_cache = LedgerCache(
+                        sample_config(self.real_config).db_path
+                    )
+            except Exception:
+                try:
+                    _drop_sample_folder(self.real_config)
+                except Exception:
+                    pass
+                raise
             return "sample"
         finally:
             with self._cond:

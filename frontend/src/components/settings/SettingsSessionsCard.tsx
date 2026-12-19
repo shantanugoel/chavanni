@@ -74,7 +74,7 @@ export const SettingsSessionsCard: React.FC<{
               Every browser that is signed in to this workbench. Sessions last 7 days. If you do
               not recognise one, sign it out, then create a new recovery key below.
             </p>
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>

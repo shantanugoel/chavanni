@@ -8,6 +8,8 @@ export interface LedgerChartProps {
   subtitle?: string;
   ariaSummary: string;
   height?: number;
+  /** Heading level matching the surrounding page (defaults to h3 for panels). */
+  headingLevel?: 2 | 3;
   themeKey: string;
   buildOption: (tokens: ReturnType<typeof readChartTokens>) => EChartsOption;
   tableHeaders: string[];
@@ -21,6 +23,7 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
   subtitle,
   ariaSummary,
   height = 240,
+  headingLevel = 3,
   themeKey,
   buildOption,
   tableHeaders,
@@ -77,16 +80,20 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
     chartRef.current.setOption(buildOption(tokens), true);
   }, [showTable, isEmptyState, themeKey, buildOption]);
 
+  const Heading = headingLevel === 2 ? "h2" : "h3";
+
   return (
-    <section className="cv-card p-4">
+    <section className="cv-card p-4 min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-2 mb-3">
         <div className="min-w-0">
-          <h3 className="text-[13px] font-semibold tracking-tight text-[var(--cv-ink)]">{title}</h3>
+          <Heading className="text-[13px] font-semibold tracking-tight text-[var(--cv-ink)]">
+            {title}
+          </Heading>
           {subtitle && (
             <p className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">{subtitle}</p>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {headerExtra}
           <button
             type="button"
@@ -102,6 +109,8 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
       {showTable ? (
         <div
           key="chart-table"
+          tabIndex={0}
+          aria-label={`${title} data table`}
           className="overflow-auto max-h-[300px] border border-[var(--cv-rule)] rounded-[6px]"
         >
           <table className="cv-ledger-table cv-ledger-table-compact">

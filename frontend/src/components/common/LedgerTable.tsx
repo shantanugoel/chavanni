@@ -121,7 +121,7 @@ export function LedgerTable<T>({
         </div>
       </div>
 
-      <div className="cv-card overflow-x-auto">
+      <div className="cv-card overflow-x-auto" tabIndex={0} aria-label="Scrollable table">
         <table className={`cv-ledger-table ${compact ? "cv-ledger-table-compact" : ""}`}>
           <thead>
             {table.getHeaderGroups().map((hg) => (
@@ -174,7 +174,19 @@ export function LedgerTable<T>({
                   <React.Fragment key={row.id}>
                     <tr
                       data-selected={isSelected ? "true" : undefined}
+                      tabIndex={onRowClick ? 0 : undefined}
                       onClick={onRowClick ? () => onRowClick(row.original) : undefined}
+                      onKeyDown={
+                        onRowClick
+                          ? (e) => {
+                              if (e.target !== e.currentTarget) return;
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                onRowClick(row.original);
+                              }
+                            }
+                          : undefined
+                      }
                       className={onRowClick ? "cursor-pointer" : ""}
                     >
                       {row.getVisibleCells().map((cell, idx) => {

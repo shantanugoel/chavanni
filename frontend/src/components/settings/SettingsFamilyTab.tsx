@@ -1,7 +1,7 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { PanText } from "../common/PanText";
-import { maskPan, maskPanText } from "../../lib/pan";
+import { accountNameWithOwner, maskPan, maskPanText } from "../../lib/pan";
 
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
@@ -93,7 +93,7 @@ export const SettingsFamilyTab: React.FC<{
                 listed here with their PAN and label.
               </div>
             ) : (
-              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
                 <table className="cv-ledger-table">
                   <thead>
                     <tr>
@@ -138,7 +138,7 @@ export const SettingsFamilyTab: React.FC<{
                 can change which person owns each account here.
               </div>
             ) : (
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
@@ -154,13 +154,16 @@ export const SettingsFamilyTab: React.FC<{
                     <tr key={a.id}>
                       <td>{a.kind}</td>
                       <td className="font-semibold">{a.institution}</td>
-                      <td className="font-mono-code text-[12px]">{a.external_id}</td>
+                      <td className="font-mono-code text-[12px]">
+                        {accountNameWithOwner(a.external_id, a.owner_pan)}
+                      </td>
                       <td className="text-[12px]">
                         <PanText pan={a.owner_pan} privacy={privacy} empty="Unassigned" />
                       </td>
                       <td>
                         <div className="flex items-center gap-1.5">
                           <select
+                            aria-label={`Owner PAN for ${a.institution} ${a.external_id}`}
                             value={acctPanDraft[a.id] ?? a.owner_pan ?? ""}
                             onChange={(e) =>
                               setAcctPanDraft({ ...acctPanDraft, [a.id]: e.target.value })

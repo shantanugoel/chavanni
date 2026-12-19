@@ -18,7 +18,7 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { panOptionLabel } from "../../lib/pan";
 import { BrandMark } from "../common/BrandMark";
 
@@ -140,6 +140,33 @@ export const AppShell: React.FC<AppShellProps> = ({
   children,
 }) => {
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const first = moreMenuRef.current?.querySelector<HTMLButtonElement>("button");
+    first?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMoreOpen(false);
+        moreButtonRef.current?.focus();
+      }
+    };
+    const onPress = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (!moreMenuRef.current?.contains(target) && !moreButtonRef.current?.contains(target)) {
+        setMoreOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPress, true);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPress, true);
+    };
+  }, [moreOpen]);
 
   const ThemeIcon =
     themeMode === "light" ? Sun : themeMode === "dark" ? Moon : Monitor;
@@ -152,7 +179,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   return (
     <div className="min-h-screen flex bg-[var(--cv-surface)] text-[var(--cv-ink)]">
       {/* Desktop & Tablet Left Rail: 216px >=1280px, 60px 768..1279px */}
-      <aside className="hidden md:flex md:flex-col md:w-[60px] xl:w-[216px] shrink-0 border-r border-[var(--cv-rule)] bg-[var(--cv-rail)] sticky top-0 h-screen">
+      <aside aria-label="Left navigation rail" className="hidden md:flex md:flex-col md:w-[60px] xl:w-[216px] shrink-0 border-r border-[var(--cv-rule)] bg-[var(--cv-rail)] sticky top-0 h-screen">
         <div className="h-[52px] px-3.5 flex items-center gap-2.5 border-b border-[var(--cv-rule)]">
           <BrandMark size={28} />
           <div className="hidden xl:block min-w-0">
@@ -184,11 +211,6 @@ export const AppShell: React.FC<AppShellProps> = ({
                         ? `${item.label} — ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
                         : item.label
                     }
-                    aria-label={
-                      badge && badge.count > 0 && !active
-                        ? `${item.label}, ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
-                        : item.label
-                    }
                     onClick={() => onSelectTab(item.id)}
                     className={`relative w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[6px] text-[13px] transition-colors ${
                       active
@@ -203,20 +225,25 @@ export const AppShell: React.FC<AppShellProps> = ({
                       />
                     )}
                     <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0" />
+                      <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span className="hidden xl:inline truncate">{item.label}</span>
+                      <span className="sr-only xl:hidden">{item.label}</span>
                     </span>
                     {badge && badge.count > 0 && (
-                      <span
-                        aria-hidden="true"
-                        className={`absolute top-0.5 right-0.5 xl:static inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-semibold ${
-                          badge.tone === "warning"
-                            ? "bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] border border-[var(--cv-warning)]/40"
-                            : "bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
-                        }`}
-                      >
-                        {badge.count > 99 ? "99+" : badge.count}
-                      </span>
+                      <>
+                        <span
+                          className={`absolute top-0.5 right-0.5 xl:static inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-semibold ${
+                            badge.tone === "warning"
+                              ? "bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] border border-[var(--cv-warning)]/40"
+                              : "bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
+                          }`}
+                        >
+                          {badge.count > 99 ? "99+" : badge.count}
+                        </span>
+                        <span className="sr-only">
+                          {" "}item{badge.count === 1 ? "" : "s"} need attention
+                        </span>
+                      </>
                     )}
                   </button>
                 );
@@ -334,7 +361,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               type="button"
               onClick={onOpenCommandPalette}
               title="Quick jump & search (Ctrl/⌘K)"
-              aria-label="Open quick jump command palette"
+              aria-label="Search ⌘K, open quick jump command palette"
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:border-[var(--cv-rule-strong)]"
             >
               <Search className="w-3.5 h-3.5" />
@@ -390,15 +417,18 @@ export const AppShell: React.FC<AppShellProps> = ({
           <div
             role="status"
             aria-label="Sample data"
-            className="px-3 sm:px-6 py-1.5 border-t border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[12px] text-[var(--cv-ink)] flex flex-wrap items-center justify-between gap-x-2 gap-y-1"
+            className="px-3 sm:px-6 py-1.5 border-t border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[12px] text-[var(--cv-ink)] flex items-center justify-between gap-2"
           >
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--cv-gold)] text-[var(--cv-surface)] text-[10.5px] font-semibold uppercase tracking-wider">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span className="inline-flex shrink-0 items-center px-2 py-0.5 rounded-full bg-[var(--cv-gold)] text-[var(--cv-surface)] text-[10.5px] font-semibold uppercase tracking-wider">
                 Sample data
               </span>
-              <span className="text-[var(--cv-ink-muted)]">
+              <span className="hidden sm:inline text-[var(--cv-ink-muted)]">
                 Made-up numbers in a separate database. Your real ledger is unchanged; feeds and
                 scheduled jobs do not run.
+              </span>
+              <span className="sm:hidden truncate text-[11.5px] text-[var(--cv-ink-muted)]">
+                Made-up numbers · your real ledger is unchanged
               </span>
             </div>
             <button
@@ -415,7 +445,10 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Mobile Asset Bucket Strip (<640px) when in portfolio scope */}
         {showScopeBar && (
-          <div className="sm:hidden px-3 py-1.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)] overflow-x-auto">
+          <section
+            aria-label="Asset type filter"
+            className="sm:hidden px-3 py-1.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)] overflow-x-auto"
+          >
             <div
               className="inline-flex items-center gap-1"
               role="group"
@@ -437,7 +470,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </button>
               ))}
             </div>
-          </div>
+          </section>
         )}
 
         <div className="flex-1 flex min-w-0">
@@ -467,11 +500,6 @@ export const AppShell: React.FC<AppShellProps> = ({
                   ? `${item.label} — ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
                   : item.label
               }
-              aria-label={
-                badge && badge.count > 0
-                  ? `${item.label}, ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
-                  : item.label
-              }
               onClick={() => {
                 onSelectTab(item.id);
                 setMoreOpen(false);
@@ -480,12 +508,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                 active ? "text-[var(--cv-accent)] font-semibold" : "text-[var(--cv-ink-muted)]"
               }`}
             >
-              <span className="inline-flex items-center justify-center gap-0.5">
+              <span className="inline-flex items-center justify-center" aria-hidden="true">
                 <Icon className="w-4 h-4 shrink-0" />
-                {badge && badge.count > 0 && (
+              </span>
+              <span className="truncate max-w-full">{item.shortLabel}</span>
+              {badge && badge.count > 0 && (
+                <>
                   <span
-                    aria-hidden="true"
-                    className={`inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full text-[9px] leading-none font-semibold ${
+                    className={`absolute top-0.5 right-1 inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full text-[9px] leading-none font-semibold ${
                       badge.tone === "warning"
                         ? "bg-[var(--cv-warning)] text-[var(--cv-warning-ink)]"
                         : "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)]"
@@ -493,15 +523,20 @@ export const AppShell: React.FC<AppShellProps> = ({
                   >
                     {badge.count > 99 ? "99+" : badge.count}
                   </span>
-                )}
-              </span>
-              <span className="truncate max-w-full">{item.shortLabel}</span>
+                  <span className="sr-only">
+                    {" "}item{badge.count === 1 ? "" : "s"} need attention
+                  </span>
+                </>
+              )}
             </button>
           );
         })}
         <div className="relative">
           <button
+            ref={moreButtonRef}
             type="button"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
             onClick={() => setMoreOpen((v) => !v)}
             className={`flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[11px] ${
               mobileMoreTabs.includes(activeTab)
@@ -513,7 +548,12 @@ export const AppShell: React.FC<AppShellProps> = ({
             <span>More</span>
           </button>
           {moreOpen && (
-            <div className="absolute bottom-14 right-0 w-48 rounded-[10px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] p-1.5">
+            <div
+              ref={moreMenuRef}
+              role="menu"
+              aria-label="More screens"
+              className="absolute bottom-14 right-0 w-48 rounded-[10px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] p-1.5"
+            >
               {mobileMoreTabs.map((tabId) => {
                 const item = FLAT_NAV.find((n) => n.id === tabId)!;
                 const Icon = item.icon;
@@ -522,6 +562,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <button
                     key={item.id}
                     type="button"
+                    role="menuitem"
                     onClick={() => {
                       onSelectTab(item.id);
                       setMoreOpen(false);

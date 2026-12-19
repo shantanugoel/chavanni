@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { panOptionLabel } from "../../lib/pan";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { components } from "../../api/schema";
 import type { NavTab, PanOption, ThemeMode } from "../shell/AppShell";
 
@@ -91,6 +92,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [activeIdx, setActiveIdx] = useState(0);
   const [remoteHits, setRemoteHits] = useState<InstrumentSearchDto[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const paletteRef = useRef<HTMLDivElement | null>(null);
+  const shortcutsRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(open, paletteRef, onClose, { initialFocusRef: inputRef });
+  useFocusTrap(shortcutsOpen, shortcutsRef, onCloseShortcuts);
 
   useEffect(() => {
     if (open) {
@@ -309,12 +314,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   useEffect(() => {
     if (!open && !shortcutsOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (open) onClose();
-        if (shortcutsOpen) onCloseShortcuts();
-        return;
-      }
       if (!open) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -339,11 +338,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onClick={onCloseShortcuts}
       >
         <div
+          ref={shortcutsRef}
           role="dialog"
           aria-modal="true"
           aria-label="Keyboard shortcuts"
+          tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-md rounded-[12px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] overflow-hidden"
+          className="w-full max-w-md rounded-[12px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] overflow-hidden outline-none"
         >
           <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--cv-rule)]">
             <div className="flex items-center gap-2 font-semibold text-[14px]">
@@ -386,21 +387,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onClick={onClose}
     >
       <div
+        ref={paletteRef}
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-[12px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] overflow-hidden"
+        className="w-full max-w-xl rounded-[12px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] overflow-hidden outline-none"
       >
         <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-[var(--cv-rule)]">
           <Search className="w-4 h-4 text-[var(--cv-ink-muted)] shrink-0" />
           <input
             ref={inputRef}
             type="text"
+            aria-label="Search commands, holdings and actions"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Jump to a screen, holding, PAN scope, or action…"
-            className="flex-1 bg-transparent text-[14px] text-[var(--cv-ink)] placeholder:text-[var(--cv-ink-muted)] focus:outline-none"
+            className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--cv-ink)] placeholder:text-[var(--cv-ink-muted)]"
           />
           <kbd className="cv-kbd">Esc</kbd>
         </div>

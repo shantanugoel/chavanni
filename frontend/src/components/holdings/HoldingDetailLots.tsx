@@ -19,7 +19,7 @@ export const HoldingDetailLots: React.FC<{
               <h4 className="font-semibold text-[13px]">Open FIFO lots ({detail.lots.length})</h4>
             </div>
 
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table cv-ledger-table-compact">
                 <thead>
                   <tr>
@@ -64,6 +64,7 @@ export const HoldingDetailLots: React.FC<{
                         )}
                         {l.event_id !== null &&
                           !schemeChangeEventIds.has(String(l.event_id)) &&
+                          !l.cost_unknown_from_charge &&
                           (!l.cost_known || !l.acquired_known) && (
                           <button
                             type="button"

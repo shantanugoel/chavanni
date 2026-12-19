@@ -9,6 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  EDGE_HOLDINGS,
+  EDGE_CSV,
   HOLDING,
   ONE_PAN,
   ONE_PAN_CSV,
@@ -395,6 +397,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<App
       ]);
     } else if (dataset === "two_pan") {
       probe.runCli(["seed-demo"]);
+    } else if (dataset === "edge") {
+      importCsv("edge-data.csv", EDGE_CSV);
+      probe.runPython([
+        SEED_PRICES_SCRIPT,
+        path.join(temp.env.CHAVANNI_DATA_DIR ?? "", "chavanni.db"),
+        ...EDGE_HOLDINGS.map((h) => `${h.ticker}=${h.earlierPrice},${h.currentPrice}`),
+      ]);
     } else if (dataset === "one_pan") {
       importCsv("one-pan.csv", ONE_PAN_CSV);
       probe.runPython([
@@ -453,7 +462,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<App
   }
 }
 
-export type DatasetKind = "default" | "empty" | "one_pan" | "two_pan";
+export type DatasetKind = "default" | "empty" | "one_pan" | "two_pan" | "edge";
 
 export interface StartServerOptions {
   dataset?: DatasetKind;

@@ -132,8 +132,8 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
             className={field}
           />
         </label>
-        <div className="flex gap-2 items-end">
-          <label className="block flex-1">
+        <div className="flex min-w-0 gap-2 items-end">
+          <label className="block flex-1 min-w-0">
             <span className={labelCls}>Date</span>
             <input
               required

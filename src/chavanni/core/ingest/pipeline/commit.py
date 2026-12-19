@@ -7,6 +7,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
@@ -25,6 +26,7 @@ from chavanni.core.ingest.accounts import (
 from chavanni.core.ingest.conflicts import (
     active_ledger_fingerprint,
     incoming_fingerprint,
+    parsed_event_partners,
 )
 from chavanni.core.ingest.depository import (
     BROKER_EVENT_TYPES,
@@ -51,6 +53,7 @@ from chavanni.core.ingest.models import (
     statement_to_json,
 )
 from chavanni.core.ingest.pipeline.common import (
+    CHAVANNI_CSV_SOURCE,
     VALID_CONFLICT_RESOLUTIONS,
     VALID_QUESTION_ANSWERS,
     _active_events_for_dedup,
@@ -63,6 +66,7 @@ from chavanni.core.ingest.pipeline.common import (
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
     commit_blockers,
+    number_repeated_rows,
 )
 from chavanni.core.ledger.models import Account
 from chavanni.core.ledger.mutations import (
@@ -106,8 +110,26 @@ def _upsert_account(
     acc: ParsedAccount,
     confirmed_pan: str | None,
     now: str,
+    source_kind: str | None = None,
+    *,
+    preview: bool = False,
+    account_warnings: list[str] | None = None,
+    allow_conflict: bool = False,
+    file_isins: object = None,
 ) -> int:
-    acc, row = resolve_account(conn, acc, confirmed_pan)
+    acc, row = resolve_account(
+        conn,
+        acc,
+        confirmed_pan,
+        source_kind=source_kind,
+        preview=preview,
+        account_warnings=account_warnings,
+        allow_conflict=allow_conflict,
+        file_isins=file_isins,
+    )
+    effective_pan = (
+        (confirmed_pan or "").strip().upper() or None
+    ) or (acc.detected_pan.strip().upper() if acc.detected_pan else None)
     if row is not None:
         acc_id = int(row["id"])
         if acc.kind == "mf_folio":
@@ -117,15 +139,20 @@ def _upsert_account(
             if old_parts is not None and old_parts == new_parts:
                 new_ext = new_parts[0] + (f"/{new_parts[1]}" if new_parts[1] else "")
             new_inst = preferred_institution(str(row["institution"] or ""), acc.institution)
-            if new_ext != row["external_id"] or new_inst != row["institution"]:
+            taken = conn.execute(
+                "SELECT 1 FROM accounts WHERE kind = 'mf_folio' AND institution = ? "
+                "AND external_id = ? AND status = 'active' AND id != ?",
+                (new_inst, new_ext, acc_id),
+            ).fetchone()
+            if not taken and (new_ext != row["external_id"] or new_inst != row["institution"]):
                 conn.execute(
                     "UPDATE accounts SET external_id = ?, institution = ? WHERE id = ?",
                     (new_ext, new_inst, acc_id),
                 )
-        if confirmed_pan and row["owner_pan"] is None:
+        if effective_pan and row["owner_pan"] is None:
             conn.execute(
                 "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
-                (confirmed_pan, now, acc_id),
+                (effective_pan, now, acc_id),
             )
         return acc_id
 
@@ -140,9 +167,9 @@ def _upsert_account(
             acc.kind,
             acc.institution,
             acc.external_id,
-            confirmed_pan,
+            effective_pan,
             acc.holding_pattern,
-            now if confirmed_pan else None,
+            now if effective_pan else None,
             now,
         ),
     )
@@ -475,6 +502,7 @@ def _import_transaction(
     resolutions: Mapping[int, str],
     group_answers: Mapping[str, str],
     account_overrides: Mapping[str, int],
+    account_pins: Mapping[str, int] | None = None,
     force_reparse: bool,
     dry_run: bool = False,
     dry_run_answer: str | None = None,
@@ -507,6 +535,7 @@ def _import_transaction(
     }
     confirmations = pan_confirmations
     overrides = account_overrides
+    pins = account_pins or {}
 
     existing_imp = conn.execute(
         "SELECT id, status, summary FROM import_files WHERE sha256 = ? AND parser_version = ?",
@@ -574,11 +603,21 @@ def _import_transaction(
         )
         import_file_id = int(cur.lastrowid)
 
+    account_isins: dict[str, set[str]] = defaultdict(set)
+    for diff in preview.diff_events:
+        inst = preview.instruments.get(diff.instrument_key)
+        if inst is not None and inst.isin:
+            account_isins[diff.event.account_key].add(inst.isin)
+    for snap in preview.snapshots:
+        inst = preview.instruments.get(snap.instrument_key)
+        if inst is not None and inst.isin:
+            account_isins[snap.account_key].add(inst.isin)
     account_ids: dict[str, int] = {}
     account_pans: dict[str, str | None] = {}
     account_identities: dict[str, tuple[str, str, str]] = {}
     for acc in preview.accounts:
-        pan = confirmations.get(acc.account_key) or acc.detected_pan
+        chosen = confirmations.get(acc.account_key)
+        pan = chosen or acc.detected_pan
         if pan and not PAN_RE.match(pan):
             label = format_account_label(acc.institution, acc.external_id, acc.kind)
             raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {label}.")
@@ -592,8 +631,25 @@ def _import_transaction(
                     "WHERE id = ? AND owner_pan IS NULL",
                     (pan, now, acc_id),
                 )
+        elif acc.account_key in pins:
+            acc_id = int(pins[acc.account_key])
+            if pan:
+                conn.execute(
+                    "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? "
+                    "WHERE id = ? AND owner_pan IS NULL",
+                    (pan, now, acc_id),
+                )
         else:
-            acc_id = _upsert_account(conn, acc, pan, now)
+            acc_id = _upsert_account(
+                conn,
+                acc,
+                chosen,
+                now,
+                preview.source_kind,
+                preview=dry_run,
+                allow_conflict=dry_run,
+                file_isins=account_isins.get(acc.account_key, ()),
+            )
         if acc.kind == "nps":
             from chavanni.core.log_redaction import register_known_pran
 
@@ -645,6 +701,16 @@ def _import_transaction(
                     preview.source_kind,
                 ),
             )
+
+    if preview.source_kind == CHAVANNI_CSV_SOURCE:
+        numbered = number_repeated_rows([d.event for d in preview.diff_events], account_ids)
+        preview = replace(
+            preview,
+            diff_events=[
+                replace(d, event=ev, occurrence_index=ev.occurrence_index)
+                for d, ev in zip(preview.diff_events, numbered, strict=True)
+            ],
+        )
 
     instrument_ids: dict[str, int] = {}
     for inst_key, inst in preview.instruments.items():
@@ -1230,7 +1296,15 @@ def _validate_committed_nps(
     try:
         validate_nps_scheme_change_events(mapped)
     except ValueError as exc:
-        raise IngestionError(f"Import refused: {exc} Nothing was saved.") from exc
+        message = str(exc)
+        if "scheme change" in message.lower():
+            message += (
+                " Both rows of every NPS scheme change must stay whole together: to keep the "
+                "existing change choose skip for the conflicting row, or to replace it choose "
+                "replace for both of its rows (or delete the existing change and import both rows "
+                "together)."
+            )
+        raise IngestionError(f"Import refused: {message} Nothing was saved.") from exc
 
 
 def _store_skipped_conflict_decisions(
@@ -1244,13 +1318,14 @@ def _store_skipped_conflict_decisions(
     now: str,
 ) -> None:
     """Remember skipped conflicts and forget choices that were changed (issue #37)."""
+    event_partners = parsed_event_partners([d.event for d in preview.diff_events])
     for diff in preview.diff_events:
         if diff.status != "conflict":
             continue
         ev = diff.event
         kind, institution, external_id = account_identities[ev.account_key]
         pan = account_pans.get(ev.account_key) or ""
-        incoming_fp = incoming_fingerprint(ev)
+        incoming_fp = incoming_fingerprint(ev, partner=event_partners.get(id(ev)))
         action = conflict_actions.get(diff.row_index, "skip")
         if action == "skip":
             ids = list(
@@ -1402,6 +1477,9 @@ def _store_commit(
         "account_ids": dict(account_ids),
         "account_overrides": {str(k): int(v) for k, v in account_overrides.items()},
         "confirmations": dict(confirmations),
+        "joint_copies": sorted(
+            u.account_key for u in preview.unconfirmed_accounts if u.is_secondary_joint_copy
+        ),
         "account_states": account_states(conn),
         "instrument_ids": dict(instrument_ids),
         "resolutions": {str(i): act for i, act in conflict_actions.items()},

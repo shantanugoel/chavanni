@@ -1,6 +1,6 @@
 import { CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
 import React from "react";
-import { maskPan, panOptionLabel } from "../../lib/pan";
+import { accountNameWithOwner, maskPan, panOptionLabel } from "../../lib/pan";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { cardKey, type AccountDto, type PanDto } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
@@ -136,10 +136,13 @@ export const InboxPreview: React.FC<{
                           key={key}
                           className="p-3 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2"
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="min-w-0">
-                              <div className="text-[13px] font-semibold truncate">
-                                {acc.institution} · {acc.external_id}
+                              <div className="text-[13px] font-semibold break-words">
+                                {accountNameWithOwner(
+                                  `${acc.institution} · ${acc.external_id}`,
+                                  panMap[key] || acc.existing_pan || acc.detected_pan || acc.confirmed_pan
+                                )}
                               </div>
                               <div className="text-[11px] text-[var(--cv-ink-muted)]">
                                 {acc.is_secondary_joint_copy
@@ -169,7 +172,7 @@ export const InboxPreview: React.FC<{
                                     );
                                   }
                                 }}
-                                className="max-w-[165px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
+                                className="max-w-[165px] min-h-6 px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
                               >
                                 <option value="">Select PAN…</option>
                                 {pans.map((p) => (
@@ -215,7 +218,7 @@ export const InboxPreview: React.FC<{
                                         [key]: !r[key],
                                       }))
                                     }
-                                    className="inline-flex items-center justify-center w-5 h-5 rounded-[4px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)]"
+                                    className="inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-[4px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)]"
                                     aria-label={
                                       revealedPanInputs[key] ? "Hide PAN" : "Reveal PAN"
                                     }
@@ -238,7 +241,7 @@ export const InboxPreview: React.FC<{
                                         [key]: false,
                                       }))
                                     }
-                                    className="text-[11px] text-[var(--cv-accent)] hover:underline"
+                                    className="inline-flex items-center justify-center min-h-6 px-1 rounded-[4px] text-[11px] text-[var(--cv-accent)] hover:underline"
                                   >
                                     List
                                   </button>
@@ -258,7 +261,7 @@ export const InboxPreview: React.FC<{
                                     accounts.find((a) => a.id === Number(e.target.value)) ?? null
                                   )
                                 }
-                                className="max-w-[210px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
+                                className="max-w-[210px] min-h-6 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
                               >
                                 <option value="">Auto (create or match)</option>
                                 {accounts.map((a) => (

@@ -3,7 +3,7 @@ import React from "react";
 import type { components } from "../../api/schema";
 import { ApiError, type Shortfall } from "../../lib/api";
 import { eventFormValues, type EventEditPayload, type EventFormValues } from "../../lib/eventEdit";
-import { needsCostOrDate } from "../../lib/holdingsPanel";
+import { needsCostOrDate, showsEventAmount } from "../../lib/holdingsPanel";
 import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Money } from "../money/Money";
@@ -118,7 +118,7 @@ export const HoldingDetailTransactions: React.FC<{
             />
 
 
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-auto max-h-[300px]">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-auto max-h-[300px]" tabIndex={0}>
               <table className="cv-ledger-table cv-ledger-table-compact">
                 <thead>
                   <tr>
@@ -151,7 +151,7 @@ export const HoldingDetailTransactions: React.FC<{
                         </td>
                         <td className="num">
                           <span className="inline-flex flex-col items-end gap-0.5">
-                            {ev.cost_known ? (
+                            {showsEventAmount(ev) ? (
                               <Money value={ev.amount} privacy={privacy} decimals={2} />
                             ) : (
                               <span className="text-[var(--cv-ink-muted)]">—</span>
@@ -197,7 +197,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(ev.id);
                                 setEvDraft(eventFormValues(ev));
                               }}
-                              className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -209,7 +209,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(null);
                                 setConfirmDeleteEvId(ev.id);
                               }}
-                              className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
+                              className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

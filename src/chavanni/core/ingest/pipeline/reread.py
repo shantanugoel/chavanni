@@ -25,6 +25,7 @@ from chavanni.core.ingest.conflicts import (
     GENERATED_DETAIL_KEYS,
     active_ledger_row,
     incoming_fingerprint,
+    parsed_event_partners,
 )
 from chavanni.core.ingest.models import (
     ImportPreview,
@@ -45,6 +46,7 @@ from chavanni.core.ingest.pipeline.undo import (
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.quality import plain_units
 from chavanni.core.nps import nps_change_id
+from chavanni.core.rounding import without_noise
 from chavanni.core.secrets import mask_pan
 
 _FINGERPRINT_TABLES = (
@@ -90,6 +92,9 @@ class RereadContext:
     state_fingerprint: str
     confirmations: dict[str, str] = field(default_factory=dict)
     account_overrides: dict[str, int] = field(default_factory=dict)
+    account_pins: dict[str, int] = field(default_factory=dict)
+    pin_saved_confirmations: dict[str, str] = field(default_factory=dict)
+    pin_detected_pans: dict[str, str] = field(default_factory=dict)
     conflict_resolutions: dict[int, str] = field(default_factory=dict)
     depository_answers: dict[str, str] = field(default_factory=dict)
     undo_decisions: tuple[UndoDecision, ...] = ()
@@ -122,12 +127,71 @@ class _LedgerView:
         )
 
 
+def _fingerprint_rows(conn: sqlite3.Connection, table: str) -> list[tuple[object, ...]]:
+    """The rows a person or an import writes; feed refresh noise is left out.
+
+    Feed syncs write instrument catalogue/classification columns, unused catalogue rows, official
+    31-Jan-2018 values, portfolio disclosure rows and feed-state settings. Those never change what
+    a re-read of a saved statement means, so they are ignored here. Everything else (including a
+    user's own metadata, FMV, class, settings and every imported ledger row) is compared.
+    """
+    if table == "instruments":
+        rows = conn.execute(
+            """
+            SELECT i.id, i.kind, i.isin, i.exchange, i.name, i.currency, i.metadata
+            FROM instruments i
+            WHERE EXISTS (SELECT 1 FROM ledger_events le WHERE le.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM statement_snapshots ss WHERE ss.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM corporate_actions ca WHERE ca.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM scheme_classification sc WHERE sc.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM nav_2018_01_31 n WHERE n.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM user_actions ua WHERE ua.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM mf_portfolio_holdings m WHERE m.scheme_id = i.id)
+            ORDER BY i.id
+            """
+        ).fetchall()
+        out: list[tuple[object, ...]] = []
+        for row in rows:
+            meta = row["metadata"]
+            try:
+                parsed = json.loads(str(meta or "{}"))
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                parsed.pop("amfi_name", None)
+                meta = json.dumps(parsed, sort_keys=True, separators=(",", ":"), default=str)
+            out.append((row["id"], row["kind"], row["isin"], row["exchange"], row["name"], row["currency"], meta))
+        return out
+    if table == "nav_2018_01_31":
+        return [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT * FROM nav_2018_01_31 WHERE source != 'casparser_isin' ORDER BY rowid"
+            ).fetchall()
+        ]
+    if table == "mf_portfolio_holdings":
+        return [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT * FROM mf_portfolio_holdings WHERE source != 'india_mf_info' ORDER BY rowid"
+            ).fetchall()
+        ]
+    if table == "app_settings":
+        return [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT * FROM app_settings WHERE key NOT LIKE 'feed_state_%' ORDER BY rowid"
+            ).fetchall()
+        ]
+    return [tuple(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()]
+
+
 def state_fingerprint(conn: sqlite3.Connection) -> str:
     """Stable digest of the ledger data a re-read preview saw (any write since makes it stale)."""
     digest = hashlib.sha256()
     for table in _FINGERPRINT_TABLES:
         try:
-            rows = conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+            rows = _fingerprint_rows(conn, table)
         except sqlite3.Error:
             continue
         digest.update(table.encode())
@@ -166,6 +230,10 @@ def _change_id(row: sqlite3.Row) -> str:
         return nps_change_id(json.loads(str(row["detail"] or "{}")))
     except (json.JSONDecodeError, TypeError):
         return ""
+
+
+def _exact(value: Decimal) -> str:
+    return plain_units(without_noise(value))
 
 
 def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
@@ -233,7 +301,9 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
         str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
     }
     # Two equal rows can be paired with different partners, which no comparison of rows shows, so
-    # compare the cost and dates of the replay too.
+    # compare the replay too: every lot and every sale with the purchase it used, one by one. Which
+    # purchase went with which sale can change the taxable gain (the 31 Jan 2018 value, a split,
+    # bonus stripping) while the totals of the day stay the same, so nothing is added up here.
     lots: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
     for lot in rep.open_lots:
         lots[(lot.account_id, lot.instrument_id)].append(
@@ -242,8 +312,8 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
                 str(lot.acq_date),
                 "",
                 plain_units(lot.remaining_units),
-                plain_units(lot.remaining_cost),
-                plain_units(lot.remaining_fees),
+                _exact(lot.remaining_cost),
+                _exact(lot.remaining_fees),
                 lot.cost_known,
                 lot.acquired_known,
             )
@@ -255,10 +325,29 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
                 str(sold.acq_date),
                 str(sold.sell_date),
                 plain_units(sold.units),
-                plain_units(sold.cost_amount),
-                plain_units(sold.allocated_acq_fees),
+                _exact(sold.cost_amount),
+                _exact(sold.allocated_acq_fees),
+                _exact(sold.sale_amount),
+                _exact(sold.allocated_sell_fees),
+                _exact(sold.stt),
                 sold.cost_known,
                 sold.acquired_known,
+                sold.sale_price_known,
+            )
+        )
+    for spec in rep.speculative_matches:
+        lots[(spec.account_id, spec.instrument_id)].append(
+            (
+                "speculative",
+                str(spec.trade_date),
+                "",
+                plain_units(spec.units),
+                _exact(spec.buy_amount),
+                _exact(spec.buy_fees),
+                _exact(spec.buy_stt),
+                _exact(spec.sale_amount),
+                _exact(spec.sale_fees),
+                _exact(spec.sale_stt),
             )
         )
     return _LedgerView(
@@ -433,10 +522,14 @@ def _match_saved_choices(
     saved_event_keys: set[tuple[str, str]],
 ) -> tuple[dict[int, str], dict[str, str]]:
     resolutions: dict[int, str] = {}
+    preview_partners = parsed_event_partners([d.event for d in preview.diff_events])
     for diff in preview.diff_events:
         if diff.status != "conflict":
             continue
-        key = (diff.event.account_key, incoming_fingerprint(diff.event))
+        key = (
+            diff.event.account_key,
+            incoming_fingerprint(diff.event, partner=preview_partners.get(id(diff.event))),
+        )
         saved = saved_conflicts.get(key)
         if saved is None:
             continue
@@ -462,7 +555,11 @@ def _match_saved_choices(
             continue
         if all(
             row is not None
-            and (row.event.account_key, incoming_fingerprint(row.event)) in saved_event_keys
+            and (
+                row.event.account_key,
+                incoming_fingerprint(row.event, partner=preview_partners.get(id(row.event))),
+            )
+            in saved_event_keys
             for row in rows
         ):
             answers[group.group_key] = saved
@@ -528,10 +625,19 @@ def reread_import_preview(
         ]
         saved_confirmations: dict[str, str] = {}
         saved_overrides: dict[str, int] = {}
+        saved_account_ids: dict[str, int] = {}
+        saved_detected_pans: dict[str, str] = {}
         saved_conflicts: dict[tuple[str, str], tuple[str, str | None]] = {}
         saved_answers: dict[str, str] = {}
         saved_event_keys: set[tuple[str, str]] = set()
         for commit in saved_commits:
+            for key, pack in commit.account_ids.items():
+                # A second holder's copy of a joint statement added no rows: match it afresh.
+                if str(key) not in commit.joint_copies:
+                    saved_account_ids[str(key)] = int(pack)
+            for acc in commit.statement.accounts:
+                if acc.detected_pan:
+                    saved_detected_pans[str(acc.account_key)] = acc.detected_pan.strip().upper()
             for key, pan in commit.confirmations.items():
                 saved_confirmations[str(key)] = str(pan).strip().upper()
             active_ids = {
@@ -548,8 +654,12 @@ def reread_import_preview(
                     if str(v) in VALID_QUESTION_ANSWERS
                 }
             )
+            saved_partners = parsed_event_partners(list(commit.statement.events))
             for idx, ev in enumerate(commit.statement.events):
-                event_key = (ev.account_key, incoming_fingerprint(ev))
+                event_key = (
+                    ev.account_key,
+                    incoming_fingerprint(ev, partner=saved_partners.get(id(ev))),
+                )
                 saved_event_keys.add(event_key)
                 act = commit.resolutions.get(str(idx))
                 if act in ("skip", "keep_both", "replace_existing"):
@@ -558,14 +668,63 @@ def reread_import_preview(
                         commit.partners.get(str(idx)),
                     )
 
+        active_rows = {
+            int(r["id"]): r
+            for r in conn.execute(
+                "SELECT id, owner_pan, status, kind, institution, external_id "
+                "FROM accounts WHERE status = 'active'"
+            )
+        }
+        user_confirmations = {
+            str(k): str(v).strip().upper()
+            for k, v in (pan_confirmations or {}).items()
+            if str(v).strip()
+        }
+        user_overrides = {
+            str(k): int(v) for k, v in (account_overrides or {}).items() if v is not None
+        }
+        account_pins: dict[str, int] = {}
+        for key, target in saved_account_ids.items():
+            pin_row = active_rows.get(int(target))
+            if pin_row is None:
+                continue
+            owner = str(pin_row["owner_pan"]).strip().upper() if pin_row["owner_pan"] else None
+            saved_choice = saved_confirmations.get(key)
+            detected = saved_detected_pans.get(key)
+            explicit_choice = user_confirmations.get(key)
+            explicit_override = user_overrides.get(key)
+            new_choice = False
+            if explicit_override is not None and int(explicit_override) != int(target):
+                new_choice = True
+            if explicit_choice:
+                if owner:
+                    if explicit_choice != owner:
+                        new_choice = True
+                else:
+                    allowed = {
+                        x
+                        for x in (
+                            (saved_choice or "").upper(),
+                            (detected or "").upper(),
+                        )
+                        if x
+                    }
+                    if allowed and explicit_choice not in allowed:
+                        new_choice = True
+            if new_choice:
+                continue
+            account_pins[key] = int(target)
+
         merged_confirmations = dict(saved_confirmations) if use_saved_choices else {}
-        for key, value in (pan_confirmations or {}).items():
-            if str(value).strip():
-                merged_confirmations[str(key)] = str(value).strip().upper()
+        for key, value in user_confirmations.items():
+            merged_confirmations[key] = value
+        for key in account_pins:
+            owner = str(active_rows[account_pins[key]]["owner_pan"] or "").strip().upper()
+            if owner:
+                merged_confirmations[key] = owner
         merged_overrides = dict(saved_overrides) if use_saved_choices else {}
-        for key, value in (account_overrides or {}).items():
-            if value is not None:
-                merged_overrides[str(key)] = int(value)
+        for key, value in user_overrides.items():
+            merged_overrides[key] = value
 
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
@@ -581,13 +740,16 @@ def reread_import_preview(
             force_reparse=False,
             pan_confirmations=merged_confirmations or None,
             account_overrides=merged_overrides or None,
+            account_pins=account_pins or None,
         )
         account_keys = {acc.account_key for acc in preview.accounts}
         matched_confirmations = {
             k: v for k, v in merged_confirmations.items() if k in account_keys
         }
         matched_overrides = {k: v for k, v in merged_overrides.items() if k in account_keys}
+        matched_pins = {k: v for k, v in account_pins.items() if k in account_keys}
         preview.account_overrides = dict(matched_overrides)
+        preview.account_pins = dict(matched_pins)
         starting_resolutions, starting_answers = _match_saved_choices(
             conn, preview, saved_conflicts, saved_answers, saved_event_keys
         )
@@ -622,6 +784,7 @@ def reread_import_preview(
                     resolutions=dict(starting_resolutions),
                     group_answers=sim_answers,
                     account_overrides=matched_overrides,
+                    account_pins=matched_pins,
                     force_reparse=False,
                     record=True,
                 )
@@ -644,6 +807,13 @@ def reread_import_preview(
             state_fingerprint=fingerprint,
             confirmations=matched_confirmations,
             account_overrides=matched_overrides,
+            account_pins=matched_pins,
+            pin_saved_confirmations={
+                k: saved_confirmations.get(k, "") for k in matched_pins
+            },
+            pin_detected_pans={
+                k: saved_detected_pans.get(k, "") for k in matched_pins
+            },
             conflict_resolutions=starting_resolutions,
             depository_answers=starting_answers,
             undo_decisions=tuple(undo_result.decisions),
@@ -695,6 +865,42 @@ def commit_reread_import(
         effective_overrides = dict(account_overrides)
     else:
         effective_overrides = dict(context.account_overrides)
+    body_confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    body_overrides = {
+        str(k): int(v) for k, v in (account_overrides or {}).items() if v is not None
+    }
+    effective_pins: dict[str, int] = {}
+    for key, target in context.account_pins.items():
+        if key in body_overrides and int(body_overrides[key]) != int(target):
+            continue
+        row = conn.execute(
+            "SELECT owner_pan, status FROM accounts WHERE id = ?", (int(target),)
+        ).fetchone()
+        if row is None or row["status"] != "active":
+            continue
+        owner = str(row["owner_pan"]).strip().upper() if row["owner_pan"] else None
+        explicit = body_confirmations.get(key)
+        if explicit:
+            if owner:
+                if explicit != owner:
+                    continue
+            else:
+                allowed = {
+                    x
+                    for x in (
+                        (context.confirmations.get(key) or "").upper(),
+                        (context.pin_saved_confirmations.get(key) or "").upper(),
+                        (context.pin_detected_pans.get(key) or "").upper(),
+                    )
+                    if x
+                }
+                if allowed and explicit not in allowed:
+                    continue
+        effective_pins[key] = int(target)
 
     resolutions, group_answers, overrides, confirmations = prepare_commit(
         conn,
@@ -724,6 +930,7 @@ def commit_reread_import(
             resolutions=resolutions,
             group_answers=group_answers,
             account_overrides=overrides,
+            account_pins=effective_pins,
             force_reparse=False,
         )
         after_view = _ledger_view(conn)

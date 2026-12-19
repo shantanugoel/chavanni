@@ -310,10 +310,7 @@ def _decode_csv_head(raw_bytes: bytes) -> str | None:
             return head.decode("utf-16", errors="strict")
         except UnicodeDecodeError:
             return None
-    try:
-        return head.decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError:
-        pass
+    # UTF-16 without a byte-order mark is valid UTF-8 bytes with NULs, so check it first.
     if b"\x00" in head[:200]:
         for encoding in ("utf-16-le", "utf-16-be"):
             try:
@@ -322,7 +319,10 @@ def _decode_csv_head(raw_bytes: bytes) -> str | None:
                 continue
             if "format_version" in decoded.lower():
                 return decoded
-    return None
+    try:
+        return head.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        return None
 
 
 def looks_like_exported_ledger_csv(raw_bytes: bytes) -> bool:

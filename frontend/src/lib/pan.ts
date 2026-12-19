@@ -35,6 +35,11 @@ export function panOptionLabel(p: PanLike): string {
   return `${maskPanText(p.label)} · ${maskPan(p.pan)}`;
 }
 
+/** An account name with its owner's masked PAN beside it, so two same-named accounts tell apart. */
+export function accountNameWithOwner(name: string, ownerPan: string | null | undefined): string {
+  return ownerPan ? `${name} (${maskPan(ownerPan)})` : name;
+}
+
 const PAN_ID = /^p[0-9]{12}$/;
 const PAN_TOKEN = /[A-Za-z]{5}[0-9]{4}[A-Za-z]/;
 const MAX_DECODE_ROUNDS = 8;
