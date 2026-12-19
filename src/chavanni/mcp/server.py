@@ -99,11 +99,13 @@ from chavanni.core.tax.gains import (
     IncompleteGainRow,
     SpeculativeGainRow,
     TaxHarvestReport,
+    gains_unknown_figures,
     harvest_decimal_text,
     loss_set_off_note,
     merge_estimate_leaves_out,
     realized_gains,
     tax_harvesting,
+    unknown_figures,
 )
 from chavanni.core.tax.rules import RULES_DISCLAIMER, rule_evidence_for, rules_payload
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
@@ -367,6 +369,14 @@ def _join_notes(*notes: str | None) -> str | None:
     return " ".join(kept) if kept else None
 
 
+def _leave_out_unknown_figures(out: dict[str, Any], unknown: tuple[str, ...]) -> None:
+    """An unknown figure is null and named in `unknown_figures`; it is never sent as 0.00."""
+    out["unknown_figures"] = list(unknown)
+    for key in unknown:
+        if key in out:
+            out[key] = None
+
+
 def _format_gains_report(
     rep: GainsReport,
     *,
@@ -388,6 +398,7 @@ def _format_gains_report(
         "estimate_leaves_out": list(rep.estimate_leaves_out),
         **_exemption_order_fields([rep], rep.fy),
         "rules_disclaimer": RULES_DISCLAIMER,
+        "ltcg_112a_exemption_left": f"{to_paisa(rep.ltcg_112a_exemption_left):.2f}",
         "ltcg_112a_taxable": f"{to_paisa(rep.ltcg_112a_taxable):.2f}",
         "stcg_111a_gain": f"{to_paisa(rep.stcg_111a_gain):.2f}",
         "stcg_slab_gain": f"{to_paisa(rep.stcg_slab_gain):.2f}",
@@ -396,6 +407,7 @@ def _format_gains_report(
         "estimated_stcg_111a_tax": f"{to_paisa(rep.estimated_stcg_111a_tax):.2f}",
         "estimated_ltcg_112a_tax": f"{to_paisa(rep.estimated_ltcg_112a_tax):.2f}",
         "estimated_ltcg_112_tax": f"{to_paisa(rep.estimated_ltcg_112_tax):.2f}",
+        "estimated_total_tax": f"{to_paisa(rep.estimated_total_tax):.2f}",
         "rows_count": len(rep.rows),
         # Sales whose tax class is a guess: their section, rate and every total above are not verified.
         "guessed_class_count": rep.guessed_class_count,
@@ -421,13 +433,15 @@ def _format_gains_report(
     }
     if ledger is not None:
         src = full_rep or rep
-        out["gains_quality"] = quality_payload(
-            gains_report_quality(ledger, src, pan_id=pan_id, tax=False),
-            pan_id=pan_id,
-        )
-        out["tax_quality"] = quality_payload(
-            gains_report_quality(ledger, src, pan_id=pan_id, tax=True),
-            pan_id=pan_id,
+        gains_q = gains_report_quality(ledger, src, pan_id=pan_id, tax=False)
+        tax_q = gains_report_quality(ledger, src, pan_id=pan_id, tax=True)
+        out["gains_quality"] = quality_payload(gains_q, pan_id=pan_id)
+        out["tax_quality"] = quality_payload(tax_q, pan_id=pan_id)
+        _leave_out_unknown_figures(
+            out,
+            gains_unknown_figures(
+                src, gains_quality_state=gains_q.state, tax_quality_state=tax_q.state
+            ),
         )
     if not rep.totals_complete:
         out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
@@ -1505,6 +1519,7 @@ def create_mcp_server(
             "estimate_leaves_out": list(merge_estimate_leaves_out(reps)),
             **_exemption_order_fields(reps, target_fy),
             "rules_disclaimer": RULES_DISCLAIMER,
+            "ltcg_112a_exemption_left": f"{to_paisa(sum((r.ltcg_112a_exemption_left for r in reps), ZERO)):.2f}",
             "ltcg_112a_taxable": f"{to_paisa(sum((r.ltcg_112a_taxable for r in reps), ZERO)):.2f}",
             "stcg_111a_gain": f"{to_paisa(sum((r.stcg_111a_gain for r in reps), ZERO)):.2f}",
             "stcg_slab_gain": f"{to_paisa(sum((r.stcg_slab_gain for r in reps), ZERO)):.2f}",
@@ -1513,6 +1528,7 @@ def create_mcp_server(
             "estimated_stcg_111a_tax": f"{to_paisa(sum((r.estimated_stcg_111a_tax for r in reps), ZERO)):.2f}",
             "estimated_ltcg_112a_tax": f"{to_paisa(sum((r.estimated_ltcg_112a_tax for r in reps), ZERO)):.2f}",
             "estimated_ltcg_112_tax": f"{to_paisa(sum((r.estimated_ltcg_112_tax for r in reps), ZERO)):.2f}",
+            "estimated_total_tax": f"{to_paisa(sum((r.estimated_total_tax for r in reps), ZERO)):.2f}",
             "rows_count": sum(len(r.rows) for r in reps),
             "guessed_class_count": sum(r.guessed_class_count for r in reps),
             "guessed_class_note": GUESSED_NOTE if any(r.guessed_class_count for r in reps) else None,
@@ -1568,6 +1584,19 @@ def create_mcp_server(
                 for r in reps
             ],
         }
+        _leave_out_unknown_figures(
+            out,
+            unknown_figures(
+                gains_quality_state=fam_gains_q.state,
+                tax_quality_state=fam_tax_q.state,
+                headroom_known=all(r.totals_complete for r in reps),
+            ),
+        )
+        if any(q.state == "unknown" for q in rep_tax_q.values()):
+            # One person's unused exemption isn't known, so the family's isn't either.
+            out["ltcg_112a_exemption_left"] = None
+            if "ltcg_112a_exemption_left" not in out["unknown_figures"]:
+                out["unknown_figures"].append("ltcg_112a_exemption_left")
         if not out["totals_complete"]:
             out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
         if include_rows:
@@ -1824,6 +1853,37 @@ def create_mcp_server(
                 None if rep.exempt_interest is None else f"{to_paisa(rep.exempt_interest):.2f}"
             ),
             "unknown_interest": f"{to_paisa(rep.unknown_interest):.2f}",
+            "rule_version": rep.rule_version,
+            "total_dividend": f"{to_paisa(rep.total_dividend):.2f}",
+            "gross_interest": f"{to_paisa(rep.gross_interest):.2f}",
+            "epf_taxable_interest": (
+                None
+                if rep.epf_taxable_interest is None
+                else f"{to_paisa(rep.epf_taxable_interest):.2f}"
+            ),
+            "epf_exempt_interest": (
+                None
+                if rep.epf_exempt_interest is None
+                else f"{to_paisa(rep.epf_exempt_interest):.2f}"
+            ),
+            "epf_unknown_interest": f"{to_paisa(rep.epf_unknown_interest):.2f}",
+            "sgb_interest": f"{to_paisa(rep.sgb_interest):.2f}",
+            "ppf_interest": f"{to_paisa(rep.ppf_interest):.2f}",
+            "other_interest": f"{to_paisa(rep.other_interest):.2f}",
+            "dividend_quarters": [
+                {
+                    "quarter": q.quarter,
+                    "label": q.label,
+                    "start_date": q.start_date.isoformat(),
+                    "end_date": q.end_date.isoformat(),
+                    "taxable_dividend": f"{to_paisa(q.taxable_dividend):.2f}",
+                    "exempt_dividend": f"{to_paisa(q.exempt_dividend):.2f}",
+                    "total_dividend": f"{to_paisa(q.total_dividend):.2f}",
+                }
+                for q in rep.dividend_quarters
+            ],
+            "dividend_quarter_basis": rep.dividend_quarter_basis,
+            "dividend_period_rule_ids": list(rep.dividend_period_rule_ids),
             "not_verified": rep.not_verified,
             "dividend_115bbda_taxable": f"{to_paisa(rep.dividend_115bbda_taxable):.2f}",
             "rule_notes": [
@@ -1873,6 +1933,7 @@ def create_mcp_server(
                     "rule_evidence": e.rule_evidence,
                     "rules": rules_payload(e.rule_ids, rep.fy),
                     "assumptions": list(e.assumptions),
+                    "rule_version": e.rule_version,
                     "quality": quality_payload(e.quality, pan_id=rep_pan_id),
                 }
                 for e in rep.events[:50]

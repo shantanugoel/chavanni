@@ -23,6 +23,10 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.tax.gains import _csv_safe
 from chavanni.core.tax.rules import (
+    DIVIDEND_PERIODS,
+    RULE_VERSION,
+    dividend_period_basis,
+    dividend_period_rule_ids,
     rule_evidence_for,
     rule_sentence,
     rules_for,
@@ -37,6 +41,9 @@ DIVIDEND_TAXABLE_FROM = date(2020, 4, 1)
 DIVIDEND_115BBDA_FROM = date(2016, 4, 1)
 # s.115BBDA threshold: domestic-company dividends above ₹10 lakh per owner per year.
 DIVIDEND_115BBDA_THRESHOLD = Decimal("1000000")
+
+# The five periods are Form ITR-2 Schedule OS item 10; their dates live in rules.py.
+DIVIDEND_QUARTER_BASIS = ""
 
 FY_MONTHS_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3]
 MONTH_LABELS = {
@@ -84,6 +91,20 @@ class IncomeEventRow:
     rule_ids: tuple[str, ...] = ()
     rule_evidence: str | None = None
     assumptions: tuple[str, ...] = ()
+    rule_version: str = RULE_VERSION
+
+
+@dataclass(frozen=True, slots=True)
+class DividendQuarter:
+    """Dividends received in one of the five Form ITR-2 Schedule OS item 10 periods."""
+
+    quarter: str  # P1 .. P5
+    label: str
+    start_date: date
+    end_date: date
+    taxable_dividend: Decimal
+    exempt_dividend: Decimal
+    total_dividend: Decimal
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +150,20 @@ class IncomeReport:
     events: list[IncomeEventRow]
     quality: Quality = field(default_factory=exact_quality)
     unknown_interest: Decimal = ZERO
+    # Added for the tax pack and shown on the Tax page too: active income totals by kind, all
+    # computed here so the pack only lays them out.
+    rule_version: str = RULE_VERSION
+    total_dividend: Decimal = ZERO
+    gross_interest: Decimal = ZERO
+    epf_taxable_interest: Decimal | None = ZERO
+    epf_exempt_interest: Decimal | None = ZERO
+    epf_unknown_interest: Decimal = ZERO
+    sgb_interest: Decimal = ZERO
+    ppf_interest: Decimal = ZERO
+    other_interest: Decimal = ZERO
+    dividend_quarters: list[DividendQuarter] = field(default_factory=list)
+    dividend_quarter_basis: str = DIVIDEND_QUARTER_BASIS
+    dividend_period_rule_ids: tuple[str, ...] = ()
 
 
 def _known_or_none(value: Decimal, unknown: Decimal) -> Decimal | None:
@@ -288,6 +323,7 @@ def _compute_income(
             "unknown_int_amt": ZERO,
         }
     )
+    daily_dividends: dict[date, list[Decimal]] = defaultdict(lambda: [ZERO, ZERO])
     report_reasons: list[QualityReason] = []
 
     tot_div = ZERO
@@ -297,6 +333,12 @@ def _compute_income(
     tot_gross_int = ZERO
     tot_unknown_int = ZERO
     tot_115bbda = ZERO
+    tot_epf_tax = ZERO
+    tot_epf_ex = ZERO
+    tot_epf_unknown = ZERO
+    tot_sgb = ZERO
+    tot_ppf = ZERO
+    tot_other = ZERO
     saw_pre_2020_company = False
     saw_pre_2020_mf = False
     saw_115bbda = False
@@ -390,6 +432,8 @@ def _compute_income(
                 saw_unknown_payer = saw_unknown_payer or payer == "unknown"
             tot_div += tax_amt
             tot_ex_div += ex_amt
+            daily_dividends[ev.trade_date][0] += tax_amt
+            daily_dividends[ev.trade_date][1] += ex_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["div"] += tax_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_div"] += ex_amt
         elif inst.kind == "ppf":
@@ -402,6 +446,7 @@ def _compute_income(
             rule_ids = ("ppf_interest_exempt",)
             tot_ex_int += ex_amt
             tot_gross_int += amt
+            tot_ppf += amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_int"] += ex_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["int_gross"] += amt
         elif inst.kind == "epf":
@@ -459,6 +504,7 @@ def _compute_income(
                 rule_status = "verified" if epf_pre_2021 else "not_verified"
                 saw_epf_unknown_split = not epf_pre_2021
                 tot_unknown_int += amt
+                tot_epf_unknown += amt
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["unknown_int"] = True
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["unknown_int_amt"] += amt
                 unknown_reason = make_reason(
@@ -478,6 +524,8 @@ def _compute_income(
                 rule_status = "verified" if epf_pre_2021 else "not_verified"
                 tot_tax_int += tax_amt
                 tot_ex_int += ex_amt
+                tot_epf_tax += tax_amt
+                tot_epf_ex += ex_amt
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_int"] += ex_amt
             tot_gross_int += amt
@@ -491,9 +539,11 @@ def _compute_income(
             if inst.kind == "sgb":
                 rule_ids = ("sgb_interest_taxable",)
                 rule_status = "verified"
+                tot_sgb += amt
             else:
                 rule_ids = ("other_interest_unverified",)
                 rule_status = "not_verified"
+                tot_other += amt
             tot_tax_int += tax_amt
             tot_gross_int += amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
@@ -527,6 +577,7 @@ def _compute_income(
                 rule_ids=rule_ids,
                 rule_evidence=rule_evidence_for(rule_ids),
                 assumptions=_income_assumptions(rule_ids),
+                rule_version=RULE_VERSION,
             )
         )
 
@@ -604,6 +655,49 @@ def _compute_income(
                 exempt_interest=ei_val,
                 total=_q2(d_val + ed_val + gross_int),
                 unknown_interest=_q2(unknown_int),
+            )
+        )
+
+    dividend_quarters: list[DividendQuarter] = []
+    for spec in DIVIDEND_PERIODS:
+        q_start = date(
+            start_yr + spec.start_year_offset, spec.start_month, spec.start_day
+        )
+        q_end = date(start_yr + spec.end_year_offset, spec.end_month, spec.end_day)
+        q_tax = _q2(
+            sum(
+                (
+                    pair[0]
+                    for day, pair in daily_dividends.items()
+                    if q_start <= day <= q_end
+                ),
+                ZERO,
+            )
+        )
+        q_ex = _q2(
+            sum(
+                (
+                    pair[1]
+                    for day, pair in daily_dividends.items()
+                    if q_start <= day <= q_end
+                ),
+                ZERO,
+            )
+        )
+        if q_start.year == q_end.year:
+            label = f"{spec.label} {q_start.year}"
+        else:
+            prefix, _, suffix = spec.label.partition(" to ")
+            label = f"{prefix} {q_start.year} to {suffix} {q_end.year}"
+        dividend_quarters.append(
+            DividendQuarter(
+                quarter=spec.key,
+                label=label,
+                start_date=q_start,
+                end_date=q_end,
+                taxable_dividend=q_tax,
+                exempt_dividend=q_ex,
+                total_dividend=_q2(q_tax + q_ex),
             )
         )
 
@@ -745,6 +839,18 @@ def _compute_income(
         events=events_out,
         quality=report_quality,
         unknown_interest=_q2(tot_unknown_int),
+        rule_version=RULE_VERSION,
+        total_dividend=_q2(tot_div + tot_ex_div),
+        gross_interest=_q2(tot_gross_int),
+        epf_taxable_interest=_known_or_none(tot_epf_tax, tot_epf_unknown),
+        epf_exempt_interest=_known_or_none(tot_epf_ex, tot_epf_unknown),
+        epf_unknown_interest=_q2(tot_epf_unknown),
+        sgb_interest=_q2(tot_sgb),
+        ppf_interest=_q2(tot_ppf),
+        other_interest=_q2(tot_other),
+        dividend_quarters=dividend_quarters,
+        dividend_quarter_basis=dividend_period_basis(fy),
+        dividend_period_rule_ids=dividend_period_rule_ids(fy),
     )
 
 

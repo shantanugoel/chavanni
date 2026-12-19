@@ -49,6 +49,7 @@ from chavanni.core.ledger.quality import (
     fmv_2018_value_for_instrument,
     is_bonus_credit,
 )
+from chavanni.core.log_redaction import mask_pans_in_text
 from chavanni.core.rounding import to_paisa, without_noise
 from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.bonus_stripping import (
@@ -69,6 +70,7 @@ from chavanni.core.tax.rules import (
     EXEMPTION_ORDER_NOTE,
     EXEMPTION_ORDER_RULE_ID,
     GRANDFATHERING_DATE,
+    RULE_VERSION,
     RULES_DISCLAIMER,
     SGB_MATURITY_UNKNOWN_NOTE,
     SGB_REDEMPTION_FROM_2026,
@@ -314,6 +316,147 @@ class IncompleteGainRow:
 
 
 @dataclass(frozen=True, slots=True)
+class GainSectionTotal:
+    """One section and tax-rate group's sums, from the rows that are counted in totals."""
+
+    section: str
+    section_label: str
+    tax_rate_pct: Decimal | None
+    rate_label: str
+    sale_consideration: Decimal | None
+    cost_of_acquisition: Decimal | None
+    transfer_expenses: Decimal | None
+    gain: Decimal | None
+    rows_count: int
+
+
+# Figures the Tax page and pack show as unknown / "—" when the tax/quality state is unknown.
+GAINS_DISPLAY_FIGURES = (
+    "stcg_111a_gain",
+    "stcg_slab_gain",
+    "ltcg_112a_gain",
+    "ltcg_112_gain",
+    "exempt_gain",
+    "ltcg_112a_exemption_limit",
+    "ltcg_112a_exemption_used",
+    "ltcg_112a_exemption_left",
+    "ltcg_112a_taxable",
+    "ltcg_112a_headroom",
+    "estimated_stcg_111a_tax",
+    "estimated_ltcg_112a_tax",
+    "estimated_ltcg_112_tax",
+    "estimated_total_tax",
+)
+
+
+def gains_unknown_figures(
+    report: GainsReport, *, gains_quality_state: str, tax_quality_state: str
+) -> tuple[str, ...]:
+    """The one decision on which figures are unknown / shown as "—" (API, page, pack, MCP)."""
+    return unknown_figures(
+        gains_quality_state=gains_quality_state,
+        tax_quality_state=tax_quality_state,
+        headroom_known=report.totals_complete and report.ltcg_112a_headroom is not None,
+    )
+
+
+def unknown_figures(
+    *, gains_quality_state: str, tax_quality_state: str, headroom_known: bool
+) -> tuple[str, ...]:
+    """`gains_unknown_figures` for one report or for a family's added-up figures."""
+    gains_unknown = gains_quality_state == "unknown"
+    tax_unknown = tax_quality_state == "unknown"
+    unknown: set[str] = set()
+    if gains_unknown or tax_unknown:
+        unknown.update(
+            {
+                "stcg_111a_gain",
+                "stcg_slab_gain",
+                "ltcg_112a_gain",
+                "ltcg_112_gain",
+                "exempt_gain",
+            }
+        )
+    if tax_unknown:
+        unknown.update(
+            {
+                "ltcg_112a_exemption_used",
+                "ltcg_112a_exemption_left",
+                "ltcg_112a_taxable",
+                "ltcg_112a_headroom",
+                "estimated_stcg_111a_tax",
+                "estimated_ltcg_112a_tax",
+                "estimated_ltcg_112_tax",
+                "estimated_total_tax",
+            }
+        )
+    if not headroom_known:
+        unknown.add("ltcg_112a_headroom")
+    return tuple(key for key in GAINS_DISPLAY_FIGURES if key in unknown)
+
+
+def gains_display_values(
+    report: GainsReport, *, gains_quality_state: str, tax_quality_state: str
+) -> dict[str, Decimal | None]:
+    """Raw report figures with None where the page shows "—" and the pack writes "unknown"."""
+    unknown = set(
+        gains_unknown_figures(
+            report,
+            gains_quality_state=gains_quality_state,
+            tax_quality_state=tax_quality_state,
+        )
+    )
+    raw: dict[str, Decimal] = {
+        "stcg_111a_gain": report.stcg_111a_gain,
+        "stcg_slab_gain": report.stcg_slab_gain,
+        "ltcg_112a_gain": report.ltcg_112a_gain,
+        "ltcg_112_gain": report.ltcg_112_gain,
+        "exempt_gain": report.exempt_gain,
+        "ltcg_112a_exemption_limit": report.ltcg_112a_exemption_limit,
+        "ltcg_112a_exemption_used": report.ltcg_112a_exemption_used,
+        "ltcg_112a_exemption_left": report.ltcg_112a_exemption_left,
+        "ltcg_112a_taxable": report.ltcg_112a_taxable,
+        "ltcg_112a_headroom": report.ltcg_112a_headroom,
+        "estimated_stcg_111a_tax": report.estimated_stcg_111a_tax,
+        "estimated_ltcg_112a_tax": report.estimated_ltcg_112a_tax,
+        "estimated_ltcg_112_tax": report.estimated_ltcg_112_tax,
+        "estimated_total_tax": report.estimated_total_tax,
+    }
+    return {key: None if key in unknown else raw[key] for key in GAINS_DISPLAY_FIGURES}
+
+
+_SECTION_FIGURE = {
+    "111A": "stcg_111a_gain",
+    "112A": "ltcg_112a_gain",
+    "112": "ltcg_112_gain",
+    "SLAB": "stcg_slab_gain",
+    "50AA": "stcg_slab_gain",
+    "EXEMPT": "exempt_gain",
+}
+
+
+def gain_section_totals_display(
+    report: GainsReport, unknown_figures: tuple[str, ...] | list[str]
+) -> list[GainSectionTotal]:
+    """Section/rate totals with all four figures None when that section's gain is unknown."""
+    unknown = set(unknown_figures)
+    out: list[GainSectionTotal] = []
+    for total in report.section_totals:
+        key = _SECTION_FIGURE.get(total.section)
+        hide = key is not None and key in unknown
+        out.append(
+            replace(
+                total,
+                sale_consideration=None if hide else total.sale_consideration,
+                cost_of_acquisition=None if hide else total.cost_of_acquisition,
+                transfer_expenses=None if hide else total.transfer_expenses,
+                gain=None if hide else total.gain,
+            )
+        )
+    return out
+
+
+@dataclass(frozen=True, slots=True)
 class GainsReport:
     """Realized gains for one PAN and FY.
 
@@ -360,6 +503,22 @@ class GainsReport:
     exemption_order_rule_ids: tuple[str, ...] = ()
     exemption_order_rule_evidence: str | None = None
     exemption_order_note: str | None = None
+    # Sale value, cost, expenses and gain by section and rate, from counted rows.
+    section_totals: list[GainSectionTotal] = field(default_factory=list)
+
+    @property
+    def ltcg_112a_exemption_left(self) -> Decimal:
+        """Unused part of the annual Section 112A exemption, as the Tax page and pack show it."""
+        return self.ltcg_112a_exemption_limit - self.ltcg_112a_exemption_used
+
+    @property
+    def estimated_total_tax(self) -> Decimal:
+        """All three estimated capital-gains tax figures added once, for the Tax page and pack."""
+        return (
+            self.estimated_stcg_111a_tax
+            + self.estimated_ltcg_112a_tax
+            + self.estimated_ltcg_112_tax
+        )
 
     @property
     def totals_complete(self) -> bool:
@@ -686,6 +845,63 @@ def _section_totals(rows: list[RealizedGainRow]) -> tuple[Decimal, Decimal, Deci
     ltcg_112a = sum((r.gain for r in counted if r.section == "112A"), ZERO)
     ltcg_112 = sum((r.gain for r in counted if r.section == "112"), ZERO)
     return stcg_111a, stcg_slab, ltcg_112a, ltcg_112
+
+
+_SECTION_ORDER = {"111A": 0, "SLAB": 1, "50AA": 1, "112A": 2, "112": 3, "EXEMPT": 4}
+
+
+def _section_totals_by_rate(rows: list[RealizedGainRow], fy: str) -> list[GainSectionTotal]:
+    """Sale value, cost, expenses and gain per section and rate from counted rows."""
+    groups: dict[tuple[str, Decimal | None], list[RealizedGainRow]] = {}
+    for row in rows:
+        if getattr(row, "loss_not_set_off", False):
+            continue
+        section = "SLAB" if row.section in ("SLAB", "50AA") else row.section
+        groups.setdefault((section, row.tax_rate_pct), []).append(row)
+
+    def summed(items: list[RealizedGainRow], field_name: str) -> Decimal | None:
+        values = [getattr(r, field_name) for r in items]
+        if any(v is None for v in values):
+            return None
+        return to_paisa(sum(values, ZERO))
+
+    # When every sale is left out there are no counted rows: still list the standard sections so
+    # they appear as unknown on the page and in the pack, never as 0.00.
+    if not groups:
+        for std in ("111A", "SLAB", "112A", "112", "EXEMPT"):
+            groups[(std, None)] = []
+    out: list[GainSectionTotal] = []
+    for (section, rate), items in sorted(
+        groups.items(),
+        key=lambda kv: (
+            _SECTION_ORDER.get(kv[0][0], 9),
+            kv[0][0],
+            kv[0][1] is None,
+            kv[0][1] if kv[0][1] is not None else ZERO,
+        ),
+    ):
+        first = items[0] if items else None
+        if section == "SLAB":
+            sec_label = "STCG slab (including s.50AA / s.76)"
+        elif first is not None:
+            sec_label = first.section_label or section_label(section, fy) or section
+        else:
+            sec_label = section_label(section, fy) or section
+        rate_label = "not applicable" if rate is None else f"{rate.normalize():f}%"
+        out.append(
+            GainSectionTotal(
+                section=section,
+                section_label=sec_label,
+                tax_rate_pct=rate,
+                rate_label=rate_label,
+                sale_consideration=summed(items, "sale_consideration"),
+                cost_of_acquisition=summed(items, "cost_of_acquisition"),
+                transfer_expenses=summed(items, "transfer_expenses"),
+                gain=summed(items, "gain"),
+                rows_count=len(items),
+            )
+        )
+    return out
 
 
 # Capital-loss set-off. The Act does not say in what order a loss goes against gains taxed at
@@ -1810,6 +2026,7 @@ def realized_gains(
             excluded_sales_count=len(
                 {r.sell_event_id for r in incomplete if NPS_TAX_UNSUPPORTED not in r.reasons}
             ),
+            section_totals=_section_totals_by_rate(rows, fy),
         )
 
     stcg_111a, stcg_slab, ltcg_112a, ltcg_112 = _section_totals(rows)
@@ -1892,6 +2109,7 @@ def realized_gains(
         exemption_order_rule_ids=exemption_order_ids,
         exemption_order_rule_evidence=rule_evidence_for(exemption_order_ids),
         exemption_order_note=exemption_order_note,
+        section_totals=_section_totals_by_rate(rows, fy),
     )
 
 
@@ -1928,12 +2146,13 @@ def _row_status(r: RealizedGainRow) -> str:
     return "Complete, unsupported" if r.unsupported else "Complete"
 
 
-def export_schedule_112a_csv(report: GainsReport) -> str:
+def export_schedule_112a_csv(report: GainsReport, *, for_pack: bool = False) -> str:
     """Export Section 112A rows into ITR Schedule 112A compatible CSV.
 
     Sales that may belong in Schedule 112A but whose cost or purchase date is unknown are listed
     after the complete rows with empty cost and gain cells, and the Status column says what is
-    missing. They are not part of any total.
+    missing. They are not part of any total. The tax pack asks for `for_pack=True`, which writes
+    "unknown" instead of a blank figure cell and includes the rule version on every row.
     """
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -1976,6 +2195,21 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
     def _rule_explanation(rule_ids: tuple[str, ...]) -> str:
         return " ".join(item["sentence"] for item in rules_payload(rule_ids, report.fy))
 
+    unknown_cell = "unknown" if for_pack else ""
+
+    def _money_cell(value: Decimal) -> str:
+        return f"{to_paisa(value):.2f}" if for_pack else f"{value:.2f}"
+
+    def _name_cell(value: str) -> str:
+        return _csv_safe(mask_pans_in_text(value) if for_pack else value)
+
+    def _fmv_cell(value: Decimal | None, acq_date: date | None, split_date: date | None) -> str:
+        if value is not None:
+            return _money_cell(value)
+        if for_pack and acq_date is not None and not grandfathering_applies(acq_date, split_date):
+            return "not applicable"
+        return unknown_cell
+
     for r in report.rows:
         if r.section != "112A":
             continue
@@ -1991,22 +2225,22 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 _csv_safe(report.fy),
                 acquired_tag,
                 _csv_safe(r.isin or ""),
-                _csv_safe(r.instrument_name),
+                _name_cell(r.instrument_name),
                 f"{r.units:.4f}",
                 f"{sale_per_unit:.4f}",
-                f"{r.sale_consideration:.2f}",
-                f"{r.cost_of_acquisition:.2f}",
-                f"{r.actual_cost:.2f}",
-                f"{r.fmv_2018_total:.2f}" if r.fmv_2018_total is not None else "",
+                _money_cell(r.sale_consideration),
+                _money_cell(r.cost_of_acquisition),
+                _money_cell(r.actual_cost),
+                _fmv_cell(r.fmv_2018_total, r.acq_date, r.split_date),
                 "YES" if r.grandfathered else "NO",
                 r.holding_from.isoformat(),
                 r.sell_date.isoformat(),
-                f"{r.transfer_expenses:.2f}",
-                f"{total_deductions:.2f}",
-                f"{r.gain:.2f}",
-                f"{r.bonus_stripping_cost_adjustment:.2f}",
-                f"{r.bonus_stripping_loss_ignored:.2f}",
-                f"{r.bonus_stripping_unallocated_loss:.2f}",
+                _money_cell(r.transfer_expenses),
+                _money_cell(total_deductions),
+                _money_cell(r.gain),
+                _money_cell(r.bonus_stripping_cost_adjustment),
+                _money_cell(r.bonus_stripping_loss_ignored),
+                _money_cell(r.bonus_stripping_unallocated_loss),
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe("; ".join(r.rule_ids)),
@@ -2035,38 +2269,39 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
             if ir.units and ir.sale_consideration is not None
             else None
         )
+        unknown = "unknown" if for_pack else ""
         writer.writerow(
             [
                 _csv_safe(report.pan),
                 _csv_safe(report.fy),
                 acquired_tag,
                 _csv_safe(ir.isin or ""),
-                _csv_safe(ir.instrument_name),
+                _name_cell(ir.instrument_name),
                 f"{ir.units:.4f}",
-                f"{sale_per_unit:.4f}" if sale_per_unit is not None else "",
-                f"{ir.sale_consideration:.2f}" if ir.sale_consideration is not None else "",
-                "",
-                f"{ir.actual_cost:.2f}" if ir.actual_cost is not None else "",
-                "",
-                "",
-                ir.acq_date.isoformat() if ir.acq_date else "",
+                f"{sale_per_unit:.4f}" if sale_per_unit is not None else unknown,
+                _money_cell(ir.sale_consideration) if ir.sale_consideration is not None else unknown,
+                unknown,
+                _money_cell(ir.actual_cost) if ir.actual_cost is not None else unknown,
+                _fmv_cell(None, ir.acq_date, ir.split_date),
+                unknown,
+                ir.acq_date.isoformat() if ir.acq_date else ("unknown" if for_pack else ""),
                 ir.sell_date.isoformat(),
-                f"{ir.transfer_expenses:.2f}",
-                "",
-                "",
-                "",
-                "",
-                "",
-                ir.lot_id if ir.lot_id is not None else "",
+                _money_cell(ir.transfer_expenses),
+                unknown,
+                unknown,
+                unknown,
+                unknown,
+                unknown,
+                ir.lot_id if ir.lot_id is not None else unknown,
                 ir.sell_event_id,
                 _csv_safe("; ".join(ir.rule_ids)),
                 _csv_safe(ir.section_label or ""),
-                _csv_safe(ir.rule_evidence or ""),
+                _csv_safe(ir.rule_evidence or ("unverified" if for_pack else "")),
                 _csv_safe(ir.cost_source),
                 _csv_safe(" | ".join(ir.assumptions)),
                 _csv_safe(_rule_explanation(ir.rule_ids)),
                 "NO",
-                "",
+                _csv_safe(RULE_VERSION if for_pack else ""),
                 _STATUS_LABELS[ir.status] + (_GUESSED_STATUS if ir.basis_source == SOURCE_GUESS else ""),
             ]
         )

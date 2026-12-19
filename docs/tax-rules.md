@@ -721,6 +721,29 @@ then the **loss on the original ones is ignored**, and the ignored loss becomes 
 
 ---
 
+<a id="dividend-periods"></a>
+## Dividend periods in Form ITR-2 (Schedule OS item 10)
+
+**Rule.** Form ITR-2, Schedule OS item 10 ("Information about accrual/receipt of income from Other Sources") asks for dividend income in five fixed periods of the financial year: **up to 15 June**, **16 June to 15 September**, **16 September to 15 December**, **16 December to 15 March**, and **16 March to 31 March**. Chavanni reports dividends in those five periods, not in calendar quarters.
+
+**Sources checked.** The notified Form ITR-2 for **AY 2023-24** (Income-tax Rules notification of April 2023) and for **AY 2026-27** (CBDT Notification No. 46/2026, G.S.R. 227(E), 30 March 2026) both print the columns "Upto 15/6", "From 16/6 to 15/9", "From 16/9 to 15/12", "From 16/12 to 15/3" and "From 16/3 to 31/3" under Schedule OS item 10, with a row for dividend income. The AY 2026-27 validation rules (V1.0) state: "In Schedule OS, Sl. No. 10 the quarterly break up of Dividend Income should be equal to [1ai (Dividend, gross) - …]".
+
+- AY 2023-24 form: https://www.incometax.gov.in/iec/foportal/sites/default/files/2023-04/ITR2_Notified%20Form%20AY%202023-24.pdf
+- AY 2026-27 form: https://www.incometax.gov.in/iec/foportal/sites/default/files/2026-04/Notification%20No.46_2026.pdf
+- AY 2026-27 validation rules: https://www.incometax.gov.in/iec/foportal/sites/default/files/2026-05/CBDT__e-Filing_ITR%202_Validation%20Rules_AY%202026-27_V1.0.pdf
+
+**Quoted text.** Schedule OS item 10, AY 2026-27: "Information about accrual/receipt of income from Other Sources", columns "(i) Upto 15/6", "(ii) From 16/6 to 15/9", "(iii) From 16/9 to 15/12", "(iv) From 16/12 to 15/3", "(v) From 16/3 to 31/3"; row 3a "Dividend Income referred in Sl. No. 1a(i)". The AY 2023-24 form has the same five columns and "Dividend Income referred in Sl. No. 1a(i)".
+
+**Evidence.**
+- **Verified:** the five period boundaries for FY 2022-23 (AY 2023-24) and FY 2025-26 (AY 2026-27), from the official notified forms above. Checked 2026-12-19.
+- **Unverified for other years:** only the AY 2023-24 and AY 2026-27 forms were opened. For any other financial year the app still uses the same five periods, says the form for that year was not checked, and marks the period rule not verified.
+
+**Checked.** 2026-12-19.
+
+**App behaviour (issue #39).** The period boundaries are constants in `core/tax/rules.py` (`DIVIDEND_PERIODS`, `dividend_period_rule_ids`, `dividend_period_basis`). The income report, API, MCP and tax pack compute dividends in the five periods; FY 2022-23 and FY 2025-26 cite the verified period rules, and other years cite `dividend_periods_itr2_unchecked` and state that their form was not checked. The five-period split of **capital gains** that Schedule CG item F asks for is not in this pack and is named on its cover.
+
+---
+
 <a id="differences-with-the-code"></a>
 ## Differences with the code
 
