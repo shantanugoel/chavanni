@@ -428,11 +428,16 @@ def get_gains(
     rep = realized_gains(ledger, clean_fy, pan, bucket=bucket)
     full_rep = rep if rep.rows_filter == "all" else realized_gains(ledger, clean_fy, pan)
     g_pan_id = _pan_id_for(ledger, pan)
+    incomplete_edit_ids = {
+        r.order_source_event_id or r.lot_id
+        for r in rep.incomplete_rows
+        if (r.order_source_event_id or r.lot_id) is not None
+    }
     lot_events = (
         {
             ev.id: ledger.settlement_remainders.get(ev.id, ev)
             for ev in ledger.events
-            if ev.event_type in ACQUISITION_EVENTS
+            if ev.event_type in ACQUISITION_EVENTS or ev.id in incomplete_edit_ids
         }
         if rep.incomplete_rows
         else {}
@@ -498,7 +503,12 @@ def get_gains(
             IncompleteGainRowDto(
                 sell_event_id=r.sell_event_id,
                 lot_id=r.lot_id,
-                event_id=r.lot_id if r.lot_id is not None and r.lot_id > 0 else None,
+                event_id=(
+                    (r.order_source_event_id or r.lot_id)
+                    if (r.order_source_event_id or r.lot_id) is not None
+                    and (r.order_source_event_id or r.lot_id) > 0
+                    else None
+                ),
                 account_label=r.account_label,
                 instrument_id=r.instrument_id,
                 instrument_name=r.instrument_name,
@@ -529,8 +539,12 @@ def get_gains(
                 upper_limit=r.upper_limit,
                 unsupported_note=r.unsupported_note,
                 lot_event=(
-                    _event_dto(ledger, lot_events[r.lot_id])
-                    if r.lot_id is not None and r.lot_id in lot_events
+                    _event_dto(
+                        ledger,
+                        lot_events[r.order_source_event_id or r.lot_id],
+                    )
+                    if (r.order_source_event_id or r.lot_id) is not None
+                    and (r.order_source_event_id or r.lot_id) in lot_events
                     else None
                 ),
                 quality=_quality_dto(

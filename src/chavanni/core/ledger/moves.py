@@ -652,6 +652,11 @@ def lot_queue_date(lot: OpenLot) -> date:
     return lot.queue_date or lot.acq_date
 
 
+def lot_order_key(lot: OpenLot) -> tuple[object, ...]:
+    """Queue order: by queue date, then by the original lot's key through actions and moves."""
+    return (lot_queue_date(lot), lot.fifo_key or (lot.acq_date, 0, lot.lot_id))
+
+
 _GIFT_WORDS_RE = re.compile(r"\b(?:gift|transmission)\b", re.IGNORECASE)
 
 
@@ -730,7 +735,13 @@ class CarriedSlice:
             fmv_2018_per_unit=m.fmv_2018_per_unit,
             fmv_2018_carried=m.fmv_2018_carried,
             fmv_2018_source_instrument_id=m.fmv_2018_source_instrument_id,
-            origin_event_id=m.origin_event_id if m.origin_event_id is not None else m.lot_id,
+            origin_event_id=(
+                m.order_source_event_id
+                if m.order_uncertain and m.order_source_event_id is not None
+                else m.origin_event_id
+                if m.origin_event_id is not None
+                else m.lot_id
+            ),
             transfer_rule_ids=m.transfer_rule_ids,
             statement_bonus_credit_id=m.statement_bonus_credit_id,
             fifo_key=getattr(m, "fifo_key", ()),
@@ -990,9 +1001,16 @@ def carried_incoming_lots(
                 queue_date=ev.trade_date,
             )
         )
+    _keep_senders_order(new_lots)
     return new_lots
 
 
+def _keep_senders_order(lots: Sequence[OpenLot]) -> None:
+    """The parts of one move leave the receiver in the order in which they left the sender."""
+    keys = [lot.fifo_key or (lot.acq_date, 0, lot.lot_id) for lot in lots]
+    if keys != sorted(keys):
+        for idx, lot in enumerate(lots):
+            lot.fifo_key = (*min(keys), idx)
 
 
 def order_replay_groups(
