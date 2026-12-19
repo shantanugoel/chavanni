@@ -1265,6 +1265,7 @@ def test_pack_cover_says_schedule_cg_period_split_not_in_pack(tmp_path: Path) ->
 
 
 def test_print_pack_with_60_sales_has_every_row_and_footer_on_every_page(tmp_path: Path) -> None:
+    import os
     import shutil
     import subprocess
 
@@ -1273,6 +1274,25 @@ def test_print_pack_with_60_sales_has_every_row_and_footer_on_every_page(tmp_pat
     node_modules = root / "frontend" / "node_modules" / "@playwright" / "test"
     if not pdftotext or not node_modules.exists():
         pytest.skip("Playwright node modules or pdftotext not available")
+    browser_dirs = []
+    if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        browser_dirs.append(Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"]))
+    browser_dirs.append(Path.home() / ".cache" / "ms-playwright")
+    try:
+        browser_dirs.extend(Path("/home").glob("*/.cache/ms-playwright"))
+    except OSError:
+        pass
+    browser_root = next(
+        (
+            candidate
+            for candidate in browser_dirs
+            if any(candidate.glob("chromium_headless_shell-*"))
+            or any(candidate.glob("chromium-*"))
+        ),
+        None,
+    )
+    if browser_root is None:
+        pytest.skip("Playwright Chromium browser not installed")
 
     from ca_world import PAN_A as WORLD_PAN
     from ca_world import World
@@ -1331,10 +1351,9 @@ const { chromium } = require('@playwright/test');
 """,
             encoding="utf-8",
         )
-        import os
-
         env = dict(os.environ)
         env["NODE_PATH"] = str(root / "frontend" / "node_modules")
+        env["PLAYWRIGHT_BROWSERS_PATH"] = str(browser_root)
         proc = subprocess.run(
             ["node", str(script), str(summary_path), str(pdf_path)],
             cwd=root / "frontend",
