@@ -73,6 +73,7 @@ from chavanni.core.tax.rules import (
     ltcg_112a_rate,
     open_lot_term,
     rule_evidence_for,
+    rule_sentence,
     rules_for,
     rules_payload,
     section_label,
@@ -1402,6 +1403,11 @@ def realized_gains(
                     dual_listing_note,
                     m.bonus_stripping_note,
                     user_value_note,
+                    (
+                        rule_sentence("fmv_2018_merger_demerger")
+                        if "fmv_2018_merger_demerger" in row_rule_ids_tuple
+                        else None
+                    ),
                 ),
                 bonus_stripping_loss_ignored=_q2(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),

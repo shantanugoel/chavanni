@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 import httpx
 
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ledger.isin_history import isin_map, resolve_isin_id
 from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.scope import instruments_that_matter
 
@@ -236,12 +237,14 @@ def sync_amfi_nav(
     parsed = parse_nav_all(raw_text)
     existing_by_isin: dict[str, list[int]] = defaultdict(list)
     existing_meta: dict[int, str | None] = {}
-    for r in conn.execute("SELECT id, isin, metadata FROM instruments WHERE isin IS NOT NULL"):
-        if r["isin"]:
-            existing_by_isin[r["isin"]].append(int(r["id"]))
-            existing_meta[int(r["id"])] = r["metadata"]
+    for code, r in isin_map(conn).items():
+        existing_by_isin[code].append(int(r["id"]))
+        existing_meta[int(r["id"])] = r["metadata"]
     existing_by_amfi: dict[str, list[int]] = defaultdict(list)
-    for r in conn.execute("SELECT id, amfi_code FROM instruments WHERE amfi_code IS NOT NULL"):
+    for r in conn.execute(
+        "SELECT id, amfi_code FROM instruments "
+        "WHERE amfi_code IS NOT NULL AND merged_into_instrument_id IS NULL"
+    ):
         if r["amfi_code"]:
             existing_by_amfi[r["amfi_code"]].append(int(r["id"]))
 
@@ -318,13 +321,8 @@ def sync_amfi_nav(
                 if cur.lastrowid:
                     matched_ids = [int(cur.lastrowid)]
                 else:
-                    matched_ids = [
-                        int(
-                            conn.execute(
-                                "SELECT id FROM instruments WHERE isin = ?", (primary_isin,)
-                            ).fetchone()["id"]
-                        )
-                    ]
+                    resolved = resolve_isin_id(conn, primary_isin)
+                    matched_ids = [resolved] if resolved is not None else []
                 for iid in matched_ids:
                     existing_meta[iid] = _with_amfi_name(None, r.scheme_name)
                 schemes_upserted += 1

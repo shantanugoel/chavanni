@@ -25,6 +25,7 @@ from chavanni.core.ingest.models import (
     ParsedEvent,
     ParsedInstrument,
 )
+from chavanni.core.ledger.isin_history import resolve_isin_row
 from chavanni.core.ledger.quality import (
     folio_covers,
 )
@@ -56,7 +57,7 @@ ZERO_DEC = Decimal("0")
 
 def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> sqlite3.Row | None:
     if inst.isin:
-        row = conn.execute("SELECT * FROM instruments WHERE isin = ?", (inst.isin,)).fetchone()
+        row = resolve_isin_row(conn, inst.isin)
         if row:
             return row
     if inst.amfi_code:
@@ -65,7 +66,8 @@ def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) 
             return row
     if inst.ticker:
         row = conn.execute(
-            "SELECT * FROM instruments WHERE ticker = ? AND kind = ?",
+            "SELECT * FROM instruments WHERE ticker = ? AND kind = ? "
+            "AND merged_into_instrument_id IS NULL",
             (inst.ticker, inst.kind),
         ).fetchone()
         if row:
@@ -157,6 +159,7 @@ def _user_suppressed_events_for_dedup(
                 AND (
                     json_extract(rev.detail, '$.user_deleted') = 1
                     OR json_extract(rev.detail, '$.user_edited') = 1
+                    OR json_extract(rev.detail, '$.isin_link_id') IS NOT NULL
                 )
           )
         ORDER BY le.occurrence_index ASC, le.id ASC

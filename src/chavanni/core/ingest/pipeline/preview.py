@@ -58,6 +58,7 @@ from chavanni.core.ingest.pipeline.common import (
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
 )
+from chavanni.core.ledger.action_notes import share_action_statement_notes
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
@@ -76,6 +77,29 @@ from chavanni.core.ledger_export import (
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.secrets import get_secret, list_secret_names
 from chavanni.core.tax.bonus_stripping import statement_bonus_preview_messages
+
+
+def _with_corporate_action_counterparts(conn: sqlite3.Connection, ids: set[int]) -> set[int]:
+    """Include both sides of any live merger/demerger touching these instruments."""
+    out = {int(i) for i in ids}
+    changed = True
+    while changed and out:
+        changed = False
+        part = sorted(out)
+        marks = ",".join("?" * len(part))
+        for r in conn.execute(
+            f"""
+            SELECT instrument_id, new_instrument_id FROM corporate_actions
+            WHERE retired_at IS NULL
+              AND (instrument_id IN ({marks}) OR new_instrument_id IN ({marks}))
+            """,
+            (*part, *part),
+        ):
+            for value in (r["instrument_id"], r["new_instrument_id"]):
+                if value is not None and int(value) not in out:
+                    out.add(int(value))
+                    changed = True
+    return out
 
 
 def detect_and_parse(
@@ -641,11 +665,15 @@ def _preview_depository_groups(
                 row.pan,
                 int(existing["id"]) if existing is not None else None,
             )
-    relevant_ids = {
-        int(row.instrument_id)
-        for row in incoming_rows
-        if row.instrument_id is not None
-    } | {int(iid) for _pan, iid in potential.values() if iid is not None}
+    relevant_ids = _with_corporate_action_counterparts(
+        conn,
+        {
+            int(row.instrument_id)
+            for row in incoming_rows
+            if row.instrument_id is not None
+        }
+        | {int(iid) for _pan, iid in potential.values() if iid is not None},
+    )
     dry_confirmations: dict[str, str] = {}
     for acc in parsed.accounts:
         pan = effective_pan_by_key.get(acc.account_key) or assumed_pan
@@ -663,6 +691,7 @@ def _preview_depository_groups(
             row = _find_existing_instrument(conn, inst)
             if row is not None:
                 existing_ids.add(int(row["id"]))
+        existing_ids = _with_corporate_action_counterparts(conn, existing_ids)
         before_ledger = (
             load_ledger(conn, as_of=as_of, instrument_ids=sorted(existing_ids))
             if existing_ids and not already_imported
@@ -677,6 +706,7 @@ def _preview_depository_groups(
                     row = _find_existing_instrument(conn, inst)
                     if row is not None:
                         ids.add(int(row["id"]))
+                ids = _with_corporate_action_counterparts(conn, ids)
                 after_ledger = (
                     load_ledger(conn, as_of=as_of, instrument_ids=sorted(ids)) if ids else None
                 )
@@ -1066,6 +1096,16 @@ def _preview_depository_groups(
             if add_ledger is not None:
                 for text in statement_bonus_preview_messages(add_ledger):
                     if text not in before_messages:
+                        warnings.append(text)
+            before_share_notes = (
+                set(share_action_statement_notes(before_ledger, replay_lots(before_ledger)))
+                if before_ledger is not None
+                else set()
+            )
+            if add_ledger is not None:
+                add_rep_for_notes = replay_lots(add_ledger)
+                for text in share_action_statement_notes(add_ledger, add_rep_for_notes):
+                    if text not in before_share_notes:
                         warnings.append(text)
 
         settled_stored = [

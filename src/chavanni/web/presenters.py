@@ -117,13 +117,42 @@ def _corporate_action_dtos(
         draft = corp_actions.draft_of_row(row)
         is_bonus = draft.action_kind == "BONUS"
         retired = row["retired_at"] is not None
+        link = conn.execute(
+            "SELECT old_isin, new_isin FROM instrument_links WHERE action_id = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        old_isin = str(link["old_isin"]) if link is not None else None
+        new_isin = draft.new_isin or (str(link["new_isin"]) if link is not None else None)
+        new_company = (
+            ledger.instruments.get(draft.new_instrument_id)
+            if draft.new_instrument_id is not None
+            else None
+        )
+        new_label = (
+            new_company.name
+            if new_company is not None
+            else (
+                draft.new_name
+                or (str(conn.execute("SELECT name FROM instruments WHERE id = ?", (draft.new_instrument_id,)).fetchone()[0])
+                    if draft.new_instrument_id is not None
+                    and conn.execute("SELECT name FROM instruments WHERE id = ?", (draft.new_instrument_id,)).fetchone() is not None
+                    else None)
+            )
+        )
         out.append(
             CorporateActionDto(
                 id=row["id"],
                 instrument_id=instrument_id,
                 action_kind=draft.action_kind,
                 description=corp_actions.describe(
-                    draft.action_kind, draft.ratio_num, draft.ratio_den, draft.retained_cost_pct
+                    draft.action_kind,
+                    draft.ratio_num,
+                    draft.ratio_den,
+                    draft.retained_cost_pct,
+                    new_label=new_label,
+                    old_isin=old_isin,
+                    new_isin=new_isin,
                 ),
                 ex_date=draft.ex_date.isoformat(),
                 record_date=draft.record_date.isoformat() if draft.record_date else None,

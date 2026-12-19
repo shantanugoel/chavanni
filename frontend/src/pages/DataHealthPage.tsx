@@ -19,6 +19,7 @@ import {
   unpricedHoldingsLabel,
   type HealthItemLike,
 } from "../lib/dataHealth";
+import { apiJson } from "../lib/api";
 import { formatDayMonth, formatIst } from "../lib/istDate";
 import { maskQualityText } from "../lib/quality";
 
@@ -31,6 +32,40 @@ export interface DataHealthPageProps {
   privacy: boolean;
   /** In-app navigation: keeps the person filter and privacy mode. */
   onNavigate: (path: string) => void;
+  /** Reload Data Health after confirming a link. */
+  onChanged?: () => Promise<void>;
+}
+
+interface IsinSuggestion {
+  old_instrument_id: number;
+  old_isin: string;
+  new_instrument_id: number;
+  new_isin: string;
+  new_name: string;
+  changed_on: string;
+}
+
+function isinSuggestionOf(path: string | null | undefined): IsinSuggestion | null {
+  if (!path) return null;
+  const q = path.includes("?") ? path.slice(path.indexOf("?") + 1) : "";
+  if (!q) return null;
+  const p = new URLSearchParams(q);
+  const oldIsin = p.get("isin_link_old");
+  const newIsin = p.get("isin_link_new");
+  const oldId = Number(p.get("isin_link_old_id"));
+  const newId = Number(p.get("isin_link_new_id"));
+  const changedOn = p.get("isin_link_on");
+  if (!oldIsin || !newIsin || !changedOn || !Number.isFinite(oldId) || !Number.isFinite(newId)) {
+    return null;
+  }
+  return {
+    old_instrument_id: oldId,
+    old_isin: oldIsin,
+    new_instrument_id: newId,
+    new_isin: newIsin,
+    new_name: p.get("isin_link_new_name") || newIsin,
+    changed_on: changedOn,
+  };
 }
 
 const PREVIEW_ITEMS = 3;
@@ -91,7 +126,40 @@ const ItemRow: React.FC<{
   item: DataHealthItemDto;
   privacy: boolean;
   onNavigate: (path: string) => void;
-}> = ({ item, privacy, onNavigate }) => (
+  onChanged?: () => Promise<void>;
+}> = ({ item, privacy, onNavigate, onChanged }) => {
+  const suggestion = isinSuggestionOf(item.link_path);
+  const [confirming, setConfirming] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+
+  const confirmLink = async () => {
+    if (!suggestion) return;
+    setLinking(true);
+    setLinkError(null);
+    try {
+      await apiJson("/api/corporate-actions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instrument_id: suggestion.old_instrument_id,
+          action_kind: "ISIN_CHANGE",
+          ex_date: suggestion.changed_on,
+          ratio_num: "1",
+          ratio_den: "1",
+          new_isin: suggestion.new_isin,
+          new_instrument_id: suggestion.new_instrument_id,
+        }),
+      });
+      await onChanged?.();
+    } catch (err) {
+      setLinkError(err instanceof Error && err.message ? err.message : "Could not link the ISINs.");
+    } finally {
+      setLinking(false);
+    }
+  };
+
+  return (
   <li className="p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
     <div className="min-w-0 space-y-1">
       <div className="flex flex-wrap items-center gap-2">
@@ -114,13 +182,61 @@ const ItemRow: React.FC<{
           {maskText(item.detail, privacy)}
         </div>
       )}
-      {item.link_path && (
+      {item.link_path && !suggestion && (
         <div className="pt-0.5">
           <LinkButton
             path={item.link_path}
             label={item.link_label || "Open the fix"}
             onNavigate={onNavigate}
           />
+        </div>
+      )}
+      {suggestion && (
+        <div className="pt-1 space-y-1.5">
+          {!confirming ? (
+            <button
+              type="button"
+              onClick={() => setConfirming(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12px] font-semibold"
+            >
+              Link old ISIN to new
+            </button>
+          ) : (
+            <div
+              role="group"
+              aria-label="Confirm ISIN link"
+              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] space-y-1.5 text-[12px]"
+            >
+              <div className="font-semibold">Confirm link</div>
+              <p className="text-[var(--cv-ink-muted)] leading-snug">
+                Link <span className="font-mono-code">{suggestion.old_isin}</span> to{" "}
+                <span className="font-mono-code">{suggestion.new_isin}</span> ({suggestion.new_name})?
+                The lots and prices move to one instrument. Nothing is linked unless you confirm.
+              </p>
+              {linkError && <div role="alert" className="text-[var(--cv-error)]">{linkError}</div>}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={linking}
+                  onClick={confirmLink}
+                  className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+                >
+                  {linking ? "Linking…" : "Confirm link"}
+                </button>
+                <button
+                  type="button"
+                  disabled={linking}
+                  onClick={() => {
+                    setConfirming(false);
+                    setLinkError(null);
+                  }}
+                  className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)]"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -134,7 +250,8 @@ const ItemRow: React.FC<{
       )}
     </div>
   </li>
-);
+  );
+};
 
 /** Sources, feeds and backup stay visible even when there is nothing to check yet. */
 const HealthFacts: React.FC<{
@@ -317,6 +434,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
   data,
   privacy,
   onNavigate,
+  onChanged,
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const groups = useMemo(() => groupHealthItems(data.items as HealthItemLike[]), [data.items]);
@@ -505,6 +623,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                         item={item}
                         privacy={privacy}
                         onNavigate={onNavigate}
+                        onChanged={onChanged}
                       />
                     ))}
                   </ul>

@@ -17,6 +17,7 @@ import {
   unitWord,
   type BonusCreditPrefill,
   type CorporateActionFormValues,
+  type CorporateActionKind,
 } from "../../lib/corporateAction";
 import { formatDayMonth, formatIstDate, todayIst } from "../../lib/istDate";
 import { Money } from "../money/Money";
@@ -27,6 +28,16 @@ type PreviewResponse = components["schemas"]["CorporateActionPreviewResponse"];
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const FIELD =
   "px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] font-mono-code text-center";
+const TEXT_FIELD =
+  "w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]";
+
+const KIND_OPTIONS: Array<{ value: CorporateActionKind; label: string }> = [
+  { value: "BONUS", label: "Bonus" },
+  { value: "SPLIT", label: "Split or consolidation" },
+  { value: "DEMERGER", label: "Demerger" },
+  { value: "MERGER", label: "Merger (shares only)" },
+  { value: "ISIN_CHANGE", label: "ISIN change" },
+];
 
 interface CorporateActionsProps {
   instrumentId: number;
@@ -196,6 +207,8 @@ const ActionForm: React.FC<FormProps> = ({
   const uid = useId();
 
   const bonus = form.kind === "BONUS";
+  const isinChange = form.kind === "ISIN_CHANGE";
+  const shareAction = form.kind === "MERGER" || form.kind === "DEMERGER";
   const ratio = Number(form.received) / Number(form.held);
   // A bonus of 2 new for 1 held triples the holding: ask for a tick before it can be saved.
   const needsTick = bonus && Number.isFinite(ratio) && ratio >= 2;
@@ -273,7 +286,7 @@ const ActionForm: React.FC<FormProps> = ({
       aria-label={editing ? "Edit corporate action" : "Add corporate action"}
       className="p-3 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] space-y-3 text-[12.5px]"
     >
-      <div className="font-semibold text-[13px]">{editing ? "Edit corporate action" : "Add a split or bonus"}</div>
+      <div className="font-semibold text-[13px]">{editing ? "Edit corporate action" : "Add a corporate action"}</div>
       {saveError && (
         <div
           role="alert"
@@ -285,13 +298,21 @@ const ActionForm: React.FC<FormProps> = ({
       <label className="block space-y-0.5">
         <span className="block text-[11px] text-[var(--cv-ink-muted)]">What happened</span>
         <select
-          value={form.kind === "SPLIT" ? "SPLIT" : "BONUS"}
+          value={form.kind}
           disabled={editing !== null}
-          onChange={(e) => set({ kind: e.target.value === "SPLIT" ? "SPLIT" : "BONUS", received: form.kind === "BONUS" ? "5" : "1", held: "1" })}
+          onChange={(e) => {
+            const kind = e.target.value as CorporateActionKind;
+            const received =
+              kind === "SPLIT" ? "5" : kind === "ISIN_CHANGE" ? "1" : "1";
+            set({ kind, received, held: "1" });
+          }}
           className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
         >
-          <option value="BONUS">{wholeUnits ? "Bonus shares" : "Bonus units"}</option>
-          <option value="SPLIT">{wholeUnits ? "Share split" : "Unit split"}</option>
+          {KIND_OPTIONS.map((k) => (
+            <option key={k.value} value={k.value}>
+              {k.label}
+            </option>
+          ))}
         </select>
       </label>
 
@@ -325,9 +346,29 @@ const ActionForm: React.FC<FormProps> = ({
             A 1-for-1 bonus doubles your holding: 100 {wholeUnits ? "shares become 200" : "units become 200"}.
           </p>
         </fieldset>
+      ) : isinChange ? (
+        <fieldset className="space-y-1">
+          <legend className="sr-only">ISIN change</legend>
+          <label className="block space-y-0.5">
+            <span className="block text-[11px] text-[var(--cv-ink-muted)]">New ISIN</span>
+            <input
+              aria-label="New ISIN"
+              type="text"
+              value={form.newIsin ?? ""}
+              onChange={(e) => set({ newIsin: e.target.value.toUpperCase() })}
+              placeholder="INE040A01034"
+              className={TEXT_FIELD}
+            />
+          </label>
+          <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+            One instrument keeps its history under the new ISIN. If the new ISIN already exists as
+            its own instrument, the two are joined: ledger rows move by reversal and new rows, and
+            deleting this action undoes the link.
+          </p>
+        </fieldset>
       ) : (
         <fieldset className="space-y-1">
-          <legend className="sr-only">Split ratio</legend>
+          <legend className="sr-only">Ratio</legend>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px]">
             <span>Each</span>
             <input
@@ -339,7 +380,7 @@ const ActionForm: React.FC<FormProps> = ({
               onChange={(e) => set({ held: e.target.value })}
               className={`${FIELD} w-16`}
             />
-            <span>old {unitWord(form.held, wholeUnits)} became</span>
+            <span>old {unitWord(form.held, wholeUnits)} {form.kind === "DEMERGER" ? "received" : "became"}</span>
             <input
               id={`${uid}-received`}
               aria-label={wholeUnits ? "New shares" : "New units"}
@@ -352,8 +393,66 @@ const ActionForm: React.FC<FormProps> = ({
             <span>new {unitWord(form.received, wholeUnits)}</span>
           </div>
           <p className="text-[11.5px] text-[var(--cv-ink-muted)]">
-            A 10 to 1 face-value split: each 1 old {wholeUnits ? "share" : "unit"} became 10 new {wholeUnits ? "shares" : "units"}.
+            {form.kind === "SPLIT"
+              ? `A 10 to 1 face-value split: each 1 old ${wholeUnits ? "share" : "unit"} became 10 new ${wholeUnits ? "shares" : "units"}.`
+              : form.kind === "MERGER"
+                ? "Merger paid only in shares of an Indian company: each old share becomes the given number of new-company shares. Total cost and original dates stay with the lots."
+                : "Demerger: the new company gets the stated share of cost and new shares; the old shares keep the rest. Without the new company the new holding is missing."}
           </p>
+        </fieldset>
+      )}
+
+      {shareAction && (
+        <fieldset className="space-y-2">
+          <legend className="sr-only">New company</legend>
+          <div className={`grid gap-2 grid-cols-1 ${form.kind === "DEMERGER" ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+            <label className="space-y-0.5">
+              <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                New company ISIN{form.kind === "MERGER" ? "" : " (optional)"}
+              </span>
+              <input
+                aria-label="New company ISIN"
+                type="text"
+                value={form.newIsin ?? ""}
+                onChange={(e) => set({ newIsin: e.target.value.toUpperCase() })}
+                placeholder="INE..."
+                className={TEXT_FIELD}
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[11px] text-[var(--cv-ink-muted)]">New company name (optional)</span>
+              <input
+                aria-label="New company name"
+                type="text"
+                value={form.newName ?? ""}
+                onChange={(e) => set({ newName: e.target.value })}
+                placeholder="New Company Ltd"
+                className={TEXT_FIELD}
+              />
+            </label>
+            {form.kind === "DEMERGER" && (
+              <label className="space-y-0.5">
+                <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                  Share of cost to new company (%)
+                </span>
+                <input
+                  aria-label="Share of cost to new company"
+                  type="text"
+                  inputMode="decimal"
+                  value={form.costPct ?? ""}
+                  onChange={(e) => set({ costPct: e.target.value })}
+                  placeholder="25"
+                  className={TEXT_FIELD}
+                />
+              </label>
+            )}
+          </div>
+          {form.kind === "MERGER" && (
+            <label className="flex items-start gap-2 text-[11.5px] text-[var(--cv-ink-muted)]">
+              <input type="checkbox" checked readOnly className="mt-0.5" />
+              <span>Paid only in shares. Cash or other consideration is refused.</span>
+            </label>
+          )}
         </fieldset>
       )}
 
@@ -407,6 +506,11 @@ const ActionForm: React.FC<FormProps> = ({
           The new shares count from the allotment date, which starts their holding period. Without it the
           ex-date is used. Whole shares are credited; a fraction is left out. Bonus-stripping limits
           count from the record date; without one the ex-date is used and the tax row says so.
+        </p>
+      )}
+      {isinChange && (
+        <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+          The old ISIN keeps resolving to the same instrument for old statements and price feeds.
         </p>
       )}
 
@@ -684,7 +788,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
             className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
           >
             <Plus className="w-3 h-3" aria-hidden />
-            Add split / bonus
+            Add corporate action
           </button>
         )}
       </div>

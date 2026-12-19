@@ -40,6 +40,9 @@ from chavanni.core.ledger.fmv_2018 import (
     fmv_2018_source_label,
     format_fmv_value,
 )
+from chavanni.core.ledger.isin_history import (
+    resolve_isin_row,
+)
 from chavanni.core.ledger.models import (
     ZERO,
     is_etf_instrument,
@@ -186,6 +189,13 @@ def _draft_from(body: CorporateActionRequest) -> corp_actions.ActionDraft:
             ratio_num=body.ratio_num,
             ratio_den=body.ratio_den,
             retained_cost_pct=body.retained_cost_pct,
+            new_cost_pct=body.new_cost_pct,
+            new_instrument_id=body.new_instrument_id,
+            new_isin=body.new_isin,
+            new_name=body.new_name,
+            cash_consideration=body.cash_consideration,
+            other_consideration=body.other_consideration,
+            consideration=body.consideration,
         )
     except corp_actions.CorporateActionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1046,7 +1056,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
 
             inst = None
             if body.isin:
-                inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (body.isin.upper(),)).fetchone()
+                inst = resolve_isin_row(conn, body.isin)
             if inst is None and body.ticker:
                 inst = conn.execute(
                     "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
@@ -1160,11 +1170,19 @@ def update_corporate_action(
     row = conn.execute("SELECT * FROM corporate_actions WHERE id = ?", (action_id,)).fetchone()
     if row is None or row["retired_at"] is not None:
         raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
+    old_detail = json.loads(row["detail"] or "{}")
+    merged_body = body.model_dump()
+    if merged_body.get("new_instrument_id") is None:
+        merged_body["new_instrument_id"] = row["new_instrument_id"]
+    if merged_body.get("new_isin") is None:
+        merged_body["new_isin"] = old_detail.get("new_isin")
+    if merged_body.get("new_name") is None:
+        merged_body["new_name"] = old_detail.get("new_name")
     draft = _draft_from(
         CorporateActionRequest(
             instrument_id=row["instrument_id"],
             action_kind=row["action_kind"],
-            **body.model_dump(),
+            **merged_body,
         )
     )
     try:
@@ -1213,22 +1231,48 @@ def preview_corporate_action(
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
+    if body.replaces_id is not None:
+        old = conn.execute(
+            "SELECT * FROM corporate_actions WHERE id = ? AND retired_at IS NULL",
+            (body.replaces_id,),
+        ).fetchone()
+        if old is None:
+            raise HTTPException(
+                status_code=404, detail=f"Corporate action #{body.replaces_id} not found."
+            )
+        if (
+            int(old["instrument_id"]) != int(body.instrument_id)
+            or str(old["action_kind"]).upper() != str(body.action_kind or "").strip().upper()
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="An action's kind and instrument cannot be changed.",
+            )
+        payload = body.model_dump()
+        old_detail = json.loads(old["detail"] or "{}")
+        if payload.get("new_instrument_id") is None:
+            payload["new_instrument_id"] = old["new_instrument_id"]
+        if payload.get("new_isin") is None:
+            payload["new_isin"] = old_detail.get("new_isin")
+        if payload.get("new_name") is None:
+            payload["new_name"] = old_detail.get("new_name")
+        body = CorporateActionPreviewRequest(**payload)
     draft = _draft_from(body)
     try:
-        corp_actions.require_events(conn, draft.instrument_id)
-        if body.replaces_id is not None:
-            old = conn.execute(
-                "SELECT instrument_id, action_kind FROM corporate_actions "
-                "WHERE id = ? AND retired_at IS NULL",
-                (body.replaces_id,),
-            ).fetchone()
-            if old is None:
-                raise corp_actions.CorporateActionNotFound(f"Corporate action #{body.replaces_id} not found.")
-            if (old["instrument_id"], old["action_kind"]) != (draft.instrument_id, draft.action_kind):
-                raise corp_actions.CorporateActionError("An action's kind and instrument cannot be changed.")
+        if draft.action_kind != "ISIN_CHANGE":
+            corp_actions.require_events(conn, draft.instrument_id)
+        draft = corp_actions.resolve_draft(conn, draft)
         corp_actions.check_no_clash(conn, draft, ignoring_id=body.replaces_id)
+        if draft.new_instrument_id is not None:
+            ledger_for_preview = load_ledger(
+                conn,
+                as_of=ledger_cache.get().as_of,
+                instrument_ids=[draft.instrument_id, draft.new_instrument_id],
+            )
+        else:
+            ledger_for_preview = ledger_cache.get()
         result = corp_actions.preview_action(
-            ledger_cache.get(),
+            ledger_for_preview,
             instrument_id=draft.instrument_id,
             draft=draft,
             replacing_id=body.replaces_id,
@@ -1346,11 +1390,18 @@ def search_instruments(
             ORDER BY q.as_of DESC LIMIT 1
         )
         WHERE i.kind != 'benchmark'
-          AND (? = '%%' OR i.name LIKE ? OR i.isin LIKE ? OR i.ticker LIKE ? OR i.amfi_code LIKE ?)
+          AND i.merged_into_instrument_id IS NULL
+          AND (
+              ? = '%%' OR i.name LIKE ? OR i.isin LIKE ? OR i.ticker LIKE ? OR i.amfi_code LIKE ?
+              OR EXISTS (
+                  SELECT 1 FROM instrument_former_isins f
+                  WHERE f.instrument_id = i.id AND f.isin LIKE ?
+              )
+          )
         ORDER BY (CASE WHEN latest_price IS NOT NULL THEN 0 ELSE 1 END), i.name ASC
         LIMIT 25
         """,
-        (like, like, like, like, like),
+        (like, like, like, like, like, like),
     ).fetchall()
     return [
         InstrumentSearchDto(

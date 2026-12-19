@@ -1639,7 +1639,7 @@ export interface components {
             instrument_id: number;
             /**
              * Action Kind
-             * @description SPLIT, BONUS or DEMERGER.
+             * @description SPLIT, BONUS, DEMERGER, MERGER or ISIN_CHANGE.
              */
             action_kind: string;
             /**
@@ -1659,19 +1659,56 @@ export interface components {
             allotment_date?: string | null;
             /**
              * Ratio Num
-             * @description Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal.
+             * @description Bonus: new shares received. Split/Merger/Demerger: new shares each old share became. Plain ASCII decimal.
+             * @default 1
              */
             ratio_num: string | number | boolean;
             /**
              * Ratio Den
-             * @description Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal.
+             * @description Bonus: shares held for each ratio_num received. Split/Merger/Demerger: old shares. Plain ASCII decimal.
+             * @default 1
              */
             ratio_den: string | number | boolean;
             /**
              * Retained Cost Pct
-             * @description Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.
+             * @description Demerger only: the share of cost that stays with the old shares. Required when the new company is named. Plain ASCII decimal.
              */
             retained_cost_pct?: string | number | boolean | null;
+            /**
+             * New Cost Pct
+             * @description Demerger only: the share of cost that goes to the new company (alternative to retained_cost_pct). Plain ASCII decimal.
+             */
+            new_cost_pct?: string | number | boolean | null;
+            /**
+             * New Instrument Id
+             * @description Merger/demerger: the new company's instrument id. Demerger may omit it (parent only).
+             */
+            new_instrument_id?: number | null;
+            /**
+             * New Isin
+             * @description Merger/demerger: the new company's ISIN (matched or created). ISIN_CHANGE: the successor ISIN.
+             */
+            new_isin?: string | null;
+            /**
+             * New Name
+             * @description New company name when a merger/demerger names a new ISIN not in the catalogue.
+             */
+            new_name?: string | null;
+            /**
+             * Cash Consideration
+             * @description Merger only: cash consideration is not supported; leave empty or 0.
+             */
+            cash_consideration?: string | number | boolean | null;
+            /**
+             * Other Consideration
+             * @description Merger only: other consideration is not supported; leave empty or 0.
+             */
+            other_consideration?: string | number | boolean | null;
+            /**
+             * Consideration
+             * @description Merger only: only shares ('shares' or 0) are supported; anything else is refused.
+             */
+            consideration?: string | number | boolean | null;
             /**
              * Replaces Id
              * @description Preview an edit of this saved action instead of a new one.
@@ -1710,7 +1747,7 @@ export interface components {
             instrument_id: number;
             /**
              * Action Kind
-             * @description SPLIT, BONUS or DEMERGER.
+             * @description SPLIT, BONUS, DEMERGER, MERGER or ISIN_CHANGE.
              */
             action_kind: string;
             /**
@@ -1730,19 +1767,56 @@ export interface components {
             allotment_date?: string | null;
             /**
              * Ratio Num
-             * @description Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal.
+             * @description Bonus: new shares received. Split/Merger/Demerger: new shares each old share became. Plain ASCII decimal.
+             * @default 1
              */
             ratio_num: string | number | boolean;
             /**
              * Ratio Den
-             * @description Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal.
+             * @description Bonus: shares held for each ratio_num received. Split/Merger/Demerger: old shares. Plain ASCII decimal.
+             * @default 1
              */
             ratio_den: string | number | boolean;
             /**
              * Retained Cost Pct
-             * @description Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.
+             * @description Demerger only: the share of cost that stays with the old shares. Required when the new company is named. Plain ASCII decimal.
              */
             retained_cost_pct?: string | number | boolean | null;
+            /**
+             * New Cost Pct
+             * @description Demerger only: the share of cost that goes to the new company (alternative to retained_cost_pct). Plain ASCII decimal.
+             */
+            new_cost_pct?: string | number | boolean | null;
+            /**
+             * New Instrument Id
+             * @description Merger/demerger: the new company's instrument id. Demerger may omit it (parent only).
+             */
+            new_instrument_id?: number | null;
+            /**
+             * New Isin
+             * @description Merger/demerger: the new company's ISIN (matched or created). ISIN_CHANGE: the successor ISIN.
+             */
+            new_isin?: string | null;
+            /**
+             * New Name
+             * @description New company name when a merger/demerger names a new ISIN not in the catalogue.
+             */
+            new_name?: string | null;
+            /**
+             * Cash Consideration
+             * @description Merger only: cash consideration is not supported; leave empty or 0.
+             */
+            cash_consideration?: string | number | boolean | null;
+            /**
+             * Other Consideration
+             * @description Merger only: other consideration is not supported; leave empty or 0.
+             */
+            other_consideration?: string | number | boolean | null;
+            /**
+             * Consideration
+             * @description Merger only: only shares ('shares' or 0) are supported; anything else is refused.
+             */
+            consideration?: string | number | boolean | null;
         };
         /** CorporateActionSavedResponse */
         CorporateActionSavedResponse: {
@@ -1762,12 +1836,26 @@ export interface components {
             record_date?: string | null;
             /** Allotment Date */
             allotment_date?: string | null;
-            /** Ratio Num */
+            /**
+             * Ratio Num
+             * @default 1
+             */
             ratio_num: string | number | boolean;
-            /** Ratio Den */
+            /**
+             * Ratio Den
+             * @default 1
+             */
             ratio_den: string | number | boolean;
             /** Retained Cost Pct */
             retained_cost_pct?: string | number | boolean | null;
+            /** New Cost Pct */
+            new_cost_pct?: string | number | boolean | null;
+            /** New Instrument Id */
+            new_instrument_id?: number | null;
+            /** New Isin */
+            new_isin?: string | null;
+            /** New Name */
+            new_name?: string | null;
         };
         /** DataHealthBackupDto */
         DataHealthBackupDto: {

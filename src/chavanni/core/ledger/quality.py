@@ -32,6 +32,9 @@ PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
 SALE_PRICE_UNKNOWN = "sale_price_unknown"
 # A taxable sale larger than the units bought on or before its date (issue #15).
 UNMATCHED_DISPOSAL = "unmatched_disposal"
+# A merger or demerger whose other side is not counted in this view, or an old fund whose purchase
+# is represented by the merger credit (#26).
+CORPORATE_ACTION_SIDE = "corporate_action_side"
 # A transfer out (not a fund merger) recorded with no amount, so what the units were worth is not
 # known (issue #84).
 DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
@@ -195,11 +198,18 @@ RETURN_LEFT_OUT_LABELS = {
     DISPOSAL_VALUE_UNKNOWN: "a transfer out has no known value",
     PRICE_MISSING: "a holding has no known price",
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
+    CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
 TWR_LEFT_OUT_REASONS = frozenset(
-    {SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN, PRICE_MISSING, UNMATCHED_DISPOSAL}
+    {
+        SALE_PRICE_UNKNOWN,
+        DISPOSAL_VALUE_UNKNOWN,
+        PRICE_MISSING,
+        UNMATCHED_DISPOSAL,
+        CORPORATE_ACTION_SIDE,
+    }
 )
 
 def left_out_note(reasons: Collection[str]) -> str | None:
@@ -444,6 +454,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/holdings",
         "Add earlier purchase",
     ),
+    CORPORATE_ACTION_SIDE: ReasonSpec(
+        CORPORATE_ACTION_SIDE,
+        "Merger or demerger side not counted",
+        "A merger, demerger or ISIN change turns one holding into another company's shares. "
+        "Returns need both sides in the same view; otherwise they are left out rather than "
+        "counting only one side.",
+        UNKNOWN,
+        None,
+        None,
+    ),
     FMV_2018_MISSING: ReasonSpec(
         FMV_2018_MISSING,
         "31 Jan 2018 value missing",
@@ -620,6 +640,7 @@ REASON_ORDER: tuple[str, ...] = (
     DISPOSAL_VALUE_UNKNOWN,
     PRICE_MISSING,
     UNMATCHED_DISPOSAL,
+    CORPORATE_ACTION_SIDE,
     FMV_2018_MISSING,
     UNITS_MISMATCH,
     PRICE_STALE,
@@ -1727,8 +1748,18 @@ def holding_quality(
             guessed = classification_guessed or cls.guessed or _is_guessed(lot)
             if guessed:
                 guessed_lots.append(lot)
-            if lot.split_date is not None or (note and not (guessed and _guess_only_note(note))):
-                split_lots.append((lot, note))
+            fmv_note = (
+                "Not verified: how the 31-Jan-2018 value maps onto the new shares after a merger "
+                "or demerger is not stated in the law."
+                if "fmv_2018_merger_demerger" in (getattr(lot, "transfer_rule_ids", ()) or ())
+                else None
+            )
+            if (
+                lot.split_date is not None
+                or fmv_note is not None
+                or (note and not (guessed and _guess_only_note(note)))
+            ):
+                split_lots.append((lot, fmv_note or note))
         if guessed_lots:
             units = sum((lot.remaining_units for lot in guessed_lots), _ZERO)
             reasons.append(

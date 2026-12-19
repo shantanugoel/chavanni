@@ -791,6 +791,7 @@ export const App: React.FC = () => {
               data={dataHealth}
               privacy={privacy}
               onNavigate={navigateQualityPath}
+              onChanged={refreshData}
             />
           )}
 

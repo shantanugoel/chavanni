@@ -305,6 +305,8 @@ class CorporateAction:
     source: str
     # The date a bonus was credited, when known. The bonus lot starts on it, else on `ex_date`.
     allotment_date: date | None = None
+    # Resulting company of a merger or demerger (issue #26).
+    new_instrument_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +334,23 @@ class BonusEffect:
     bonus_stripping_note: str | None = None
     # True when the bonus cost is unknown because an original sale's cost/date was unknown.
     bonus_stripping_cost_unknown: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ShareActionEffect:
+    """What one share merger or demerger did to one account (issue #26)."""
+
+    action_id: int
+    action_kind: str  # MERGER | DEMERGER
+    account_id: int
+    source_instrument_id: int
+    new_instrument_id: int
+    ex_date: date
+    units_before: Decimal
+    units_after: Decimal
+    cost_before: Decimal
+    cost_after: Decimal
+    new_cost_total: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -718,6 +737,15 @@ class ReplayResult:
     speculative_matches: list[SpeculativeMatch] = field(default_factory=list)
     # One entry per bonus applied to an account (issue #25).
     corporate_action_effects: list[BonusEffect] = field(default_factory=list)
+    # One entry per share merger/demerger applied to an account (issue #26).
+    share_action_effects: list[ShareActionEffect] = field(default_factory=list)
+    # Statement credits of the new company explained by a merger/demerger action (#26).
+    matched_statement_share_credits: dict[int, int] = field(default_factory=dict)
+    statement_share_credit_linked_units: dict[int, Decimal] = field(default_factory=dict)
+    statement_share_credit_remaining_units: dict[int, Decimal] = field(default_factory=dict)
+    statement_share_credit_totals_by_action: dict[tuple[int, int], Decimal] = field(
+        default_factory=dict
+    )
     # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
     pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
     # Matched own-account transfers and fund mergers (issue #24).

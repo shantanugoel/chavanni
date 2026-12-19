@@ -743,8 +743,12 @@ def order_replay_groups(
     pool_groups: Mapping[tuple, list],
     matches: EventPairMatches,
     events_by_id: Mapping[int, LedgerEvent],
+    corporate_action_edges: Sequence[tuple[int, int]] = (),
 ) -> list[tuple]:
-    """Order (instrument, owner) groups so a merging fund replays before the fund it merges into."""
+    """Order (instrument, owner) groups so a merging fund replays before the fund it merges into.
+
+    A share merger or demerger also replays the old instrument before the resulting company.
+    """
     gkey_for_pair: dict[tuple[int, int], tuple] = {}
     for gkey, entries in pool_groups.items():
         for _pkey, keys in entries:
@@ -761,6 +765,15 @@ def order_replay_groups(
         dst = gkey_for_pair.get((in_ev.account_id, in_ev.instrument_id))
         if src is not None and dst is not None and src != dst:
             deps[src].add(dst)
+    groups_by_instrument: dict[int, list[tuple]] = defaultdict(list)
+    for gkey in pool_groups:
+        if isinstance(gkey, tuple) and gkey and isinstance(gkey[0], int):
+            groups_by_instrument[gkey[0]].append(gkey)
+    for source_iid, target_iid in corporate_action_edges:
+        for src in groups_by_instrument.get(int(source_iid), ()):
+            for dst in groups_by_instrument.get(int(target_iid), ()):
+                if src != dst:
+                    deps[src].add(dst)
     order = list(pool_groups.keys())
     pos = {g: i for i, g in enumerate(order)}
     indeg = {g: 0 for g in order}

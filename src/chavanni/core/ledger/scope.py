@@ -41,12 +41,33 @@ def instruments_that_matter(conn: sqlite3.Connection) -> MatteringInstruments:
     """Return the one set of instruments that prices and instrument rows are kept for."""
     priced: set[int] = {
         int(r[0])
-        for r in conn.execute("SELECT DISTINCT instrument_id FROM ledger_events")
+        for r in conn.execute(
+            """
+            SELECT DISTINCT le.instrument_id
+            FROM ledger_events le
+            JOIN instruments i ON i.id = le.instrument_id
+            WHERE i.merged_into_instrument_id IS NULL
+            """
+        )
         if r[0] is not None
     }
     priced.update(
         int(r[0])
         for r in conn.execute("SELECT id FROM instruments WHERE kind = 'benchmark'")
+    )
+    # A merger or demerger names its resulting company; it must be loaded even before any row
+    # of that company exists.
+    priced.update(
+        int(r[0])
+        for r in conn.execute(
+            """
+            SELECT new_instrument_id FROM corporate_actions
+            WHERE new_instrument_id IS NOT NULL AND retired_at IS NULL
+            UNION
+            SELECT id FROM instruments WHERE kind = 'benchmark'
+            """
+        )
+        if r[0] is not None
     )
 
     # Reconcile instruments need their latest price to value a units mismatch (issue #17).
@@ -65,7 +86,12 @@ def instruments_that_matter(conn: sqlite3.Connection) -> MatteringInstruments:
             FROM mf_portfolio_holdings h
             JOIN instruments i
               ON i.isin IS NOT NULL AND upper(i.isin) = upper(h.holding_isin)
-            WHERE h.scheme_id IN (SELECT instrument_id FROM ledger_events)
+            WHERE h.scheme_id IN (
+                SELECT le.instrument_id FROM ledger_events le
+                JOIN instruments ii ON ii.id = le.instrument_id
+                WHERE ii.merged_into_instrument_id IS NULL
+            )
+              AND i.merged_into_instrument_id IS NULL
             """
         )
     )

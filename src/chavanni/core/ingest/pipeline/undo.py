@@ -40,6 +40,7 @@ from chavanni.core.ingest.pipeline.common import (
 from chavanni.core.ingest.pipeline.preview import (
     preview_statement,
 )
+from chavanni.core.ledger.isin_history import canonical_instrument_id
 from chavanni.core.ledger.mutations import (
     _save_ignored_instruments,
     delete_events,
@@ -71,8 +72,13 @@ def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connectio
     for sql_file in sorted(migrations.MIGRATIONS_DIR.glob("*.sql")):
         for stmt in migrations.split_statements(sql_file.read_text(encoding="utf-8")):
             db.execute(stmt)
-    for table in ("pans", "accounts", "instruments", "app_settings"):
+    for table in ("pans", "accounts", "app_settings"):
         _copy_rows(conn, db, f"SELECT * FROM {table}", table)
+    # Instruments can point at each other (a merged old row names its successor); copy them
+    # without checking that order, then turn the check back on for the replay.
+    db.execute("PRAGMA foreign_keys = OFF")
+    _copy_rows(conn, db, "SELECT * FROM instruments", "instruments")
+    db.execute("PRAGMA foreign_keys = ON")
     _copy_rows(
         conn,
         db,
@@ -87,6 +93,10 @@ def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connectio
             _copy_rows(
                 conn, db, f"SELECT * FROM {table} WHERE instrument_id IN ({marks})", table, part
             )
+    db.execute("PRAGMA foreign_keys = OFF")
+    _copy_rows(conn, db, "SELECT * FROM instrument_links", "instrument_links")
+    _copy_rows(conn, db, "SELECT * FROM instrument_former_isins", "instrument_former_isins")
+    db.execute("PRAGMA foreign_keys = ON")
     return db
 
 def _user_flags(reversal: sqlite3.Row) -> tuple[bool, bool] | None:
@@ -546,7 +556,10 @@ class _Replay:
 
     def _commit(self, c: _StoredCommit) -> None:
         full = c.statement
-        ids = c.instrument_ids
+        ids = {
+            key: canonical_instrument_id(self.db, int(iid))
+            for key, iid in c.instrument_ids.items()
+        }
         keep = [i for i, e in enumerate(full.events) if ids[e.instrument_key] in self.scope]
         snapshots = [s for s in full.snapshots if ids[s.instrument_key] in self.scope]
         has_account_lists = (
@@ -1098,7 +1111,11 @@ def _reverse_import(
         own = [c for c in commits if c["import_file_id"] == import_file_id]
         if not own:
             raise IngestionError(_no_copy_message(conn, import_file_id))
-        touches = {int(c["seq"]): _stored_instruments(c) for c in commits}
+        touches_raw = {int(c["seq"]): _stored_instruments(c) for c in commits}
+        touches = {
+            seq: frozenset(canonical_instrument_id(conn, int(i)) for i in ids)
+            for seq, ids in touches_raw.items()
+        }
         scope = {i for c in own for i in touches[int(c["seq"])]}
         scope |= {
             int(r[0])
@@ -1114,6 +1131,7 @@ def _reverse_import(
             )
             for r in conn.execute(q, (import_file_id,))
         }
+        scope = {canonical_instrument_id(conn, int(i)) for i in scope}
         ids = sorted(scope)
         saved = {int(c["import_file_id"]) for c in commits}
         # A file with no rows at all (every row was a duplicate) is on no instrument to look at,

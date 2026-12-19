@@ -75,6 +75,8 @@ _TABLE_ORDER: dict[str, str] = {
     "statement_account_lists": "id",
     "prices": "instrument_id, as_of, source",
     "corporate_actions": "id",
+    "instrument_links": "id",
+    "instrument_former_isins": "id",
     "scheme_classification": "instrument_id, effective_from",
     "nav_2018_01_31": "instrument_id",
     "mf_portfolio_holdings": "id",
@@ -106,6 +108,11 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "prices": ("prices.csv", TABLE_COLUMNS["prices.csv"]),
     "corporate_actions": ("corporate_actions.csv", TABLE_COLUMNS["corporate_actions.csv"]),
+    "instrument_links": ("instrument_links.csv", TABLE_COLUMNS["instrument_links.csv"]),
+    "instrument_former_isins": (
+        "instrument_former_isins.csv",
+        TABLE_COLUMNS["instrument_former_isins.csv"],
+    ),
     "scheme_classification": (
         "scheme_classification.csv",
         TABLE_COLUMNS["scheme_classification.csv"],
@@ -676,6 +683,7 @@ def _convert_table(
                 "ter": dec("ter", nullable=True),
                 "currency": row["currency"],
                 "metadata": _need_json(file, index, "metadata", row["metadata"], kind=dict),
+                "merged_into_instrument_id": i("merged_into_instrument_id", nullable=True),
             }
         elif table == "import_files":
             rec = {
@@ -738,7 +746,23 @@ def _convert_table(
                     f"{file} line {index}: action_kind is unknown '{action_kind}'."
                 )
             detail = _need_json(file, index, "detail", row["detail"], kind=dict)
-            retained = json.loads(detail or "{}").get("retained_cost_pct")
+            detail_obj = json.loads(detail or "{}")
+            retained = detail_obj.get("retained_cost_pct")
+            new_instrument_id = i("new_instrument_id", nullable=True)
+            if action_kind == "MERGER" and new_instrument_id is None:
+                new_isin = detail_obj.get("new_isin")
+                detail_instrument = detail_obj.get("new_instrument_id")
+                if detail_instrument in (None, "") and new_isin in (None, ""):
+                    raise IngestionError(
+                        f"{file} line {index}: a MERGER action must name the new company."
+                    )
+            if action_kind == "DEMERGER" and retained in (None, "") and (
+                new_instrument_id is not None or detail_obj.get("new_instrument_id")
+            ):
+                raise IngestionError(
+                    f"{file} line {index}: a DEMERGER with a new company must give "
+                    "detail.retained_cost_pct."
+                )
             if retained not in (None, ""):
                 try:
                     if isinstance(retained, bool):
@@ -768,6 +792,32 @@ def _convert_table(
                 "replaces_id": i("replaces_id", nullable=True),
                 "retired_at": _need_timestamp(file, index, "retired_at", row["retired_at"], nullable=True),
                 "retired_reason": _opt(row["retired_reason"]),
+                "new_instrument_id": new_instrument_id,
+            }
+        elif table == "instrument_links":
+            moved = _need_json(file, index, "moved_rows", row["moved_rows"], kind=dict)
+            rec = {
+                "id": i("id"),
+                "old_instrument_id": i("old_instrument_id"),
+                "new_instrument_id": i("new_instrument_id"),
+                "action_id": i("action_id", nullable=True),
+                "old_isin": row["old_isin"],
+                "new_isin": row["new_isin"],
+                "changed_on": d("changed_on"),
+                "source": row["source"],
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
+                "undone_at": _need_timestamp(file, index, "undone_at", row["undone_at"], nullable=True),
+                "moved_rows": moved,
+            }
+        elif table == "instrument_former_isins":
+            rec = {
+                "id": i("id"),
+                "instrument_id": i("instrument_id"),
+                "isin": row["isin"],
+                "changed_on": d("changed_on"),
+                "source": row["source"],
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
+                "link_id": i("link_id", nullable=True),
             }
         elif table == "scheme_classification":
             rec = {
@@ -1008,10 +1058,48 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: a statement's account list names a missing row."
             )
+    for inst in tables["instruments"]:
+        if (
+            inst["merged_into_instrument_id"] is not None
+            and inst["merged_into_instrument_id"] not in instruments
+        ):
+            raise IngestionError(
+                "The ledger archive is damaged: an instrument names an unknown merged_into_instrument_id."
+            )
+    action_ids = {r["id"] for r in tables["corporate_actions"]}
     for row in tables["corporate_actions"]:
         if row["instrument_id"] not in instruments:
             raise IngestionError(
                 "The ledger archive is damaged: a corporate action names an unknown instrument."
+            )
+        if (
+            row["new_instrument_id"] is not None
+            and row["new_instrument_id"] not in instruments
+        ):
+            raise IngestionError(
+                "The ledger archive is damaged: a corporate action names an unknown new_instrument_id."
+            )
+    link_ids = {r["id"] for r in tables["instrument_links"]}
+    for row in tables["instrument_links"]:
+        if (
+            row["old_instrument_id"] not in instruments
+            or row["new_instrument_id"] not in instruments
+        ):
+            raise IngestionError(
+                "The ledger archive is damaged: an instrument link names an unknown instrument."
+            )
+        if row["action_id"] is not None and row["action_id"] not in action_ids:
+            raise IngestionError(
+                "The ledger archive is damaged: an instrument link names an unknown action."
+            )
+    for row in tables["instrument_former_isins"]:
+        if row["instrument_id"] not in instruments:
+            raise IngestionError(
+                "The ledger archive is damaged: a former ISIN names an unknown instrument."
+            )
+        if row["link_id"] is not None and row["link_id"] not in link_ids:
+            raise IngestionError(
+                "The ledger archive is damaged: a former ISIN names an unknown link."
             )
     for row in tables["scheme_classification"]:
         if row["instrument_id"] not in instruments:
@@ -1189,6 +1277,8 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
         ("statement_snapshots", ""),
         ("statement_account_lists", ""),
         ("corporate_actions", ""),
+        ("instrument_links", ""),
+        ("instrument_former_isins", ""),
         ("scheme_classification", "WHERE source = 'user'"),
         ("import_files", ""),
         ("import_file_coverage", ""),
@@ -1274,7 +1364,16 @@ def commit_ledger_export(
                         "UPDATE accounts SET superseded_by = ? WHERE id = ?",
                         (row["superseded_by"], row["id"]),
                     )
-            _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], tables["instruments"])
+            instruments_rows = [dict(r) for r in tables["instruments"]]
+            for row in instruments_rows:
+                row["merged_into_instrument_id"] = None
+            _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], instruments_rows)
+            for row in tables["instruments"]:
+                if row["merged_into_instrument_id"] is not None:
+                    conn.execute(
+                        "UPDATE instruments SET merged_into_instrument_id = ? WHERE id = ?",
+                        (row["merged_into_instrument_id"], row["id"]),
+                    )
             _insert_rows(conn, "import_files", TABLE_COLUMNS["import_files.csv"], tables["import_files"])
             _insert_rows(
                 conn,
@@ -1301,6 +1400,18 @@ def commit_ledger_export(
                 "corporate_actions",
                 TABLE_COLUMNS["corporate_actions.csv"],
                 tables["corporate_actions"],
+            )
+            _insert_rows(
+                conn,
+                "instrument_links",
+                TABLE_COLUMNS["instrument_links.csv"],
+                tables["instrument_links"],
+            )
+            _insert_rows(
+                conn,
+                "instrument_former_isins",
+                TABLE_COLUMNS["instrument_former_isins.csv"],
+                tables["instrument_former_isins"],
             )
             _insert_rows(
                 conn,
