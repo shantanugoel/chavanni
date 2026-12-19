@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-import test_issue153_manual_account_person as t153
 import test_issue40_column_mapping as t40
+import test_issue153_manual_account_person as t153
 from chavanni.core import clock
 from chavanni.core.ingest.accounts import normalize_account_name
 from chavanni.core.ingest.models import IngestionError
@@ -585,3 +585,379 @@ def test_excel_with_symbol_heading_is_not_a_zerodha_tradebook_without_its_column
         t40.preview_import(conn, raw, "generic.xlsx")
     assert is_unknown_file_error(exc.value), str(exc.value)
     conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# 6. A Chavanni CSV whose PAN is corrected at commit and an equal row is already there.
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("wrong_pan_first", [False, True])
+def test_chavanni_csv_pan_corrected_at_commit_with_an_equal_row_there(
+    tmp_path: Path, wrong_pan_first: bool
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    header = t153.csv_header()
+    raw_existing = t153.chavanni(t153.equity_row("HOME-1", PAN, "5", "2026-04-10"))
+    t153.import_file(conn, cfg, raw_existing, "existing.csv", pan=PAN)
+    row_ok = t153.equity_row("HOME-1", PAN, "5", "2026-04-10")
+    row_wrong = t153.equity_row("HOME-1", OTHER_PAN, "5", "2026-04-10")
+    rows = (row_wrong, row_ok) if wrong_pan_first else (row_ok, row_wrong)
+    raw = t153.chavanni(*rows, header=header)
+    prev = t153.preview_import(conn, raw, "two-blocks.csv")
+    # Correct the wrong PAN only at commit, without a new preview.
+    confirmations = {
+        u.account_key: (PAN if u.account_key.endswith(f"@{OTHER_PAN}") else PAN)
+        for u in prev.unconfirmed_accounts
+    }
+    result = t153.commit_import(conn, cfg, prev, raw, pan_confirmations=confirmations)
+    # The existing row is kept and the file's second equal row is added: 10 units, not 5 or 15.
+    assert t153.units(conn, HDFC, PAN) == D("10")
+    assert result.inserted_events == 1
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# 11. Undo refusals name the import to undo first.
+# --------------------------------------------------------------------------------------
+
+
+def test_undo_refusal_names_the_import_to_undo_first(tmp_path: Path) -> None:
+    import test_import_undo_origins as undo
+
+    cfg, conn = undo._setup_ledger(tmp_path)
+    undo._import(conn, cfg, undo.tradebook(b"RELIANCE,INE002A01018,2025-03-10,NSE,EQ,buy,10,1000.00,\n"), "f1.csv")
+    again = undo._import(
+        conn, cfg, undo.tradebook(b"RELIANCE,INE002A01018,2025-03-10,NSE,EQ,buy,10,1000.00,\n") + b"\n", "f2.csv"
+    )
+    conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (again,))
+    conn.execute("DELETE FROM saved_records WHERE scope = ?", (f"commits:{again}",))
+    before = list(conn.iterdump())
+    with pytest.raises(IngestionError) as exc:
+        undo.reverse_import(conn, 1)
+    msg = str(exc.value)
+    assert f"Undo import #{again} first" in msg
+    assert "Nothing was changed" in msg
+    assert list(conn.iterdump()) == before
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# 12. An archive whose ISIN link date differs from its action's date.
+# --------------------------------------------------------------------------------------
+
+
+def test_archive_with_a_link_date_different_from_its_action_date_is_refused(tmp_path: Path) -> None:
+    import csv
+    import io
+    import zipfile
+
+    import ca_world
+    from chavanni.core.ingest.pipeline import preview_import
+    from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+    from chavanni.core.ledger_export import export_ledger_archive
+
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Old Ltd", isin="INE000A01011")
+    new = world.instrument(name="New Ltd", isin="INE000A01012")
+    world.buy(world.acc_a, old, "2020-01-10", "10", "1000")
+    create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=old,
+            action_kind="ISIN_CHANGE",
+            ex_date="2025-01-01",
+            new_isin="INE000A01012",
+            new_instrument_id=new,
+        ),
+    )
+    archive = export_ledger_archive(world.conn)
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        files = {n: zf.read(n) for n in zf.namelist()}
+    rows = list(csv.reader(io.StringIO(files["instrument_links.csv"].decode())))
+    col = rows[0].index("changed_on")
+    rows[1][col] = "2025-01-02"
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    files["instrument_links.csv"] = buf.getvalue().encode()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    with pytest.raises(IngestionError, match="link date differs"):
+        preview_import(world.conn, out.getvalue(), "damaged.zip")
+    world.conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# 14. Forms and texts for mergers, demergers and ISIN changes.
+# --------------------------------------------------------------------------------------
+
+
+def test_demerger_with_nothing_filled_and_a_name_without_an_isin_are_refused() -> None:
+    from chavanni.core.ledger.corporate_actions import CorporateActionError, parse_draft
+
+    with pytest.raises(CorporateActionError, match="name the new company"):
+        parse_draft(instrument_id=1, action_kind="DEMERGER", ex_date="2024-01-01")
+    for kind in ("MERGER", "DEMERGER"):
+        with pytest.raises(CorporateActionError, match="needs an ISIN"):
+            parse_draft(
+                instrument_id=1,
+                action_kind=kind,
+                ex_date="2024-01-01",
+                new_name="New Company Ltd",
+                new_cost_pct="25" if kind == "DEMERGER" else None,
+            )
+
+
+def test_edit_applies_a_new_company_name_and_refuses_clearing_the_isin(tmp_path: Path) -> None:
+    import ca_world
+
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Old Ltd", isin="INE000A01011")
+    new = world.instrument(name="New Ltd", isin="INE000A01029")
+    world.buy(world.acc_a, old, "2020-01-10", "100", "10000")
+    with world.client() as client:
+        saved = client.post(
+            "/api/corporate-actions",
+            json={
+                "instrument_id": old,
+                "action_kind": "MERGER",
+                "ex_date": "2024-01-01",
+                "ratio_num": "1",
+                "ratio_den": "2",
+                "new_instrument_id": new,
+                "new_isin": "INE000A01029",
+            },
+            headers={"Origin": "https://localhost"},
+        )
+        assert saved.status_code == 200, saved.text
+        aid = saved.json()["id"]
+        renamed = client.put(
+            f"/api/corporate-actions/{aid}",
+            json={
+                "ex_date": "2024-01-01",
+                "ratio_num": "1",
+                "ratio_den": "2",
+                "new_instrument_id": new,
+                "new_isin": "INE000A01029",
+                "new_name": "Renamed Ltd",
+            },
+            headers={"Origin": "https://localhost"},
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert conn_name(world.conn, new) == "Renamed Ltd"
+        live_id = renamed.json()["id"]
+        before = list(world.conn.iterdump())
+        cleared = client.put(
+            f"/api/corporate-actions/{live_id}",
+            json={"ex_date": "2024-01-01", "ratio_num": "1", "ratio_den": "2"},
+            headers={"Origin": "https://localhost"},
+        )
+        assert cleared.status_code == 400, cleared.text
+        detail = cleared.json()["detail"]
+        assert "new company needs an ISIN" in detail and "can't clear" in detail
+        assert list(world.conn.iterdump()) == before
+    world.conn.close()
+
+
+def conn_name(conn, instrument_id: int) -> str:
+    return str(
+        conn.execute("SELECT name FROM instruments WHERE id = ?", (instrument_id,)).fetchone()[0]
+    )
+
+
+def test_delete_demerger_preview_says_the_new_companys_holding_disappears(tmp_path: Path) -> None:
+    import ca_world
+    from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Old Ltd", isin="INE000A01011")
+    new = world.instrument(name="New Ltd", isin="INE000A01029")
+    world.buy(world.acc_a, old, "2020-01-10", "100", "10000")
+    aid = create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=old,
+            action_kind="DEMERGER",
+            ex_date="2024-01-01",
+            ratio_num="1",
+            ratio_den="2",
+            new_instrument_id=new,
+            new_cost_pct="40",
+        ),
+    )
+    with world.client() as client:
+        res = client.get(f"/api/corporate-actions/{aid}/delete-preview")
+    assert res.status_code == 200, res.text
+    warnings = " ".join(res.json()["warnings"])
+    assert "removes the new company's holding" in warnings
+    assert "New Ltd" in warnings
+    world.conn.close()
+
+
+def test_merge_kind_wording_and_fraction_wording(tmp_path: Path) -> None:
+    import ca_world
+    from chavanni.core.ledger.corporate_actions import (
+        CorporateActionError,
+        create_action,
+        parse_draft,
+    )
+
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Old Ltd", isin="INE000A01011")
+    fund = world.instrument("mutual_fund", name="A Fund", isin="INF000A01029")
+    world.buy(world.acc_a, old, "2020-01-10", "100", "10000")
+    with pytest.raises(CorporateActionError) as exc:
+        create_action(
+            world.conn,
+            parse_draft(
+                instrument_id=old,
+                action_kind="MERGER",
+                ex_date="2024-01-01",
+                ratio_num="1",
+                ratio_den="1",
+                new_instrument_id=fund,
+            ),
+        )
+    msg = str(exc.value)
+    assert "a equity" not in msg and "mutual_fund" not in msg
+    assert "share" in msg and "mutual fund" in msg
+    # A merger that gives less than one new share for the units held says the old shares
+    # close with an unknown cash value (plural verb).
+    child = world.instrument(name="Child Ltd", isin="INE000A01039")
+    old2 = world.instrument(name="Old Two Ltd", isin="INE000A01047")
+    world.buy(world.acc_a, old2, "2020-01-10", "5", "500")
+    with world.client() as client:
+        res = client.post(
+            "/api/corporate-actions/preview",
+            json={
+                "instrument_id": old2,
+                "action_kind": "MERGER",
+                "ex_date": "2024-01-01",
+                "ratio_num": "1",
+                "ratio_den": "10",
+                "new_instrument_id": child,
+                "new_isin": "INE000A01039",
+            },
+            headers={"Origin": "https://localhost"},
+        )
+    assert res.status_code == 200, res.text
+    warnings = " ".join(res.json()["warnings"])
+    assert "The old shares close with an unknown cash value." in warnings, warnings
+    assert "closes with" not in warnings
+    world.conn.close()
+
+
+def test_linked_holding_keeps_the_better_company_name(tmp_path: Path) -> None:
+    import ca_world
+    from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+    from chavanni.core.ledger.engine import compute_holdings, load_ledger
+
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Alpha Industries Ltd", isin="INE000A01011")
+    new = world.instrument(name="ALPHA", isin="INE000A01029")
+    world.buy(world.acc_a, old, "2020-01-10", "10", "1000")
+    create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=old,
+            action_kind="ISIN_CHANGE",
+            ex_date="2025-01-01",
+            new_isin="INE000A01029",
+            new_instrument_id=new,
+        ),
+    )
+    ledger = load_ledger(world.conn)
+    holding = next(h for h in compute_holdings(ledger) if h.instrument_id == new)
+    assert holding.name == "Alpha Industries Ltd"
+    assert conn_name(world.conn, new) == "Alpha Industries Ltd"
+    world.conn.close()
+
+
+def test_split_entered_while_linked_stays_visible_and_deletable_after_unlinking(
+    tmp_path: Path,
+) -> None:
+    import ca_world
+    from chavanni.core.ledger.corporate_actions import (
+        create_action,
+        delete_action,
+        parse_draft,
+        stored_actions,
+    )
+    from chavanni.core.ledger.engine import compute_holdings, load_ledger
+
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Old Ltd", isin="INE000A01011")
+    new = world.instrument(name="New Ltd", isin="INE000A01029")
+    world.buy(world.acc_a, old, "2020-01-10", "100", "10000")
+    link_id = create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=old,
+            action_kind="ISIN_CHANGE",
+            ex_date="2022-01-01",
+            new_isin="INE000A01029",
+            new_instrument_id=new,
+        ),
+    )
+    split_id = create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=new,
+            action_kind="SPLIT",
+            ex_date="2023-01-01",
+            ratio_num="2",
+            ratio_den="1",
+        ),
+    )
+    held_while_linked = {
+        h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))
+    }
+    assert held_while_linked.get(new) == D("200")
+    delete_action(world.conn, link_id)
+    held_after = {
+        h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))
+    }
+    assert held_after.get(old) == D("200")
+    assert [a["id"] for a in stored_actions(world.conn, old, include_history=False)] == [split_id]
+    delete_action(world.conn, split_id)
+    held_deleted = {
+        h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))
+    }
+    assert held_deleted.get(old) == D("100")
+    world.conn.close()
+
+
+def test_merger_or_demerger_side_note_is_not_on_both_holdings_in_one_view(
+    tmp_path: Path,
+) -> None:
+    import ca_world
+    from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+
+    world = ca_world.World(tmp_path)
+    old = world.instrument(name="Parent Ltd", isin="INE000A01011")
+    child = world.instrument(name="Child Ltd", isin="INE000A01029")
+    world.buy(world.acc_a, old, "2020-01-10", "100", "10000")
+    create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=old,
+            action_kind="DEMERGER",
+            ex_date="2024-01-01",
+            ratio_num="1",
+            ratio_den="2",
+            new_instrument_id=child,
+            new_cost_pct="40",
+        ),
+    )
+    with world.client() as client:
+        rows = {
+            h["instrument_id"]: h for h in client.get("/api/holdings").json()
+        }
+    for iid in (old, child):
+        row = rows[iid]
+        codes = {r["code"] for r in row["quality"]["reasons"]}
+        assert "corporate_action_side" not in codes, (iid, row["quality"])
+        assert "merger" not in (row.get("xirr_note") or "").lower(), row.get("xirr_note")
+    world.conn.close()

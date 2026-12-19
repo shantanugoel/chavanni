@@ -101,15 +101,21 @@ export function readyForPreview(
     return Boolean(form.exDate.trim() && (form.newIsin ?? "").trim());
   }
   if (form.kind === "MERGER") {
-    return Boolean(form.exDate.trim() && form.held.trim() && form.received.trim() && (form.newIsin ?? "").trim());
-  }
-  if (form.kind === "DEMERGER") {
-    const hasNew = Boolean((form.newIsin ?? "").trim() || (form.newName ?? "").trim());
     return Boolean(
       form.exDate.trim() &&
         form.held.trim() &&
         form.received.trim() &&
-        (!hasNew || (form.costPct ?? "").trim())
+        ((form.newIsin ?? "").trim() || (form.newName ?? "").trim())
+    );
+  }
+  if (form.kind === "DEMERGER") {
+    return Boolean(
+      form.exDate.trim() &&
+        form.held.trim() &&
+        form.received.trim() &&
+        ((form.newIsin ?? "").trim() ||
+          (form.newName ?? "").trim() ||
+          (form.costPct ?? "").trim())
     );
   }
   return Boolean(

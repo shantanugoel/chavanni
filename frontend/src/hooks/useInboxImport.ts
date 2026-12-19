@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { ApiError } from "../lib/api";
 import {
+  PAN_PATTERN,
   batchMissingPoints,
   cardKey,
   choicesForFile,
@@ -58,7 +59,9 @@ function choicesToSend(
     Object.fromEntries(Object.entries(choices).sort(([a], [b]) => (a < b ? -1 : 1)));
   const confs: Record<string, string> = {};
   for (const [key, pan] of Object.entries(sorted(choicesForFile(preview, panMap)))) {
-    if (pan.trim()) confs[key] = pan.trim().toUpperCase();
+    const clean = pan.trim().toUpperCase();
+    // An invalid PAN stays on the account card so it can be corrected there; don't send it.
+    if (clean && PAN_PATTERN.test(clean)) confs[key] = clean;
   }
   return { confs, links: sorted(choicesForFile(preview, overrides)) };
 }
@@ -145,6 +148,7 @@ export function useInboxImport({
             item.rereadImportId != null
               ? await onRereadImport(item.rereadImportId, fd)
               : await onPreview(fd);
+          if (seq !== previewSeqRef.current) return;
           const cleared = (item.preview?.unconfirmed_accounts ?? []).map((acc) => cardKey(acc));
           if (cleared.length > 0) {
             setAccountErrors((prev) => {
@@ -155,6 +159,7 @@ export function useInboxImport({
             });
           }
         } catch (err) {
+          if (seq !== previewSeqRef.current) return;
           const conflict = ownerConflictFromError(err);
           if (conflict) {
             const accounts = item.preview?.unconfirmed_accounts ?? [];
@@ -381,6 +386,7 @@ export function useInboxImport({
   ): Promise<ImportPreviewResponse> => {
     const target = batchItems.find((it) => it.id === itemId);
     if (!target) throw new Error("This file is no longer in the list.");
+    const seq = ++previewSeqRef.current;
     setPreviewing(true);
     setError(null);
     setCommitResult(null);
@@ -392,6 +398,7 @@ export function useInboxImport({
         ? choicesToSend(target.preview, panMap, accountOverrides)
         : { confs: {}, links: {} };
       let { res, filled } = await previewOnce(target, mapping, choices);
+      if (seq !== previewSeqRef.current) return res;
       for (let turn = 0; turn < 3; turn += 1) {
         const wanted = choicesToSend(res, filled.panMap, accountOverrides);
         const notSent =
@@ -401,7 +408,9 @@ export function useInboxImport({
         choices = wanted;
         try {
           ({ res, filled } = await previewOnce(target, mapping, choices));
+          if (seq !== previewSeqRef.current) return res;
         } catch (err) {
+          if (seq !== previewSeqRef.current) throw err;
           // The remembered PAN isn't possible for this account: keep the preview and ask there.
           const conflict = ownerConflictFromError(err);
           const account = res.unconfirmed_accounts.find(
@@ -412,6 +421,7 @@ export function useInboxImport({
           break;
         }
       }
+      if (seq !== previewSeqRef.current) return res;
       setBatchItems((cur) =>
         cur.map((it) =>
           it.id === itemId
@@ -436,12 +446,33 @@ export function useInboxImport({
       setStepText("Ready to review (1 file)");
       return res;
     } catch (err) {
+      if (seq !== previewSeqRef.current) throw err;
+      const conflict = ownerConflictFromError(err);
+      if (conflict) {
+        const oldPreview = batchItems.find((it) => it.id === itemId)?.preview;
+        const account =
+          oldPreview?.unconfirmed_accounts.find((acc) => acc.account_key === conflict.accountKey) ??
+          (oldPreview?.unconfirmed_accounts.length === 1
+            ? oldPreview.unconfirmed_accounts[0]
+            : null);
+        if (account) {
+          setAccountErrors((prev) => ({ ...prev, [cardKey(account)]: conflict.message }));
+          setBatchItems((cur) =>
+            cur.map((it) =>
+              it.id === itemId ? { ...it, error: null, unknownFile: null } : it
+            )
+          );
+          setStepText("Ready to review (1 file)");
+          return batchItems.find((it) => it.id === itemId)!.preview as ImportPreviewResponse;
+        }
+      }
       setBatchItems((cur) =>
         cur.map((it) =>
           it.id === itemId
             ? {
                 ...it,
-                preview: null,
+                // Keep the account cards of the old preview so a wrong PAN can be corrected there.
+                preview: it.preview,
                 error: err instanceof Error ? err.message : "Failed to parse file",
                 unknownFile: unknownFileFromError(err) ?? it.unknownFile,
                 commitError: null,
@@ -453,13 +484,14 @@ export function useInboxImport({
       setStepText(null);
       throw err;
     } finally {
-      setPreviewing(false);
+      if (seq === previewSeqRef.current) setPreviewing(false);
     }
   };
 
   const handlePreview = async (e: React.FormEvent) => {
     e.preventDefault();
     if (files.length === 0 || previewing || committing) return;
+    const seq = ++previewSeqRef.current;
     setError(null);
     setCommitResult(null);
     setAccountErrors({});
@@ -484,6 +516,7 @@ export function useInboxImport({
           if (password) fd.append("password", password);
           if (sourceKind) fd.append("source_kind", sourceKind);
           const res = await onPreview(fd);
+          if (seq !== previewSeqRef.current) return;
 
           for (const acc of res.unconfirmed_accounts) {
             if (!(cardKey(acc) in nextPanMap)) {
@@ -519,6 +552,7 @@ export function useInboxImport({
             nextExpanded[id] = true;
           }
         } catch (err) {
+          if (seq !== previewSeqRef.current) return;
           results.push({
             id,
             file: f,
@@ -534,6 +568,7 @@ export function useInboxImport({
           nextExpanded[id] = true;
         }
       }
+      if (seq !== previewSeqRef.current) return;
       setBatchItems(results);
       setPanMap(nextPanMap);
       setCustomPanAccounts(nextCustomPan);
@@ -550,11 +585,12 @@ export function useInboxImport({
       );
       setPreviewFocusTick((n) => n + 1);
     } finally {
-      setPreviewing(false);
+      if (seq === previewSeqRef.current) setPreviewing(false);
     }
   };
 
   const startReread = async (importId: number, rereadPassword?: string) => {
+    const seq = ++previewSeqRef.current;
     setError(null);
     setCommitResult(null);
     setAccountErrors({});
@@ -563,6 +599,7 @@ export function useInboxImport({
       const fd = new FormData();
       if (rereadPassword) fd.append("password", rereadPassword);
       const res = await onRereadImport(importId, fd);
+      if (seq !== previewSeqRef.current) return res;
       const id = `reread-${importId}-${Date.now()}`;
       const nextPanMap: Record<string, string> = {};
       const nextCustomPan: Record<string, boolean> = {};
@@ -625,7 +662,7 @@ export function useInboxImport({
       setPreviewFocusTick((n) => n + 1);
       return res;
     } finally {
-      setPreviewing(false);
+      if (seq === previewSeqRef.current) setPreviewing(false);
     }
   };
 

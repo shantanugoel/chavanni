@@ -988,6 +988,19 @@ def create_mcp_server(
         rep = replay_lots(ledger)
         hs = compute_holdings(ledger, rep, pan=eff_pan, bucket=bucket)
         rec_rows = compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
+        scope_left = returns_left_out(
+            ledger, rep, pan=eff_pan, bucket=bucket
+        ).reasons
+        def _xirr_fields(h):
+            from chavanni.core.ledger.quality import CORPORATE_ACTION_SIDE, left_out_note
+
+            reasons = list(h.xirr_left_out_reasons)
+            if (
+                CORPORATE_ACTION_SIDE in reasons
+                and CORPORATE_ACTION_SIDE not in scope_left.get(h.instrument_id, ())
+            ):
+                reasons = [code for code in reasons if code != CORPORATE_ACTION_SIDE]
+            return reasons, left_out_note(reasons)
         return [
             {
                 "instrument_id": h.instrument_id,
@@ -1017,8 +1030,8 @@ def create_mcp_server(
                 "day_change_pct": str(h.day_change_pct) if h.day_change_pct is not None else None,
                 "xirr_pct": str(h.xirr_pct) if h.xirr_pct is not None else None,
                 "xirr_annualised": h.xirr_annualised,
-                "xirr_left_out_reasons": list(h.xirr_left_out_reasons),
-                "xirr_note": h.xirr_note,
+                "xirr_left_out_reasons": _xirr_fields(h)[0],
+                "xirr_note": _xirr_fields(h)[1],
                 "scheme_basis": h.scheme_basis,
                 "scheme_basis_source": h.scheme_basis_source,
                 "scheme_basis_note": GUESSED_NOTE if h.scheme_basis_source == SOURCE_GUESS else None,

@@ -632,7 +632,8 @@ export const HoldingsPositionsTab: React.FC<{
                                   signed
                                   showArrow
                                   pct={h.unrealized_gain_pct}
-                                  className="!whitespace-normal break-words"
+                                  wrapPct
+                                  className="break-words"
                                 />
                               )}
                             </div>

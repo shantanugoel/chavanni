@@ -4385,6 +4385,12 @@ export interface components {
              * @default false
              */
             confirm_shortfall: boolean;
+            /**
+             * Confirm Shared Folio
+             * @description True saves an entry into a folio another person already holds after the user confirms the joint folio is entered once. Without it the API refuses with HTTP 409.
+             * @default false
+             */
+            confirm_shared_folio: boolean;
         };
         /** MappingQuestionsDto */
         MappingQuestionsDto: {

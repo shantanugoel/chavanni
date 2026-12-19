@@ -37,10 +37,12 @@ from chavanni.core.ledger.mutations import (
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
+    CORPORATE_ACTION_SIDE,
     UNMATCHED_SALE_NOTE,
     event_facts_with_replay,
     event_quality,
     holding_quality,
+    left_out_note,
     lot_quality,
     plain_units,
     quality_payload,
@@ -640,6 +642,19 @@ def _holding_dto(
     staleness_days=None,
 ) -> HoldingDto:
     inst = ledger.instruments.get(h.instrument_id)
+    xirr_reasons = list(h.xirr_left_out_reasons)
+    xirr_note = h.xirr_note
+    if CORPORATE_ACTION_SIDE in xirr_reasons:
+        from chavanni.core.analytics.returns import returns_left_out
+
+        scope_left = returns_left_out(
+            ledger, replay, pan=pan, bucket=bucket
+        ).reasons.get(h.instrument_id, ())
+        if CORPORATE_ACTION_SIDE not in scope_left:
+            xirr_reasons = [
+                code for code in xirr_reasons if code != CORPORATE_ACTION_SIDE
+            ]
+            xirr_note = left_out_note(xirr_reasons)
     return HoldingDto(
         instrument_id=h.instrument_id,
         isin=h.isin,
@@ -668,8 +683,8 @@ def _holding_dto(
         unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
         xirr_pct=_s(h.xirr_pct, 1),
         xirr_annualised=h.xirr_annualised,
-        xirr_left_out_reasons=list(h.xirr_left_out_reasons),
-        xirr_note=h.xirr_note,
+        xirr_left_out_reasons=xirr_reasons,
+        xirr_note=xirr_note,
         owner_pans=list(h.owner_pans),
         scheme_basis=h.scheme_basis,
         scheme_basis_source=h.scheme_basis_source,

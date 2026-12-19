@@ -353,13 +353,17 @@ export const ColumnMappingPanel: React.FC<{
         </button>
       </div>
 
+      <fieldset
+        disabled={loading || busy}
+        className="border-0 p-0 m-0 min-w-0 space-y-5"
+      >
       {plan.sheets.length > 1 && (
         <label className="block max-w-[420px]">
           <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
             Which sheet should I read?
           </span>
           <select
-            aria-label="Which sheet should I read?"
+            disabled={loading || busy}            aria-label="Which sheet should I read?"
             value={sheet}
             onChange={(e) => {
               const next = e.target.value;
@@ -428,7 +432,7 @@ export const ColumnMappingPanel: React.FC<{
                     What this column means
                   </span>
                   <select
-                    aria-label={`Meaning for ${c.name}`}
+                    disabled={loading || busy}                    aria-label={`Meaning for ${c.name}`}
                     value={draft.fields[c.index] ?? "ignore"}
                     onChange={(e) => setField(c.index, e.target.value)}
                     className="mt-2 w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
@@ -450,7 +454,7 @@ export const ColumnMappingPanel: React.FC<{
                 What kind of holdings are in this file?
               </span>
               <select
-                aria-label="What kind of holdings are in this file?"
+                disabled={loading || busy}                aria-label="What kind of holdings are in this file?"
                 value={draft.kind ?? ""}
                 onChange={(e) => {
                   const next = e.target.value || null;
@@ -473,7 +477,7 @@ export const ColumnMappingPanel: React.FC<{
                 Account name
               </span>
               <input
-                type="text"
+                disabled={loading || busy}                type="text"
                 aria-label="Account name"
                 value={draft.account_name}
                 onChange={(e) =>
@@ -491,7 +495,7 @@ export const ColumnMappingPanel: React.FC<{
                 The amount is:
               </span>
               <select
-                aria-label="The amount is"
+                disabled={loading || busy}                aria-label="The amount is"
                 value={draft.amount_basis ?? ""}
                 onChange={(e) =>
                   refresh({
@@ -516,7 +520,7 @@ export const ColumnMappingPanel: React.FC<{
           {creditQuestion.needed && (
             <label className="flex items-start gap-2 text-[12px]">
               <input
-                type="checkbox"
+                disabled={loading || busy}                type="checkbox"
                 aria-label="Negative charges are credits"
                 checked={draft.charges_are_credits}
                 onChange={(e) =>
@@ -544,7 +548,7 @@ export const ColumnMappingPanel: React.FC<{
                 How are dates written in this file?
               </span>
               <select
-                aria-label="Date order"
+                disabled={loading || busy}                aria-label="Date order"
                 value={draft.date_order ?? ""}
                 onChange={(e) =>
                   refresh({
@@ -572,7 +576,7 @@ export const ColumnMappingPanel: React.FC<{
                 How do we tell a buy from a sell?
               </span>
               <select
-                aria-label="How do we tell a buy from a sell?"
+                disabled={loading || busy}                aria-label="How do we tell a buy from a sell?"
                 value={draft.type_source ?? ""}
                 onChange={(e) =>
                   refresh({
@@ -609,7 +613,7 @@ export const ColumnMappingPanel: React.FC<{
                         {w.count === 1 ? "" : "s"})
                       </span>
                       <select
-                        aria-label={`Meaning of ${w.word}`}
+                        disabled={loading || busy}                        aria-label={`Meaning of ${w.word}`}
                         value={draft.words[w.word] ?? ""}
                         onChange={(e) => {
                           const value = e.target.value;
@@ -652,7 +656,7 @@ export const ColumnMappingPanel: React.FC<{
                         {w.count === 1 ? "" : "s"})
                       </span>
                       <select
-                        aria-label={`Meaning of status ${w.word} in ${col.column}`}
+                        disabled={loading || busy}                        aria-label={`Meaning of status ${w.word} in ${col.column}`}
                         value={draft.status_words[col.column]?.[w.word] ?? ""}
                         onChange={(e) =>
                           setStatusMeaning(col.column, w.word, e.target.value)
@@ -709,7 +713,7 @@ export const ColumnMappingPanel: React.FC<{
                             Closest matches in your catalogue
                           </span>
                           <select
-                            aria-label={`Instrument for ${q.label}`}
+                            disabled={loading || busy}                            aria-label={`Instrument for ${q.label}`}
                             value={selectedValue}
                             onChange={(e) => {
                               const value = e.target.value;
@@ -771,7 +775,7 @@ export const ColumnMappingPanel: React.FC<{
                             : "Enter its ISIN (a new instrument is saved with that ISIN)"}
                         </span>
                         <input
-                          type="text"
+                          disabled={loading || busy}                          type="text"
                           aria-label={`ISIN for ${q.label}`}
                           value={chosenIsin}
                           onChange={(e) =>
@@ -915,6 +919,7 @@ export const ColumnMappingPanel: React.FC<{
           <span className="text-[12px] text-[var(--cv-ink-muted)]">Checking the columns…</span>
         )}
       </div>
+      </fieldset>
     </section>
   );
 };

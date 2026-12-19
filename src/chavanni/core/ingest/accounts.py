@@ -1203,24 +1203,31 @@ def resolve_account(
             if row["holding_pattern"] == "joint" or acc.holding_pattern == "joint":
                 holders = _account_holder_pans(conn, int(row["id"]), row)
                 if person_pan not in holders:
-                    holder_text = ", ".join(mask_pan(p) for p in holders)
                     label = account_label(
                         row["institution"], row["external_id"], row["kind"]
                     )
-                    if manual:
+                    if manual and row["kind"] == "mf_folio" and len(holders) <= 1:
+                        # A folio a second person made joint by hand: ask them to confirm it again.
+                        pass
+                    elif manual:
+                        holder_text = ", ".join(mask_pan(p) for p in holders)
                         raise IngestionError(
                             f"Account {label} is a joint account of PAN {holder_text}; "
                             f"PAN {mask_pan(person_pan)} is not a holder. A joint account "
                             "can only be entered by its holders."
                         )
-                    if holder_warnings is not None:
-                        owner_text = mask_pan(owner_pan)
-                        holder_warnings.append(
-                            f"Account {label} is a joint account of PAN {holder_text}. "
-                            f"This file names PAN {mask_pan(person_pan)}, who is not a holder; "
-                            f"its rows are filed in the joint account under PAN {owner_text}."
-                        )
-                return acc, row
+                    else:
+                        if holder_warnings is not None:
+                            holder_text = ", ".join(mask_pan(p) for p in holders)
+                            owner_text = mask_pan(owner_pan)
+                            holder_warnings.append(
+                                f"Account {label} is a joint account of PAN {holder_text}. "
+                                f"This file names PAN {mask_pan(person_pan)}, who is not a holder; "
+                                f"its rows are filed in the joint account under PAN {owner_text}."
+                            )
+                        return acc, row
+                else:
+                    return acc, row
             if _is_real_account_number(conn, acc, row):
                 if not manual and _account_named_by_earlier_import(
                     conn, int(row["id"]), person_pan

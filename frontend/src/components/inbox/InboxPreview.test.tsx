@@ -393,3 +393,39 @@ describe("InboxPreview account owners", () => {
     expect((button as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+
+describe("InboxPreview while a preview is running", () => {
+  it("locks the PAN and account link fields and Commit", () => {
+    const prev = preview();
+    const batch = item(prev);
+    const s = state([batch], { "demat:Manual:MANUAL": "ABCDE1234F" });
+    s.previewing = true;
+    render(
+      <InboxPreview
+        s={s}
+        pans={pans}
+        accounts={[
+          {
+            id: 7,
+            kind: "demat",
+            institution: "Manual",
+            external_id: "OTHER",
+            owner_pan: "ABCDE1234F",
+            status: "active",
+          },
+        ]}
+        privacy={false}
+      />
+    );
+    expect(
+      (screen.getByLabelText("PAN for Manual MANUAL") as HTMLSelectElement).disabled
+    ).toBe(true);
+    expect(
+      (screen.getByLabelText("Link to existing account") as HTMLSelectElement).disabled
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: /Commit 1 transaction/ }) as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+});

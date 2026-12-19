@@ -125,6 +125,15 @@ export const HoldingDetailSummary: React.FC<{
 
 
 
+          {detail.holding.quality_note && (
+            <div
+              role="note"
+              className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] text-[12px] text-[var(--cv-ink-muted)] leading-snug"
+            >
+              {detail.holding.quality_note}
+            </div>
+          )}
+
           {detail.holding.kind === "sgb" && (
             <SgbDetailsPanel
               details={detail.holding.sgb_details}

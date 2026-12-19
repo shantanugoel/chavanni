@@ -195,6 +195,7 @@ export const InboxPreview: React.FC<{
                             {!isCustom ? (
                               <select
                                 aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
+                                disabled={previewing || committing}
                                 value={panIdFor(panMap[key] || "")}
                                 onChange={(e) => {
                                   if (e.target.value === "__custom__") {
@@ -231,6 +232,7 @@ export const InboxPreview: React.FC<{
                                       : "password"
                                   }
                                   aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
+                                  disabled={previewing || committing}
                                   autoComplete="off"
                                   value={panMap[key] || ""}
                                   onChange={(e) =>
@@ -275,6 +277,7 @@ export const InboxPreview: React.FC<{
                                 {pans.length > 0 && (
                                   <button
                                     type="button"
+                                    disabled={previewing || committing}
                                     onClick={() =>
                                       setCustomPanAccounts((p) => ({
                                         ...p,
@@ -304,6 +307,7 @@ export const InboxPreview: React.FC<{
                               <span>Link to existing account</span>
                               <select
                                 value={accountOverrides[key] ?? ""}
+                                disabled={previewing || committing}
                                 onChange={(e) =>
                                   linkAccount(
                                     key,

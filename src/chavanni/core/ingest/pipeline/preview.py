@@ -459,6 +459,62 @@ def preview_statement(
         return inst_row_cache[key]
     event_partners = parsed_event_partners(parsed.events)
     used_conflict_ids: set[int] = set()
+    linked_duplicate_rows: dict[int, int] = {}
+    linked_group_rows_cache: dict[tuple[int, tuple[int, ...]], list[sqlite3.Row]] = {}
+
+    def _same_trade_row(ev: object, row: sqlite3.Row) -> bool:
+        if str(row["event_type"]) != str(ev.event_type):  # type: ignore[attr-defined]
+            return False
+        if str(row["trade_date"]) != ev.trade_date.isoformat():  # type: ignore[attr-defined]
+            return False
+        if Decimal(str(row["quantity"])) != Decimal(str(ev.quantity)):  # type: ignore[attr-defined]
+            return False
+        if Decimal(str(row["amount"])) != Decimal(str(ev.amount)):  # type: ignore[attr-defined]
+            return False
+        ev_detail = getattr(ev, "detail", None) or {}
+        try:
+            row_detail = json.loads(str(row["detail"] or "{}"))
+        except (TypeError, ValueError):
+            row_detail = {}
+        ev_tid = str(ev_detail.get("trade_id") or "").strip().upper()
+        row_tid = str((row_detail or {}).get("trade_id") or "").strip().upper()
+        if ev_tid and row_tid and ev_tid != row_tid:
+            return False
+        return True
+
+    def _linked_isin_duplicate_row(
+        ev: object, acc_id: int | None, inst_group: tuple[int, ...] | None
+    ) -> sqlite3.Row | None:
+        """A Zerodha trade re-issued under the linked new ISIN is the same row, not a conflict."""
+        if parsed.source_kind != "zerodha_tradebook" or acc_id is None:
+            return None
+        if not inst_group or len(inst_group) <= 1:
+            return None
+        cache_key = (int(acc_id), tuple(int(i) for i in inst_group))
+        if cache_key not in linked_group_rows_cache:
+            marks = ",".join("?" for _ in inst_group)
+            linked_group_rows_cache[cache_key] = conn.execute(
+                f"""
+                SELECT le.id, le.instrument_id, le.event_type, le.trade_date, le.quantity,
+                       le.amount, le.detail, le.occurrence_index
+                FROM ledger_events le
+                WHERE le.account_id = ? AND le.source_kind = ? AND le.instrument_id IN ({marks})
+                  AND le.event_type != 'REVERSAL'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ledger_events rev
+                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+                  )
+                ORDER BY le.id
+                """,
+                (int(acc_id), parsed.source_kind, *inst_group),
+            ).fetchall()
+        occ = int(getattr(ev, "occurrence_index", 0))  # noqa: B009
+        for row in linked_group_rows_cache[cache_key]:
+            if int(row["occurrence_index"]) != occ:
+                continue
+            if _same_trade_row(ev, row):
+                return row
+        return None
 
     def _conflict_row_key(event_id: int) -> tuple[object, ...]:
         row = conn.execute(
@@ -590,6 +646,11 @@ def preview_statement(
         # Depository rows are settled against broker trades by the settlement rule, not matched
         # row by row here (issue #14).
         if inst_row is None or is_opening_only or ev.detail.get("cdsl_depository_txn"):
+            continue
+        linked_dup = _linked_isin_duplicate_row(ev, acc_id, inst_group)
+        if linked_dup is not None:
+            linked_duplicate_rows[row_idx] = int(linked_dup["id"])
+            used_conflict_ids.add(int(linked_dup["id"]))
             continue
         own_rows = (
             _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group)
@@ -775,6 +836,10 @@ def preview_statement(
                     f"Same transaction in covering folio {crow['institution']} · "
                     f"{crow['external_id']} (#{crow['id']})"
                 )
+        if status == "new" and row_idx in linked_duplicate_rows:
+            held_id = linked_duplicate_rows[row_idx]
+            status = "duplicate"
+            reason = f"Matches existing ledger event #{held_id}."
         if status == "new" and row_idx in picked:
             named, from_own_account = picked[row_idx]
             own_rows, other_rows = clash_rows[row_idx]
@@ -834,7 +899,11 @@ def preview_statement(
                 row_index=row_idx,
                 conflicting_event_id=conflicting_id,
                 clashing_event_ids=tuple(clashing),
-                held_duplicate=status == "duplicate" and not covering_duplicate,
+                held_duplicate=(
+                    status == "duplicate"
+                    and not covering_duplicate
+                    and row_idx not in linked_duplicate_rows
+                ),
                 held_event_id=held_id,
                 skipped_before=skipped_before_flag,
             )

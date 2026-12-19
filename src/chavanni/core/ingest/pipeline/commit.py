@@ -781,9 +781,15 @@ def _import_transaction(
         return active_count_cache[ckey]
 
     def _check_duplicate_is_held(diff: DiffEvent, acc_id: int, inst_id: int) -> None:
-        """Refuse a commit whose preview called a row a duplicate of a row that is gone now."""
+        """Refuse a commit whose preview called a row a duplicate of a row that is gone now.
+
+        When an equal row is still there (the PAN correction merged two blocks of the file into
+        one account, so the extra copy is now occurrence 1 of 1), the extra copy is written as
+        new by the normal loop instead of refusing the whole file.
+        """
         ev = diff.event
-        if ev.occurrence_index < _occurrences_held(acc_id, ev):
+        held = _occurrences_held(acc_id, ev)
+        if ev.occurrence_index < held or held > 0:
             return
         raise IngestionError("Commit refused: a duplicate row changed. Preview the file again.")
 
@@ -901,9 +907,30 @@ def _import_transaction(
         used_targets.add(target)
 
     replaced_ids = frozenset(replace_targets.values())
+
+    def _duplicate_row_is_now_new(diff: DiffEvent) -> bool:
+        """A preview duplicate whose occurrence now lies past the held copies is an extra copy."""
+        if diff.status != "duplicate":
+            return False
+        if not diff.held_duplicate:
+            return False
+        ev = diff.event
+        acc_id = account_ids.get(ev.account_key)
+        if acc_id is None:
+            return False
+        held = _occurrences_held(acc_id, ev)
+        if replaced_ids and ev.occurrence_index < held:
+            held -= sum(
+                r["id"] in replaced_ids
+                for r in _active_events_for_dedup(
+                    conn, preview.source_kind, acc_id, ev.dedup_key,
+                )
+            )
+        return ev.occurrence_index >= held
+
     for diff in preview.diff_events:
         ev = diff.event
-        if diff.status == "duplicate":
+        if diff.status == "duplicate" and not _duplicate_row_is_now_new(diff):
             continue
         is_dep_candidate = _is_depository_event(ev)
         if diff.status == "conflict":
@@ -1135,7 +1162,7 @@ def _import_transaction(
 
     inserted_event_ids: dict[int, int] = {}
     for diff in preview.diff_events:
-        if diff.status == "duplicate":
+        if diff.status == "duplicate" and not _duplicate_row_is_now_new(diff):
             continue
         action = "insert"
         if diff.status == "conflict":

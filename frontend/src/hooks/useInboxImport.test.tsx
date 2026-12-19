@@ -406,3 +406,99 @@ describe("column mapping previews keep the choices shown on screen", () => {
   });
 });
 
+
+
+describe("preview answers while a choice is being checked", () => {
+  it("ignores an older preview answer after a newer PAN choice", async () => {
+    const pending: Array<{ pan: string; resolve: (res: ImportPreviewResponse) => void }> = [];
+    const onPreview = vi.fn(
+      (form: FormData) =>
+        new Promise<ImportPreviewResponse>((resolve) => {
+          const confs = JSON.parse(String(form.get("pan_confirmations") ?? "{}"));
+          pending.push({ pan: confs[KEY] ?? "", resolve });
+        })
+    );
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["x"], "made-up.csv")]));
+    const opening = hook.result.current.handlePreview({
+      preventDefault: () => {},
+    } as React.FormEvent);
+    // The first preview has no PAN yet; resolve it with one account card.
+    expect(pending.length).toBe(1);
+    pending[0].resolve(previewOf(null));
+    await act(async () => {
+      await opening;
+    });
+    const card = KEY;
+    let first: Promise<void>;
+    let second: Promise<void>;
+    act(() => {
+      const firstChoice = hook.result.current.choosePan(card, ASHA);
+      first = hook.result.current.repreviewWithPanMap(firstChoice);
+    });
+    expect(pending.length).toBe(2);
+    act(() => {
+      const secondChoice = hook.result.current.choosePan(card, RAVI);
+      second = hook.result.current.repreviewWithPanMap(secondChoice);
+    });
+    expect(pending.length).toBe(3);
+    expect(hook.result.current.previewing).toBe(true);
+    const newer = previewOf(RAVI);
+    newer.conflict_count = 1;
+    pending[2].resolve(newer);
+    await act(async () => {
+      await second;
+    });
+    expect(hook.result.current.previewing).toBe(false);
+    expect(hook.result.current.batchItems[0].preview?.conflict_count).toBe(1);
+    const older = previewOf(ASHA);
+    older.conflict_count = 0;
+    pending[1].resolve(older);
+    await act(async () => {
+      await first;
+    });
+    expect(hook.result.current.batchItems[0].preview?.conflict_count).toBe(1);
+    expect(hook.result.current.panMap[card]).toBe(RAVI);
+  });
+
+  it("keeps the account card and its wrong PAN when the column matching changes", async () => {
+    const onPreview = vi.fn(async (form: FormData) => {
+      const confs = JSON.parse(String(form.get("pan_confirmations") ?? "{}"));
+      if (confs[KEY] === "BADPAN") {
+        throw new ApiError(400, "Invalid PAN format for Manual", "Invalid PAN format for Manual", {});
+      }
+      return previewOf(null);
+    });
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["x"], "mapped.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const id = hook.result.current.batchItems[0].id;
+    act(() => void hook.result.current.choosePan(KEY, "BADPAN"));
+    await act(async () =>
+      hook.result.current.previewWithMapping(id, { kind: "shares_etf", account_name: "Manual" })
+    );
+    expect(hook.result.current.batchItems[0].preview).not.toBeNull();
+    expect(hook.result.current.batchItems[0].preview?.unconfirmed_accounts.map((a) => a.account_key)).toContain(KEY);
+    expect(hook.result.current.panMap[KEY]).toBe("BADPAN");
+    const form = onPreview.mock.calls[onPreview.mock.calls.length - 1][0];
+    expect(JSON.parse(String(form.get("pan_confirmations") ?? "{}"))[KEY]).toBeUndefined();
+  });
+});

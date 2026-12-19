@@ -597,6 +597,7 @@ class _Replay:
                     raise IngestionError(
                         f"Import #{c.import_file_id} would have to be imported again for this undo, "
                         f"and {inst.name} is no longer the same instrument it was filed to. "
+                        f"Undo import #{c.import_file_id} first, then undo this one. "
                         "Nothing was changed."
                     )
         self._restore_accounts(c.account_states)
@@ -760,7 +761,8 @@ class _Replay:
             # account, so with the other imports gone it can disagree with the commit.
             raise IngestionError(
                 f"Import #{c.import_file_id} would have to be imported again for this undo, and it "
-                f"can no longer be imported the way it was: {_sentence(exc)} Nothing was changed."
+                f"can no longer be imported the way it was: {_sentence(exc)} "
+                f"Undo import #{c.import_file_id} first, then undo this one. Nothing was changed."
             ) from exc
         if c.statement.source_kind in REAL_STATEMENT_SOURCES:
             for key, target in c.account_ids.items():
@@ -1122,9 +1124,9 @@ def _no_copy_message(conn: sqlite3.Connection, file_id: int, *, shared_with: int
             "this undo can't be done safely. Nothing was changed."
         )
     return (
-        "Another import that shares an instrument with this one was saved before "
-        "Chavanni kept a copy of what each import contained, so this undo can't be "
-        "done safely. Nothing was changed."
+        f"Import #{file_id} shares an instrument with this one and was saved before "
+        "Chavanni kept a copy of what each import contained. "
+        f"Undo import #{file_id} first, then undo this one. Nothing was changed."
     )
 
 
@@ -1342,7 +1344,7 @@ def reverse_import_in_transaction(
     ):
         raise IngestionError(
             f"Import #{r[0]} has no saved copy of what it contained, so no undo can be done "
-            "safely. Nothing was changed."
+            f"safely. Undo import #{r[0]} first, then undo this one. Nothing was changed."
         )
     for part in _chunks(ids):
         marks = ",".join("?" * len(part))

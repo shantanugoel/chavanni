@@ -26,7 +26,6 @@ from casparser.types import (
 from ca_world import PAN_A, World
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.pipeline import commit_import, preview_import
-from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.corporate_actions import CorporateActionError, parse_draft
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.mutations import edit_event
@@ -319,21 +318,26 @@ def test_bonus_preview_reports_units_difference_and_never_says_count_twice(world
     inst = world.instrument()
     world.buy(world.acc_a, inst, "2025-05-01", "60", "12000")
     _bonus_credit(world, world.acc_a, inst, "2025-06-03", "100")
-    ledger = load_ledger(world.conn, as_of=date(2025, 6, 4))
-    draft = parse_draft(
-        instrument_id=inst,
-        action_kind="BONUS",
-        ex_date="2025-06-01",
-        record_date="2025-06-01",
-        allotment_date="2025-06-03",
-        ratio_num="1",
-        ratio_den="1",
-    )
-    preview = corp_actions.preview_action(ledger, instrument_id=inst, draft=draft)
-    text = " ".join(preview.warnings)
+    with world.client() as client:
+        res = client.post(
+            "/api/corporate-actions/preview",
+            json={
+                "instrument_id": inst,
+                "action_kind": "BONUS",
+                "ex_date": "2025-06-01",
+                "record_date": "2025-06-01",
+                "allotment_date": "2025-06-03",
+                "ratio_num": "1",
+                "ratio_den": "1",
+            },
+            headers={"Origin": "https://localhost"},
+        )
+        assert res.status_code == 200, res.text
+        preview = res.json()
+    text = " ".join(preview["warnings"])
     assert "may count it twice" not in text
     assert "60" in text and "100" in text and "statement" in text.lower()
-    assert preview.units_before == preview.units_after == D(160)
+    assert preview["units_before"] == preview["units_after"] == "160"
 
 
 def test_prefill_ratio_is_per_account_small_whole_numbers(world: World) -> None:

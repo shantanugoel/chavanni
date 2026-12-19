@@ -175,9 +175,9 @@ test("resizing across 1500px keeps focus, even in a form field, and Esc returns 
   await page.keyboard.press("Enter");
   const panel = page.locator("aside.cv-panel-slide");
   await expect(
-    panel.getByRole("button", { name: "Add split / bonus" })
+    panel.getByRole("button", { name: "Add corporate action" })
   ).toBeVisible();
-  await panel.getByRole("button", { name: "Add split / bonus" }).click();
+  await panel.getByRole("button", { name: "Add corporate action" }).click();
   const form = panel.getByRole("form", { name: "Add corporate action" });
   const field = form.getByLabel(/^(New shares|New units)( received)?$/).first();
   await field.focus();
@@ -213,7 +213,7 @@ test("opening a second row with the keyboard and pressing Esc returns focus to t
   await page.keyboard.press("Enter");
   const panel = page.getByRole("complementary", { name: secondName });
   await expect(
-    page.getByRole("complementary").filter({ has: page.getByRole("button", { name: "Add split / bonus" }) })
+    page.getByRole("complementary").filter({ has: page.getByRole("button", { name: "Add corporate action" }) })
   ).toBeVisible();
   await second.focus();
   await page.keyboard.press("Enter");
