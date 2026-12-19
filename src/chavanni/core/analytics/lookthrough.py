@@ -369,6 +369,28 @@ def _is_bond_like(name: str | None, ticker: str | None = None) -> bool:
     return bool(_BOND_RE.search(f"{name or ''} {ticker or ''}"))
 
 
+def _lookthrough_isin(ledger: Ledger, isin: str | None) -> str | None:
+    """Map an old linked ISIN to the surviving company ISIN so look-through joins them."""
+    valid = _valid_isin(isin)
+    if not valid:
+        return None
+    cache = ledger.memo.get("_lookthrough_isin_aliases")
+    if not isinstance(cache, dict):
+        cache = {}
+        resolution = ledger.memo.get("_link_resolution")
+        stored_isins = ledger.memo.get("_instrument_isins")
+        if resolution is not None and isinstance(stored_isins, dict):
+            for stored_id, code in stored_isins.items():
+                if not code:
+                    continue
+                survivor = resolution.survivor(int(stored_id))
+                inst = ledger.instruments.get(survivor)
+                if inst is not None and inst.isin:
+                    cache[str(code).strip().upper()] = str(inst.isin).strip().upper()
+        ledger.memo["_lookthrough_isin_aliases"] = cache
+    return cache.get(valid, valid)
+
+
 def _is_company_share(h: HoldingSummary) -> bool:
     """A direct holding follows the same listed-row rule; no-ISIN direct shares keep the name check."""
     if h.kind != "equity":
@@ -726,7 +748,7 @@ def _analyze_base(
             if _is_company_share(h):
                 covered_value += value
                 raw_isin = h.isin.strip().upper() if h.isin and h.isin.strip() else None
-                valid_isin = _valid_isin(h.isin)
+                valid_isin = _lookthrough_isin(ledger, h.isin)
                 if valid_isin:
                     key: tuple[object, ...] = ("isin", valid_isin)
                     label_isin = valid_isin
@@ -883,7 +905,7 @@ def _analyze_base(
                 row, fund_is_equity=(asset_class == "equity")
             )
             if row_kind == "share":
-                valid_isin = _valid_isin(row.holding_isin)
+                valid_isin = _lookthrough_isin(ledger, row.holding_isin)
                 raw_isin = (row.holding_isin or "").strip().upper() or None
                 if valid_isin:
                     key: tuple[object, ...] = ("isin", valid_isin)

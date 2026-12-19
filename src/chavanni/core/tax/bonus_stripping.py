@@ -197,6 +197,55 @@ def _as_decimal(value: Fraction) -> Decimal:
     return Decimal(value.numerator) / Decimal(value.denominator)
 
 
+def _claim_statement_credit(
+    *,
+    action: CorporateAction,
+    credit_units: Decimal,
+    account_id: int,
+    broker_accounts: Sequence[int],
+    effect_units: Mapping[tuple[int, int], Decimal],
+    explained: dict[tuple[int, int], Fraction],
+    at_credit: Fraction = Fraction(1),
+    at_effect: Fraction = Fraction(1),
+    final: Fraction = Fraction(1),
+) -> tuple[Decimal, Decimal, dict[int, Decimal]]:
+    """The ONE rule for which accounts' shares explain a statement credit.
+
+    A credit belongs first to the account the statement put it in and then to the same person's
+    broker accounts (where shares bought through a broker live). Each account's effect explains
+    credits up to its units, in date order; any surplus is attributed to the first account that
+    could explain it, and a remainder under one unit is dropped as whole-share rounding. Bonus
+    credits pass split factors so units are compared as of the credit date and reported as of the
+    day the bonus is credited. Returns (linked units, remaining units, compared units per account).
+    """
+    left = Fraction(credit_units) / at_credit
+    compared: dict[int, Fraction] = {}
+    surplus_account = account_id
+    for aid in (account_id, *broker_accounts):
+        key = (action.id, aid)
+        units = Fraction(effect_units.get(key, ZERO)) / at_effect
+        if units <= 0:
+            continue
+        if not compared:
+            surplus_account = aid
+        used = explained.get(key, Fraction(0))
+        linked_here = min(left, max(Fraction(0), units - used))
+        explained[key] = used + linked_here
+        left -= linked_here
+        compared[aid] = linked_here
+    if left:
+        compared[surplus_account] = compared.get(surplus_account, Fraction(0)) + left
+    remaining = _as_decimal(left * at_credit)
+    linked = credit_units - remaining
+    if remaining < ONE:
+        remaining = ZERO
+    return (
+        linked,
+        remaining,
+        {aid: _as_decimal(units * final) for aid, units in compared.items() if units},
+    )
+
+
 def statement_bonus_credit_action(
     *,
     credit_date: date,
@@ -240,34 +289,19 @@ def statement_bonus_credit_action(
     credited_on = action.allotment_date or action.ex_date
     at_credit = _split_factor(action, actions, credit_date)
     at_effect = _split_factor(action, actions, min(credit_date, credited_on))
-    left = Fraction(credit_units) / at_credit
-    compared: dict[int, Fraction] = {}
-    surplus_account = account_id
-    for aid in (account_id, *broker_accounts):
-        key = (action.id, aid)
-        units = Fraction(effect_units.get(key, ZERO)) / at_effect
-        if units <= 0:
-            continue
-        if not compared:
-            surplus_account = aid
-        used = explained.get(key, Fraction(0))
-        linked_here = min(left, max(Fraction(0), units - used))
-        explained[key] = used + linked_here
-        left -= linked_here
-        compared[aid] = linked_here
-    if left:
-        compared[surplus_account] = compared.get(surplus_account, Fraction(0)) + left
-    remaining = _as_decimal(left * at_credit)
-    linked = credit_units - remaining
-    if remaining < ONE:
-        remaining = ZERO
     final = _split_factor(action, actions, credited_on)
-    return (
-        action,
-        linked,
-        remaining,
-        {aid: _as_decimal(units * final) for aid, units in compared.items() if units},
+    linked, remaining, compared = _claim_statement_credit(
+        action=action,
+        credit_units=credit_units,
+        account_id=account_id,
+        broker_accounts=broker_accounts,
+        effect_units=effect_units,
+        explained=explained,
+        at_credit=at_credit,
+        at_effect=at_effect,
+        final=final,
     )
+    return action, linked, remaining, compared
 
 
 def unlinked_statement_bonus_credits(
@@ -361,6 +395,9 @@ def match_tax_outcome(
         match.instrument_id,
         fmv_2018_per_unit=getattr(match, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(match, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            match, "fmv_2018_source_instrument_id", None
+        ),
     )
     if (
         decision.section == "112A"
@@ -860,6 +897,7 @@ def apply_bonus_stripping_day(
     owner_pan: str | None,
     day: date,
     actions: list[CorporateAction],
+    extra_bonus_actions: Sequence[CorporateAction] = (),
     closed_matches: list[ClosedLotMatch],
     day_match_indices: list[int],
     lots_by_acc: dict[int, object],
@@ -923,7 +961,14 @@ def apply_bonus_stripping_day(
     if inst is None or not bonus_stripping_applies(inst.effective_kind, day):
         return []
     bonus_actions = sorted(
-        [ca for ca in actions if ca.action_kind == "BONUS" and ca.ex_date <= day],
+        [
+            ca
+            for ca in (
+                *[ca for ca in actions if ca.action_kind == "BONUS"],
+                *[ca for ca in extra_bonus_actions if ca.action_kind == "BONUS"],
+            )
+            if ca.ex_date <= day
+        ],
         key=_effective_sort_key,
     )
     remaining_by_event = statement_credit_remaining or {}
@@ -1056,7 +1101,9 @@ def apply_bonus_stripping_day(
         if unknown_note:
             slot["unknown_notes"].append(unknown_note)
 
-    actions_for_note = list(ledger.corporate_actions.get(instrument_id, []))
+    actions_for_note = list(ledger.corporate_actions.get(instrument_id, [])) + [
+        ca for ca in extra_bonus_actions if ca not in ledger.corporate_actions.get(instrument_id, [])
+    ]
     seen_transfer_gone: set[tuple[int, int]] = set()
 
     for idx in day_match_indices:

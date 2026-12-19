@@ -885,6 +885,7 @@ export const App: React.FC = () => {
               privacy={privacy}
               accounts={meta?.accounts || []}
               onNavigate={navigateQualityPath}
+              onChanged={refreshData}
             />
           )}
 

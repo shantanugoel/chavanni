@@ -72,6 +72,8 @@ from chavanni.core.ingest.pipeline.common import (
     _user_suppressed_count_for_dedup,
     number_repeated_rows,
 )
+from chavanni.core.ledger.action_notes import share_action_statement_notes
+from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
@@ -91,6 +93,28 @@ from chavanni.core.log_redaction import redact_text
 from chavanni.core.secrets import get_secret, list_secret_names
 from chavanni.core.tax.bonus_stripping import statement_bonus_preview_messages
 
+
+def _with_corporate_action_counterparts(conn: sqlite3.Connection, ids: set[int]) -> set[int]:
+    """Include both sides of any live merger/demerger touching these instruments."""
+    out = {int(i) for i in ids}
+    changed = True
+    while changed and out:
+        changed = False
+        part = sorted(out)
+        marks = ",".join("?" * len(part))
+        for r in conn.execute(
+            f"""
+            SELECT instrument_id, new_instrument_id FROM corporate_actions
+            WHERE retired_at IS NULL
+              AND (instrument_id IN ({marks}) OR new_instrument_id IN ({marks}))
+            """,
+            (*part, *part),
+        ):
+            for value in (r["instrument_id"], r["new_instrument_id"]):
+                if value is not None and int(value) not in out:
+                    out.add(int(value))
+                    changed = True
+    return out
 
 def _format_mismatch_error(parser: str, exc: IngestionError) -> bool:
     """True when a parser's failure means the file is not that format at all."""
@@ -405,6 +429,14 @@ def preview_statement(
     ignored_list = list_ignored_instruments(conn)
     ignored_ev_counts: dict[str, int] = {}
     ignored_inst_keys: set[str] = set()
+    link_groups = link_resolution(conn)
+    group_cache: dict[int, tuple[int, ...]] = {}
+
+    def _group_for(iid: int) -> tuple[int, ...]:
+        if iid not in group_cache:
+            group_cache[iid] = link_groups.group_of(iid)
+        return group_cache[iid]
+
     inst_row_cache: dict[tuple[object, ...], sqlite3.Row | None] = {}
 
     def _cached_inst_row(inst: object) -> sqlite3.Row | None:
@@ -522,6 +554,7 @@ def preview_statement(
         acc_id = existing_acc_ids.get(ev.account_key)
         eff_pan = effective_pan_by_key.get(ev.account_key)
         inst_row = _cached_inst_row(inst)
+        inst_group = _group_for(int(inst_row["id"])) if inst_row is not None else None
         if ignored_list and (
             match_ignored_instrument(
                 ignored_list,
@@ -575,6 +608,7 @@ def preview_statement(
                 acc,
                 ev,
                 existing_acc_ids.get(ev.account_key),
+                group_ids=inst_group,
             )
             cover_rows_cache[row_idx] = cover_rows
             if cover_rows:
@@ -622,6 +656,7 @@ def preview_statement(
         held_id: int | None = None
         skipped_before_flag = False
         inst_row = _cached_inst_row(inst)
+        inst_group = _group_for(int(inst_row["id"])) if inst_row is not None else None
 
         ignored_hit = match_ignored_instrument(
             ignored_list,
@@ -723,6 +758,7 @@ def preview_statement(
                     acc,
                     ev,
                     existing_acc_ids.get(ev.account_key),
+                    group_ids=inst_group,
                 )
             if cover_rows:
                 crow = cover_rows[0]
@@ -742,7 +778,9 @@ def preview_statement(
             and not is_opening_only
             and not ev.detail.get("cdsl_depository_txn")
         ):
-            srows = _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev)
+            srows = _same_day_conflicts(
+                conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group
+            )
 
         # Depository rows are settled against broker trades by the settlement rule, not matched
         # row by row here (issue #14).
@@ -753,7 +791,9 @@ def preview_statement(
             and not is_opening_only
             and not ev.detail.get("cdsl_depository_txn")
         ):
-            crows = _cross_source_conflicts(conn, eff_pan, int(inst_row["id"]), acc_id, ev)
+            crows = _cross_source_conflicts(
+                conn, eff_pan, int(inst_row["id"]), acc_id, ev, group_ids=inst_group
+            )
 
         if status == "new" and (srows or crows):
             chosen, from_same_day, clashing = _pick_conflict_row(srows, crows)
@@ -1077,11 +1117,15 @@ def _preview_depository_groups(
                 row.pan,
                 int(existing["id"]) if existing is not None else None,
             )
-    relevant_ids = {
-        int(row.instrument_id)
-        for row in incoming_rows
-        if row.instrument_id is not None
-    } | {int(iid) for _pan, iid in potential.values() if iid is not None}
+    relevant_ids = _with_corporate_action_counterparts(
+        conn,
+        {
+            int(row.instrument_id)
+            for row in incoming_rows
+            if row.instrument_id is not None
+        }
+        | {int(iid) for _pan, iid in potential.values() if iid is not None},
+    )
     dry_confirmations: dict[str, str] = {}
     overrides = account_overrides or {}
     pins = account_pins or {}
@@ -1105,6 +1149,7 @@ def _preview_depository_groups(
             row = _find_existing_instrument(conn, inst)
             if row is not None:
                 existing_ids.add(int(row["id"]))
+        existing_ids = _with_corporate_action_counterparts(conn, existing_ids)
         before_ledger = (
             load_ledger(conn, as_of=as_of, instrument_ids=sorted(existing_ids))
             if existing_ids and not already_imported
@@ -1119,6 +1164,7 @@ def _preview_depository_groups(
                     row = _find_existing_instrument(conn, inst)
                     if row is not None:
                         ids.add(int(row["id"]))
+                ids = _with_corporate_action_counterparts(conn, ids)
                 after_ledger = (
                     load_ledger(conn, as_of=as_of, instrument_ids=sorted(ids)) if ids else None
                 )
@@ -1512,6 +1558,16 @@ def _preview_depository_groups(
             if add_ledger is not None:
                 for text in statement_bonus_preview_messages(add_ledger):
                     if text not in before_messages:
+                        warnings.append(text)
+            before_share_notes = (
+                set(share_action_statement_notes(before_ledger, replay_lots(before_ledger)))
+                if before_ledger is not None
+                else set()
+            )
+            if add_ledger is not None:
+                add_rep_for_notes = replay_lots(add_ledger)
+                for text in share_action_statement_notes(add_ledger, add_rep_for_notes):
+                    if text not in before_share_notes:
                         warnings.append(text)
 
         settled_stored = [

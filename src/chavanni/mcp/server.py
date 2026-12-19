@@ -149,6 +149,10 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         pans={p: info for p, info in ledger.pans.items() if p in allowed_pans},
         accounts=accounts,
         events=[e for e in ledger.events if e.account_id in accounts],
+        moved_rows={i: e for i, e in ledger.moved_rows.items() if e.account_id in accounts},
+        statement_action_records=tuple(
+            record for record in ledger.statement_action_records if record[0] in accounts
+        ),
         settlement_remainders={
             eid: e for eid, e in ledger.settlement_remainders.items() if e.account_id in accounts
         },
@@ -1239,7 +1243,7 @@ def create_mcp_server(
         eff_pan = _resolve_pan(ledger, pan)
         out = []
         skipped = 0
-        for ev in reversed(ledger.events):
+        for ev in reversed(ledger.listed_events):
             acc = ledger.accounts[ev.account_id]
             inst = ledger.instruments[ev.instrument_id]
             if eff_pan and acc.owner_pan != eff_pan:

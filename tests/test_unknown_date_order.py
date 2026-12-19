@@ -6,6 +6,7 @@ All PANs, names and statements are made up. Expected figures are worked out by h
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -2272,3 +2273,30 @@ def test_units_that_moved_away_and_back_are_in_doubt_once_per_queue(entered):
     assert _held(rep) == D("30")
     assert report.rows == []
     assert sum(r.units for r in report.incomplete_rows) == D("20")
+
+
+# --------------------------------------------------------------------------------------
+# Together with mergers and demergers (issue #26)
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["MERGER", "DEMERGER"])
+@pytest.mark.parametrize("undated", [False, True])
+def test_undated_units_stay_in_doubt_after_a_merger_or_demerger(kind: str, undated: bool):
+    b = Book()
+    demat = b.account("D001", kind="demat", institution="CDSL")
+    old, new = b.instrument(), b.instrument(name="New Company")
+    b.event("BUY", "2025-01-10", "30", "300", acc=demat, inst=old, price="10")
+    if undated:
+        _opening(b, demat, old, "2025-03-31", "100")
+    else:
+        b.event("BUY", "2025-03-31", "70", "700", acc=demat, inst=old, price="10")
+    b.action(old, kind, "2025-04-15", "1", "1")
+    detail = {"new_cost_pct": "40"} if kind == "DEMERGER" else {}
+    b.actions[old] = [replace(b.actions[old][0], new_instrument_id=new, detail=detail)]
+    b.event("SELL", "2025-06-02", "50", "1250", acc=demat, inst=new, price="25")
+    _ledger, rep, report = _run_book(b)
+    assert sum(lot.remaining_units for lot in rep.open_lots if lot.instrument_id == new) == D("50")
+    known = sum(r.units for r in report.rows)
+    unknown = sum(r.units for r in report.incomplete_rows)
+    assert (known, unknown) == ((D("0"), D("50")) if undated else (D("50"), D("0")))

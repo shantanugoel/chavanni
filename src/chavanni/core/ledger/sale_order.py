@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from chavanni.core.ledger.models import ZERO, ClosedLotMatch, CorporateAction, Ledger, OpenLot
-from chavanni.core.ledger.moves import lot_queue_date
+from chavanni.core.ledger.moves import lot_order_key, lot_queue_date
 from chavanni.core.ledger.quality import (
     UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
     UNKNOWN_ORDER_NOTE,
@@ -55,7 +55,8 @@ class SaleSlice:
     full_lot: bool
     recorded_on: date | None
     carried: bool
-    # The incoming row of the matched move that brought the lot to this account.
+    # The incoming row of the matched move that brought the lot to this account, or the id of the
+    # merger or demerger that brought it to this company.
     moved_in: int | None = None
 
 
@@ -74,6 +75,81 @@ class StatementUnits:
     entered_on: date | None
     # They can't have been in the account before this day: an earlier statement lacks them.
     not_before: date | None
+
+
+@dataclass(slots=True)
+class SaleBook:
+    """A person's disposals of one company's share, in the order in which the replay made them."""
+
+    instrument_id: int
+    slices: list[SaleSlice]
+    added: list[StatementUnits]
+    same_demat: Callable[[int, int], bool]
+
+
+class Companies:
+    """How units of one company's share count in another's, by the splits and mergers between."""
+
+    def __init__(self, ledger: Ledger, skipped_actions: Iterable[int] = ()) -> None:
+        self.ledger = ledger
+        self._came_from: dict[int, list[tuple[int, CorporateAction]]] = defaultdict(list)
+        self._became: dict[int, list[tuple[int, CorporateAction]]] = defaultdict(list)
+        skipped = set(skipped_actions)
+        for instrument_id, actions in ledger.corporate_actions.items():
+            for ca in actions:
+                if (
+                    ca.action_kind in ("MERGER", "DEMERGER")
+                    and ca.new_instrument_id is not None
+                    and ca.id not in skipped
+                    and min(ca.ratio_num, ca.ratio_den) > ZERO
+                ):
+                    self._came_from[int(ca.new_instrument_id)].append((instrument_id, ca))
+                    self._became[instrument_id].append((int(ca.new_instrument_id), ca))
+        self._not_before: dict[tuple[int, int, date], date | None] = {}
+
+    def sources(self, instrument_id: int, day: date) -> dict[int, list[tuple[int, CorporateAction]]]:
+        """The companies whose shares may have become this one's by `day`, with the way back."""
+        found: dict[int, list[tuple[int, CorporateAction]]] = {}
+        todo: list[tuple[int, date, list[tuple[int, CorporateAction]]]] = [(instrument_id, day, [])]
+        while todo:
+            current, until, way = todo.pop(0)
+            for source, ca in self._came_from[current]:
+                if ca.ex_date <= until and source not in found and source != instrument_id:
+                    found[source] = [*way, (source, ca)]
+                    todo.append((source, ca.ex_date, found[source]))
+        return found
+
+    def became(self, instrument_id: int) -> Sequence[tuple[int, CorporateAction]]:
+        return self._became[instrument_id]
+
+    def splits(self, instrument_id: int, start: date, end: date) -> Decimal:
+        """Units on `end` for one unit on `start`."""
+        return _split_scale(self.ledger.corporate_actions.get(instrument_id, ()), start, end)
+
+    def back(
+        self, instrument_id: int, day: date, way: Sequence[tuple[int, CorporateAction]], end: date
+    ) -> Decimal:
+        """Units of the last company of `way` on `end` for one unit of this one on `day`."""
+        scale = Decimal("1")
+        with localcontext() as ctx:
+            ctx.prec = 60
+            for source, ca in way:
+                scale *= self.splits(instrument_id, day, ca.ex_date) * ca.ratio_den / ca.ratio_num
+                instrument_id, day = source, ca.ex_date
+            return scale * self.splits(instrument_id, day, end)
+
+    def not_before(self, extra: StatementUnits, instrument_id: int) -> date | None:
+        """The first day on which the units may have been there as another company's shares."""
+        key = (extra.account_id, instrument_id, extra.statement_day)
+        if key not in self._not_before:
+            self._not_before[key] = statement_not_before(self.ledger, *key)
+        days = [day for day in (extra.not_before, self._not_before[key]) if day is not None]
+        return max(days, default=None)
+
+
+def arrival_id(instrument_id: int, day: date) -> int:
+    """`moved_in` of the lots that a merger or demerger brought to a company on one day."""
+    return -(instrument_id * 10_000_000 + day.toordinal())
 
 
 def statement_not_before(
@@ -125,6 +201,13 @@ def _part(lot: OpenLot, units: Decimal) -> OpenLot:
     return part
 
 
+def _comes_first(lot: OpenLot, own: OpenLot) -> bool:
+    """Whether another account's lot leaves before an own one; on one day `own` goes first."""
+    if lot.fifo_key and own.fifo_key:
+        return lot_order_key(lot) < lot_order_key(own)  # e.g. both came through one merger
+    return lot_queue_date(lot) < lot_queue_date(own)
+
+
 def put_oldest_first(
     own: deque[OpenLot], other: deque[OpenLot], units: Decimal, next_lot_id: list[int]
 ) -> tuple[deque[OpenLot], deque[OpenLot]]:
@@ -147,9 +230,7 @@ def put_oldest_first(
     borrowed = ZERO
     left = wanted
     while left > ZERO:
-        from_other = bool(other) and (
-            not own or lot_queue_date(other[0]) < lot_queue_date(own[0])
-        )
+        from_other = bool(other) and (not own or _comes_first(other[0], own[0]))
         queue = other if from_other else own
         if not queue:
             break
@@ -182,7 +263,10 @@ def put_oldest_first(
             next_lot_id[0] -= 1
     own.extendleft(reversed(front))
     if returned:
-        other = deque(sorted([*other, *returned], key=lot_queue_date))
+        other = deque([*other, *returned])
+        # Ordinary purchases of one day stay as they are: row numbers depend on the import order.
+        moved = any(lot.fifo_key for lot in other)
+        other = deque(sorted(other, key=lot_order_key if moved else lot_queue_date))
     return own, other
 
 
@@ -374,12 +458,14 @@ def mark_undated_still_held(
     return _mark(slices, undated, in_doubt) if undated else slices
 
 
-def _direct(extra: StatementUnits, same_demat: Callable[[int, int], bool]):
+def _direct(
+    extra: StatementUnits, same_demat: Callable[[int, int], bool], not_before: date | None
+):
     """Whether a slice of a sale before the statement could have been one of its units."""
 
     def could_fill(sl: SaleSlice) -> bool:
         day = sl.match.sell_date
-        if extra.not_before is not None and min(sl.queued_on, day) < extra.not_before:
+        if not_before is not None and min(sl.queued_on, day) < not_before:
             return False
         if extra.entered_on is not None and extra.entered_on >= min(sl.queued_on, day):
             return False
@@ -391,25 +477,33 @@ def _direct(extra: StatementUnits, same_demat: Callable[[int, int], bool]):
 def keep_sold_units_undated(
     lot: OpenLot,
     extra: StatementUnits,
-    sold: Sequence[SaleSlice],
-    same_demat: Callable[[int, int], bool],
-    actions: Sequence[CorporateAction],
+    books: Sequence[SaleBook],
+    companies: Companies,
     next_lot_id: list[int],
 ) -> list[OpenLot]:
     """A statement's lot whose entered date is older than sales that the records already have.
 
     Those sales took the old units first, so as many of the units on the statement are really
-    younger ones. Which ones is only known once the purchase is its own transaction.
+    younger ones. Which ones is only known once the purchase is its own transaction. The sales may
+    be of a company whose shares became these (`books` ends with the share's own sales).
     """
-    could_fill = _direct(extra, same_demat)
-    units = sum(
-        (
-            sl.match.units * _split_scale(actions, sl.match.sell_date, extra.statement_day)
-            for sl in sold
-            if could_fill(sl)
-        ),
-        ZERO,
-    )
+    units = ZERO
+    ways = companies.sources(lot.instrument_id, extra.statement_day)
+    for book in books:
+        own = book.instrument_id == lot.instrument_id
+        if not own and book.instrument_id not in ways:
+            continue
+        could_fill = _direct(
+            extra,
+            book.same_demat,
+            extra.not_before if own else companies.not_before(extra, book.instrument_id),
+        )
+        way = [] if own else ways[book.instrument_id]
+        for sl in book.slices:
+            if could_fill(sl):
+                units += sl.match.units / companies.back(
+                    lot.instrument_id, extra.statement_day, way, sl.match.sell_date
+                )
     if units <= _DUST:
         return [lot]
     unknown = lot if lot.remaining_units - units <= _DUST else _part(lot, units)
@@ -427,76 +521,175 @@ def keep_sold_units_undated(
     return [lot, undated]
 
 
+@dataclass(frozen=True, slots=True)
+class _Part:
+    """Units in doubt among the lots that one transfer, merger or demerger brought somewhere."""
+
+    instrument_id: int
+    account_id: int
+    day: date
+    units: Decimal
+    # What a transfer brought: the lots' `moved_in`, and how many units of which purchase are in
+    # doubt themselves. None and nothing for units that an action may have brought besides: they
+    # push back every lot that came that day or later.
+    row: int | None = None
+    units_of: Mapping[int, Decimal] = field(default_factory=dict)
+
+    def has(self, sl: SaleSlice, same_demat: Callable[[int, int], bool]) -> bool:
+        there = sl.queued_on >= self.day if self.row is None else sl.moved_in == self.row
+        return there and _near(sl, self.account_id, same_demat)
+
+
+def _after_actions(part: _Part, companies: Companies) -> list[_Part]:
+    """The same units in the shares of every company that this one's became later."""
+    out: list[_Part] = []
+    for company, ca in companies.became(part.instrument_id):
+        # Rows of a day come after its mergers and demergers, what another action brought before.
+        if ca.ex_date < part.day or (ca.ex_date == part.day and (part.row or 0) > 0):
+            continue
+        scale = companies.splits(part.instrument_id, part.day, ca.ex_date) * (
+            ca.ratio_num / ca.ratio_den
+        )
+        out.append(
+            replace(
+                part,
+                instrument_id=company,
+                row=None if part.row is None else arrival_id(company, ca.ex_date),
+                day=ca.ex_date,
+                units=part.units * scale,
+                units_of={lot: units * scale for lot, units in part.units_of.items()},
+            )
+        )
+    return out
+
+
+def _parts_of_other_companies(
+    extra: StatementUnits,
+    home: int,
+    sources: Mapping[int, Sequence[tuple[int, CorporateAction]]],
+    companies: Companies,
+) -> list[_Part]:
+    """A statement's units may have been there at a demerger, and the other company's with them."""
+    out: list[_Part] = []
+    for company, way in ((home, ()), *sources.items()):
+        first = extra.not_before if company == home else companies.not_before(extra, company)
+        for other, ca in companies.became(company):
+            if (
+                other == home
+                or other in sources
+                or ca.ex_date > extra.statement_day
+                or (first is not None and first >= ca.ex_date)
+                or (extra.entered_on is not None and extra.entered_on >= ca.ex_date)
+            ):
+                continue
+            units = extra.units * companies.back(home, extra.statement_day, way, ca.ex_date)
+            units = units * ca.ratio_num / ca.ratio_den
+            out.append(_Part(other, extra.account_id, ca.ex_date, units))
+    return out
+
+
 def mark_sales_before_statements(
-    slices: Sequence[SaleSlice],
-    added: Sequence[StatementUnits],
-    same_demat: Callable[[int, int], bool],
-    actions: Sequence[CorporateAction],
-    moves: Mapping[int, int],
-) -> list[SaleSlice]:
+    books: Sequence[SaleBook], companies: Companies, moves: Mapping[int, tuple[int, int]]
+) -> None:
     """Sales before a statement that shows more units than the records: those may be older.
 
     The units stay where the replay added them, on the statement's day. `moves` gives the incoming
-    row of every matched move: what a move may have taken, the receiver may have sold later.
+    row of every matched move and its account: what a move may have taken, the receiver may have
+    sold later. `books` are one person's, each company after the ones its shares came from: what
+    is in doubt about a share stays so when a merger or demerger makes it another company's.
     """
-    by_sale: dict[int, list[SaleSlice]] = defaultdict(list)
-    position: dict[int, int] = {}
-    for idx, sl in enumerate(slices):
-        by_sale[sl.match.sell_event_id].append(sl)
-        position.setdefault(sl.match.sell_event_id, idx)
-    out: list[SaleSlice] = []
+    added = [
+        (book.instrument_id, extra, companies.sources(book.instrument_id, extra.statement_day))
+        for book in books
+        for extra in book.added
+    ]
+    if not added:
+        return
     in_doubt = InDoubt()
-    # What each move may have taken of a statement's units, by statement row: the move's incoming
-    # row, its day, and how many units of which purchase are in doubt.
-    moved: dict[int, list[tuple[int, date, dict[int, Decimal]]]] = defaultdict(list)
-    for event_id, sale in by_sale.items():
-        day = sale[0].match.sell_date
-        undated: list[_Undated] = []
-        for extra in added:
-            before = position[event_id] < extra.sales_before
-            scale = _split_scale(actions, extra.statement_day, day)
-            # The account's own queue, and the part of every move: each one counts by itself.
-            ways = [(_direct(extra, same_demat), extra.units * scale)] if before else []
-            for row, move_day, units_of in moved[extra.event_id]:
-                factor = _split_scale(actions, move_day, day)
-                # The units in doubt themselves, and as many at the end of the receiver's sale.
-                ways += [
-                    (
-                        lambda sl, _row=row, _lot=lot: sl.moved_in == _row
-                        and _purchase(sl) == _lot,
-                        units * factor,
-                    )
-                    for lot, units in units_of.items()
-                ]
-                ways.append(
-                    (
-                        lambda sl, _row=row: sl.moved_in == _row,
-                        sum(units_of.values(), ZERO) * factor,
-                    )
-                )
-            undated += [
-                _Undated(
-                    extra.event_id,
-                    units,
-                    # Units that moved can push one lot back in several queues, so after a move
-                    # only the limit per sale holds.
-                    UNLIMITED if moved[extra.event_id] else extra.units,
-                    could_fill,
-                    UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
-                    scale,
-                )
-                for could_fill, units in ways
-                if any(map(could_fill, sale))
-            ]
-        if not undated:
-            out.extend(sale)
+    parts: dict[int, dict[int, list[_Part]]] = defaultdict(lambda: defaultdict(list))
+    for home, extra, sources in added:
+        for part in _parts_of_other_companies(extra, home, sources, companies):
+            parts[part.instrument_id][extra.event_id].append(part)
+    for book in books:
+        here, near = book.instrument_id, book.same_demat
+        in_parts = parts[here]
+        relevant = [
+            (home, extra, sources.get(here))
+            for home, extra, sources in added
+            if home == here or here in sources or extra.event_id in in_parts
+        ]
+        if not relevant:
             continue
-        marked: dict[int, dict[int, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
-        out.extend(_mark(sale, undated, in_doubt, marked))
-        if event_id in moves:
-            for source, units_of in marked.items():
-                moved[source].append((moves[event_id], day, units_of))
-    return out
+        by_sale: dict[int, list[SaleSlice]] = defaultdict(list)
+        position: dict[int, int] = {}
+        for idx, sl in enumerate(book.slices):
+            by_sale[sl.match.sell_event_id].append(sl)
+            position.setdefault(sl.match.sell_event_id, idx)
+        out: list[SaleSlice] = []
+        for event_id, sale in by_sale.items():
+            day = sale[0].match.sell_date
+            undated: list[_Undated] = []
+            for home, extra, way in relevant:
+                scale = Decimal("1")
+                # The account's own queue, and the part of every move: each one counts by itself.
+                ways: list[tuple[Callable[[SaleSlice], bool], Decimal]] = []
+                if home == here:
+                    before = position[event_id] < extra.sales_before
+                else:
+                    # Also after the statement: it doesn't list this company's units.
+                    before = way is not None
+                if before:
+                    scale = companies.back(home, extra.statement_day, way or (), day)
+                    first = extra.not_before if home == here else companies.not_before(extra, here)
+                    ways.append((_direct(extra, near, first), extra.units * scale))
+                moved = False
+                for part in in_parts.get(extra.event_id, ()):
+                    factor = companies.splits(here, part.day, day)
+                    moved = moved or part.row is not None
+                    # The units in doubt themselves, and as many at the end of the receiver's sale.
+                    ways += [
+                        (
+                            lambda sl, _part=part, _lot=lot, _near=near: _part.has(sl, _near)
+                            and _purchase(sl) == _lot,
+                            units * factor,
+                        )
+                        for lot, units in part.units_of.items()
+                    ]
+                    ways.append(
+                        (lambda sl, _part=part, _near=near: _part.has(sl, _near), part.units * factor)
+                    )
+                undated += [
+                    _Undated(
+                        extra.event_id,
+                        units,
+                        # Units that moved can push one lot back in several queues, so after a
+                        # move only the limit per sale holds.
+                        UNLIMITED if moved else extra.units,
+                        could_fill,
+                        UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
+                        scale if before else units / extra.units,
+                    )
+                    for could_fill, units in ways
+                    if any(map(could_fill, sale))
+                ]
+            if not undated:
+                out.extend(sale)
+                continue
+            marked: dict[int, dict[int, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+            out.extend(_mark(sale, undated, in_doubt, marked))
+            if event_id in moves:
+                row, account_id = moves[event_id]
+                for source, units_of in marked.items():
+                    in_parts[source].append(
+                        _Part(
+                            here, account_id, day, sum(units_of.values(), ZERO), row, dict(units_of)
+                        )
+                    )
+        book.slices = out
+        for event_id, moved_parts in in_parts.items():
+            for part in moved_parts:
+                for later in _after_actions(part, companies):
+                    parts[later.instrument_id][event_id].append(later)
 
 
 def _split_scale(actions: Sequence[CorporateAction], start: date, end: date) -> Decimal:

@@ -122,7 +122,7 @@ console.log(JSON.stringify({
     got = json.loads(out.stdout)
     assert got == {
         "demergerWord": "demerger",
-        "demergerEditable": False,
+        "demergerEditable": True,
         "bonusEditable": True,
         "maxDate": "2027-01-17",
         "shareWord": "share",
@@ -379,7 +379,7 @@ console.log(JSON.stringify({
         text=True,
         check=True,
     )
-    assert json.loads(out.stdout) == {"kind": "demerger", "editable": False}
+    assert json.loads(out.stdout) == {"kind": "demerger", "editable": True}
 
 
 # ---------------------------------------------------------------------------------------

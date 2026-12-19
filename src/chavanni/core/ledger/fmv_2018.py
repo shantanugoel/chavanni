@@ -24,6 +24,10 @@ from functools import lru_cache
 from importlib import resources
 
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ledger.isin_history import (
+    instrument_group_ids,
+    stored_instrument_on_date,
+)
 
 FMV_DATA_FILE = "fmv_2018_01_31.csv"
 # SHA-256 of the shipped CSV. The build script prints it when rebuilding the file; the test suite
@@ -206,8 +210,22 @@ def fmv_2018_source_label(source: str | None) -> str | None:
 
 
 def set_user_fmv_2018(conn: sqlite3.Connection, instrument_id: int, fmv: Decimal) -> None:
-    """Store the 31-Jan-2018 value the user entered. Price syncs and import undo never overwrite it."""
+    """Store the 31-Jan-2018 value the user entered. Price syncs and import undo never overwrite it.
+
+    Linked shares have one value for the ISIN the share had on 31 Jan 2018; setting or clearing
+    works on the whole linked group, never one stored id (issue #26, B3/B6).
+    """
+    from datetime import date
+
+    target = stored_instrument_on_date(conn, int(instrument_id), date(2018, 1, 31))
+    group = instrument_group_ids(conn, int(instrument_id))
     with write_tx(conn):
+        conn.execute(
+            "DELETE FROM nav_2018_01_31 WHERE instrument_id IN ("
+            + ",".join("?" for _ in group)
+            + ") AND source = ?",
+            (*group, USER_SOURCE),
+        )
         conn.execute(
             """
             INSERT INTO nav_2018_01_31 (instrument_id, fmv, source)
@@ -215,15 +233,18 @@ def set_user_fmv_2018(conn: sqlite3.Connection, instrument_id: int, fmv: Decimal
             ON CONFLICT(instrument_id, source) DO UPDATE
             SET fmv = excluded.fmv
             """,
-            (instrument_id, format(fmv, "f"), USER_SOURCE),
+            (target, format(fmv, "f"), USER_SOURCE),
         )
 
 
 def clear_user_fmv_2018(conn: sqlite3.Connection, instrument_id: int) -> bool:
-    """Remove only the user's row, leaving any stored/official value in place."""
+    """Remove only the user's rows across the linked group, leaving stored/official values."""
+    group = instrument_group_ids(conn, int(instrument_id))
     with write_tx(conn):
         cur = conn.execute(
-            "DELETE FROM nav_2018_01_31 WHERE instrument_id = ? AND source = ?",
-            (instrument_id, USER_SOURCE),
+            "DELETE FROM nav_2018_01_31 WHERE instrument_id IN ("
+            + ",".join("?" for _ in group)
+            + ") AND source = ?",
+            (*group, USER_SOURCE),
         )
         return cur.rowcount > 0
