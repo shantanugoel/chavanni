@@ -265,9 +265,8 @@ test("keyboard focus stays in panels and dialogs, Escape closes and returns focu
   const panel = page.getByRole("complementary", { name: HOLDING.name });
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("button", { name: "Record transaction for this holding" })).toBeVisible();
-  await page.waitForTimeout(80);
   const inPanel = () => panel.evaluate((el) => el.contains(document.activeElement));
-  expect(await inPanel()).toBe(true);
+  await expect.poll(() => inPanel()).toBe(true);
   for (let i = 0; i < 25; i += 1) {
     await page.keyboard.press("Tab");
     expect(await inPanel()).toBe(true);
@@ -329,12 +328,13 @@ test("keyboard focus stays in panels and dialogs, Escape closes and returns focu
   await page.keyboard.press("?");
   const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await expect(shortcuts).toBeVisible();
-  await page.waitForTimeout(40);
-  expect(
-    await page.evaluate(() =>
-      !!document.querySelector('[role="dialog"]')?.contains(document.activeElement)
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        !!document.querySelector('[role="dialog"]')?.contains(document.activeElement)
+      )
     )
-  ).toBe(true);
+    .toBe(true);
   for (let i = 0; i < 10; i += 1) {
     await page.keyboard.press("Tab");
     expect(
@@ -855,6 +855,12 @@ test("command palette over an open panel keeps Tab inside and Escape closes one 
   await page.keyboard.press("Enter");
   const panel = page.getByRole("complementary", { name: HOLDING.name });
   await expect(panel).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "Record transaction for this holding" })
+  ).toBeVisible();
+  await expect
+    .poll(() => panel.evaluate((el) => el.contains(document.activeElement)))
+    .toBe(true);
   await expect(page.getByRole("button", { name: "Open quick jump command palette" })).toBeVisible();
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: "Command palette" });

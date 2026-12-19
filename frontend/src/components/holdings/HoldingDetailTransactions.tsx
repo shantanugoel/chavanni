@@ -120,12 +120,11 @@ export const HoldingDetailTransactions: React.FC<{
 
 
             <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-auto max-h-[300px]" tabIndex={0}>
-              <table className="cv-ledger-table cv-ledger-table-compact">
+              <table className="cv-ledger-table cv-ledger-table-compact cv-transactions-table w-full text-[10.5px] sm:text-[12px]">
                 <thead>
                   <tr>
                     <th>Date</th>
                     <th>Type</th>
-                    <th>Account</th>
                     <th className="num">Qty</th>
                     <th className="num">Amount</th>
                     <th>Action</th>
@@ -135,12 +134,16 @@ export const HoldingDetailTransactions: React.FC<{
                   {detail.events.map((ev) => (
                     <React.Fragment key={ev.id}>
                       <tr>
-                        <td className="font-mono-code text-[11px]">{ev.trade_date}</td>
-                        <td className="text-[11px]">{ev.event_type}</td>
-                        <td className="text-[11px]">
-                          {accountNameWithOwner(ev.account_label, ev.owner_pan)}
+                        <td className="font-mono-code text-[10.5px] whitespace-nowrap sm:text-[11px]">
+                          {ev.trade_date}
                         </td>
-                        <td className="num">
+                        <td className="text-[10.5px] sm:text-[11px]">
+                          <span className="break-words">{ev.event_type}</span>
+                          <span className="block text-[10px] text-[var(--cv-ink-muted)] [overflow-wrap:anywhere]">
+                            {accountNameWithOwner(ev.account_label, ev.owner_pan)}
+                          </span>
+                        </td>
+                        <td className="num whitespace-nowrap">
                           <span className="inline-flex flex-col items-end">
                             <span>
                               {Number.isFinite(Number(ev.quantity))
@@ -169,7 +172,7 @@ export const HoldingDetailTransactions: React.FC<{
                           </span>
                         </td>
                         <td>
-                          <span className="inline-flex items-center gap-1.5">
+                          <span className="inline-flex flex-wrap items-center gap-0.5 sm:gap-1.5">
                             {needsCostOrDate(ev) && !ev.nps_scheme_change && (
                               <button
                                 type="button"
@@ -202,7 +205,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(ev.id);
                                 setEvDraft(eventFormValues(ev));
                               }}
-                              className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -214,7 +217,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(null);
                                 setConfirmDeleteEvId(ev.id);
                               }}
-                              className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
+                              className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

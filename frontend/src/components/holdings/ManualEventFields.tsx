@@ -1,7 +1,7 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { beforeEpfTaxableStart } from "../../lib/eventEdit";
-import { chosenAccountId, manualAccountChoices } from "../../lib/manualAccounts";
+import { chosenAccountId, eventTypeForKind, manualAccountChoices } from "../../lib/manualAccounts";
 import { panOptionLabel } from "../../lib/pan";
 
 type PanDto = components["schemas"]["PanDto"];
@@ -138,12 +138,7 @@ export const ManualEventFields: React.FC<{
                 setMForm((prev) => ({
                   ...prev,
                   kind: nextKind,
-                  event_type:
-                    nextKind === "epf" || nextKind === "ppf"
-                      ? "CONTRIBUTION"
-                      : nextKind === "sgb"
-                      ? "SGB_ISSUE"
-                      : prev.event_type,
+                  event_type: eventTypeForKind(nextKind, prev.event_type),
                 }));
               }}
               className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"

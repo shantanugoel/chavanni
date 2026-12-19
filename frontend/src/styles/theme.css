@@ -210,6 +210,33 @@
   padding: 5px 8px;
 }
 
+/* The details panel is about 420px wide on a laptop, and Edit and Delete must stay in view. */
+.cv-ledger-table.cv-transactions-table th,
+.cv-ledger-table.cv-transactions-table td {
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.cv-transactions-table .cv-quality-badge-label {
+  display: inline-block;
+  max-width: 90px;
+  white-space: normal;
+  line-height: 1.1;
+  text-align: right;
+}
+
+@media (max-width: 639px) {
+  .cv-ledger-table.cv-transactions-table th,
+  .cv-ledger-table.cv-transactions-table td {
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+
+  .cv-transactions-table .cv-quality-badge-label {
+    max-width: 58px;
+  }
+}
+
 .cv-ledger-table tbody tr {
   transition: background-color 110ms ease-out;
 }
