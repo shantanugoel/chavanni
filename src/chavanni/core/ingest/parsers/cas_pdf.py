@@ -15,6 +15,13 @@ from casparser.exceptions import CASParseError, IncorrectPasswordError, ParserEx
 from casparser_isin import MFISINDb
 
 from chavanni.core.clock import today_ist
+from chavanni.core.ingest.accounts import (
+    account_key,
+    clean_pan,
+    merge_folio_account,
+    normalize_demat_account,
+    normalize_folio,
+)
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -25,11 +32,10 @@ from chavanni.core.ingest.models import (
     PasswordRequiredError,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.models import is_etf_instrument
-from chavanni.core.ledger.quality import normalize_demat_id
 
 PARSER_VERSION = "cas-v3"
-PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 
 TXN_MAP: dict[str, str] = {
     "PURCHASE": "BUY",
@@ -173,12 +179,6 @@ def _opening_quality(*, cost_known: bool) -> dict[str, bool]:
     return {"cost_known": cost_known, "acquired_known": False}
 
 
-def normalize_folio(folio: str) -> str:
-    """Collapse excess whitespace and spaces around '/' in folio numbers."""
-    collapsed = " ".join(str(folio or "").split())
-    return re.sub(r"\s*/\s*", "/", collapsed).strip()
-
-
 def _normalize_amc(amc: str | None) -> str:
     collapsed = " ".join(str(amc or "").split()).strip()
     if not collapsed or collapsed.upper() == "UNKNOWN":
@@ -210,17 +210,6 @@ def _dec(val: object, default: Decimal = Decimal("0")) -> Decimal:
     except InvalidOperation:
         return default
     return d if d.is_finite() else default
-
-
-def _clean_pan(val: object, warnings: list[str] | None = None) -> str | None:
-    s = str(val or "").strip().upper()
-    if not s:
-        return None
-    if PAN_RE.match(s):
-        return s
-    if warnings is not None:
-        warnings.append(f"Ignored masked or non-standard PAN '{s}' in CAS; confirm PAN manually.")
-    return None
 
 
 def _infer_plan_option(name: str) -> tuple[str, str]:
@@ -323,7 +312,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
             if not holder_names and inv_name:
                 holder_names = (inv_name,)
             first_pan = (
-                _clean_pan(owners[0].get("PAN"), warnings)
+                clean_pan(owners[0].get("PAN"), warnings)
                 if owners and owners[0].get("PAN")
                 else None
             )
@@ -372,7 +361,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                         )
 
                     folio_ext = normalize_folio(str(mf.get("folio") or "")) or "SOA-MF"
-                    mf_acc_key = f"mf_folio:Mutual Fund:{folio_ext}"
+                    mf_acc_key = account_key("mf_folio", "Mutual Fund", folio_ext)
                     if mf_acc_key not in accounts_by_key:
                         accounts_by_key[mf_acc_key] = ParsedAccount(
                             account_key=mf_acc_key,
@@ -436,7 +425,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
 
             inst_label = "CDSL" if "CDSL" in acc_type or "CDSL" in file_type else "NSDL"
             ext_id = (
-                normalize_demat_id(f"{dp_id}{client_id}")
+                normalize_demat_account(f"{dp_id}{client_id}")
                 if (dp_id or client_id)
                 else (acc_name or "DEMAT")
             )
@@ -453,7 +442,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                         f"add up to ₹{holdings_sum} but the statement total is ₹{reported_balance}. "
                         "A holding row or a whole section may not have been read."
                     )
-            acc_key = f"demat:{inst_label}:{ext_id}"
+            acc_key = account_key("demat", inst_label, ext_id)
             if acc_key not in accounts_by_key:
                 accounts_by_key[acc_key] = ParsedAccount(
                     account_key=acc_key,
@@ -709,6 +698,34 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
     )
 
 
+NAME = "cas_pdf"
+_EXPLICIT_KINDS = frozenset({"cas", "cas_cams", "cas_kfintech", "cas_nsdl", "cas_cdsl"})
+
+
+def detect(data: bytes, filename: str, source_kind: str | None = None) -> Detection | None:
+    if source_kind is not None:
+        if source_kind in _EXPLICIT_KINDS:
+            return Detection(NAME, f"source_kind is '{source_kind}'", 1.0)
+        return None
+    if filename.lower().endswith(".pdf"):
+        return Detection(NAME, "filename ends with .pdf", 0.9)
+    if data.lstrip()[:5] == b"%PDF-":
+        return Detection(NAME, "file starts with %PDF-", 0.9)
+    return None
+
+
+def parse(
+    data: bytes,
+    filename: str | None = None,
+    password: str | None = None,
+    source_kind: str | None = None,
+) -> ParsedStatement:
+    return parse_cas_pdf(data, password=password)
+
+
+PARSER = Parser(NAME, detect, parse)
+
+
 def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatement:
     """Parse CAMS/KFintech MF CAS or NSDL/CDSL Demat CAS PDF bytes."""
     try:
@@ -755,7 +772,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
             if not folio_no:
                 continue
             amc = _normalize_amc(folio.get("amc"))
-            pan = _clean_pan(folio.get("PAN"), warnings)
+            pan = clean_pan(folio.get("PAN"), warnings)
             folio_holder = str(folio.get("name") or inv_name or "").strip()
             holder_names = (folio_holder,) if folio_holder else ()
             joint_hint = (
@@ -768,7 +785,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                 else "single"
             )
 
-            acc_key = f"mf_folio:{amc}:{folio_no}"
+            acc_key = account_key("mf_folio", amc, folio_no)
             if acc_key not in accounts_by_key:
                 accounts_by_key[acc_key] = ParsedAccount(
                     account_key=acc_key,
@@ -782,18 +799,13 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                     coverage_end=cov_end,
                 )
             else:
-                prev_acc = accounts_by_key[acc_key]
-                merged_holders = tuple(dict.fromkeys([*prev_acc.holder_names, *holder_names]))
-                accounts_by_key[acc_key] = ParsedAccount(
-                    account_key=acc_key,
-                    kind="mf_folio",
-                    institution=amc,
-                    external_id=folio_no,
-                    detected_pan=prev_acc.detected_pan or pan,
-                    holding_pattern="joint" if ("joint" in (prev_acc.holding_pattern, joint_hint)) else "single",
-                    holder_names=merged_holders,
-                    coverage_start=prev_acc.coverage_start or cov_start,
-                    coverage_end=prev_acc.coverage_end or cov_end,
+                accounts_by_key[acc_key] = merge_folio_account(
+                    accounts_by_key[acc_key],
+                    detected_pan=pan,
+                    holding_pattern=joint_hint,
+                    holder_names=holder_names,
+                    coverage_start=cov_start,
+                    coverage_end=cov_end,
                 )
             seen_occ = seen_occ_by_acc[acc_key]
 

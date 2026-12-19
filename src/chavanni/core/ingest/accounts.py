@@ -1,0 +1,330 @@
+"""Account and PAN matching shared by the importers, independent of statement format."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date
+
+from chavanni.core.ingest.models import (
+    IngestionError,
+    ParsedAccount,
+    ParsedStatement,
+    UnconfirmedAccount,
+)
+from chavanni.core.ledger.quality import folio_parts, normalize_demat_id
+from chavanni.core.secrets import mask_pan
+
+PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
+
+
+def account_key(kind: str, institution: str, external_id: str) -> str:
+    """The statement-local key of an account: its kind, institution and external number."""
+    return f"{kind}:{institution}:{external_id}"
+
+
+def normalize_folio(folio: str) -> str:
+    """Collapse excess whitespace and spaces around '/' in folio numbers."""
+    collapsed = " ".join(str(folio or "").split())
+    return re.sub(r"\s*/\s*", "/", collapsed).strip()
+
+
+def clean_pan(val: object, warnings: list[str] | None = None) -> str | None:
+    """A valid PAN from a statement, warning about masked or non-standard values."""
+    s = str(val or "").strip().upper()
+    if not s:
+        return None
+    if PAN_RE.match(s):
+        return s
+    if warnings is not None:
+        warnings.append(f"Ignored masked or non-standard PAN '{s}' in CAS; confirm PAN manually.")
+    return None
+
+
+def normalize_demat_account(value: str) -> str:
+    """Normalize a depository account number, keeping the stripped value when it is empty."""
+    return normalize_demat_id(value) or str(value or "").strip()
+
+
+def normalize_reported_account(kind: str, external_id: str) -> str:
+    """Normalize a parsed account number the way account matching compares it."""
+    if kind == "demat" and sum(ch.isdigit() for ch in external_id) >= 8:
+        return normalize_demat_id(external_id)
+    return external_id
+
+
+def broker_external_id(client_id: str | None, *, prefix: str, fallback: str) -> str:
+    """The external account id of a broker statement with or without a client id."""
+    return f"{prefix}-{client_id}" if client_id else fallback
+
+
+def manual_account_identity(
+    *,
+    pan: str | None,
+    account: str,
+    inst_kind: str,
+    institution: str,
+) -> tuple[str, str, str]:
+    """(kind, institution, external_id) for one row of a universal CSV."""
+    ext_acc = account or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
+    inst = institution or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
+    acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"
+    ext_acc = normalize_reported_account(acc_kind, ext_acc)
+    return acc_kind, inst, ext_acc
+
+
+def merge_folio_account(
+    prev: ParsedAccount,
+    *,
+    detected_pan: str | None,
+    holding_pattern: str,
+    holder_names: tuple[str, ...],
+    coverage_start: date | None,
+    coverage_end: date | None,
+) -> ParsedAccount:
+    """Merge a second line of the same folio in one CAS statement."""
+    merged_holders = tuple(dict.fromkeys([*prev.holder_names, *holder_names]))
+    return ParsedAccount(
+        account_key=prev.account_key,
+        kind=prev.kind,
+        institution=prev.institution,
+        external_id=prev.external_id,
+        detected_pan=prev.detected_pan or detected_pan,
+        holding_pattern=(
+            "joint" if ("joint" in (prev.holding_pattern, holding_pattern)) else "single"
+        ),
+        holder_names=merged_holders,
+        coverage_start=prev.coverage_start or coverage_start,
+        coverage_end=prev.coverage_end or coverage_end,
+        listing_complete=prev.listing_complete,
+    )
+
+
+def split_folio(ext_id: str) -> tuple[str, str]:
+    norm = normalize_folio(ext_id).upper()
+    if "/" in norm:
+        base_raw, suffix_raw = norm.split("/", 1)
+    else:
+        base_raw, suffix_raw = norm, ""
+    base = base_raw.strip().lstrip("0") or base_raw.strip()
+    suf = suffix_raw.strip().lstrip("0")
+    return base, suf
+
+
+def amc_first_token(inst: str) -> str:
+    tokens = [t for t in inst.strip().lower().split() if t]
+    return tokens[0] if tokens else ""
+
+
+def preferred_folio_external(old: str, new: str) -> str:
+    """A deterministic label when a no-suffix and a full folio (or their zero-padded forms) merge."""
+    op = folio_parts(old)
+    np = folio_parts(new)
+    if op is None or np is None:
+        return old
+    if op[1] and not np[1]:
+        return old
+    if np[1] and not op[1]:
+        return new
+    if op[1] == "" and np[1] == "" and op[0] == np[0]:
+        return np[0]
+    return old
+
+
+def preferred_institution(old: str, new: str) -> str:
+    generic = {"", "mutual fund", "unknown"}
+    if old.strip().lower() in generic and new.strip().lower() not in generic:
+        return new
+    return old
+
+
+def clean_confirmations(pan_confirmations: Mapping[str, str] | None) -> dict[str, str]:
+    confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    for acc_k, pan_val in confirmations.items():
+        if not PAN_RE.match(pan_val):
+            raise IngestionError(
+                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
+            )
+    return confirmations
+
+
+def find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlite3.Row | None:
+    row = conn.execute(
+        """
+        SELECT * FROM accounts
+        WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'
+        """,
+        (acc.kind, acc.institution, acc.external_id),
+    ).fetchone()
+    if row is not None:
+        return row
+
+    if acc.kind in ("demat", "broker") and acc.institution in ("CDSL", "NSDL"):
+        wanted = normalize_demat_id(acc.external_id)
+        if wanted:
+            for cand in conn.execute(
+                "SELECT * FROM accounts WHERE kind = ? AND status = 'active'", (acc.kind,)
+            ).fetchall():
+                if cand["institution"] in ("CDSL", "NSDL") and normalize_demat_id(cand["external_id"]) == wanted:
+                    if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
+                        if acc.holding_pattern != "joint":
+                            continue
+                    return cand
+
+    if acc.kind == "mf_folio":
+        parts = folio_parts(acc.external_id)
+        amc_tok = amc_first_token(acc.institution)
+        candidates = conn.execute(
+            "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active' ORDER BY id"
+        ).fetchall()
+        generic_amcs = {"mutual fund", "unknown", ""}
+        is_acc_generic = acc.institution.strip().lower() in generic_amcs
+        eligible: list[tuple[sqlite3.Row, tuple[str, str] | None]] = []
+        for cand in candidates:
+            cand_tok = amc_first_token(cand["institution"])
+            is_cand_generic = cand["institution"].strip().lower() in generic_amcs
+            if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
+                if acc.holding_pattern != "joint":
+                    continue
+            if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
+                continue
+            eligible.append((cand, folio_parts(cand["external_id"])))
+        if parts is None:
+            for cand, cand_parts in eligible:
+                if cand_parts is None:
+                    return cand
+            return None
+        # A folio number is its own account: no-suffix and suffixed numbers stay apart at import.
+        # The replay compares and moves lots between covering folios (fix122d point 3).
+        for cand, cand_parts in eligible:
+            if cand_parts == parts:
+                return cand
+    return None
+
+
+def resolve_account(
+    conn: sqlite3.Connection, acc: ParsedAccount, confirmed_pan: str | None
+) -> tuple[ParsedAccount, sqlite3.Row | None]:
+    """The account a statement account is filed under, and its row if it exists yet.
+
+    The one place that chooses: the preview shows the rows of this account and the commit
+    writes to it. A Zerodha file with no PAN of its own whose name is already held by another
+    PAN goes to an account of its own (`ZERODHA-<last 4 of the PAN>`).
+    """
+    row = find_existing_account(conn, acc)
+    if (
+        row is not None
+        and acc.external_id == "ZERODHA-PRIMARY"
+        and confirmed_pan
+        and row["owner_pan"]
+        and row["owner_pan"] != confirmed_pan
+    ):
+        disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
+        return resolve_account(
+            conn,
+            ParsedAccount(
+                account_key=account_key("demat", "Zerodha", disambig_ext),
+                kind=acc.kind,
+                institution=acc.institution,
+                external_id=disambig_ext,
+                detected_pan=confirmed_pan,
+                holding_pattern=acc.holding_pattern,
+                holder_names=acc.holder_names,
+                coverage_start=acc.coverage_start,
+                coverage_end=acc.coverage_end,
+            ),
+            confirmed_pan,
+        )
+    return acc, row
+
+
+@dataclass(slots=True)
+class AccountMatching:
+    assumed_pan: str | None
+    unconfirmed: list[UnconfirmedAccount]
+    existing_acc_ids: dict[str, int]
+    account_identities: dict[str, tuple[str, str, str]]
+    effective_pan_by_key: dict[str, str | None]
+    secondary_joint_keys: set[str]
+
+
+def match_accounts(
+    conn: sqlite3.Connection,
+    parsed: ParsedStatement,
+    confirmations: dict[str, str],
+) -> AccountMatching:
+    """Match a parsed statement's accounts to existing accounts and confirmed PANs."""
+    known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
+    assumed_pan = known_pans[0] if len(known_pans) == 1 else None
+    unconfirmed: list[UnconfirmedAccount] = []
+    existing_acc_ids: dict[str, int] = {}
+    account_identities: dict[str, tuple[str, str, str]] = {}
+    effective_pan_by_key: dict[str, str | None] = {}
+    secondary_joint_keys: set[str] = set()
+
+    for acc in parsed.accounts:
+        row = resolve_account(
+            conn, acc, confirmations.get(acc.account_key) or acc.detected_pan
+        )[1]
+        existing_pan = row["owner_pan"] if row else None
+        if row:
+            existing_acc_ids[acc.account_key] = int(row["id"])
+            account_identities[acc.account_key] = (
+                row["kind"],
+                row["institution"],
+                row["external_id"],
+            )
+        else:
+            account_identities[acc.account_key] = (
+                acc.kind,
+                acc.institution,
+                acc.external_id,
+            )
+
+        is_secondary = False
+        if (
+            acc.holding_pattern == "joint"
+            and existing_pan
+            and acc.detected_pan
+            and existing_pan != acc.detected_pan
+        ):
+            is_secondary = True
+            secondary_joint_keys.add(acc.account_key)
+
+        needs_conf = existing_pan is None or (
+            acc.detected_pan is not None and existing_pan != acc.detected_pan and not is_secondary
+        )
+        if acc.external_id == "ZERODHA-PRIMARY" and row is not None and acc.detected_pan is None:
+            needs_conf = True
+
+        effective_pan_by_key[acc.account_key] = (
+            existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
+        )
+        unconfirmed.append(
+            UnconfirmedAccount(
+                account_key=acc.account_key,
+                institution=acc.institution,
+                external_id=acc.external_id,
+                kind=acc.kind,
+                detected_pan=acc.detected_pan,
+                existing_pan=existing_pan,
+                holding_pattern=acc.holding_pattern,
+                needs_confirmation=needs_conf,
+                is_secondary_joint_copy=is_secondary,
+            )
+        )
+
+    return AccountMatching(
+        assumed_pan=assumed_pan,
+        unconfirmed=unconfirmed,
+        existing_acc_ids=existing_acc_ids,
+        account_identities=account_identities,
+        effective_pan_by_key=effective_pan_by_key,
+        secondary_joint_keys=secondary_joint_keys,
+    )

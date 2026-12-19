@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-import chavanni.core.ingest.pipeline as pipeline
+import chavanni.core.ingest.pipeline.undo as pipeline
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import

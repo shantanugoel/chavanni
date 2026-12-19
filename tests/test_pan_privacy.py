@@ -25,9 +25,9 @@ from chavanni.core.ledger.engine import indian_fy
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import create_mcp_token
 from chavanni.mcp import server as mcp_server
-from chavanni.web import app as app_mod
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from chavanni.web.routes import spa as app_mod
 
 PAN_SHAPE = re.compile(r"[A-Za-z]{5}[0-9]{4}[A-Za-z]")
 # `p` plus 12 digits: one letter only, so an id can never look like a PAN.

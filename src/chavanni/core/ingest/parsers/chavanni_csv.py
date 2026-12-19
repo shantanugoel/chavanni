@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import csv
 import io
-import re
 from collections import defaultdict
 from decimal import Decimal, DecimalException, localcontext
 
 from chavanni.core.export_format import (
     LEDGER_CSV_SPREADSHEET_MESSAGE,
     looks_like_exported_ledger_csv,
+)
+from chavanni.core.ingest.accounts import (
+    PAN_RE,
+    account_key,
+    manual_account_identity,
 )
 from chavanni.core.ingest.models import (
     IngestionError,
@@ -20,6 +24,7 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
     check_event_decimal_bounds,
@@ -29,11 +34,9 @@ from chavanni.core.ledger.mutations import (
     validate_epf_opening_balance,
     validate_event_values,
 )
-from chavanni.core.ledger.quality import normalize_demat_id
 
 PARSER_VERSION = "chavanni-csv-v5"
 
-PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 ALLOWED_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom"})
 ALLOWED_EVENT_TYPES = frozenset(
     {
@@ -139,12 +142,13 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         if pan is not None and not PAN_RE.match(pan):
             raise IngestionError(f"Chavanni CSV row {row_num}: invalid PAN format '{pan}'.")
 
-        ext_acc = row.get("account") or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
-        institution = row.get("institution") or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
-        acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"
-        if acc_kind == "demat" and sum(ch.isdigit() for ch in ext_acc) >= 8:
-            ext_acc = normalize_demat_id(ext_acc)
-        acc_key = f"{acc_kind}:{institution}:{ext_acc}"
+        acc_kind, institution, ext_acc = manual_account_identity(
+            pan=pan,
+            account=row.get("account") or "",
+            inst_kind=inst_kind,
+            institution=row.get("institution") or "",
+        )
+        acc_key = account_key(acc_kind, institution, ext_acc)
 
         if acc_key not in accounts_map:
             accounts_map[acc_key] = ParsedAccount(
@@ -254,3 +258,29 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         snapshots=[],
         warnings=warnings,
     )
+
+
+NAME = "chavanni_csv"
+
+
+def detect(data: bytes, filename: str, source_kind: str | None = None) -> Detection | None:
+    if source_kind is not None:
+        if source_kind == NAME:
+            return Detection(NAME, f"source_kind is '{source_kind}'", 1.0)
+        return None
+    lower = filename.lower()
+    if lower.endswith(".csv") or lower.endswith(".txt"):
+        return Detection(NAME, "CSV/text file fallback", 0.2)
+    return None
+
+
+def parse(
+    data: bytes,
+    filename: str | None = None,
+    password: str | None = None,
+    source_kind: str | None = None,
+) -> ParsedStatement:
+    return parse_chavanni_csv(data)
+
+
+PARSER = Parser(NAME, detect, parse)
