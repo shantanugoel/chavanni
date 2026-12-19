@@ -200,7 +200,7 @@ _MAX_NOTE_CHARS = 4_000
 # A workbook stores equal texts once, so a few KB can put one long text in every row, and the
 # server then holds it once per row. Names, symbols and remarks stay far below this in total.
 LONG_CELL_CHARS = 200
-MAX_LONG_TEXT_CHARS = 5_000_000
+MAX_LONG_TEXT_CHARS = 20_000_000
 
 
 def _refuse_oversized_cells(rows: Iterable[Iterable[Any]]) -> None:

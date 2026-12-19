@@ -142,6 +142,22 @@ def _format_mismatch_error(parser: str, exc: IngestionError) -> bool:
     return False
 
 
+MAX_NAME_CHARS = 300
+
+
+def _refuse_long_names(stmt: ParsedStatement) -> None:
+    """Names, symbols and account labels are repeated for every row of a preview (#168)."""
+    for item in (*stmt.instruments.values(), *stmt.accounts):
+        for field in dataclasses.fields(item):
+            value = getattr(item, field.name)
+            texts = value if isinstance(value, tuple) else (value,)
+            if any(isinstance(text, str) and len(text) > MAX_NAME_CHARS for text in texts):
+                raise IngestionError(
+                    f"A name, symbol or account in this file has more than {MAX_NAME_CHARS} "
+                    "characters. Shorten it and try again."
+                )
+
+
 def detect_and_parse(
     raw_bytes: bytes,
     filename: str,
@@ -153,6 +169,29 @@ def detect_and_parse(
     from_saved_mapping: bool = False,
 ) -> ParsedStatement:
     """Detect statement format from explicit override or extension/content and parse."""
+    stmt = _detect_and_parse(
+        raw_bytes,
+        filename,
+        password=password,
+        source_kind=source_kind,
+        mapping=mapping,
+        conn=conn,
+        from_saved_mapping=from_saved_mapping,
+    )
+    _refuse_long_names(stmt)
+    return stmt
+
+
+def _detect_and_parse(
+    raw_bytes: bytes,
+    filename: str,
+    *,
+    password: str | None,
+    source_kind: str | None,
+    mapping: Mapping[str, object] | None,
+    conn: sqlite3.Connection | None,
+    from_saved_mapping: bool,
+) -> ParsedStatement:
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise IngestionError(f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload cap.")
     if not raw_bytes:

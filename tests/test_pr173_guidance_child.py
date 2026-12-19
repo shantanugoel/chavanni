@@ -13,6 +13,7 @@ from chavanni.core.ingest.child_jobs import MAX_CELL_CHARS
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers import mapped_columns
 from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
+from chavanni.core.ingest.pipeline.preview import detect_and_parse
 
 TRADE_HEADINGS = ["symbol", "isin", "trade_date", "exchange", "segment", "series", "trade_type",
                   "auction", "quantity", "price", "trade_id", "order_id", "order_execution_time"]
@@ -82,17 +83,35 @@ def test_a_cell_longer_than_excel_allows_is_refused_by_both_readers():
 
 def test_one_long_text_used_in_many_rows_is_refused_by_both_readers():
     trades = [["MARKER", "INE001A01036", "2026-04-10", "NSE", "EQ", "EQ", "buy", "false", 10, 100,
-               str(n), "2", "2026-04-10T10:00:00"] for n in range(400)]
+               str(n), "2", "2026-04-10T10:00:00"] for n in range(700)]
     raw = _with_long_text(_book([TRADE_HEADINGS, *trades]), "MARKER", 30_000)
-    assert len(raw) < 100_000
+    assert len(raw) < 150_000
     with pytest.raises(IngestionError, match="very long text"):
         parse_zerodha_tradebook(raw, is_xlsx=True)
     with pytest.raises(IngestionError, match="very long text"):
         mapped_columns.load_table(raw, "a.xlsx")
     ordinary = _with_long_text(_book([TRADE_HEADINGS, *trades]), "MARKER", 60)
-    assert len(mapped_columns.load_table(ordinary, "a.xlsx").rows) == 400
+    assert len(mapped_columns.load_table(ordinary, "a.xlsx").rows) == 700
 
 
 def test_a_file_name_that_is_not_valid_utf8_still_gets_guidance():
     raw = _book([["Date", "Qty", "Price"], [1, 2, 3]])
     assert file_guidance.inspect_file(raw, "made-up-\udcff.xlsx").columns == ("Date", "Qty", "Price")
+
+
+@pytest.mark.parametrize("long_at", ["symbol", "name", "account", "institution"])
+def test_one_very_long_name_is_refused_in_a_csv_and_a_workbook(long_at):
+    long_name = "Q" * 301
+    if long_at == "symbol":
+        trades = [[long_name if n == 0 else "ABC", "INE001A01036", "2026-04-10", "NSE", "EQ", "EQ",
+                   "buy", "false", 10, 100, str(n), "2", "2026-04-10T10:00:00"] for n in range(3)]
+        files = [(_book([TRADE_HEADINGS, *trades]), "t.xlsx")]
+        files.append((("\n".join(",".join(map(str, r)) for r in [TRADE_HEADINGS, *trades])).encode(), "t.csv"))
+    else:
+        row = {"trade_date": "2026-04-10", "name": "Made Up Ltd", "kind": "equity", "event_type": "BUY",
+               "quantity": "1", "price": "10", "amount": "10", "institution": "Broker", "account": "A1"}
+        row[long_at] = long_name
+        files = [((",".join(row) + "\n" + ",".join(row.values())).encode(), "c.csv")]
+    for raw, name in files:
+        with pytest.raises(IngestionError, match="more than 300|max 100 characters"):
+            detect_and_parse(raw, name)
