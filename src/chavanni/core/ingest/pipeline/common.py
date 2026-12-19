@@ -10,6 +10,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
+from chavanni.core.account_labels import account_label
 from chavanni.core.ingest.accounts import (
     PAN_RE,
     amc_first_token,
@@ -73,18 +74,18 @@ def pan_confirmation_required(u: object) -> bool:
     return not detected_pan and not existing_pan
 
 
-def pan_required_message(u: object) -> str:
-    return (
-        f"Choose a PAN for {getattr(u, 'institution', '')} · "
-        f"{getattr(u, 'external_id', '')}."
+def _unconfirmed_label(u: object) -> str:
+    return account_label(
+        getattr(u, "institution", ""), getattr(u, "external_id", ""), getattr(u, "kind", None)
     )
+
+
+def pan_required_message(u: object) -> str:
+    return f"Choose a PAN for {_unconfirmed_label(u)}."
 
 
 def invalid_pan_message(u: object) -> str:
-    return (
-        f"Enter a valid PAN for {getattr(u, 'institution', '')} · "
-        f"{getattr(u, 'external_id', '')} (for example ABCDE1234F)."
-    )
+    return f"Enter a valid PAN for {_unconfirmed_label(u)} (for example ABCDE1234F)."
 
 
 def group_question_prompt(g: object) -> str:
@@ -142,6 +143,28 @@ def commit_blockers(
     return missing
 
 def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> sqlite3.Row | None:
+    if inst.kind == "nps":
+        from chavanni.core.nps import nps_details_from_metadata
+
+        wanted = nps_details_from_metadata(
+            inst.metadata,
+            ticker=inst.ticker,
+            amc=inst.amc,
+        )
+        if wanted is not None:
+            for cand in conn.execute("SELECT * FROM instruments WHERE kind = 'nps' ORDER BY id"):
+                try:
+                    meta = json.loads(cand["metadata"] or "{}")
+                except (TypeError, ValueError):
+                    meta = {}
+                existing = nps_details_from_metadata(
+                    meta if isinstance(meta, dict) else {},
+                    ticker=cand["ticker"],
+                    amc=cand["amc"],
+                )
+                if existing is not None and existing.tier == wanted.tier and existing.scheme_code == wanted.scheme_code:
+                    return cand
+        return None
     if inst.isin:
         row = conn.execute("SELECT * FROM instruments WHERE isin = ?", (inst.isin,)).fetchone()
         if row:

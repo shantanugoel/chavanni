@@ -43,7 +43,7 @@ from chavanni.core.ledger.mutations import (
     parse_event_date,
     validate_event_values,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 
 PARSER_VERSION = "column-mapping-v1"
 NAME = "column_mapping"
@@ -209,7 +209,7 @@ class _Errors:
     def add(self, message: str) -> None:
         self.total += 1
         if len(self.items) < MAX_REPORTED_ERRORS:
-            self.items.append(redact_pans(message))
+            self.items.append(redact_text(message))
 
     def extend(self, messages: list[str]) -> None:
         for message in messages:
@@ -223,7 +223,7 @@ class _Errors:
 
 def _short(value: object, limit: int = 40) -> str:
     text = " ".join(str(value if value is not None else "").split())
-    text = redact_pans(text)
+    text = redact_text(text)
     if len(text) > limit:
         text = text[: limit - 3] + "..."
     return text
@@ -826,6 +826,13 @@ def _suggest_field(name: str) -> str:
     token_set = set(tokens)
     if not tokens:
         return "ignore"
+    if (
+        "pran" in token_set
+        or "nps" in token_set
+        or any(t in token_set for t in ("pension", "asset_class", "nps_tier", "voluntary_amount", "nps_charge", "nps_scheme_change"))
+        or joined in ("schemecode", "changeid", "npschangeid", "npscharge", "npsschemechange", "voluntaryamount")
+    ):
+        return "ignore"
     if "isin" in tokens or joined.startswith("isin"):
         return "isin"
     if (
@@ -1218,6 +1225,39 @@ def _isin_kind_error(isin: str, file_kind: str) -> str | None:
 # --------------------------------------------------------------------------------------
 # Evaluation (plan + parse)
 # --------------------------------------------------------------------------------------
+
+
+def _nps_notice_for(columns: list[str]) -> str | None:
+    hits: list[str] = []
+    for name in columns:
+        tokens = re.findall(r"[a-z0-9]+", name.casefold())
+        joined = "".join(tokens)
+        if (
+            {"pran", "nps", "pension"} & set(tokens)
+            or joined
+            in (
+                "schemecode",
+                "nps_tier",
+                "npstier",
+                "assetclass",
+                "voluntaryamount",
+                "npscharge",
+                "npsschemechange",
+                "changeid",
+                "npschangeid",
+            )
+        ):
+            hits.append(name)
+    if not hits:
+        return None
+    return (
+        "This file has NPS columns ("
+        + ", ".join(hits[:5])
+        + (" and others" if len(hits) > 5 else "")
+        + "). Column mapping imports shares/ETFs and mutual funds only; it does not offer NPS "
+        "contributions or scheme changes. Add those from Holdings → NPS, or use the Chavanni "
+        "CSV NPS columns."
+    )
 
 
 def _col_index(fields: list[str], field_name: str) -> list[int]:
@@ -2312,6 +2352,9 @@ def _evaluate(
         )
     if table.formula_notice:
         warnings.append(table.formula_notice)
+    nps_notice = _nps_notice_for(columns)
+    if nps_notice:
+        warnings.append(nps_notice)
     if from_saved:
         warnings.append("Used the saved column mapping for these columns.")
 
@@ -2360,6 +2403,7 @@ def _evaluate(
             else None
         ),
         "formula_notice": table.formula_notice,
+        "nps_notice": nps_notice,
         "mapping": output_mapping,
         "questions": {
             "kind": {
@@ -2428,6 +2472,7 @@ def analyze_mapping(
             "sheet_question": True,
             "hidden_sheet_notice": None,
             "formula_notice": None,
+            "nps_notice": None,
             "mapping": {
                 **_default_mapping(table),
                 "fields": [],

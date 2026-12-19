@@ -15,7 +15,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from chavanni.core.ingest.models import IngestionError
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 
 MAX_GUIDANCE_ROWS = 50
 
@@ -150,7 +150,7 @@ _LONG_DIGITS = re.compile(r"\d{6,}")
 def mask_column_name(name: object) -> str:
     """Mask PANs and personal numbers in a header/sheet name; never called on row values."""
     text = " ".join(str(name or "").split())
-    text = redact_pans(text)
+    text = redact_text(text)
     return _LONG_DIGITS.sub(lambda m: "******" + m.group(0)[-4:], text)
 
 
@@ -522,7 +522,7 @@ class UnknownFileError(IngestionError):
         info = self.info
         return {
             "code": "unknown_file",
-            "message": redact_pans(str(self)),
+            "message": redact_text(str(self)),
             "file_kind": info.kind,
             "file_kind_label": info.kind_label,
             "brand": info.brand,

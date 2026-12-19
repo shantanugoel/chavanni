@@ -9,7 +9,11 @@ export const HoldingDetailLots: React.FC<{
   detail: HoldingDetailResponse;
   privacy: boolean;
   onEnterCost: (eventId: number | null) => void;
-}> = ({ detail, privacy, onEnterCost }) => (
+}> = ({ detail, privacy, onEnterCost }) => {
+  const schemeChangeEventIds = new Set(
+    detail.events.filter((e) => e.nps_scheme_change).map((e) => String(e.id))
+  );
+  return (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <h4 className="font-semibold text-[13px]">Open FIFO lots ({detail.lots.length})</h4>
@@ -58,7 +62,9 @@ export const HoldingDetailLots: React.FC<{
                             )}
                           </>
                         )}
-                        {l.event_id !== null && (!l.cost_known || !l.acquired_known) && (
+                        {l.event_id !== null &&
+                          !schemeChangeEventIds.has(String(l.event_id)) &&
+                          (!l.cost_known || !l.acquired_known) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -104,3 +110,4 @@ export const HoldingDetailLots: React.FC<{
             </div>
           </div>
   );
+};

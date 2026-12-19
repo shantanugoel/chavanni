@@ -45,11 +45,11 @@ from chavanni.core.ingest.pipeline.common import (
 from chavanni.core.ledger.quality import (
     plain_units,
 )
-from chavanni.core.log_redaction import redact_pans, redact_pans_keep_example
+from chavanni.core.log_redaction import redact_text, redact_text_keep_example
 from chavanni.core.permissions import (
     harden_permissions,
 )
-from chavanni.core.secrets import mask_pan
+from chavanni.core.secrets import mask_pan, mask_pran
 from chavanni.web.auth import (
     require_full_session,
 )
@@ -93,6 +93,35 @@ _PREVIEW_LOCK = Lock()
 _MAX_PREVIEW_CACHE = 128
 _MAX_IMPORT_BYTES = 50 * 1024 * 1024
 _GROUP_KEY_SECRET = secrets.token_bytes(32)
+_ACCOUNT_KEY_SECRET = secrets.token_bytes(32)
+_ACCOUNT_KEY_INTERNALS: dict[str, str] = {}
+
+
+def _public_account_key(internal: str) -> str:
+    public = "acct_" + hmac.new(
+        _ACCOUNT_KEY_SECRET, internal.encode(), hashlib.sha256
+    ).hexdigest()[:32]
+    _ACCOUNT_KEY_INTERNALS[public] = internal
+    return public
+
+
+def _public_account_keys(accounts: list) -> tuple[dict[str, str], dict[str, str]]:
+    """Map parser account keys (which can contain a PRAN) to opaque keys for the browser.
+
+    The same account keeps its key across previews in this process, so files can still be
+    merged, while a PRAN never travels in an account_key.
+    """
+    public_by_internal: dict[str, str] = {}
+    internal_by_public: dict[str, str] = {}
+    for acc in accounts:
+        key = acc.account_key
+        if key in public_by_internal:
+            continue
+        public = _public_account_key(key) if key.startswith("nps:") else key
+        public_by_internal[key] = public
+        internal_by_public[public] = key
+    return public_by_internal, internal_by_public
+
 
 def _parse_form_object(raw: str | None, name: str) -> dict[str, object]:
     """A form field that holds a JSON object; empty when it wasn't sent."""
@@ -108,14 +137,17 @@ def _parse_form_object(raw: str | None, name: str) -> dict[str, object]:
 
 
 def _parse_confirmations(raw: str | None) -> dict[str, str]:
-    return {k: str(v) for k, v in _parse_form_object(raw, "pan_confirmations").items()}
+    return {
+        _ACCOUNT_KEY_INTERNALS.get(k, k): str(v)
+        for k, v in _parse_form_object(raw, "pan_confirmations").items()
+    }
 
 
 def _parse_account_overrides(raw: str | None) -> dict[str, int]:
     cleaned: dict[str, int] = {}
     for key, value in _parse_form_object(raw, "account_overrides").items():
         try:
-            cleaned[key] = _check_sqlite_id(value)
+            cleaned[_ACCOUNT_KEY_INTERNALS.get(key, key)] = _check_sqlite_id(value)
         except (TypeError, ValueError) as exc:
             raise HTTPException(
                 status_code=400, detail="account_overrides must map account keys to whole ids."
@@ -137,19 +169,19 @@ def _parse_conflict_resolutions(raw: str | None) -> dict[int, str]:
 def _preview_error(exc: BaseException) -> HTTPException:
     if isinstance(exc, UnknownFileError):
         detail = exc.detail()
-        detail["message"] = redact_pans_keep_example(str(detail.get("message") or ""))
-        detail["columns"] = [redact_pans(c) for c in detail.get("columns", [])]
+        detail["message"] = redact_text_keep_example(str(detail.get("message") or ""))
+        detail["columns"] = [redact_text(c) for c in detail.get("columns", [])]
         return HTTPException(status_code=400, detail=detail)
     if isinstance(exc, MappingQuestionsError):
         return HTTPException(
             status_code=400,
             detail={
                 "code": "mapping_questions",
-                "message": redact_pans_keep_example(str(exc)),
-                "missing": [redact_pans_keep_example(m) for m in exc.missing],
+                "message": redact_text_keep_example(str(exc)),
+                "missing": [redact_text_keep_example(m) for m in exc.missing],
             },
         )
-    return HTTPException(status_code=400, detail=redact_pans_keep_example(str(exc)))
+    return HTTPException(status_code=400, detail=redact_text_keep_example(str(exc)))
 
 
 def _public_group_key(group_key: str) -> str:
@@ -171,7 +203,12 @@ def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[st
     return public_by_internal, internal_by_public
 
 
-def _reread_dto(prev: ImportPreview, context: RereadContext, public_by_internal: dict[str, str]) -> RereadPreviewDto:
+def _reread_dto(
+    prev: ImportPreview,
+    context: RereadContext,
+    public_by_internal: dict[str, str],
+    public_accounts: dict[str, str],
+) -> RereadPreviewDto:
     answers = {
         public_by_internal[gkey]: action
         for gkey, action in context.depository_answers.items()
@@ -211,8 +248,12 @@ def _reread_dto(prev: ImportPreview, context: RereadContext, public_by_internal:
         ],
         nothing_changes=context.nothing_changes and not context.unanswered,
         unanswered=context.unanswered,
-        starting_pan_confirmations=dict(context.confirmations),
-        starting_account_overrides=dict(context.account_overrides),
+        starting_pan_confirmations={
+            public_accounts.get(k, k): v for k, v in context.confirmations.items()
+        },
+        starting_account_overrides={
+            public_accounts.get(k, k): v for k, v in context.account_overrides.items()
+        },
         starting_conflict_resolutions=dict(context.conflict_resolutions),
         starting_depository_answers=answers,
     )
@@ -222,6 +263,12 @@ def _cache_preview_response(
     prev: ImportPreview, raw: bytes, request: Request, context: RereadContext | None = None
 ) -> ImportPreviewResponse:
     public_by_internal, _internal_by_public = _public_depository_group_keys(prev.depository_groups)
+    public_accounts, _internal_accounts = _public_account_keys(list(prev.accounts))
+    account_keys = set(public_accounts)
+    account_keys.update(u.account_key for u in prev.unconfirmed_accounts)
+    account_keys.update(d.account_key for d in prev.diff_events)
+    for key in account_keys - set(public_accounts):
+        public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
     token = secrets.token_urlsafe(18)
     data_ctx = getattr(request.state, "data_context", None)
     preview_mode = data_ctx.mode if data_ctx is not None else "real"
@@ -262,9 +309,11 @@ def _cache_preview_response(
         snapshot_count=len(prev.snapshots),
         unconfirmed_accounts=[
             UnconfirmedAccountDto(
-                account_key=u.account_key,
+                account_key=public_accounts[u.account_key],
                 institution=u.institution,
-                external_id=u.external_id,
+                external_id=(
+                    mask_pran(u.external_id) if u.kind == "nps" else u.external_id
+                ),
                 kind=u.kind,
                 detected_pan=u.detected_pan,
                 existing_pan=u.existing_pan,
@@ -286,8 +335,8 @@ def _cache_preview_response(
                 conflicting_event_id=d.conflicting_event_id,
                 skipped_before=d.skipped_before,
                 status=d.status,
-                reason=d.reason,
-                account_key=d.account_key,
+                reason=redact_text(d.reason),
+                account_key=public_accounts[d.account_key],
                 account_label=d.account_label,
                 instrument_key=d.instrument_key,
                 instrument_name=d.instrument_name,
@@ -301,7 +350,7 @@ def _cache_preview_response(
                 settled_quantity=f"{d.settled_quantity:.4f}",
                 question_kind=d.question_kind,
                 group_key=(
-                    public_by_internal.get(d.group_key, redact_pans(d.group_key))
+                    public_by_internal.get(d.group_key, redact_text(d.group_key))
                     if d.group_key
                     else None
                 ),
@@ -326,7 +375,7 @@ def _cache_preview_response(
                 skip_units=f"{g.skip_units:.4f}",
                 question_kind=g.question_kind,
                 needs_answer=g.needs_answer,
-                reason=g.reason,
+                reason=redact_text(g.reason),
                 has_broker_trades=g.has_broker_trades,
                 question_prompt=group_question_prompt(g) if g.needs_answer else None,
             )
@@ -345,9 +394,13 @@ def _cache_preview_response(
             )
             for r in prev.settled_depository
         ],
-        warnings=prev.warnings,
+        warnings=[redact_text(w) for w in prev.warnings],
         used_saved_mapping=prev.used_saved_mapping,
-        reread=_reread_dto(prev, context, public_by_internal) if context is not None else None,
+        reread=(
+            _reread_dto(prev, context, public_by_internal, public_accounts)
+            if context is not None
+            else None
+        ),
     )
 
 
@@ -396,7 +449,7 @@ def api_import_preview(
     except (IngestionError, ValueError) as exc:
         if isinstance(exc, MappingQuestionsError) and exc.from_saved:
             detail = UnknownFileError(build_unknown_file_info(raw, fname)).detail()
-            detail["mapping_missing"] = [redact_pans_keep_example(m) for m in exc.missing]
+            detail["mapping_missing"] = [redact_text_keep_example(m) for m in exc.missing]
             detail["message"] = (
                 "This file's saved column mapping needs answers before it can be imported. "
                 'Use "Match the columns yourself" in the Inbox to answer them.'
@@ -535,6 +588,29 @@ def api_import_commit(
     _public_by_internal, internal_by_public = _public_depository_group_keys(
         prev.depository_groups
     )
+    public_accounts, internal_accounts = _public_account_keys(list(prev.accounts))
+    account_keys = set(public_accounts)
+    account_keys.update(u.account_key for u in prev.unconfirmed_accounts)
+    account_keys.update(d.account_key for d in prev.diff_events)
+    for key in account_keys - set(public_accounts):
+        public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
+    internal_accounts = {v: k for k, v in public_accounts.items()}
+    if not body.pan_confirmations.keys() <= internal_accounts.keys():
+        raise HTTPException(
+            status_code=400,
+            detail="A PAN confirmation does not match this preview. Please preview the file again.",
+        )
+    if not body.account_overrides.keys() <= internal_accounts.keys():
+        raise HTTPException(
+            status_code=400,
+            detail="An account link does not match this preview. Please preview the file again.",
+        )
+    pan_confirmations = {
+        internal_accounts[k]: v for k, v in body.pan_confirmations.items()
+    }
+    account_overrides = {
+        internal_accounts[k]: v for k, v in body.account_overrides.items()
+    }
     if not body.depository_answers.keys() <= internal_by_public.keys():
         raise HTTPException(
             status_code=400,
@@ -551,11 +627,11 @@ def api_import_commit(
                 prev,
                 raw,
                 context,
-                pan_confirmations=body.pan_confirmations,
+                pan_confirmations=pan_confirmations,
                 include_conflicts=body.include_conflicts,
                 conflict_resolutions=body.conflict_resolutions,
                 depository_answers=depository_answers,
-                account_overrides=body.account_overrides,
+                account_overrides=account_overrides,
                 confirm_lost_edits=body.confirm_lost_edits,
             )
         else:
@@ -564,23 +640,23 @@ def api_import_commit(
                 cfg,
                 prev,
                 raw,
-                pan_confirmations=body.pan_confirmations,
+                pan_confirmations=pan_confirmations,
                 include_conflicts=body.include_conflicts,
                 conflict_resolutions=body.conflict_resolutions,
                 depository_answers=depository_answers,
-                account_overrides=body.account_overrides,
+                account_overrides=account_overrides,
             )
     except CommitBlockedError as exc:
         raise HTTPException(
             status_code=400,
             detail={
-                "message": redact_pans_keep_example(str(exc)),
-                "missing": [redact_pans_keep_example(m) for m in exc.missing],
+                "message": redact_text_keep_example(str(exc)),
+                "missing": [redact_text_keep_example(m) for m in exc.missing],
             },
         ) from exc
     except IngestionError as exc:
         raise HTTPException(
-            status_code=400, detail=redact_pans_keep_example(str(exc))
+            status_code=400, detail=redact_text_keep_example(str(exc))
         ) from exc
     # The raw statement was saved under the server's umask; make it private to this user.
     harden_permissions(cfg.imports_dir)
@@ -641,7 +717,7 @@ def api_reverse_import(
         res = reverse_import(conn, import_file_id)
     except IngestionError as exc:
         raise HTTPException(
-            status_code=400, detail=redact_pans_keep_example(str(exc))
+            status_code=400, detail=redact_text_keep_example(str(exc))
         ) from exc
     schedule_price_refresh_if_needed(cfg, conn)
     return ReverseImportDto(

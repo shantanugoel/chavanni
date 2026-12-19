@@ -10,6 +10,10 @@ from typing import Any
 
 from chavanni.core.ingest.models import ParsedEvent, _norm_dec
 
+# Made up anew each time a file is read (the id that pairs the two rows of an NPS scheme change),
+# so it says nothing about whether two rows are the same.
+GENERATED_DETAIL_KEYS = frozenset({"change_id"})
+
 
 def _detail_text(detail: Any) -> str:
     if isinstance(detail, str):
@@ -19,6 +23,7 @@ def _detail_text(detail: Any) -> str:
             detail = {}
     if not isinstance(detail, dict):
         detail = {}
+    detail = {k: v for k, v in detail.items() if k not in GENERATED_DETAIL_KEYS}
     return json.dumps(detail, sort_keys=True, separators=(",", ":"), default=str)
 
 

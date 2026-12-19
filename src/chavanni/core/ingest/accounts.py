@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 
+from chavanni.core.account_labels import account_label
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -66,8 +67,18 @@ def manual_account_identity(
     account: str,
     inst_kind: str,
     institution: str,
+    nps_tier: str | None = None,
 ) -> tuple[str, str, str]:
     """(kind, institution, external_id) for one row of a universal CSV."""
+    if inst_kind == "nps":
+        from chavanni.core.nps import normalize_nps_tier, normalize_pran, nps_account_institution
+
+        tier = normalize_nps_tier(nps_tier or "")
+        pran = normalize_pran(account)
+        inst = institution.strip() or nps_account_institution(tier)
+        return "nps", inst, pran
+    if nps_tier:
+        raise IngestionError("NPS tier applies only to kind 'nps'.")
     ext_acc = account or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
     inst = institution or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
     acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"
@@ -258,7 +269,7 @@ def validate_linked_account_pans(
         if acc is None:
             continue
         row = conn.execute(
-            "SELECT owner_pan, institution, external_id FROM accounts WHERE id = ?",
+            "SELECT owner_pan, institution, external_id, kind FROM accounts WHERE id = ?",
             (target_id,),
         ).fetchone()
         if row is None or row["owner_pan"] is None:
@@ -272,7 +283,7 @@ def validate_linked_account_pans(
             if named_pan and named_pan.strip().upper() != target_pan.upper():
                 raise IngestionError(
                     f"{source} {mask_pan(named_pan)}, but the linked account "
-                    f"{row['institution']} · {row['external_id']} belongs to PAN "
+                    f"{account_label(row['institution'], row['external_id'], row['kind'])} belongs to PAN "
                     f"{mask_pan(target_pan)}. Link an account of the same person."
                 )
 

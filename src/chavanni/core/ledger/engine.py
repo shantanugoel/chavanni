@@ -20,6 +20,7 @@ from decimal import (
 from fractions import Fraction
 from typing import cast
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.models import (
@@ -407,7 +408,11 @@ def load_ledger(
         )
 
     accounts: dict[int, Account] = {}
+    from chavanni.core.log_redaction import register_known_pran
+
     for r in conn.execute("SELECT * FROM accounts"):
+        if r["kind"] == "nps":
+            register_known_pran(r["external_id"])
         accounts[r["id"]] = Account(
             id=r["id"],
             kind=r["kind"],
@@ -527,6 +532,7 @@ def load_ledger(
                  CASE source
                      WHEN 'amfi_nav' THEN 3
                      WHEN 'nse_bhavcopy' THEN 3
+                     WHEN 'protean_nps_nav' THEN 3
                      WHEN 'mfapi_nifty50_tri' THEN 2
                      ELSE 1
                  END ASC,
@@ -1619,6 +1625,8 @@ def _account_role(acc: Account) -> str:
         if inst in ("CDSL", "NSDL"):
             return "demat"
         return "broker"
+    if acc.kind == "nps":
+        return "nps"
     return "broker"
 
 
@@ -2520,6 +2528,24 @@ def _group_statement_opening_days(
     return days
 
 
+def _incoming_slices(
+    in_id: int,
+    out_id: int,
+    matches: EventPairMatches,
+    fresh: Mapping[int, list[CarriedSlice]],
+    preset: Mapping[int, Sequence[CarriedSlice]],
+    fallback_used: list[bool] | None,
+) -> list[CarriedSlice]:
+    """Slices for one matched incoming event; NPS cycles may use the previous pass's slices."""
+    if in_id in fresh:
+        return fresh[in_id]
+    if matches.kinds.get(out_id) == "nps_scheme_change":
+        if fallback_used is not None:
+            fallback_used[0] = True
+        return list(preset.get(in_id, ()))
+    return []
+
+
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -2531,6 +2557,9 @@ def _replay_core(
     pre_boundary_sink: dict[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]] | None = None,
     post_boundary_sink: dict[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]] | None = None,
     carry_moves: bool = True,
+    preset_nps_slices: Mapping[int, Sequence[CarriedSlice]] | None = None,
+    nps_slice_sink: dict[int, tuple[CarriedSlice, ...]] | None = None,
+    nps_fallback_used: list[bool] | None = None,
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
     cps = checkpoints or []
     n_cps = len(cps)
@@ -2570,7 +2599,8 @@ def _replay_core(
     unmatched_disposals: list[UnmatchedDisposal] = []
     matches = move_matches(ledger, cutoff) if carry_moves else EventPairMatches()
     events_by_id = {ev.id: ev for ev in ledger.events}
-    carried_slices: dict[int, list[CarriedSlice]] = defaultdict(list)
+    carried_slices: dict[int, list[CarriedSlice]] = {}
+    preset_slices = preset_nps_slices or {}
 
     # All accounts of one PAN and instrument are replayed on one timeline, so a statement
     # balance can see the PAN's units in its other accounts at its date. FIFO lots stay per account;
@@ -3256,7 +3286,14 @@ def _replay_core(
                                 split_date=split_date,
                                 out_ev=out_ev,
                                 out_qty=abs(out_ev.quantity),
-                                slices=carried_slices.get(ev.id, []),
+                                slices=_incoming_slices(
+                                    ev.id,
+                                    out_id,
+                                    matches,
+                                    carried_slices,
+                                    preset_slices,
+                                    nps_fallback_used,
+                                ),
                                 match_kind=matches.kinds.get(out_id, "own_transfer"),
                                 next_lot_id=next_lot_id,
                             )
@@ -3368,6 +3405,16 @@ def _replay_core(
                         ]
                         donors.sort(key=lambda oid: account_rank.get(oid, 999999))
                         source_aids.extend(donors)
+                    from chavanni.core.nps import is_nps_charge
+
+                    if ev.id in matched_out_ids:
+                        carried_slices[matches.out_to_in[ev.id]] = []
+                    charge_event = is_nps_charge(ev.detail)
+                    nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
+                    charge_carry_cost = ZERO
+                    charge_carry_fees = ZERO
+                    charge_carry_adj = ZERO
+                    charge_carry_unknown = False
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
                             break
@@ -3381,7 +3428,28 @@ def _replay_core(
                             full_lot = take == lot.remaining_units
                             source_bonus_note = lot.bonus_stripping_note
 
-                            if full_lot:
+                            if charge_event:
+                                # A charge cancels units but keeps their cost on the remaining
+                                # units, so the holding shows the loss in value.
+                                if full_lot:
+                                    charge_carry_cost += lot.remaining_cost
+                                    charge_carry_fees += lot.remaining_fees
+                                    charge_carry_adj += lot.bonus_stripping_adjustment
+                                    if not lot.cost_known:
+                                        charge_carry_unknown = True
+                                    lot.remaining_units = ZERO
+                                    lot.remaining_cost = ZERO
+                                    lot.remaining_fees = ZERO
+                                    lot.bonus_stripping_adjustment = ZERO
+                                    source_lots.popleft()
+                                else:
+                                    lot.remaining_units -= take
+                                    if lot.remaining_units > ZERO:
+                                        lot.unit_cost = lot.remaining_cost / lot.remaining_units
+                                cost_amt = ZERO
+                                acq_fee = ZERO
+                                adj_amt = ZERO
+                            elif full_lot:
                                 cost_amt = lot.remaining_cost
                                 acq_fee = lot.remaining_fees
                                 adj_amt = lot.bonus_stripping_adjustment
@@ -3395,6 +3463,20 @@ def _replay_core(
                                 cost_amt = lot.remaining_cost * frac
                                 acq_fee = lot.remaining_fees * frac
                                 adj_amt = lot.bonus_stripping_adjustment * frac
+                                if nps_change_out:
+                                    # NPS scheme changes carry cost in paise. Rounding each
+                                    # partial slice to paise and subtracting that exact amount
+                                    # keeps source + destination cost equal to what was paid,
+                                    # with no sub-paise dust left on the source lot.
+                                    cost_amt = cost_amt.quantize(PAISE)
+                                    acq_fee = acq_fee.quantize(PAISE)
+                                    adj_amt = adj_amt.quantize(PAISE)
+                                    if cost_amt > lot.remaining_cost:
+                                        cost_amt = lot.remaining_cost
+                                    if acq_fee > lot.remaining_fees:
+                                        acq_fee = lot.remaining_fees
+                                    if adj_amt > lot.bonus_stripping_adjustment:
+                                        adj_amt = lot.bonus_stripping_adjustment
                                 lot.remaining_units -= take
                                 lot.remaining_cost -= cost_amt
                                 lot.remaining_fees -= acq_fee
@@ -3480,6 +3562,30 @@ def _replay_core(
                                 )
                             qty_to_close -= take
 
+                    if charge_event and (
+                        charge_carry_cost != ZERO
+                        or charge_carry_fees != ZERO
+                        or charge_carry_adj != ZERO
+                        or charge_carry_unknown
+                    ):
+                        survivor = next(
+                            (
+                                held_lot
+                                for source_aid in source_aids
+                                for held_lot in lots_by_acc[source_aid]
+                                if held_lot.remaining_units > ZERO
+                            ),
+                            None,
+                        )
+                        if survivor is not None:
+                            survivor.remaining_cost += charge_carry_cost
+                            survivor.remaining_fees += charge_carry_fees
+                            survivor.bonus_stripping_adjustment += charge_carry_adj
+                            if charge_carry_unknown:
+                                survivor.cost_known = False
+                            survivor.unit_cost = (
+                                survivor.remaining_cost / survivor.remaining_units
+                            )
                     if qty_to_close > ZERO:
                         # Non-taxable transfers and mergers still show as unmatched units for the
                         # holding, but only taxable sales make the tax year incomplete (issue #15).
@@ -3569,6 +3675,10 @@ def _replay_core(
                 cp_out[key] = lot_cps[aid]
             open_lots.extend(lots)
 
+    if nps_slice_sink is not None:
+        for out_id, in_id in matches.out_to_in.items():
+            if matches.kinds.get(out_id) == "nps_scheme_change":
+                nps_slice_sink[in_id] = tuple(carried_slices.get(in_id, ()))
     matched_moves = build_matched_moves(matches, events_by_id, carried_slices, carry_moves)
     if carry_moves:
         ledger.memo[("matched_moves", cutoff)] = matched_moves
@@ -3606,23 +3716,35 @@ def _replay(
     schedule = dict(plan.schedule)
     while True:
         temp_adj: dict[int, tuple[Decimal, Decimal]] = {}
-        pre_sink: dict[
-            tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
-        ] = {}
-        post_sink: dict[
-            tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
-        ] = {}
-        rep, cp = _replay_core(
-            ledger,
-            cutoff,
-            checkpoints,
-            opening_adjustments=temp_adj,
-            cut_plan=plan,
-            schedule=schedule,
-            pre_boundary_sink=pre_sink,
-            post_boundary_sink=post_sink,
-            carry_moves=carry_moves,
-        )
+        preset: dict[int, tuple[CarriedSlice, ...]] | None = None
+        for _pass in range(64):
+            pre_sink: dict[
+                tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+            ] = {}
+            post_sink: dict[
+                tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+            ] = {}
+            fresh: dict[int, tuple[CarriedSlice, ...]] = {}
+            fallback_used = [False]
+            rep, cp = _replay_core(
+                ledger,
+                cutoff,
+                checkpoints,
+                opening_adjustments=temp_adj,
+                cut_plan=plan,
+                schedule=schedule,
+                pre_boundary_sink=pre_sink,
+                post_boundary_sink=post_sink,
+                carry_moves=carry_moves,
+                preset_nps_slices=preset,
+                nps_slice_sink=fresh,
+                nps_fallback_used=fallback_used,
+            )
+            if not fallback_used[0]:
+                break
+            if preset is not None and fresh == preset:
+                break
+            preset = fresh
         refined = _refine_statement_cut_schedule(plan, schedule, pre_sink, post_sink)
         if refined == schedule:
             break
@@ -3895,6 +4017,10 @@ def open_lot_tax_context(
     cls = scheme_class_on(ledger, lot.instrument_id, day)
     basis = scheme_basis if scheme_basis is not None else cls.basis
     inst = ledger.instruments[lot.instrument_id]
+    if inst.effective_kind == "nps":
+        from chavanni.core.nps import NPS_TAX_NOTE
+
+        return None, NPS_TAX_NOTE, cls
     mv = lot.remaining_units * price if price is not None else None
     cost = lot.cost_with_fees if lot.cost_known else None
     decision = (
@@ -4000,7 +4126,7 @@ def compute_unmatched_sales(
                 instrument_kind=inst.effective_kind,
                 instrument_bucket=inst.bucket,
                 account_id=acc.id,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 sell_date=ud.date,
                 units=ud.units,
                 event_type=ud.event_type,
@@ -4428,7 +4554,7 @@ def compute_reconcile(
             )
             if not same_person:
                 continue
-            label = f"{acc.institution} · {acc.external_id}"
+            label = format_account_label(acc.institution, acc.external_id, acc.kind)
             if latest is None or file_as_of > latest[0]:
                 latest = (
                     file_as_of,
@@ -4564,10 +4690,10 @@ def compute_reconcile(
                         if role in ("numbered_folio", "unnumbered_folio"):
                             if folio_covers(acc.external_id, other.external_id):
                                 computed_units += _computed(other.id, inst_id, sn.as_of)
-                                covered_labels.append(f"{other.institution} · {other.external_id}")
+                                covered_labels.append(format_account_label(other.institution, other.external_id, other.kind))
                         elif role in ("demat", "broker"):
                             computed_units += _computed(other.id, inst_id, sn.as_of)
-                            covered_labels.append(f"{other.institution} · {other.external_id}")
+                            covered_labels.append(format_account_label(other.institution, other.external_id, other.kind))
                     elif exact == 1:
                         if (
                             role == "numbered_folio"
@@ -4575,7 +4701,7 @@ def compute_reconcile(
                             and folio_covers(acc.external_id, other.external_id)
                         ):
                             computed_units += _computed(other.id, inst_id, sn.as_of)
-                            covered_labels.append(f"{other.institution} · {other.external_id}")
+                            covered_labels.append(format_account_label(other.institution, other.external_id, other.kind))
                 diff_units = computed_units - sn.reported_units
                 status = "match" if abs(diff_units) <= Decimal("0.005") else "mismatch"
                 note = (
@@ -4596,7 +4722,7 @@ def compute_reconcile(
                     note = (f"{note}. " if note else "") + (
                         "This folio's units match its statement, but the same fund is also held in "
                         + ", ".join(
-                            f"{other.institution} · {other.external_id} "
+                            f"{format_account_label(other.institution, other.external_id, other.kind)} "
                             f"({_plain_decimal_text(units)} units)"
                             for other, units in elsewhere
                         )
@@ -4612,7 +4738,7 @@ def compute_reconcile(
                             f"This folio has {_plain_decimal_text(-diff_units)} units less here than "
                             "in the statement, but the same fund is also held in "
                             + ", ".join(
-                                f"{other.institution} · {other.external_id} "
+                                format_account_label(other.institution, other.external_id, other.kind) + " "
                                 f"({_plain_decimal_text(units)} units)"
                                 for other, units in elsewhere
                             )
@@ -4621,7 +4747,7 @@ def compute_reconcile(
                 rows.append(
                     ReconcileRow(
                         account_id=acc.id,
-                        account_label=f"{acc.institution} · {acc.external_id}",
+                        account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                         owner_pan=owner,
                         instrument_id=inst_id,
                         instrument_name=inst.name,
@@ -4665,7 +4791,7 @@ def compute_reconcile(
                         computed_acc = _computed(acc.id, inst_id, snap.as_of)
                         parts_list.append(
                             ReconcileAccountPart(
-                                account_label=f"{acc.institution} · {acc.external_id}",
+                                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                                 computed_units=computed_acc,
                                 reported_units=snap.reported_units,
                                 as_of=snap.as_of,
@@ -4674,7 +4800,7 @@ def compute_reconcile(
                     elif (acc.id, inst_id) in cps:
                         parts_list.append(
                             ReconcileAccountPart(
-                                account_label=f"{acc.institution} · {acc.external_id}",
+                                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                                 computed_units=_computed(acc.id, inst_id, dates[-1]),
                                 reported_units=None,
                                 as_of=None,
@@ -4722,7 +4848,7 @@ def compute_reconcile(
             else:
                 parts = tuple(
                     ReconcileAccountPart(
-                        account_label=f"{ledger.accounts[sn.account_id].institution} · {ledger.accounts[sn.account_id].external_id}",
+                        account_label=format_account_label(ledger.accounts[sn.account_id].institution, ledger.accounts[sn.account_id].external_id, ledger.accounts[sn.account_id].kind),
                         computed_units=_computed(sn.account_id, inst_id, sn.as_of),
                         reported_units=sn.reported_units,
                         as_of=sn.as_of,
@@ -4783,7 +4909,7 @@ def compute_reconcile(
         reported_by_acc = {sn.account_id: sn.reported_units for sn in sns}
         parts = tuple(
             ReconcileAccountPart(
-                account_label=f"{ledger.accounts[a].institution} · {ledger.accounts[a].external_id}",
+                account_label=format_account_label(ledger.accounts[a].institution, ledger.accounts[a].external_id, ledger.accounts[a].kind),
                 computed_units=_computed(a, inst_id, as_of),
                 reported_units=reported_by_acc.get(a),
                 as_of=(reported_by_acc.get(a) is not None and as_of or None),
@@ -4802,7 +4928,7 @@ def compute_reconcile(
             account_label=(
                 " + ".join(pt.account_label for pt in parts if pt.reported_units is not None)
                 if kind == "pan"
-                else f"{acc_top.institution} · {acc_top.external_id}"
+                else format_account_label(acc_top.institution, acc_top.external_id, acc_top.kind)
             ),
             owner_pan=acc_top.owner_pan,
             instrument_id=inst_id,
