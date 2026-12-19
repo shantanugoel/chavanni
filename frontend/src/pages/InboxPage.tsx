@@ -21,12 +21,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   sampleMode = false,
   onNavigateSettings,
   onPreview,
+  onRereadImport,
   onCommit,
   onBatchComplete,
   onReverseImport,
   onRunJob,
 }) => {
-  const s = useInboxImport({ onPreview, onCommit, onBatchComplete, pans });
+  const s = useInboxImport({ onPreview, onRereadImport, onCommit, onBatchComplete, pans });
   const [localSubTab, setLocalSubTab] = useState<InboxSubTab>("upload");
   const subTab = activeSubTab ?? localSubTab;
   const setSubTab = (next: InboxSubTab) => {
@@ -79,7 +80,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       )}
 
       {subTab === "history" && (
-        <InboxHistoryTab s={s} imports={imports} onReverseImport={onReverseImport} />
+        <InboxHistoryTab
+          s={s}
+          imports={imports}
+          onReverseImport={onReverseImport}
+          onShowUpload={() => setSubTab("upload")}
+        />
       )}
 
       {subTab === "jobs" && (

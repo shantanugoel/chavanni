@@ -318,6 +318,18 @@ class RecentEventDto(BaseModel):
         default=None,
         description="Part of an EPF OPENING_LOT balance in the taxable account, if entered.",
     )
+    voluntary_amount: str | None = Field(
+        default=None, description="Voluntary share of an NPS contribution, when recorded."
+    )
+    nps_charge: bool = Field(
+        default=False, description="True for an NPS charge that cancels units."
+    )
+    nps_scheme_change: bool = Field(
+        default=False, description="True for either leg of an NPS scheme change."
+    )
+    nps_change_id: str | None = Field(
+        default=None, description="Shared id of all rows that make up one NPS scheme change."
+    )
     source_kind: str
     cost_known: bool = True
     acquired_known: bool = True
@@ -552,6 +564,20 @@ class SgbDetailsDto(BaseModel):
     )
 
 
+class NpsDetailsDto(BaseModel):
+    """One NPS scheme: scheme code, pension fund manager, asset class and tier."""
+
+    scheme_code: str
+    pension_fund_manager: str
+    asset_class: str | None = None
+    tier: str
+    locked: bool = Field(description="Tier I is locked; nothing suggests taking money out.")
+    tax_note: str = Field(
+        default="NPS tax isn't supported yet",
+        description="NPS withdrawals, exit/annuity tax and Tier II sales are not computed yet.",
+    )
+
+
 class HoldingDto(BaseModel):
     instrument_id: int
     isin: str | None
@@ -621,6 +647,10 @@ class HoldingDto(BaseModel):
     sgb_details: SgbDetailsDto | None = Field(
         default=None,
         description="For an SGB: issue date, maturity, nominal issue price and coupon from the built-in table by ISIN.",
+    )
+    nps_details: NpsDetailsDto | None = Field(
+        default=None,
+        description="For an NPS scheme: scheme code, pension fund manager, asset class and tier; Tier I is locked.",
     )
     bonus_stripping_adjustment: str = Field(
         default="0.00",
@@ -1674,6 +1704,22 @@ class UnconfirmedAccountDto(BaseModel):
     holding_pattern: str
     needs_confirmation: bool
     is_secondary_joint_copy: bool
+    pan_required: bool = Field(
+        default=False,
+        description="True when commit still needs a PAN confirmation for this account.",
+    )
+    pan_required_message: str | None = Field(
+        default=None,
+        description="The exact missing-point sentence shown next to Commit and returned by the API.",
+    )
+    confirmed_pan: str | None = Field(
+        default=None,
+        description="The PAN already chosen for this account in the preview (saved starting choice on a re-read).",
+    )
+    linked_account_without_pan: bool = Field(
+        default=False,
+        description="True when the linked account has no PAN yet, so a PAN confirmation is required.",
+    )
 
 
 class DiffEventDto(BaseModel):
@@ -1713,6 +1759,10 @@ class DiffEventDto(BaseModel):
         default=None,
         description="Units of a statement balance already in the records at its date.",
     )
+    skipped_before: bool = Field(
+        default=False,
+        description="A conflict remembered as skipped before with unchanged row fingerprints.",
+    )
 
 
 class DepositoryGroupDto(BaseModel):
@@ -1735,6 +1785,10 @@ class DepositoryGroupDto(BaseModel):
     has_broker_trades: bool = Field(
         default=False,
         description="Whether stored or incoming broker trades exist for this (PAN, instrument) group.",
+    )
+    question_prompt: str | None = Field(
+        default=None,
+        description="The exact missing-point sentence when this group still needs an answer.",
     )
 
 
@@ -1762,6 +1816,10 @@ class ImportPreviewResponse(BaseModel):
     new_count: int
     duplicate_count: int
     conflict_count: int
+    skipped_before_count: int = Field(
+        default=0,
+        description="Conflict rows remembered as skipped before, with unchanged fingerprints.",
+    )
     settles_count: int = Field(
         default=0, description="Depository rows that existing broker trades settle: no units are added."
     )
@@ -1781,6 +1839,76 @@ class ImportPreviewResponse(BaseModel):
         description="Stored depository rows that this file's broker trades settle when it is committed.",
     )
     warnings: list[str]
+    reread: RereadPreviewDto | None = Field(
+        default=None,
+        description="Set by Read this file again: what undo+import shows and the saved starting choices.",
+    )
+
+
+class SupportedFormatDto(BaseModel):
+    name: str
+    format: str
+    download: str
+
+
+class UnknownFileDto(BaseModel):
+    """Structured answer when no parser fits a file (issue #37)."""
+
+    code: str = "unknown_file"
+    message: str
+    file_kind: str = Field(description="csv | excel | pdf | locked_pdf | other")
+    file_kind_label: str
+    brand: str | None = Field(description="Broker named in the file itself, or null when it does not say.")
+    columns: list[str] = Field(description="Column heading words found; never row values.")
+    other_columns: int = Field(
+        default=0,
+        description="Count of other cells in the header row, whose text is never shown.",
+    )
+    supported_formats: list[SupportedFormatDto]
+    recommended_downloads: list[SupportedFormatDto]
+
+
+class CommitBlockedDto(BaseModel):
+    """Commit refused because required PANs or answers are missing (issue #37)."""
+
+    message: str
+    missing: list[str]
+
+
+class ImportPreviewErrorResponse(BaseModel):
+    detail: str | UnknownFileDto | CommitBlockedDto
+
+
+class LostEditDto(BaseModel):
+    kind: str = Field(description="edit | delete")
+    instrument: str
+    account: str
+    message: str
+
+
+class HoldingChangeDto(BaseModel):
+    person: str = Field(description="Person label and masked PAN, or No PAN.")
+    account: str
+    name: str
+    units_before: str
+    units_after: str
+
+
+class RereadPreviewDto(BaseModel):
+    """What Read this file again will do (undo this import, then import the saved file)."""
+
+    import_file_id: int
+    undo_decisions: list[UndoDecisionDto]
+    lost_edits: list[LostEditDto]
+    holding_changes: list[HoldingChangeDto]
+    nothing_changes: bool
+    unanswered: bool = Field(
+        description="A question has no answer yet: the units after the re-read aren't known."
+    )
+    starting_pan_confirmations: dict[str, str]
+    starting_account_overrides: dict[str, int]
+    starting_conflict_resolutions: dict[int, str]
+    starting_depository_answers: dict[str, str]
 
 
 class CommitImportRequest(BaseModel):
@@ -1792,7 +1920,11 @@ class CommitImportRequest(BaseModel):
         default_factory=dict,
         description="One 'add' or 'skip' per question group_key (depository_groups[].group_key).",
     )
-    account_overrides: dict[str, int] = Field(default_factory=dict)
+    account_overrides: dict[str, SqliteId] = Field(default_factory=dict)
+    confirm_lost_edits: bool = Field(
+        default=False,
+        description="True confirms that hand edits/deletions listed by a re-read preview may be lost.",
+    )
 
 
 class ImportCommitResponse(BaseModel):
@@ -1861,6 +1993,21 @@ class ManualEventRequest(BaseModel):
         default=None,
         description="Optional part of an EPF OPENING_LOT balance in the taxable account; blank leaves it unknown.",
     )
+    voluntary_amount: str | None = Field(
+        default=None,
+        description="Optional voluntary share of an NPS contribution; employee + employer + voluntary must add up to amount.",
+    )
+    pran: str | None = Field(
+        default=None, description="NPS PRAN (12 letters/digits). Masked in screens, logs and MCP output."
+    )
+    scheme_code: str | None = Field(default=None, description="NPS scheme code, e.g. SM001003.")
+    pension_fund_manager: str | None = Field(
+        default=None, description="NPS pension fund manager name."
+    )
+    asset_class: str | None = Field(
+        default=None, description="NPS asset class E, C, G or A, when known."
+    )
+    nps_tier: str | None = Field(default=None, description="NPS tier I or II.")
     confirm_shortfall: StrictBool = Field(
         default=False,
         description=(
@@ -2334,6 +2481,13 @@ class EventUpdateRequest(BaseModel):
             "empty string clears it (composition unknown). Refused on other events."
         ),
     )
+    voluntary_amount: str | None = Field(
+        default=None,
+        description=(
+            "Voluntary share of an NPS contribution. Left out: unchanged; empty string clears "
+            "the split; together with employee and employer it must add up to the amount."
+        ),
+    )
     cost_known: StrictBool | None = Field(
         default=None,
         description=(
@@ -2385,6 +2539,7 @@ class BulkDeleteEventsRequest(BaseModel):
 
 class BulkDeleteEventsResponse(BaseModel):
     reversed_events: int
+    message: str | None = None
 
 
 class RemoveInstrumentRequest(BaseModel):
@@ -2524,3 +2679,101 @@ class ClassPreviewResponse(BaseModel):
             "no figures or names. Saving still changes the class for the whole fund."
         ),
     )
+
+
+class NpsAccountCreateRequest(BaseModel):
+    pan: str = Field(description="Owner PAN, format ABCDE1234F.")
+    pran: str = Field(description="PRAN: 12 letters or digits.")
+    tier: str = Field(description="Tier I or Tier II (I / II).")
+
+
+class NpsAccountDto(BaseModel):
+    id: int
+    owner_pan: str
+    institution: str
+    tier: str
+    pran_masked: str
+    locked: bool
+    label: str
+
+
+class NpsContributionRequest(BaseModel):
+    pan: str
+    account_id: SqliteId | None = None
+    pran: str | None = None
+    tier: str | None = None
+    scheme_code: str
+    pension_fund_manager: str
+    asset_class: str | None = None
+    name: str | None = None
+    trade_date: str = Field(description="YYYY-MM-DD, not after today in IST.")
+    quantity: str = Field(description="Units bought, plain decimal > 0.")
+    price: str = Field(description="NAV per unit, plain decimal > 0.")
+    amount: str | None = Field(default=None, description="Contribution total; derived from units x NAV when blank.")
+    fees: str = "0"
+    employee_amount: str | None = None
+    employer_amount: str | None = None
+    voluntary_amount: str | None = None
+
+
+class NpsSchemeChangeRequest(BaseModel):
+    pan: str
+    account_id: SqliteId | None = None
+    pran: str | None = None
+    from_instrument_id: SqliteId
+    trade_date: str = Field(description="YYYY-MM-DD, not after today in IST.")
+    units_out: str = Field(
+        description="Units that left the source scheme, plain decimal > 0."
+    )
+    units_in: str = Field(
+        description="Units that arrived in the new scheme, plain decimal > 0."
+    )
+    to_scheme_code: str
+    to_pension_fund_manager: str
+    to_asset_class: str | None = None
+    to_tier: str
+    to_name: str | None = None
+    confirm_shortfall: StrictBool = Field(
+        default=False,
+        description=(
+            "True records the scheme change even when the source has too few units; the missing "
+            "part arrives with an unknown cost. Without it the API refuses with HTTP 409."
+        ),
+    )
+
+
+class NpsChargeRequest(BaseModel):
+    pan: str
+    account_id: SqliteId | None = None
+    pran: str | None = None
+    instrument_id: SqliteId
+    trade_date: str = Field(description="YYYY-MM-DD, not after today in IST.")
+    quantity: str = Field(description="Units cancelled by the charge, plain decimal > 0.")
+    confirm_shortfall: StrictBool = Field(
+        default=False,
+        description=(
+            "True records the charge even when it leaves later units short. Without it the API "
+            "refuses with HTTP 409."
+        ),
+    )
+
+
+class NpsNavRequest(BaseModel):
+    as_of: str = Field(description="NAV date, YYYY-MM-DD, not after today in IST.")
+    price: str = Field(description="NAV per unit, plain decimal > 0.")
+
+
+class NpsNavFeedRequest(BaseModel):
+    enabled: bool = Field(description="Turn the automatic Protean CRA NPS NAV download on or off.")
+
+
+class NpsNavFeedResponse(BaseModel):
+    enabled: bool
+
+
+class NpsSummaryResponse(BaseModel):
+    accounts: list[NpsAccountDto]
+    holdings: list[HoldingDto]
+    events: list[RecentEventDto]
+    tax_note: str = "NPS tax isn't supported yet"
+    nav_feed_enabled: bool = False

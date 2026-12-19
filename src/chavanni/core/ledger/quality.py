@@ -41,6 +41,10 @@ DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 # Units are held but there is no current price, so their value and return cannot be worked out
 # (issue #111).
 PRICE_MISSING = "price_missing"
+# NPS withdrawals, exit/annuity tax and Tier II sales are not computed yet.
+NPS_TAX_UNSUPPORTED = "nps_tax_unsupported"
+# A scheme's own XIRR after a move between NPS schemes (the person/family totals count both sides).
+NPS_SCHEME_CHANGE = "nps_scheme_change"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -199,6 +203,7 @@ RETURN_LEFT_OUT_LABELS = {
     PRICE_MISSING: "a holding has no known price",
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
     CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
+    NPS_SCHEME_CHANGE: "units moved between NPS schemes",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
@@ -444,6 +449,25 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/inbox?tab=jobs",
         "Open Auto-sync & backups",
     ),
+    NPS_TAX_UNSUPPORTED: ReasonSpec(
+        NPS_TAX_UNSUPPORTED,
+        "NPS tax isn't supported yet",
+        "NPS withdrawals, exit and annuity tax and Tier II sales are not computed yet. No tax "
+        "or gain figure is shown for them; check the rules and your NPS statement with a tax "
+        "professional.",
+        UNKNOWN,
+        None,
+        None,
+    ),
+    NPS_SCHEME_CHANGE: ReasonSpec(
+        NPS_SCHEME_CHANGE,
+        "Units moved between NPS schemes",
+        "Units moved between NPS schemes, so this scheme's own return is left out. Person, "
+        "family and whole NPS totals still count both sides of the move.",
+        UNKNOWN,
+        None,
+        None,
+    ),
     UNMATCHED_DISPOSAL: ReasonSpec(
         UNMATCHED_DISPOSAL,
         "No matching purchase",
@@ -641,6 +665,7 @@ REASON_ORDER: tuple[str, ...] = (
     PRICE_MISSING,
     UNMATCHED_DISPOSAL,
     CORPORATE_ACTION_SIDE,
+    NPS_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
     UNITS_MISMATCH,
     PRICE_STALE,
@@ -689,10 +714,17 @@ _REALIZED_CODES = frozenset(
         BONUS_STRIPPING,
         SGB_MATURITY_UNKNOWN,
         TAX_RULE_UNSUPPORTED,
+        NPS_TAX_UNSUPPORTED,
     }
 )
 _TAX_CODES = _REALIZED_CODES | frozenset(
-    {HOLDING_PERIOD_UNVERIFIED, CLASSIFICATION_GUESSED, FMV_2018_MISSING, TAX_RULE_UNSUPPORTED}
+    {
+        HOLDING_PERIOD_UNVERIFIED,
+        CLASSIFICATION_GUESSED,
+        FMV_2018_MISSING,
+        TAX_RULE_UNSUPPORTED,
+        NPS_TAX_UNSUPPORTED,
+    }
 )
 _XIRR_CODES = frozenset(RETURN_LEFT_OUT_LABELS) | frozenset(
     {PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
@@ -1188,6 +1220,7 @@ def quality_payload(
 
 PRICE_STALE_KIND_KEY: dict[str, str] = {
     "mutual_fund": "amfi_nav",
+    "nps": "amfi_nav",
     "equity": "nse_bhavcopy",
     "etf": "nse_bhavcopy",
     "sgb": "nse_bhavcopy",
@@ -1340,20 +1373,132 @@ def fmv_2018_split_label(ledger, instrument_id: int) -> str | None:
     return f"{word} on {first.ex_date.day} {first.ex_date:%b %Y}"
 
 
-def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
-    """Quality of one ledger event (cost/date knowledge, or a disposal with an unknown value)."""
+def _matched_move_map(ledger, replay=None) -> dict[int, tuple[object, str]]:
+    """Map event id -> (matched move, "out" | "in"), cached in the ledger memo."""
+    key = ("quality_matched_moves", ledger.as_of)
+    state = ledger.memo.get(key)
+    if replay is not None:
+        moves = replay.matched_moves
+        if state is not None and state[0] is moves:
+            return state[1]
+    elif state is not None:
+        return state[1]
+    else:
+        cached = ledger.memo.get(("matched_moves", ledger.as_of))
+        if cached is not None:
+            moves = cached
+        else:
+            from chavanni.core.ledger.engine import replay_lots
+
+            moves = replay_lots(ledger).matched_moves
+    mapping: dict[int, tuple[object, str]] = {}
+    for mv in moves:
+        mapping[mv.in_event_id] = (mv, "in")
+        mapping[mv.out_event_id] = (mv, "out")
+    ledger.memo[key] = (moves, mapping)
+    return mapping
+
+
+def event_facts_with_replay(ledger, ev, replay=None) -> AcquisitionFacts:
+    """Event facts that follow what the replay carried for matched transfers.
+
+    An own-account transfer or NPS scheme change row has no stored cost/date of its own; when the
+    replay carried known cost and dates from the source lots, its event-level quality must say so
+    instead of calling a known figure unknown.
+    """
+    from chavanni.core.ledger.engine import event_facts
+
+    facts = event_facts(ledger, ev)
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    if facts.cost_known and facts.acquired_known:
+        return facts
+    if ev.event_type not in ("TRANSFER_IN", "SWITCH_IN_MERGER") and not detail.get("nps_scheme_change"):
+        return facts
+    info = _matched_move_map(ledger, replay).get(ev.id)
+    if not info:
+        return facts
+    mv, side = info
+    if side != "in" or mv.kind not in ("own_transfer", "nps_scheme_change"):
+        return facts
+    cost_known = facts.cost_known or bool(mv.cost_known)
+    acquired_known = facts.acquired_known or bool(
+        getattr(mv, "acquired_known", False)
+    )
+    if cost_known == facts.cost_known and acquired_known == facts.acquired_known:
+        return facts
+    return AcquisitionFacts(
+        cost_known=cost_known,
+        acquired_known=acquired_known,
+        note=None if cost_known and acquired_known else facts.note,
+    )
+
+
+def _nps_change_cause_reason(ledger, ev, mv) -> QualityReason:
+    inst = ledger.instruments.get(ev.instrument_id)
+    old_name = inst.name if inst is not None else "the old scheme"
+    covered = getattr(mv, "covered_units", _ZERO)
+    out_units = mv.out_units
+    if covered < out_units:
+        missing = out_units - covered
+        detail = (
+            f"The NPS scheme change moved {plain_units(out_units)} units out of {old_name}, "
+            f"but only {plain_units(covered)} units have a matching purchase on record. "
+            f"Add the missing {plain_units(missing)} units as a contribution in {old_name} "
+            "(or delete the scheme change)."
+        )
+        label = "Add the missing contribution"
+    else:
+        detail = (
+            f"The NPS scheme change out of {old_name} drew on a contribution whose cost or "
+            f"purchase date is unknown. Enter that contribution's cost and purchase date in "
+            f"{old_name}."
+        )
+        label = "Open old scheme"
+    return make_reason(
+        UNMATCHED_DISPOSAL,
+        detail=detail,
+        link_path=f"/holdings?instrument={ev.instrument_id}",
+        link_label=label,
+    )
+
+
+def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Quality:
+    """Quality of one ledger event, following what the replay carried for matched moves."""
     from chavanni.core.ledger.engine import (
         ACQUISITION_EVENTS,
         EPF_EMPLOYEE_KEY,
         EPF_TAXABLE_START,
         _epf_nonneg_decimal,
-        event_facts,
     )
     from chavanni.core.ledger.settlement import is_market_sale
 
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    info = None
+    if (
+        detail.get("nps_scheme_change")
+        or ev.event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER")
+        or (
+            ev.event_type == "TRANSFER_OUT"
+            and ev.amount == _ZERO
+            and not detail.get("merger")
+        )
+    ):
+        info = _matched_move_map(ledger, replay).get(ev.id)
     reasons: list[QualityReason] = []
-    if ev.event_type in ACQUISITION_EVENTS:
-        facts = event_facts(ledger, ev)
+    if detail.get("nps_scheme_change"):
+        # A scheme change row is never edited directly.  Its quality follows the replay: known
+        # when the source lots carried cost and dates, otherwise one cause on the outgoing row
+        # pointing at the old scheme, never a refused edit link.
+        if info is not None:
+            mv, side = info
+            if (
+                mv.kind == "nps_scheme_change"
+                and side == "out"
+                and not (mv.cost_known and mv.acquired_known)
+            ):
+                reasons.append(_nps_change_cause_reason(ledger, ev, mv))
+    elif ev.event_type in ACQUISITION_EVENTS:
+        facts = event_facts_with_replay(ledger, ev, replay)
         if not facts.cost_known:
             reasons.append(make_reason(COST_UNKNOWN, value=None, detail=facts.note))
         if not facts.acquired_known:
@@ -1364,10 +1509,16 @@ def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
                     detail=facts.note,
                 )
             )
-    elif is_market_sale(ev.event_type, ev.detail):
+    elif is_market_sale(ev.event_type, detail):
         reasons.append(make_reason(SALE_PRICE_UNKNOWN))
-    elif ev.event_type == "TRANSFER_OUT" and ev.amount == _ZERO and not ev.detail.get("merger"):
-        reasons.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
+    elif ev.event_type == "TRANSFER_OUT" and ev.amount == _ZERO and not detail.get("merger") and not detail.get("nps_charge"):
+        if not (
+            info is not None
+            and info[0].kind in ("own_transfer", "nps_scheme_change")
+            and info[0].cost_known
+            and getattr(info[0], "acquired_known", False)
+        ):
+            reasons.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
     inst = ledger.instruments.get(ev.instrument_id)
     if (
         inst is not None
@@ -1375,7 +1526,6 @@ def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
         and ev.event_type == "CONTRIBUTION"
         and ev.trade_date >= EPF_TAXABLE_START
     ):
-        detail = ev.detail if isinstance(ev.detail, dict) else {}
         if _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) is None:
             reasons.append(
                 make_reason(
@@ -1392,7 +1542,6 @@ def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
         pan_id=pan_id,
         instrument_id=ev.instrument_id,
     )
-
 
 def _is_guessed(obj) -> bool:
     """One flag for a guessed fund tax class, whichever field #117 provides."""
@@ -1501,8 +1650,11 @@ def lot_quality(
             rule_note = ctx_note
     if guessed:
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
-    if getattr(lot, "split_date", None) is not None or (
-        rule_note and not (guessed and _guess_only_note(rule_note))
+    inst_lot = ledger.instruments.get(lot.instrument_id)
+    nps_lot = inst_lot is not None and inst_lot.effective_kind == "nps"
+    if not nps_lot and (
+        getattr(lot, "split_date", None) is not None
+        or (rule_note and not (guessed and _guess_only_note(rule_note)))
     ):
         reasons.append(
             make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
@@ -1530,7 +1682,7 @@ def event_reason_breakdowns(
     affected value instead (holding_quality); sold-out instruments use these counts.
     """
     from chavanni.core.analytics.returns import is_unvalued_transfer_out, returns_left_out
-    from chavanni.core.ledger.engine import ACQUISITION_EVENTS, event_facts
+    from chavanni.core.ledger.engine import ACQUISITION_EVENTS
     from chavanni.core.ledger.settlement import is_market_sale
 
     key = ("quality_event_breakdowns", pan, bucket)
@@ -1558,7 +1710,7 @@ def event_reason_breakdowns(
         elif is_unvalued_transfer_out(ev):
             transfer_ids.setdefault(ev.instrument_id, set()).add(ev.id)
         if ev.event_type in ACQUISITION_EVENTS:
-            facts = event_facts(ledger, ev)
+            facts = event_facts_with_replay(ledger, ev, rep)
             if not facts.cost_known:
                 cost_ids.setdefault(ev.instrument_id, set()).add(ev.id)
             if not facts.acquired_known:
@@ -1743,6 +1895,8 @@ def holding_quality(
 
         split_lots: list = []
         guessed_lots: list = []
+        inst_h = ledger.instruments.get(h.instrument_id)
+        nps_holding = inst_h is not None and inst_h.effective_kind == "nps"
         for lot in lots:
             decision, note, cls = open_lot_tax_context(ledger, lot, price=unit_price)
             guessed = classification_guessed or cls.guessed or _is_guessed(lot)
@@ -1754,7 +1908,7 @@ def holding_quality(
                 if "fmv_2018_merger_demerger" in (getattr(lot, "transfer_rule_ids", ()) or ())
                 else None
             )
-            if (
+            if not nps_holding and (
                 lot.split_date is not None
                 or fmv_note is not None
                 or (note and not (guessed and _guess_only_note(note)))
@@ -1985,7 +2139,9 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     ]
     if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
-    if getattr(row, "unsupported", False):
+    if getattr(row, "unsupported", False) and NPS_TAX_UNSUPPORTED not in getattr(
+        row, "reasons", ()
+    ):
         reasons.append(
             make_reason(
                 TAX_RULE_UNSUPPORTED,

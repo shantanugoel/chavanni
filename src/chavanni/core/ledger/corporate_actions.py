@@ -26,6 +26,7 @@ from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from typing import Any
 
 from chavanni.core import clock
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.action_notes import share_action_statement_notes
 from chavanni.core.ledger.engine import (
@@ -1575,7 +1576,7 @@ def preview_action(
         accounts.append(
             AccountPreview(
                 account_id=account_id,
-                account_label=f"{account.institution} · {account.external_id}",
+                account_label=format_account_label(account.institution, account.external_id, account.kind),
                 before=_state(before_lots_for_account),
                 after=_state(after_lots.get(account_id, [])),
                 bonus=after_effects.get(account_id),

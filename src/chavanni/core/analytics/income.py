@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, localcontext
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.ledger.engine import fy_bounds, indian_fy, replay_lots
 from chavanni.core.ledger.models import ZERO, Instrument, Ledger, LedgerEvent, ReplayResult
 from chavanni.core.ledger.quality import (
@@ -514,7 +515,7 @@ def _compute_income(
                 instrument_name=inst.name,
                 isin=inst.isin,
                 kind=inst.kind,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 owner_pan=acc.owner_pan,
                 amount=amt,
                 taxable_amount=tax_amt,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 from datetime import date
 from decimal import Decimal
@@ -778,17 +779,24 @@ def test_conflict_detection_and_per_row_resolution_via_api(tmp_path: Path) -> No
         b"symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
         b"INFY,INE009A01021,2026-04-12,NSE,EQ,buy,5,1825.00,T-KEEP-2\n"
     )
+    probe3 = client.post(
+        "/api/imports/preview",
+        files={"file": ("z3.csv", csv3, "text/csv")},
+        headers=hdrs,
+    )
+    acc_id = conn2.execute(
+        "SELECT id FROM accounts WHERE institution = 'Zerodha' AND status = 'active' LIMIT 1"
+    ).fetchone()["id"]
+    overrides3 = {probe3.json()["unconfirmed_accounts"][0]["account_key"]: int(acc_id)}
     r_prev3 = client.post(
         "/api/imports/preview",
         files={"file": ("z3.csv", csv3, "text/csv")},
+        data={"account_overrides": json.dumps(overrides3)},
         headers=hdrs,
     )
     assert r_prev3.status_code == 200
     body3 = r_prev3.json()
     assert body3["conflict_count"] == 1
-    acc_id = conn2.execute(
-        "SELECT id FROM accounts WHERE institution = 'Zerodha' AND status = 'active' LIMIT 1"
-    ).fetchone()["id"]
     r_commit3 = client.post(
         "/api/imports/commit",
         json={
@@ -796,7 +804,7 @@ def test_conflict_detection_and_per_row_resolution_via_api(tmp_path: Path) -> No
             "pan_confirmations": {},
             "include_conflicts": False,
             "conflict_resolutions": {"0": "keep_both"},
-            "account_overrides": {body3["unconfirmed_accounts"][0]["account_key"]: int(acc_id)},
+            "account_overrides": overrides3,
         },
         headers=hdrs,
     )
@@ -959,7 +967,17 @@ def test_review_regressions_account_override_reversal_negative_cas_and_retry(tmp
         b"symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
         b"HDFCBANK,INE040A01034,2026-01-10,NSE,EQ,buy,10,1650.00,Z-HDFC-1\n"
     )
-    rp = client.post("/api/imports/preview", files={"file": ("z.csv", z_csv, "text/csv")}, headers=hdrs)
+    probe = client.post(
+        "/api/imports/preview", files={"file": ("z.csv", z_csv, "text/csv")}, headers=hdrs
+    )
+    assert probe.status_code == 200
+    z_overrides = {probe.json()["unconfirmed_accounts"][0]["account_key"]: int(demat_acc_id)}
+    rp = client.post(
+        "/api/imports/preview",
+        files={"file": ("z.csv", z_csv, "text/csv")},
+        data={"account_overrides": json.dumps(z_overrides)},
+        headers=hdrs,
+    )
     assert rp.status_code == 200
     pbody = rp.json()
     assert any("Existing Demat CAS opening balances" in w for w in pbody["warnings"])
@@ -970,6 +988,7 @@ def test_review_regressions_account_override_reversal_negative_cas_and_retry(tmp
         json={
             "preview_token": pbody["preview_token"],
             "pan_confirmations": {pbody["unconfirmed_accounts"][0]["account_key"]: "BADPAN"},
+            "account_overrides": z_overrides,
         },
         headers=hdrs,
     )
@@ -981,7 +1000,7 @@ def test_review_regressions_account_override_reversal_negative_cas_and_retry(tmp
         json={
             "preview_token": pbody["preview_token"],
             "pan_confirmations": {},
-            "account_overrides": {pbody["unconfirmed_accounts"][0]["account_key"]: int(demat_acc_id)},
+            "account_overrides": z_overrides,
         },
         headers=hdrs,
     )

@@ -162,6 +162,8 @@ def classify_asset_label(
     text = f"{category or ''} {sub_category or ''} {name} {ticker or ''}".lower()
     if kind in ("epf", "ppf"):
         return "Provident & Fixed (EPF/PPF)"
+    if kind == "nps":
+        return "NPS (Retirement)"
     if kind == "sgb":
         return "Gold & SGB"
     if kind == "etf":
@@ -191,7 +193,7 @@ class PanInfo:
 @dataclass(frozen=True, slots=True)
 class Account:
     id: int
-    kind: str  # mf_folio | demat | broker | fixed_income | manual
+    kind: str  # mf_folio | demat | broker | fixed_income | manual | nps
     institution: str
     external_id: str
     owner_pan: str | None
@@ -199,6 +201,13 @@ class Account:
     owner_confirmed_at: str | None
     status: str
     superseded_by: int | None
+
+    @property
+    def display_label(self) -> str:
+        """Label safe for screens, previews, logs and MCP (masks an NPS PRAN)."""
+        from chavanni.core.account_labels import account_label
+
+        return account_label(self.institution, self.external_id, self.kind)
 
 
 @dataclass(frozen=True, slots=True)
@@ -574,11 +583,11 @@ class ClosedLotMatch:
 
 @dataclass(frozen=True, slots=True)
 class MatchedMove:
-    """A matched own-account transfer or fund merger and whether all its units carried known cost."""
+    """A matched own-account transfer, fund merger or NPS scheme change and its carried facts."""
 
     out_event_id: int
     in_event_id: int
-    kind: str  # own_transfer | fund_merger
+    kind: str  # own_transfer | fund_merger | nps_scheme_change
     out_date: date
     in_date: date
     out_instrument_id: int
@@ -586,6 +595,8 @@ class MatchedMove:
     out_units: Decimal
     in_units: Decimal
     cost_known: bool
+    acquired_known: bool = False
+    covered_units: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)

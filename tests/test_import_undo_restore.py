@@ -71,7 +71,10 @@ def _import(
     force_reparse: bool = False,
     source_kind: str | None = None,
 ) -> tuple[ImportPreview, ImportResult]:
-    prev = preview_import(conn, raw, name, force_reparse=force_reparse, source_kind=source_kind)
+    prev = preview_import(
+        conn, raw, name, force_reparse=force_reparse, source_kind=source_kind,
+        account_overrides=account_overrides,
+    )
     resolutions = (
         {d.row_index: resolution for d in prev.diff_events if d.status == "conflict"}
         if resolution
@@ -426,13 +429,15 @@ def _import_demat_a(conn: sqlite3.Connection, cfg: Config) -> tuple[ImportResult
 def _import_linked_zerodha(
     conn: sqlite3.Connection, cfg: Config, raw: bytes, name: str, demat_acc_id: int
 ) -> ImportResult:
-    prev = preview_import(conn, raw, name)
+    probe = preview_import(conn, raw, name)
+    overrides = {probe.unconfirmed_accounts[0].account_key: demat_acc_id}
+    prev = preview_import(conn, raw, name, account_overrides=overrides)
     return commit_import(
         conn,
         cfg,
         prev,
         raw,
-        account_overrides={prev.unconfirmed_accounts[0].account_key: demat_acc_id},
+        account_overrides=overrides,
     )
 
 
@@ -686,13 +691,15 @@ def test_restored_trade_explains_statement_balance_on_same_account(tmp_path: Pat
     cas = _demat_cas([(HDFC, "HDFCBANK Ltd", "10", "1780")])
     raw = b"%PDF-1.4 made-up demat cas for zerodha account"
     with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=cas):
-        prev = preview_import(conn, raw, "cas.pdf")
+        probe = preview_import(conn, raw, "cas.pdf")
+        cas_overrides = {probe.unconfirmed_accounts[0].account_key: zerodha_acc}
+        prev = preview_import(conn, raw, "cas.pdf", account_overrides=cas_overrides)
         res_cas = commit_import(
             conn,
             cfg,
             prev,
             raw,
-            account_overrides={prev.unconfirmed_accounts[0].account_key: zerodha_acc},
+            account_overrides=cas_overrides,
         )
     assert res_cas.inserted_events == 1
     assert _units(conn, HDFC) == Decimal("10")
@@ -1013,7 +1020,9 @@ def _import_linked(
     conn: sqlite3.Connection, cfg: Config, raw: bytes, name: str, account_id: int
 ) -> ImportResult:
     """Import with every conflict replaced, linking the file's account to `account_id`."""
-    prev = preview_import(conn, raw, name)
+    probe = preview_import(conn, raw, name)
+    overrides = {u.account_key: account_id for u in probe.unconfirmed_accounts}
+    prev = preview_import(conn, raw, name, account_overrides=overrides)
     return commit_import(
         conn,
         cfg,
@@ -1021,7 +1030,7 @@ def _import_linked(
         raw,
         pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
         conflict_resolutions={d.row_index: "replace_existing" for d in prev.diff_events if d.status == "conflict"},
-        account_overrides={u.account_key: account_id for u in prev.unconfirmed_accounts},
+        account_overrides=overrides,
     )
 
 
@@ -1033,9 +1042,10 @@ def test_user_change_to_same_identity_replacement_then_undo_restores_original(
     deletes B's row. Undoing B must bring A's row back, as for any other replacement."""
     seed = HEADER + b"INFY,INE009A01021,2026-04-01,NSE,EQ,buy,1,1500.00,SEED-1\n"
     tcs_row = _chavanni_row("BUY", "2026-05-05", "8", "3500.00")
+    tcs_row_b = _chavanni_row("BUY", "2026-05-05", "8", "3505.00")
     itc_row = f"BROKER-XY9876,{PAN},equity,INE154A01025,ITC,ITC Ltd,BUY,2026-05-05,10,400.00,4000.00,0\n".encode()
     a = CHAVANNI_HEADER + tcs_row
-    b = CHAVANNI_HEADER + tcs_row + itc_row
+    b = CHAVANNI_HEADER + tcs_row_b + itc_row
     cfg, conn = _setup(tmp_path)
     _import(conn, cfg, seed, "zerodha.csv")
     broker = int(conn.execute("SELECT id FROM accounts ORDER BY id LIMIT 1").fetchone()["id"])

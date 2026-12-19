@@ -11,13 +11,20 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.accounts import (
     PAN_RE,
+    clean_account_overrides,
     preferred_institution,
     resolve_account,
+    validate_linked_account_pans,
+)
+from chavanni.core.ingest.conflicts import (
+    active_ledger_fingerprint,
+    incoming_fingerprint,
 )
 from chavanni.core.ingest.depository import (
     BROKER_EVENT_TYPES,
@@ -31,6 +38,7 @@ from chavanni.core.ingest.depository import (
     stored_settlements_from_states,
 )
 from chavanni.core.ingest.models import (
+    CommitBlockedError,
     DepositoryGroupPreview,
     DiffEvent,
     GroupSnapshot,
@@ -54,6 +62,7 @@ from chavanni.core.ingest.pipeline.common import (
     _RunOutcome,
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
+    commit_blockers,
 )
 from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.models import Account
@@ -79,6 +88,7 @@ from chavanni.core.ledger.user_actions import (
 from chavanni.core.ledger_export import (
     commit_ledger_export,
 )
+from chavanni.core.log_redaction import redact_text_keep_example
 from chavanni.core.secrets import mask_pan
 
 
@@ -143,13 +153,44 @@ def _upsert_account(
 def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
     row = _find_existing_instrument(conn, inst)
     if row is not None:
+        if inst.kind == "nps":
+            from chavanni.core.nps import nps_details_from_metadata
+
+            wanted = nps_details_from_metadata(inst.metadata, ticker=inst.ticker, amc=inst.amc)
+            try:
+                existing_meta = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                existing_meta = {}
+            existing = nps_details_from_metadata(
+                existing_meta if isinstance(existing_meta, dict) else {},
+                ticker=row["ticker"],
+                amc=row["amc"],
+            )
+            if (
+                wanted is not None
+                and existing is not None
+                and (
+                    existing.pension_fund_manager.strip().casefold()
+                    != wanted.pension_fund_manager.strip().casefold()
+                    or (
+                        existing.asset_class
+                        and wanted.asset_class
+                        and existing.asset_class != wanted.asset_class
+                    )
+                )
+            ):
+                raise IngestionError(
+                    f"Scheme {wanted.scheme_code} is already recorded with pension fund manager "
+                    f"'{existing.pension_fund_manager}' and asset class "
+                    f"'{existing.asset_class or 'unknown'}'; the import's manager/class does not match."
+                )
         return int(row["id"])
     cur = conn.execute(
         """
         INSERT INTO instruments (
             kind, isin, amfi_code, ticker, exchange, name, amc,
-            category, sub_category, plan_type, option_type, currency
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            category, sub_category, plan_type, option_type, currency, metadata
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             inst.kind,
@@ -164,6 +205,7 @@ def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
             inst.plan_type,
             inst.option_type,
             inst.currency,
+            json.dumps(inst.metadata or {}, sort_keys=True),
         ),
     )
     return int(cur.lastrowid)
@@ -289,6 +331,80 @@ def _append_reversal_for_event(
     return True
 
 
+def prepare_commit(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    *,
+    pan_confirmations: Mapping[str, str] | None = None,
+    include_conflicts: bool = False,
+    conflict_resolutions: Mapping[int, str] | None = None,
+    depository_answers: Mapping[str, str] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
+) -> tuple[dict[int, str], dict[str, str], dict[str, int], dict[str, str]]:
+    """Validate one commit request and return (resolutions, group answers, overrides, confirmations)."""
+    resolutions: dict[int, str] = {}
+    for raw_idx, raw_act in (conflict_resolutions or {}).items():
+        act = str(raw_act).strip().lower()
+        if act not in VALID_CONFLICT_RESOLUTIONS and act not in VALID_QUESTION_ANSWERS:
+            raise IngestionError(f"Unsupported conflict resolution '{raw_act}'.")
+        resolutions[int(raw_idx)] = act
+
+    group_answers: dict[str, str] = {}
+    for raw_key, raw_act in (depository_answers or {}).items():
+        act = str(raw_act).strip().lower()
+        if act not in VALID_QUESTION_ANSWERS:
+            raise IngestionError(f"Unsupported depository answer '{raw_act}'.")
+        group_answers[str(raw_key)] = act
+
+    # Row-index answers from the older single-resolution API still map onto their group.
+    for raw_idx, act in resolutions.items():
+        if act not in VALID_QUESTION_ANSWERS:
+            continue
+        idx = int(raw_idx)
+        for pg in preview.depository_groups:
+            if idx in pg.row_indices:
+                group_answers.setdefault(pg.group_key, act)
+                break
+
+    overrides = clean_account_overrides(conn, account_overrides)
+    confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    validate_linked_account_pans(conn, list(preview.accounts), overrides, confirmations)
+    preview_overrides = dict(preview.account_overrides or {})
+    if preview_overrides:
+        if not overrides:
+            overrides = preview_overrides
+        elif overrides != preview_overrides:
+            raise IngestionError(
+                "The linked account changed since the preview. Preview the file again with this account."
+            )
+    elif overrides:
+        raise IngestionError(
+            "This account was linked only at commit. Preview the file again with this account "
+            "so conflicts are shown."
+        )
+
+    blockers = commit_blockers(
+        preview,
+        pan_confirmations=pan_confirmations,
+        account_overrides=overrides,
+        depository_answers=group_answers,
+        conflict_resolutions=resolutions,
+    )
+    if blockers:
+        raise CommitBlockedError([redact_text_keep_example(m) for m in blockers])
+    for acc_k, pan_val in confirmations.items():
+        if not PAN_RE.match(pan_val):
+            raise IngestionError(
+                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. "
+                "Enter a valid PAN, for example ABCDE1234F."
+            )
+    return resolutions, group_answers, overrides, confirmations
+
+
 def commit_import(
     conn: sqlite3.Connection,
     config: Config,
@@ -316,76 +432,15 @@ def commit_import(
             warnings=preview.warnings,
         )
 
-    resolutions: dict[int, str] = {}
-    for raw_idx, raw_act in (conflict_resolutions or {}).items():
-        act = str(raw_act).strip().lower()
-        if act not in VALID_CONFLICT_RESOLUTIONS and act not in VALID_QUESTION_ANSWERS:
-            raise IngestionError(f"Unsupported conflict resolution '{raw_act}'.")
-        resolutions[int(raw_idx)] = act
-
-    group_answers: dict[str, str] = {}
-    for raw_key, raw_act in (depository_answers or {}).items():
-        act = str(raw_act).strip().lower()
-        if act not in VALID_QUESTION_ANSWERS:
-            raise IngestionError(f"Unsupported depository answer '{raw_act}'.")
-        group_answers[str(raw_key)] = act
-
-    # Row-index answers from the older single-resolution API still map onto their group.
-    for raw_idx, act in resolutions.items():
-        if act not in VALID_QUESTION_ANSWERS:
-            continue
-        idx = int(raw_idx)
-        for pg in preview.depository_groups:
-            if idx in pg.row_indices:
-                group_answers.setdefault(pg.group_key, act)
-                break
-
-    missing_answers = [
-        pg.group_key
-        for pg in preview.depository_groups
-        if pg.question_kind is not None and pg.group_key not in group_answers
-    ]
-    if missing_answers:
-        raise IngestionError(
-            f"{len(missing_answers)} depository group(s) need an answer: unmatched rows are not "
-            "settled by broker trades, so choose to add or skip each group. "
-            "Preview the file again to see them."
-        )
-
-    overrides: dict[str, int] = {}
-    for acc_k, target_id in (account_overrides or {}).items():
-        if target_id is None:
-            continue
-        tid = int(target_id)
-        row = conn.execute(
-            "SELECT id FROM accounts WHERE id = ? AND status = 'active'", (tid,)
-        ).fetchone()
-        if row is None:
-            raise IngestionError(f"Invalid account override id {tid} for {acc_k}.")
-        overrides[acc_k] = tid
-
-    confirmations = {k: v.strip().upper() for k, v in (pan_confirmations or {}).items() if v.strip()}
-    for acc_k, pan_val in confirmations.items():
-        if not PAN_RE.match(pan_val):
-            raise IngestionError(
-                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
-            )
-
-    for u in preview.unconfirmed_accounts:
-        if u.account_key in overrides or u.is_secondary_joint_copy:
-            continue
-        if not u.needs_confirmation:
-            continue
-        if confirmations.get(u.account_key):
-            continue
-        if u.external_id == "ZERODHA-PRIMARY" and u.detected_pan is None:
-            raise IngestionError(
-                f"PAN confirmation required for {u.institution} · {u.external_id}."
-            )
-        if not u.detected_pan and not u.existing_pan:
-            raise IngestionError(
-                f"PAN confirmation required for {u.institution} · {u.external_id}."
-            )
+    resolutions, group_answers, overrides, confirmations = prepare_commit(
+        conn,
+        preview,
+        pan_confirmations=pan_confirmations,
+        include_conflicts=include_conflicts,
+        conflict_resolutions=conflict_resolutions,
+        depository_answers=depository_answers,
+        account_overrides=account_overrides,
+    )
 
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
@@ -499,6 +554,10 @@ def _import_transaction(
             "DELETE FROM statement_account_lists WHERE import_file_id = ?",
             (import_file_id,),
         )
+        conn.execute(
+            "DELETE FROM import_file_coverage WHERE import_file_id = ?",
+            (import_file_id,),
+        )
     else:
         cur = conn.execute(
             """
@@ -522,7 +581,8 @@ def _import_transaction(
     for acc in preview.accounts:
         pan = confirmations.get(acc.account_key) or acc.detected_pan
         if pan and not PAN_RE.match(pan):
-            raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {acc.external_id}.")
+            label = format_account_label(acc.institution, acc.external_id, acc.kind)
+            raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {label}.")
         if pan:
             _upsert_pan(conn, pan, now)
         if acc.account_key in overrides:
@@ -535,6 +595,10 @@ def _import_transaction(
                 )
         else:
             acc_id = _upsert_account(conn, acc, pan, now)
+        if acc.kind == "nps":
+            from chavanni.core.log_redaction import register_known_pran
+
+            register_known_pran(acc.external_id)
         acc_row = conn.execute(
             "SELECT owner_pan, kind, institution, external_id FROM accounts WHERE id = ?",
             (acc_id,),
@@ -677,7 +741,7 @@ def _import_transaction(
         # account map because this transaction may have just upserted new accounts.
         fresh_accounts = load_accounts(conn)
         labels = {
-            aid: f"{acc.institution} · {acc.external_id}"
+            aid: format_account_label(acc.institution, acc.external_id, acc.kind)
             for aid, acc in fresh_accounts.items()
         }
         pre_live = LiveState(
@@ -1013,7 +1077,19 @@ def _import_transaction(
         if match is not None and match.settled > Decimal("0"):
             settled_events += 1
 
+    if not dry_run:
+        _validate_committed_nps(conn, inserted_event_ids, replaced_ids)
+
     if record and not dry_run:
+        _store_skipped_conflict_decisions(
+            conn,
+            preview,
+            conflict_actions=conflict_actions,
+            import_file_id=import_file_id,
+            account_identities=account_identities,
+            account_pans=account_pans,
+            now=now,
+        )
         _store_commit(
             conn,
             preview,
@@ -1024,6 +1100,7 @@ def _import_transaction(
             account_pans=account_pans,
             confirmations=confirmations,
             conflict_actions=conflict_actions,
+            account_overrides=overrides,
             answers={
                 gkey: ans
                 for gkey, ans in chosen_answers.items()
@@ -1051,6 +1128,200 @@ def _import_transaction(
         stored_settlements=stored_settlements,
     )
 
+def _validate_committed_nps(
+    conn: sqlite3.Connection,
+    inserted_event_ids: Mapping[int, int],
+    replaced_ids: frozenset[int] = frozenset(),
+) -> None:
+    """Refuse an import that leaves an NPS scheme change it touches half-present.
+
+    Checks only the rows this import inserts and the existing rows of the same scheme changes
+    (plus changes whose rows this import replaces). An odd NPS row already in the ledger that the
+    file does not touch never blocks it.
+    """
+    from chavanni.core.nps import validate_nps_scheme_change_events
+
+    inserted = {int(eid) for eid in inserted_event_ids.values()}
+    if not inserted and not replaced_ids:
+        return
+    rows = conn.execute(
+        """
+        SELECT le.id, le.event_type, le.quantity, le.price, le.amount, le.fees,
+               le.trade_date, le.detail, le.account_id, le.instrument_id,
+               i.kind AS instrument_kind, i.metadata AS instrument_metadata,
+               a.kind AS account_kind, a.owner_pan
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        JOIN instruments i ON i.id = le.instrument_id
+        WHERE le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+          AND (
+              i.kind = 'nps' OR a.kind = 'nps'
+              OR le.detail LIKE '%nps_scheme_change%' OR le.detail LIKE '%nps_charge%'
+          )
+        ORDER BY le.id ASC
+        """
+    ).fetchall()
+
+    def _detail(raw: object) -> dict[str, object]:
+        try:
+            parsed = json.loads(str(raw or "{}"))
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    touched_changes: set[str] = set()
+    for r in rows:
+        if int(r["id"]) not in inserted:
+            continue
+        detail = _detail(r["detail"])
+        if detail.get("nps_scheme_change"):
+            cid = str(detail.get("change_id") or "").strip()
+            if cid:
+                touched_changes.add(cid)
+    if replaced_ids:
+        marks = ",".join("?" for _ in replaced_ids)
+        for r in conn.execute(
+            f"SELECT detail FROM ledger_events WHERE id IN ({marks})",
+            tuple(sorted(replaced_ids)),
+        ):
+            detail = _detail(r["detail"])
+            if detail.get("nps_scheme_change"):
+                cid = str(detail.get("change_id") or "").strip()
+                if cid:
+                    touched_changes.add(cid)
+    if not touched_changes and not inserted:
+        return
+
+    mapped = []
+    for r in rows:
+        detail = _detail(r["detail"])
+        cid = str(detail.get("change_id") or "").strip()
+        if int(r["id"]) not in inserted and cid not in touched_changes:
+            continue
+        tier = None
+        try:
+            meta = json.loads(r["instrument_metadata"] or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        if isinstance(meta, dict) and meta.get("tier"):
+            tier = str(meta["tier"]).upper()
+        mapped.append(
+            {
+                "id": r["id"],
+                "event_type": r["event_type"],
+                "quantity": r["quantity"],
+                "price": r["price"],
+                "amount": r["amount"],
+                "fees": r["fees"],
+                "trade_date": r["trade_date"],
+                "detail": r["detail"],
+                "account_id": r["account_id"],
+                "instrument_id": r["instrument_id"],
+                "owner_pan": r["owner_pan"],
+                "tier": tier,
+                "kind": "nps"
+                if (r["instrument_kind"] == "nps" or r["account_kind"] == "nps")
+                else None,
+            }
+        )
+    try:
+        validate_nps_scheme_change_events(mapped)
+    except ValueError as exc:
+        raise IngestionError(f"Import refused: {exc} Nothing was saved.") from exc
+
+
+def _store_skipped_conflict_decisions(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    *,
+    conflict_actions: Mapping[int, str],
+    import_file_id: int,
+    account_identities: Mapping[str, tuple[str, str, str]],
+    account_pans: Mapping[str, str | None],
+    now: str,
+) -> None:
+    """Remember skipped conflicts and forget choices that were changed (issue #37)."""
+    for diff in preview.diff_events:
+        if diff.status != "conflict":
+            continue
+        ev = diff.event
+        kind, institution, external_id = account_identities[ev.account_key]
+        pan = account_pans.get(ev.account_key) or ""
+        incoming_fp = incoming_fingerprint(ev)
+        action = conflict_actions.get(diff.row_index, "skip")
+        if action == "skip":
+            ids = list(
+                dict.fromkeys(
+                    [
+                        *(int(i) for i in diff.clashing_event_ids),
+                        *(
+                            [int(diff.conflicting_event_id)]
+                            if diff.conflicting_event_id is not None
+                            else []
+                        ),
+                    ]
+                )
+            )
+            for event_id in ids:
+                found = active_ledger_fingerprint(conn, event_id)
+                if found is None:
+                    continue
+                ledger_fp, origin = found
+                already = conn.execute(
+                    """
+                    SELECT 1 FROM skipped_conflicts
+                    WHERE import_file_id = ? AND pan = ? AND account_kind = ?
+                      AND account_institution = ? AND account_external_id = ?
+                      AND incoming_fingerprint = ? AND ledger_fingerprint = ?
+                    LIMIT 1
+                    """,
+                    (
+                        import_file_id,
+                        pan,
+                        kind,
+                        institution,
+                        external_id,
+                        incoming_fp,
+                        ledger_fp,
+                    ),
+                ).fetchone()
+                if already is not None:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO skipped_conflicts (
+                        import_file_id, pan, account_kind, account_institution,
+                        account_external_id, incoming_fingerprint, ledger_fingerprint,
+                        ledger_origin, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        import_file_id,
+                        pan,
+                        kind,
+                        institution,
+                        external_id,
+                        incoming_fp,
+                        ledger_fp,
+                        origin,
+                        now,
+                    ),
+                )
+        else:
+            conn.execute(
+                """
+                DELETE FROM skipped_conflicts
+                WHERE pan = ? AND account_kind = ? AND account_institution = ?
+                  AND account_external_id = ? AND incoming_fingerprint = ?
+                """,
+                (pan, kind, institution, external_id, incoming_fp),
+            )
+
+
 def _store_commit(
     conn: sqlite3.Connection,
     preview: ImportPreview,
@@ -1062,6 +1333,7 @@ def _store_commit(
     account_pans: Mapping[str, str | None],
     confirmations: Mapping[str, str],
     conflict_actions: Mapping[int, str],
+    account_overrides: Mapping[str, int],
     answers: Mapping[str, str],
     force_reparse: bool,
 ) -> None:
@@ -1101,7 +1373,10 @@ def _store_commit(
     for d in preview.diff_events:
         ev = d.event
         # A row that was answered replace or keep both is in the ledger, beside the rows it left.
-        kept = d.status == "conflict" and conflict_actions.get(d.row_index) in ("keep_both", "replace_existing")
+        kept = d.status == "conflict" and conflict_actions.get(d.row_index) in (
+            "keep_both",
+            "replace_existing",
+        )
         if not (d.held_duplicate or d.status == "new" or kept) or ev.detail.get("cdsl_depository_txn"):
             continue
         acc_id, inst_id = account_ids[ev.account_key], instrument_ids[ev.instrument_key]
@@ -1134,6 +1409,7 @@ def _store_commit(
             preview.accounts, preview.instruments, events, preview.snapshots
         ),
         "account_ids": dict(account_ids),
+        "account_overrides": {str(k): int(v) for k, v in account_overrides.items()},
         "confirmations": dict(confirmations),
         "account_states": account_states(conn),
         "instrument_ids": dict(instrument_ids),

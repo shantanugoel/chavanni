@@ -85,6 +85,9 @@ def _import(
         demat = conn.execute("SELECT id FROM accounts WHERE external_id = ?", (link_to,)).fetchone()
         if demat is not None:
             overrides = {prev.unconfirmed_accounts[0].account_key: int(demat["id"])}
+            prev = preview_import(
+                conn, raw, name, force_reparse=force_reparse, account_overrides=overrides
+            )
     resolutions = (
         {d.row_index: resolution for d in prev.diff_events if d.status == "conflict"}
         if resolution

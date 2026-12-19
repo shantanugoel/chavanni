@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.export_format import (
@@ -18,7 +20,11 @@ from chavanni.core.export_format import (
     looks_like_exported_ledger_csv,
 )
 from chavanni.core.ingest import parsers as parser_registry
-from chavanni.core.ingest.accounts import clean_confirmations
+from chavanni.core.ingest.accounts import clean_account_overrides, clean_confirmations
+from chavanni.core.ingest.conflicts import (
+    active_ledger_fingerprint,
+    incoming_fingerprint,
+)
 from chavanni.core.ingest.depository import (
     QUESTION_CREDIT,
     IncomingRow,
@@ -31,12 +37,14 @@ from chavanni.core.ingest.depository import (
     snapshot_without_rows,
     trade_text,
 )
+from chavanni.core.ingest.file_guidance import unknown_file_error
 from chavanni.core.ingest.models import (
     DepositoryGroupPreview,
     DiffEvent,
     GroupSnapshot,
     ImportPreview,
     IngestionError,
+    ParsedEvent,
     ParsedSnapshot,
     ParsedStatement,
     PasswordRequiredError,
@@ -75,7 +83,7 @@ from chavanni.core.ledger_export import (
     is_export_zip,
     parse_ledger_export,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.secrets import get_secret, list_secret_names
 from chavanni.core.tax.bonus_stripping import statement_bonus_preview_messages
 
@@ -102,6 +110,30 @@ def _with_corporate_action_counterparts(conn: sqlite3.Connection, ids: set[int])
                     changed = True
     return out
 
+def _format_mismatch_error(parser: str, exc: IngestionError) -> bool:
+    """True when a parser's failure means the file is not that format at all."""
+    msg = str(exc)
+    if parser == "chavanni_csv":
+        return msg.startswith(
+            (
+                "Chavanni CSV missing required 'trade_date' column.",
+                "Chavanni CSV must contain at least one of 'name', 'ticker', or 'isin'.",
+                "Chavanni CSV is not valid UTF-8 text.",
+            )
+        )
+    if parser == "zerodha":
+        return msg.startswith(
+            (
+                "Zerodha tradebook header row not found",
+                "Could not read Zerodha XLSX file:",
+                "Legacy .xls format is not supported directly",
+                "Zerodha tradebook file is empty.",
+            )
+        )
+    if parser == "cas_pdf":
+        return msg.startswith("Could not parse CAS PDF:")
+    return False
+
 
 def detect_and_parse(
     raw_bytes: bytes,
@@ -117,14 +149,117 @@ def detect_and_parse(
         raise IngestionError("Uploaded file is empty.")
     if looks_like_exported_ledger_csv(raw_bytes):
         raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
-    detection = parser_registry.detect(raw_bytes, filename, source_kind)
-    return parser_registry.parse(
-        detection,
-        raw_bytes,
-        filename,
-        password=password,
-        source_kind=source_kind,
-    )
+    try:
+        detection = parser_registry.detect(raw_bytes, filename, source_kind)
+    except IngestionError as exc:
+        if str(exc).startswith("Unsupported source_kind"):
+            raise
+        raise unknown_file_error(raw_bytes, filename) from exc
+    try:
+        return parser_registry.parse(
+            detection,
+            raw_bytes,
+            filename,
+            password=password,
+            source_kind=source_kind,
+        )
+    except PasswordRequiredError:
+        raise
+    except IngestionError as exc:
+        if _format_mismatch_error(detection.parser, exc):
+            raise unknown_file_error(raw_bytes, filename) from exc
+        raise
+
+
+def _same_decimal(a: object, b: object) -> bool:
+    try:
+        return Decimal(str(a)) == Decimal(str(b))
+    except Exception:  # noqa: BLE001
+        return str(a).strip() == str(b).strip()
+
+
+def _epf_duplicate_reason(
+    conn: sqlite3.Connection, ev: ParsedEvent, held_id: int, base_reason: str
+) -> str:
+    """A duplicate EPF row that carries a split says what happens to it and how to add it."""
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    split_keys = [
+        key
+        for key in ("employee_amount", "employer_amount")
+        if str(detail.get(key) or "").strip()
+    ]
+    has_taxable = str(detail.get("taxable_corpus") or "").strip() != ""
+    if not split_keys and not has_taxable:
+        return base_reason
+    row = conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (held_id,)).fetchone()
+    try:
+        existing = json.loads(str(row["detail"] or "{}")) if row is not None else {}
+    except json.JSONDecodeError:
+        existing = {}
+    if not isinstance(existing, dict):
+        existing = {}
+    notes: list[str] = []
+    if split_keys:
+        same = all(
+            key in existing and _same_decimal(existing.get(key), detail.get(key))
+            for key in split_keys
+        )
+        if same:
+            notes.append("The employee and employer split matches the saved contribution.")
+        else:
+            verb = "change" if any(k in existing for k in split_keys) else "add"
+            notes.append(
+                "The employee and employer split in this file won't be saved because this "
+                "contribution is already in your ledger. Edit the contribution under "
+                f"Holdings → Ledger events to {verb} the split."
+            )
+    if has_taxable:
+        same_tax = "taxable_corpus" in existing and _same_decimal(
+            existing.get("taxable_corpus"), detail.get("taxable_corpus")
+        )
+        if same_tax:
+            notes.append("The taxable-corpus part matches the saved opening balance.")
+        else:
+            verb = "change" if "taxable_corpus" in existing else "add"
+            notes.append(
+                "The taxable-corpus part in this file won't be saved because this opening "
+                "balance is already in your ledger. Edit the opening balance under "
+                f"Holdings → Ledger events to {verb} it."
+            )
+    return f"Duplicate: {base_reason[0].lower() + base_reason[1:]} {' '.join(notes)}"
+
+
+def _conflict_was_skipped(
+    conn: sqlite3.Connection,
+    *,
+    pan: str,
+    account_identity: tuple[str, str, str],
+    incoming_fp: str,
+    clashing_ids: list[int],
+) -> bool:
+    kind, institution, external_id = account_identity
+    stored = {
+        str(r[0])
+        for r in conn.execute(
+            """
+            SELECT sc.ledger_fingerprint
+            FROM skipped_conflicts sc
+            JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
+            WHERE sc.pan = ? AND sc.account_kind = ? AND sc.account_institution = ?
+              AND sc.account_external_id = ? AND sc.incoming_fingerprint = ?
+            """,
+            (pan, kind, institution, external_id, incoming_fp),
+        )
+    }
+    if not stored:
+        return False
+    current: list[str] = []
+    for event_id in sorted(set(int(i) for i in clashing_ids)):
+        found = active_ledger_fingerprint(conn, event_id)
+        if found is None:
+            return False
+        current.append(found[0])
+    return bool(current) and set(current) <= stored
 
 
 def preview_import(
@@ -136,6 +271,7 @@ def preview_import(
     source_kind: str | None = None,
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
     confirmations = clean_confirmations(pan_confirmations)
@@ -157,6 +293,7 @@ def preview_import(
         filename,
         force_reparse=force_reparse,
         pan_confirmations=confirmations,
+        account_overrides=account_overrides,
     )
 
 
@@ -169,6 +306,7 @@ def preview_statement(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     ask_depository: bool = True,
+    account_overrides: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Preview an already parsed statement. Undo replays stored statements through this.
 
@@ -189,13 +327,15 @@ def preview_statement(
         existing_file is not None and existing_file["status"] == "committed" and not force_reparse
     )
 
+    overrides = clean_account_overrides(conn, account_overrides)
     acc_by_key = {a.account_key: a for a in parsed.accounts}
-    matching = parser_registry.match_accounts(conn, parsed, confirmations)
+    matching = parser_registry.match_accounts(conn, parsed, confirmations, overrides)
     assumed_pan = matching.assumed_pan
     unconfirmed = matching.unconfirmed
     existing_acc_ids = matching.existing_acc_ids
     account_identities = matching.account_identities
     effective_pan_by_key = matching.effective_pan_by_key
+    account_pans = matching.account_pans
     secondary_joint_keys = matching.secondary_joint_keys
 
     if parsed.source_kind == "zerodha_tradebook" and parsed.instruments:
@@ -246,7 +386,7 @@ def preview_statement(
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
         inst = parsed.instruments[ev.instrument_key]
-        acc_label = f"{acc.institution} · {acc.external_id}"
+        acc_label = format_account_label(acc.institution, acc.external_id, acc.kind)
 
         if ev.account_key in secondary_joint_keys:
             diff_events.append(
@@ -279,6 +419,7 @@ def preview_statement(
         reason = "New transaction"
         conflicting_id: int | None = None
         held_id: int | None = None
+        skipped_before_flag = False
         inst_row = _find_existing_instrument(conn, inst)
         inst_group = _group_for(int(inst_row["id"])) if inst_row is not None else None
 
@@ -317,6 +458,7 @@ def preview_statement(
             )
             continue
 
+        covering_duplicate = False
         if acc_id is not None:
             ckey = (parsed.source_kind, acc_id, ev.dedup_key)
             if ckey not in dedup_cache:
@@ -327,7 +469,8 @@ def preview_statement(
             if ev.occurrence_index < len(active_matches):
                 status = "duplicate"
                 held_id = int(active_matches[ev.occurrence_index]["id"])
-                reason = f"Matches existing ledger event #{held_id}"
+                reason = f"Matches existing ledger event #{held_id}."
+                reason = _epf_duplicate_reason(conn, ev, held_id, reason)
             else:
                 if ckey not in suppressed_cache:
                     suppressed_cache[ckey] = _user_suppressed_count_for_dedup(
@@ -340,7 +483,6 @@ def preview_statement(
         is_opening_only = bool(
             ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
         )
-        covering_duplicate = False
         if (
             status == "new"
             and eff_pan
@@ -361,7 +503,7 @@ def preview_statement(
                 status = "duplicate"
                 held_id = int(crow["id"])
                 covering_duplicate = True
-                reason = (
+                reason = redact_text(
                     f"Same transaction in covering folio {crow['institution']} · "
                     f"{crow['external_id']} (#{crow['id']})"
                 )
@@ -403,10 +545,26 @@ def preview_statement(
                 crow = crows[0]
                 status = "conflict"
                 conflicting_id = int(crow["id"])
-                other_lbl = f"{crow['institution']} · {crow['external_id']}"
+                other_lbl = redact_text(f"{crow['institution']} · {crow['external_id']}")
                 reason = (
                     f"Cross-source match in {other_lbl} (#{crow['id']} on {crow['trade_date']}: "
                     f"{crow['quantity']} units, ₹{crow['amount']})"
+                )
+
+        if status == "conflict" and clashing:
+            decision_pan = account_pans.get(ev.account_key) or ""
+            decision_identity = account_identities[ev.account_key]
+            if _conflict_was_skipped(
+                conn,
+                pan=decision_pan,
+                account_identity=decision_identity,
+                incoming_fp=incoming_fingerprint(ev),
+                clashing_ids=clashing,
+            ):
+                skipped_before_flag = True
+                reason = (
+                    f"Skipped before: same as existing ledger event #{conflicting_id}; "
+                    "choose again to keep both or replace it."
                 )
 
         diff_events.append(
@@ -432,6 +590,7 @@ def preview_statement(
                 clashing_event_ids=tuple(clashing),
                 held_duplicate=status == "duplicate" and not covering_duplicate,
                 held_event_id=held_id,
+                skipped_before=skipped_before_flag,
             )
         )
         if status == "new":
@@ -500,30 +659,32 @@ def preview_statement(
         assumed_pan=assumed_pan,
         force_reparse=force_reparse,
         ask_depository=ask_depository,
+        account_overrides=overrides,
+        confirmations=confirmations,
     )
 
     safe_diff_events = [
         dataclasses.replace(
             d,
-            reason=redact_pans(d.reason),
-            instrument_name=redact_pans(d.instrument_name),
-            account_label=redact_pans(d.account_label),
+            reason=redact_text(d.reason),
+            instrument_name=redact_text(d.instrument_name),
+            account_label=redact_text(d.account_label),
         )
         for d in diff_events
     ]
     safe_groups = [
         dataclasses.replace(
             g,
-            instrument_name=redact_pans(g.instrument_name),
-            reason=redact_pans(g.reason),
+            instrument_name=redact_text(g.instrument_name),
+            reason=redact_text(g.reason),
         )
         for g in depository_groups
     ]
     safe_settled = [
         dataclasses.replace(
             st,
-            reason=redact_pans(st.reason),
-            account_label=redact_pans(st.account_label),
+            reason=redact_text(st.reason),
+            account_label=redact_text(st.account_label),
         )
         for st in settled_depository
     ]
@@ -539,9 +700,10 @@ def preview_statement(
         unconfirmed_accounts=unconfirmed,
         diff_events=safe_diff_events,
         snapshots=filtered_snapshots,
-        warnings=[redact_pans(w) for w in warnings],
+        warnings=[redact_text(w) for w in warnings],
         settled_depository=safe_settled,
         depository_groups=safe_groups,
+        account_overrides=dict(overrides),
     )
 
 def _dry_run_import(
@@ -554,6 +716,7 @@ def _dry_run_import(
     pre_live_override: LiveState | None = None,
     snapshot_as_of: date | None = None,
     inspect: Callable[[_RunOutcome], None] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
 ) -> _RunOutcome:
     sp = f"chavanni_preview_{answer}"
     conn.execute(f"SAVEPOINT {sp}")
@@ -566,7 +729,7 @@ def _dry_run_import(
             include_conflicts=False,
             resolutions={},
             group_answers={},
-            account_overrides={},
+            account_overrides=account_overrides or {},
             force_reparse=force_reparse,
             dry_run=True,
             dry_run_answer=answer,
@@ -645,6 +808,8 @@ def _preview_depository_groups(
     assumed_pan: str | None,
     force_reparse: bool,
     ask_depository: bool = True,
+    account_overrides: Mapping[str, int] | None = None,
+    confirmations: Mapping[str, str] | None = None,
 ) -> tuple[list[SettledDepositoryRow], list[DepositoryGroupPreview], list[DiffEvent]]:
     """Run the real import transaction (add, then skip) inside savepoints and roll back."""
     if not ask_depository and not any(_is_depository_event(r.event) for r in incoming_rows):
@@ -664,6 +829,7 @@ def _preview_depository_groups(
         warnings=list(warnings),
         settled_depository=[],
         depository_groups=[],
+        account_overrides=dict(account_overrides or {}),
     )
     as_of = today_ist()
     potential: dict[str, tuple[str, int | None]] = {}
@@ -689,8 +855,13 @@ def _preview_depository_groups(
         | {int(iid) for _pan, iid in potential.values() if iid is not None},
     )
     dry_confirmations: dict[str, str] = {}
+    overrides = account_overrides or {}
+    requested = confirmations or {}
     for acc in parsed.accounts:
-        pan = effective_pan_by_key.get(acc.account_key) or assumed_pan
+        if acc.account_key in overrides:
+            pan = requested.get(acc.account_key) or acc.detected_pan
+        else:
+            pan = effective_pan_by_key.get(acc.account_key) or assumed_pan
         if pan:
             dry_confirmations[acc.account_key] = str(pan).upper()
 
@@ -756,6 +927,7 @@ def _preview_depository_groups(
             pre_live_override=baseline_live,
             snapshot_as_of=as_of,
             inspect=_capture_after("add"),
+            account_overrides=overrides,
         )
         if potential or add_out.groups:
             skip_out = _dry_run_import(
@@ -767,6 +939,7 @@ def _preview_depository_groups(
                 pre_live_override=baseline_live,
                 snapshot_as_of=as_of,
                 inspect=_capture_after("skip"),
+                account_overrides=overrides,
             )
         else:
             skip_out = add_out
@@ -936,7 +1109,7 @@ def _preview_depository_groups(
                 for eid, ev in after_open.items():
                     acc = ledger_obj.accounts.get(ev.account_id)
                     inst_obj = ledger_obj.instruments.get(ev.instrument_id)
-                    label = f"{acc.institution} · {acc.external_id}" if acc else "account"
+                    label = format_account_label(acc.institution, acc.external_id, acc.kind) if acc else "account"
                     name = inst_obj.name if inst_obj else "holding"
                     q = ev.statement_units or ZERO_DEC
                     explained = ev.statement_explained or ZERO_DEC
@@ -1151,6 +1324,7 @@ def preview_import_with_auto_unlock(
     source_kind: str | None = None,
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Run preview_import, automatically trying saved cas_password* secrets on PasswordRequiredError."""
     try:
@@ -1162,6 +1336,7 @@ def preview_import_with_auto_unlock(
             source_kind=source_kind,
             force_reparse=force_reparse,
             pan_confirmations=pan_confirmations,
+            account_overrides=account_overrides,
         )
     except PasswordRequiredError as first_exc:
         if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
@@ -1183,10 +1358,12 @@ def preview_import_with_auto_unlock(
                     source_kind=source_kind,
                     force_reparse=force_reparse,
                     pan_confirmations=pan_confirmations,
+                    account_overrides=account_overrides,
                 )
                 prev_unlocked.warnings.append(f"Unlocked using saved secret '{sname}'.")
                 return prev_unlocked
             except PasswordRequiredError:
                 continue
         raise first_exc
+
 

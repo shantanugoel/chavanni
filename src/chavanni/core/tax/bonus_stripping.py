@@ -44,6 +44,7 @@ from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from fractions import Fraction
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.ledger.models import (
     ONE,
     ZERO,
@@ -116,7 +117,9 @@ def indian_fy(d: date) -> str:
 
 
 def bonus_stripping_applies(instrument_kind: str, sale_date: date) -> bool:
-    """Units every year; shares and other securities from FY 2022-23."""
+    """Units every year; shares and other securities from FY 2022-23. Never NPS."""
+    if instrument_kind == "nps":
+        return False
     if instrument_kind in UNIT_KINDS:
         return True
     return indian_fy(sale_date) >= SECURITIES_FIRST_FY
@@ -1507,7 +1510,7 @@ def statement_bonus_difference_notes(
             inst_kind = effect_inst_kind.get(aid, "")
         bonus_units = effect.credited_units if effect is not None else ZERO
         note = statement_bonus_difference_note(
-            f"{acc.institution} · {acc.external_id}",
+            format_account_label(acc.institution, acc.external_id, acc.kind),
             bonus_units=bonus_units,
             statement_units=statement_units,
             whole_units=inst_kind in ("equity", "etf"),
@@ -1531,7 +1534,7 @@ def statement_bonus_difference_notes(
         gkey = (aid, acc.owner_pan or f"account:{acc.id}")
         bonus_by_group[gkey] += effect.credited_units
         inst_by_group[gkey] = effect.instrument_id
-        label = f"{acc.institution} · {acc.external_id}"
+        label = format_account_label(acc.institution, acc.external_id, acc.kind)
         if label not in accounts_by_group[gkey]:
             accounts_by_group[gkey].append(label)
     for (aid, account_id), statement_units in totals.items():
@@ -1591,7 +1594,7 @@ def statement_bonus_credit_warning_lines(
         inst = ledger.instruments.get(m.instrument_id)
         acc = ledger.accounts.get(m.account_id)
         name = inst.name if inst is not None else f"instrument {m.instrument_id}"
-        label = f"{acc.institution} · {acc.external_id}" if acc is not None else "account"
+        label = format_account_label(acc.institution, acc.external_id, acc.kind) if acc is not None else "account"
         key = (
             m.instrument_id,
             m.account_id,

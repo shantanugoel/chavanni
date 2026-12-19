@@ -13,7 +13,7 @@ from chavanni.core.config import Config
 from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, indian_fy, replay_lots
 from chavanni.core.ledger.models import HUNDRED, ZERO, HoldingSummary, Ledger, ReplayResult
 from chavanni.core.ledger.settlement import find_possible_double_counts
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.tax.gains import has_approaching_ltcg_lot, realized_gains
 from chavanni.core.tax.rules import format_inr, section_label
 
@@ -251,7 +251,7 @@ def compute_risk_notes(
         pid = pan_ids.get(p)
         if pid is None:
             continue  # no opaque id, so no key or link that keeps the PAN out of URLs
-        label = redact_pans(ledger.pans[p].label) if p in ledger.pans else f"PAN ••••{p[-4:]}"
+        label = redact_text(ledger.pans[p].label) if p in ledger.pans else f"PAN ••••{p[-4:]}"
         if not g.totals_complete:
             # A sale with an unknown cost or date may hold a gain or a loss, so the room left is
             # unknown: never state a figure that could lead to more tax than shown (#13).
