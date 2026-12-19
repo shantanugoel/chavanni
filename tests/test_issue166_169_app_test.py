@@ -587,7 +587,7 @@ def test_request_limits_refuse_before_body_and_count_streamed_bytes(tmp_path: Pa
             chunks=[b"x"],
         )
         assert status == 401 and calls == 0
-        # Sign-in route is unauthenticated but its body is capped at 64 KB before receive.
+        # Sign-in route is unauthenticated but its body is capped at 16 KB before receive.
         status, body, calls = await _raw_http(
             app,
             method="POST",
