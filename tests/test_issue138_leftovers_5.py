@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import test_import_undo_origins as undo
+import test_issue40_column_mapping as t40
 import test_issue153_manual_account_person as t153
 from chavanni.core import clock
 from chavanni.core.config import Config
@@ -98,6 +99,27 @@ def test_control_characters_in_account_names_are_refused_with_a_clear_message(
     assert "row 2" in msg
     assert "account name" in msg.lower() and "control" in msg.lower()
     assert t153.counts(conn) == before
+    conn.close()
+
+
+def test_mapped_imports_use_the_same_account_name_rule(tmp_path: Path) -> None:
+    cfg, conn = t40.setup(tmp_path)
+    t40.add_instrument(
+        conn, kind="equity", isin=t40.REL, ticker="RELIANCE", name="Reliance Industries Ltd"
+    )
+    raw = t40.BROKER_CSV.encode()
+    plan = t40.plan_file(conn, raw, "broker.csv")
+    mapping = t40.unique_mapping(plan, kind="shares_etf", account_name="HOME\u200b-1")
+    prev = t40.preview_mapped(conn, raw, "broker.csv", mapping)
+    assert all(u.external_id == "HOME-1" for u in prev.accounts)
+    bad = t40.unique_mapping(plan, kind="shares_etf", account_name="HOME\x00-1")
+    with pytest.raises(IngestionError) as exc:
+        t40.preview_mapped(conn, raw, "broker.csv", bad)
+    assert "account name" in str(exc.value).lower() and "control" in str(exc.value).lower()
+    too_long = t40.unique_mapping(plan, kind="shares_etf", account_name="A" * 101)
+    with pytest.raises(IngestionError) as exc:
+        t40.preview_mapped(conn, raw, "broker.csv", too_long)
+    assert "100" in str(exc.value)
     conn.close()
 
 
