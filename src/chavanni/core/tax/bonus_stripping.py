@@ -56,10 +56,10 @@ from chavanni.core.ledger.models import (
     ReplayResult,
 )
 from chavanni.core.ledger.quality import (
-    BONUS_CREDIT_KEY,
     effective_fmv_2018_per_unit,
     is_bonus_credit,
 )
+from chavanni.core.rounding import PAISE, to_paisa
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
     add_months,
@@ -68,7 +68,6 @@ from chavanni.core.tax.rules import (
     lot_is_gain,
 )
 
-PAISE = Decimal("0.01")
 BONUS_STRIPPING_RULE_REF = "docs/tax-rules.md#bonus-stripping"
 BONUS_STRIPPING_RULE_STATUS = "not_verified"
 
@@ -89,10 +88,6 @@ STATEMENT_BONUS_CREDIT_LINK_DAYS = 60
 STATEMENT_BONUS_CREDIT_WARNING_LOOKBACK_DAYS = 31
 # The prefill ratio only uses small whole numbers (both at most 10).
 BONUS_PREFILL_MAX_RATIO_PART = 10
-
-
-def _q2(value: Decimal) -> Decimal:
-    return value.quantize(PAISE)
 
 
 def _money(value: Decimal) -> str:
@@ -169,10 +164,13 @@ BONUS_EVENT_TYPES = frozenset({"TRANSFER_IN", "BUY"})
 
 def is_statement_bonus_credit_event(ev) -> bool:
     """A statement's own bonus row. Statements give no cost for one, so a row with a cost is one the
-    user edited: it counts as what they entered, also when they turned it into a purchase."""
+    user edited: it counts as what they entered, also when they turned it into a purchase.
+
+    A CDSL bonus row changed to BUY at zero and a CAS BONUS row (also stored as BUY) are the same
+    thing: the narration/marker makes it a bonus credit, never a zero-cost purchase nobody priced.
+    """
     return (
-        (ev.event_type == "TRANSFER_IN" or ev.detail.get(BONUS_CREDIT_KEY) is True)
-        and ev.event_type in BONUS_EVENT_TYPES
+        ev.event_type in BONUS_EVENT_TYPES
         and abs(ev.quantity) > ZERO
         and ev.amount == ZERO
         and ev.fees == ZERO
@@ -411,9 +409,9 @@ def match_tax_outcome(
         if deemed > actual_cost:
             grandfathered = True
         cost_of_acq = deemed
-    sale_q = _q2(match.sale_amount)
-    fee_q = _q2(match.allocated_sell_fees)
-    cost_q = _q2(cost_of_acq)
+    sale_q = to_paisa(match.sale_amount)
+    fee_q = to_paisa(match.allocated_sell_fees)
+    cost_q = to_paisa(cost_of_acq)
     gain_q = sale_q - fee_q - cost_q
     return MatchTaxOutcome(
         gain=gain_q,
@@ -885,9 +883,9 @@ def _sale_at_a_loss(match: ClosedLotMatch) -> bool:
         return True
     cost = match.cost_amount + match.allocated_acq_fees
     gain = (
-        _q2(match.sale_amount)
-        - _q2(match.allocated_sell_fees)
-        - _q2(cost)
+        to_paisa(match.sale_amount)
+        - to_paisa(match.allocated_sell_fees)
+        - to_paisa(cost)
     )
     return gain < ZERO
 
@@ -1682,7 +1680,7 @@ def harvest_loss_ignored_note(
     """
     if market_value is None:
         return None
-    if _q2(market_value) - _q2(cost) >= ZERO:
+    if to_paisa(market_value) - to_paisa(cost) >= ZERO:
         return None
     inst = ledger.instruments.get(lot.instrument_id)
     if inst is None or not lot.acquired_known:

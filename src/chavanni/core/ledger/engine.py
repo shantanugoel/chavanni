@@ -101,6 +101,7 @@ from chavanni.core.ledger.settlement import (
     is_depository_row,
     is_market_sale,
 )
+from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
 from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
@@ -4454,7 +4455,8 @@ def _replay_core(
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
-        if inst.kind == "epf":
+        if inst.kind in ("epf", "ppf"):
+            # Interest credited on the day of a withdrawal was in the balance that was withdrawn.
             evs.sort(key=lambda ev: _epf_local_order_key(ledger, ev))
         else:
             evs.sort(key=_event_sort_key)
@@ -4470,17 +4472,22 @@ def _replay_core(
         # True while a contribution or opening balance still backs the fund. Interest alone, however
         # old, says nothing about what later interest is earned on.
         has_base = False
+        # How far the last stated balance is from the balance of the rows. Interest entered later
+        # can explain a higher one; until then nobody knows what a withdrawal was made of.
+        unexplained = ZERO
         if inst.kind == "epf":
             state.epf_missing_employee_events = set(epf_missing_by_key.get(key, set()))
         cash_cps: list[Checkpoint] = []
         for ev in evs:
             while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
                 bal = state.balance
-                net_in = state.total_contributions - state.total_withdrawals
+                net_in = state.net_invested
                 cash_cps.append((bal, net_in, bal, net_in, ZERO))
             if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
                 state.manual_valuation = None
                 state.total_contributions += ev.amount
+                if state.invested_known:
+                    state.invested += ev.amount
                 if ev.amount > ZERO:
                     has_base = True
                 if inst.kind == "epf":
@@ -4518,7 +4525,16 @@ def _replay_core(
                         )
             elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
                 state.manual_valuation = None
+                balance_before = state.balance
                 state.total_withdrawals += ev.amount
+                if ev.amount > ZERO:
+                    if unexplained != ZERO or ev.amount > balance_before:
+                        # The rows don't add up to the balance of that day (some interest was never
+                        # entered), so what part was paid in isn't known; never guess.
+                        state.invested_known = False
+                    elif state.invested_known:
+                        taken = state.invested * ev.amount / balance_before
+                        state.invested = max(ZERO, state.invested - taken)
                 if inst.kind == "epf":
                     # Unverified reading chosen so tax is not understated: withdrawals reduce the
                     # non-taxable account first, then unknown composition, then taxable
@@ -4538,6 +4554,8 @@ def _replay_core(
                         has_base = False
             elif ev.event_type == "INTEREST":
                 state.manual_valuation = None
+                if unexplained > ZERO:
+                    unexplained = max(ZERO, unexplained - ev.amount)
                 if inst.kind == "epf":
                     fy = indian_fy(ev.trade_date)
                     tot_c = exempt_corpus + taxable_corpus + unknown_corpus
@@ -4577,11 +4595,13 @@ def _replay_core(
                         taxable=prev.taxable, exempt=prev.exempt + ev.amount
                     )
             elif ev.event_type == "VALUATION":
+                state.manual_valuation = None
+                unexplained = ev.amount - state.balance
                 state.manual_valuation = ev.amount
                 state.manual_valuation_date = ev.trade_date
         while len(cash_cps) < n_cps:
             bal = state.balance
-            net_in = state.total_contributions - state.total_withdrawals
+            net_in = state.net_invested
             cash_cps.append((bal, net_in, bal, net_in, ZERO))
         if n_cps:
             cp_out[key] = cash_cps
@@ -4953,6 +4973,9 @@ def _replay_core(
         ca_idx = 0
         lots_by_acc: dict[int, deque[OpenLot]] = {aid: deque() for aid in all_account_ids}
         lot_cps: dict[int, list[Checkpoint]] = {aid: [] for aid in all_account_ids}
+        # Cost of a charge that cancelled every unit, waiting for the next contribution in this
+        # scheme and tier so paid-in money never disappears from the total (issue #138).
+        pending_charge: dict[int, list[object]] = {}
         timeline_dates = sorted(
             {ev.trade_date for ev in events_all}
             | {step.on for step in action_steps}
@@ -5337,6 +5360,28 @@ def _replay_core(
                             closed_matches=closed_matches,
                             cycle_action_ids=cycle_action_ids,
                         )
+                    if (
+                        instrument_kind == "nps"
+                        and ev.event_type == "BUY"
+                        and aid in pending_charge
+                        and new_lots
+                    ):
+                        p_cost, p_fees, p_adj, p_unknown = pending_charge.pop(aid)
+                        first = new_lots[0]
+                        first.remaining_cost += p_cost
+                        first.remaining_fees += p_fees
+                        first.bonus_stripping_adjustment += p_adj
+                        if p_unknown and first.cost_known:
+                            first.cost_known = False
+                            first.cost_unknown_from_charge = True
+                            first.quality_note = _join_notes(
+                                first.quality_note, CHARGE_UNKNOWN_NOTE
+                            )
+                        first.unit_cost = (
+                            first.remaining_cost / first.remaining_units
+                            if first.remaining_units > ZERO
+                            else ZERO
+                        )
                     pooled_flag, _pool_aids, has_dep = pool_by_account[aid]
                     _insert_lots(
                         lots_by_acc, aid, new_lots, pooled_flag=pooled_flag, has_dep=has_dep
@@ -5482,9 +5527,9 @@ def _replay_core(
                                     # partial slice to paise and subtracting that exact amount
                                     # keeps source + destination cost equal to what was paid,
                                     # with no sub-paise dust left on the source lot.
-                                    cost_amt = cost_amt.quantize(PAISE)
-                                    acq_fee = acq_fee.quantize(PAISE)
-                                    adj_amt = adj_amt.quantize(PAISE)
+                                    cost_amt = to_paisa(cost_amt)
+                                    acq_fee = to_paisa(acq_fee)
+                                    adj_amt = to_paisa(adj_amt)
                                     if cost_amt > lot.remaining_cost:
                                         cost_amt = lot.remaining_cost
                                     if acq_fee > lot.remaining_fees:
@@ -5596,11 +5641,23 @@ def _replay_core(
                             survivor.remaining_cost += charge_carry_cost
                             survivor.remaining_fees += charge_carry_fees
                             survivor.bonus_stripping_adjustment += charge_carry_adj
-                            if charge_carry_unknown:
+                            if charge_carry_unknown and survivor.cost_known:
                                 survivor.cost_known = False
+                                survivor.cost_unknown_from_charge = True
+                                survivor.quality_note = _join_notes(
+                                    survivor.quality_note, CHARGE_UNKNOWN_NOTE
+                                )
                             survivor.unit_cost = (
                                 survivor.remaining_cost / survivor.remaining_units
                             )
+                        elif instrument_kind == "nps":
+                            prev = pending_charge.get(aid, [ZERO, ZERO, ZERO, False])
+                            pending_charge[aid] = [
+                                prev[0] + charge_carry_cost,
+                                prev[1] + charge_carry_fees,
+                                prev[2] + charge_carry_adj,
+                                bool(prev[3]) or charge_carry_unknown,
+                            ]
                     if qty_to_close > ZERO:
                         # Non-taxable transfers and mergers still show as unmatched units for the
                         # holding, but only taxable sales make the tax year incomplete (issue #15).
@@ -6116,6 +6173,11 @@ def open_lot_tax_context(
     return decision, not_verified, cls
 
 
+CHARGE_UNKNOWN_NOTE = (
+    "A charge cancelled units whose cost was unknown, so the cost of these units is unknown too."
+)
+
+
 # An instrument whose open units sum to no more than this is treated as sold out (dust left by
 # fractional redemptions). Holdings and the unmatched-sales read model share this one rule.
 HELD_UNITS_MIN = Decimal("0.0001")
@@ -6265,9 +6327,16 @@ def compute_holdings(
         if inst_id in cash_by_inst:
             states = cash_by_inst[inst_id]
             total_val = sum((s.balance for s in states), ZERO)
-            cost = sum((s.total_contributions - s.total_withdrawals for s in states), ZERO)
-            gain = total_val - cost
-            gain_pct = (gain / cost * HUNDRED) if cost > ZERO else None
+            cost_known = all(s.invested_known for s in states)
+            cost: Decimal | None = (
+                sum((s.invested for s in states), ZERO) if cost_known else None
+            )
+            gain = (total_val - cost) if cost is not None else None
+            gain_pct = (
+                (gain / cost * HUNDRED)
+                if gain is not None and cost is not None and cost > ZERO
+                else None
+            )
             xirr_res = (
                 XirrResult(rate_pct=None, annualised=True)
                 if own_left
@@ -6308,8 +6377,16 @@ def compute_holdings(
                     owner_pans=tuple(sorted({s.owner_pan for s in states if s.owner_pan})),
                     scheme_basis="other",
                     scheme_basis_source=SOURCE_KIND,
+                    cost_known=cost_known,
+                    acquired_known=True,
                     quality_note=(
-                        UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None
+                        UNMATCHED_SALE_NOTE
+                        if unmatched_by_inst.get(inst_id)
+                        else (
+                            "The withdrawal could not be split between contributions and interest, so invested is unknown."
+                            if not cost_known
+                            else None
+                        )
                     ),
                     unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),
                     pending_bonus_units=pending_units,

@@ -5,8 +5,9 @@ from __future__ import annotations
 import dataclasses
 import json
 import sqlite3
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -14,6 +15,7 @@ from chavanni.core.account_labels import account_label
 from chavanni.core.ingest.accounts import (
     PAN_RE,
     amc_first_token,
+    is_unnamed_fund_house,
 )
 from chavanni.core.ingest.depository import (
     DEPOSITORY_EVENT_TYPES,
@@ -59,6 +61,26 @@ DISPOSAL_TYPES = frozenset(
 ZERO_DEC = Decimal("0")
 
 
+CHAVANNI_CSV_SOURCE = "chavanni_csv"
+
+
+def number_repeated_rows(
+    events: Sequence[ParsedEvent], account_of: Mapping[str, object]
+) -> list[ParsedEvent]:
+    """Count equal rows of one CSV per account they are filed under, in file order.
+
+    The parser counts them per account block. Two blocks (with and without a PAN, or one whose PAN
+    the person corrected) can end up in one account, where equal rows are still separate trades.
+    """
+    seen: Counter[tuple[object, str]] = Counter()
+    numbered: list[ParsedEvent] = []
+    for ev in events:
+        key = (account_of.get(ev.account_key, ev.account_key), ev.dedup_key)
+        numbered.append(dataclasses.replace(ev, occurrence_index=seen[key]))
+        seen[key] += 1
+    return numbered
+
+
 def pan_confirmation_required(u: object) -> bool:
     """Whether a preview account still needs a PAN confirmation from the user."""
     external_id = str(getattr(u, "external_id", ""))
@@ -66,7 +88,7 @@ def pan_confirmation_required(u: object) -> bool:
     existing_pan = getattr(u, "existing_pan", None)
     if getattr(u, "is_secondary_joint_copy", False):
         return False
-    if getattr(u, "linked_account_without_pan", False):
+    if getattr(u, "linked_account_without_pan", False) or getattr(u, "owner_conflict", None):
         return True
     if external_id == "ZERODHA-PRIMARY" and detected_pan is None:
         return True
@@ -82,6 +104,8 @@ def _unconfirmed_label(u: object) -> str:
 
 
 def pan_required_message(u: object) -> str:
+    if conflict := getattr(u, "owner_conflict", None):
+        return str(conflict)
     return f"Choose a PAN for {_unconfirmed_label(u)}."
 
 
@@ -350,11 +374,19 @@ def _cross_source_conflicts(
     placeholders = ",".join("?" for _ in target_types)
     group = tuple(group_ids) if group_ids is not None else instrument_group_ids(conn, int(instrument_id))
     group_marks = ",".join("?" for _ in group)
+    try:
+        low_date = (ev.trade_date - timedelta(days=2)).isoformat()
+    except OverflowError:
+        low_date = date.min.isoformat()
+    try:
+        high_date = (ev.trade_date + timedelta(days=2)).isoformat()
+    except OverflowError:
+        high_date = date.max.isoformat()
     params: list[object] = [
         pan,
         *group,
-        (ev.trade_date - timedelta(days=2)).isoformat(),
-        (ev.trade_date + timedelta(days=2)).isoformat(),
+        low_date,
+        high_date,
         *sorted(target_types),
     ]
     if account_id is not None:
@@ -411,8 +443,7 @@ def _covering_folio_duplicates(
     """
     if incoming.kind != "mf_folio" or _is_opening_only(ev.detail):
         return []
-    generic_amcs = {"mutual fund", "unknown", ""}
-    incoming_generic = incoming.institution.strip().lower() in generic_amcs
+    incoming_generic = is_unnamed_fund_house(incoming.institution)
     incoming_amc = amc_first_token(incoming.institution)
     found: list[sqlite3.Row] = []
     group = tuple(group_ids) if group_ids is not None else instrument_group_ids(conn, int(instrument_id))
@@ -438,7 +469,7 @@ def _covering_folio_duplicates(
             continue
         if _is_opening_only(_detail_dict(crow["detail"])):
             continue
-        cand_generic = str(crow["institution"] or "").strip().lower() in generic_amcs
+        cand_generic = is_unnamed_fund_house(crow["institution"])
         cand_amc = amc_first_token(str(crow["institution"] or ""))
         if not (incoming_generic or cand_generic or (incoming_amc and incoming_amc == cand_amc)):
             continue

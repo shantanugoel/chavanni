@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import stat
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -50,17 +51,66 @@ def load_master_key(config: Config) -> bytes:
     return key
 
 
+def _wait_for_master_key(config: Config, path: Path, attempts: int = 100) -> bytes:
+    """Read the key another process is writing; retry briefly while it is still empty/partial."""
+    last: Exception | None = None
+    for _ in range(attempts):
+        try:
+            return load_master_key(config)
+        except SecretKeyError as exc:
+            last = exc
+            # A concurrent winner may have created the file but not finished its write yet.
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            if size == 32:
+                # It may have finished just after our read failed; otherwise this is a real
+                # problem (bad permissions or contents).
+                try:
+                    return load_master_key(config)
+                except SecretKeyError as second:
+                    last = second
+                    mode = stat.S_IMODE(path.stat().st_mode)
+                    if (mode & 0o077) != 0:
+                        raise
+                    if path.read_bytes().__len__() != 32:
+                        raise
+            time.sleep(0.005)
+    raise last if last is not None else SecretKeyError(f"Could not read master key {path}.")
+
+
 def ensure_master_key(config: Config) -> bytes:
-    """Return existing master key or generate a new 0600 32-byte keyfile."""
+    """Return existing master key or generate a new 0600 32-byte keyfile.
+
+    Two processes starting without a key can both try to create it. O_EXCL makes one the winner;
+    the loser reads the winner's key and never replaces it.
+    """
     path = _keyfile_path(config)
     if path.exists():
-        return load_master_key(config)
+        try:
+            return load_master_key(config)
+        except SecretKeyError:
+            return _wait_for_master_key(config, path)
     config.config_dir.mkdir(parents=True, exist_ok=True)
     key = os.urandom(32)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.write(fd, key)
-    finally:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return _wait_for_master_key(config, path)
+    try:
+        view = memoryview(key)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+    except BaseException:
+        os.close(fd)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    else:
         os.close(fd)
     return key
 

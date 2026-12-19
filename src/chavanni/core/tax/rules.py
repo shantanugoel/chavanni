@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
+from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import SgbDetails
 
 # See docs/tax-rules.md#section-112a-exemption and docs/tax-rules.md#holding-periods
@@ -782,14 +783,12 @@ def lot_is_gain(*, sale: Decimal, sell_costs: Decimal, cost: Decimal) -> bool:
     nothing here depends on it. See docs/tax-rules.md#corporate-actions-and-transfers, decision 1, and
     docs/tax-rules.md#fund-classifier.
     """
-    paisa = Decimal("0.01")
-    return sale.quantize(paisa) - sell_costs.quantize(paisa) - cost.quantize(paisa) > 0
+    return to_paisa(sale) - to_paisa(sell_costs) - to_paisa(cost) > 0
 
 
 def lot_is_loss(*, sale: Decimal, sell_costs: Decimal, cost: Decimal) -> bool:
     """Is a sale at a loss (below the actual cost, to the paisa)? Break-even is not a loss."""
-    paisa = Decimal("0.01")
-    return sale.quantize(paisa) - sell_costs.quantize(paisa) - cost.quantize(paisa) < 0
+    return to_paisa(sale) - to_paisa(sell_costs) - to_paisa(cost) < 0
 
 
 def grandfathering_applies(acq_date: date, split_date: date | None) -> bool:
