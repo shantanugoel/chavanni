@@ -26,10 +26,18 @@ SAVE_CONFLICT_MESSAGE = (
     "This form was already used for a different entry; the first entry was saved and kept. "
     "Open the form again to add a new one."
 )
+SAVE_GONE_MESSAGE = (
+    "That entry was already deleted, so nothing was added again. "
+    "Close this form and add it again if you still need it."
+)
 
 
 class SaveKeyConflict(ValueError):
     """The same save key was sent with a different payload."""
+
+
+class SaveKeyGone(ValueError):
+    """The entry saved under this key was deleted/changed; retrying must not claim success."""
 
 
 def clean_save_key(value: object) -> str | None:
@@ -107,6 +115,26 @@ def find_event_rows(
     return rows
 
 
+def event_row_active(conn: sqlite3.Connection, event_id: int) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1 FROM ledger_events e
+        WHERE e.id = ? AND e.event_type <> 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events r
+              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = e.id
+          )
+        """,
+        (int(event_id),),
+    ).fetchone()
+    return row is not None
+
+
+def require_event_rows_active(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> None:
+    if not rows or not all(event_row_active(conn, int(row["id"])) for row in rows):
+        raise SaveKeyGone(SAVE_GONE_MESSAGE)
+
+
 def find_action_row(
     conn: sqlite3.Connection,
     save_key: str | None,
@@ -132,13 +160,17 @@ __all__ = [
     "SAVE_CONFIRMATION_FIELDS",
     "SAVE_CONFLICT_MESSAGE",
     "SAVE_FINGERPRINT_FIELD",
+    "SAVE_GONE_MESSAGE",
     "SAVE_KEY_FIELD",
     "SAVE_META_FIELDS",
     "SaveKeyConflict",
+    "SaveKeyGone",
     "clean_save_key",
+    "event_row_active",
     "find_action_row",
     "fingerprint_request_body",
     "find_event_rows",
+    "require_event_rows_active",
     "save_fingerprint",
     "with_save_meta",
 ]

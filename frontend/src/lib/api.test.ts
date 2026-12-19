@@ -19,6 +19,12 @@ describe("apiJson network errors", () => {
     ).rejects.toThrow(/may already be saved.*Save again is safe/);
   });
 
+  it("passes a cancelled request's AbortError through unchanged", async () => {
+    const abort = new DOMException("The operation was aborted.", "AbortError");
+    vi.stubGlobal("fetch", vi.fn(async () => { throw abort; }));
+    await expect(apiJson("/api/overview")).rejects.toBe(abort);
+  });
+
   it("does not say a save may be safe for writes without a save key", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
     await expect(

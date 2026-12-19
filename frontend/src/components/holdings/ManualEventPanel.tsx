@@ -61,6 +61,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const [customPanMode, setCustomPanMode] = useState(false);
   const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const formSignatureRef = useRef<string | null>(null);
 
   const [mForm, setMForm] = useState({
     pan: pans[0]?.pan || "",
@@ -89,7 +90,6 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
 
   useEffect(() => {
     if (open) {
-      setSaveKey(makeSaveKey());
       setFormErr(null);
       setManualShortfall(null);
       setSearchResults([]);
@@ -110,13 +110,29 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       }
       setTimeout(() => searchInputRef.current?.focus(), 50);
     }
-  }, [open, prefill, pans.length]);
+    // Deliberately not keyed on pans/accounts: a data refresh while this form is open keeps the
+    // same save key, so pressing Save again after a lost answer does not record a second entry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, prefill]);
 
   // Editing any form field while a shortfall notice is open clears the notice, so confirming
   // always sends the values currently in the form.
   useEffect(() => {
     setManualShortfall(null);
   }, [mForm]);
+
+  // A new key only when this entry really changed (person cleared/changed, fields edited) or
+  // after an answered save clears the form; prop/list reloads leave mForm and the key untouched.
+  const formSignature = JSON.stringify(mForm);
+  useEffect(() => {
+    if (formSignatureRef.current === null) {
+      formSignatureRef.current = formSignature;
+      return;
+    }
+    if (formSignatureRef.current === formSignature) return;
+    formSignatureRef.current = formSignature;
+    setSaveKey(makeSaveKey());
+  }, [formSignature]);
 
   useEffect(() => {
     if (!open) return;

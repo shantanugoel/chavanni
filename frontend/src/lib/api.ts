@@ -65,6 +65,7 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(url, { ...init, headers });
   } catch (err) {
+    if ((err as { name?: string } | null)?.name === "AbortError") throw err;
     const method = (init?.method || "GET").toUpperCase();
     if (method === "GET" || method === "HEAD") {
       throw new Error("Chavanni can't be reached.");

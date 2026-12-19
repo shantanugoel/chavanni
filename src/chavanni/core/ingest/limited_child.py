@@ -20,13 +20,19 @@ from typing import Any
 
 from chavanni.core.ingest.models import IngestionError, PasswordRequiredError
 
-PDF_REFUSAL = "This PDF is too large or too complex to open safely and was refused before reading."
+PDF_REFUSAL = (
+    "This PDF is too large or too complex to open safely and was refused. If it is a valid "
+    "statement, split it or export a shorter period."
+)
 XLSX_REFUSAL = (
-    "This Excel file is too large or too complex to open safely and was refused before reading."
+    "This Excel file is too large or too complex to open safely and was refused. Delete unused "
+    "columns or save a shorter workbook."
 )
 CHILD_MEMORY_LIMIT = 1024 * 1024 * 1024
 CHILD_CPU_SECONDS = 60
 CHILD_WALL_SECONDS = 60.0
+PDF_CHILD_WALL_SECONDS = 300.0
+MAX_CHILD_STDOUT_BYTES = 64 * 1024 * 1024
 _MEMORY_RESERVE = 256 * 1024 * 1024
 _MIN_MEMORY_LIMIT = 128 * 1024 * 1024
 _HEADER_BYTES = 4
@@ -63,9 +69,9 @@ try:
                 pass
     except Exception:
         pass
-    from chavanni.core.ingest.child_jobs import run_child_job
+    from chavanni.core.ingest.child_jobs import pack_result_strings, run_child_job
 
-    payload = run_child_job(header, data)
+    payload = pack_result_strings(run_child_job(header, data))
 except MemoryError:
     payload = {"ok": False, "kind": "refused", "message": ""}
 except BaseException:
@@ -160,10 +166,11 @@ def run_limited_job(
         len(header_bytes).to_bytes(_HEADER_BYTES, "big") + header_bytes + data
     )
 
+    max_stdout = int(MAX_CHILD_STDOUT_BYTES)
     with _CHILD_LOCK:
         try:
             proc = subprocess.Popen(
-                [sys.executable, "-c", _CHILD_CODE],
+                [sys.executable, "-P", "-c", _CHILD_CODE],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -174,6 +181,9 @@ def run_limited_job(
 
         stop = threading.Event()
         killed = threading.Event()
+        too_large = threading.Event()
+        out_chunks: list[bytes] = []
+        out_total = 0
 
         def watch_memory() -> None:
             while not stop.wait(0.05):
@@ -188,16 +198,51 @@ def run_limited_job(
                         pass
                     return
 
-        watcher = threading.Thread(target=watch_memory, name="chavanni-child-watch", daemon=True)
-        watcher.start()
-        try:
-            out, _ = proc.communicate(input=payload, timeout=wall)
-        except BrokenPipeError:
+        def write_input() -> None:
             try:
-                proc.wait(timeout=5)
-            except Exception:  # noqa: BLE001
+                assert proc.stdin is not None
+                step = 1024 * 1024
+                for offset in range(0, len(payload), step):
+                    proc.stdin.write(payload[offset : offset + step])
+                proc.stdin.close()
+            except (BrokenPipeError, OSError, ValueError):
                 pass
-            raise IngestionError(refusal_message) from None
+
+        def read_output() -> None:
+            nonlocal out_total
+            try:
+                assert proc.stdout is not None
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        return
+                    out_total += len(chunk)
+                    if out_total > max_stdout:
+                        too_large.set()
+                        killed.set()
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                        return
+                    out_chunks.append(chunk)
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+                except OSError:
+                    pass
+
+        watcher = threading.Thread(target=watch_memory, name="chavanni-child-watch", daemon=True)
+        writer = threading.Thread(target=write_input, name="chavanni-child-write", daemon=True)
+        reader = threading.Thread(target=read_output, name="chavanni-child-read", daemon=True)
+        watcher.start()
+        writer.start()
+        reader.start()
+        try:
+            proc.wait(timeout=wall)
         except subprocess.TimeoutExpired:
             killed.set()
             try:
@@ -205,25 +250,31 @@ def run_limited_job(
             except OSError:
                 pass
             try:
-                proc.communicate(timeout=5)
-            except Exception:  # noqa: BLE001 - already refused; just make sure it is gone
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-            raise IngestionError(refusal_message) from None
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001 - already refused; make sure it is gone
+                pass
         finally:
             stop.set()
+            try:
+                if proc.stdin is not None and not proc.stdin.closed:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            writer.join(timeout=2)
+            reader.join(timeout=2)
             watcher.join(timeout=1)
 
-        if killed.is_set() or proc.returncode != 0:
+        if too_large.is_set() or killed.is_set() or proc.returncode != 0:
             raise IngestionError(refusal_message)
         try:
-            result = json.loads((out or b"").decode("utf-8"))
+            result = json.loads(b"".join(out_chunks).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise IngestionError(refusal_message) from None
         if not isinstance(result, dict):
             raise IngestionError(refusal_message)
+        from chavanni.core.ingest.child_jobs import unpack_result_strings
+
+        result = unpack_result_strings(result)
         if result.get("ok"):
             return result.get("value")
         kind = str(result.get("kind") or "")
@@ -237,11 +288,12 @@ def run_limited_job(
             raise IngestionError(message)
         raise IngestionError(refusal_message)
 
-
 __all__ = [
     "CHILD_CPU_SECONDS",
     "CHILD_MEMORY_LIMIT",
     "CHILD_WALL_SECONDS",
+    "MAX_CHILD_STDOUT_BYTES",
+    "PDF_CHILD_WALL_SECONDS",
     "PDF_REFUSAL",
     "XLSX_REFUSAL",
     "available_memory_bytes",

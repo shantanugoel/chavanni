@@ -18,9 +18,11 @@ from chavanni.core.ledger.mutations import (
 )
 from chavanni.core.ledger.save_keys import (
     SaveKeyConflict,
+    SaveKeyGone,
     clean_save_key,
     find_event_rows,
     fingerprint_request_body,
+    require_event_rows_active,
     with_save_meta,
 )
 from chavanni.core.nps import (
@@ -214,10 +216,13 @@ def _replay_event_save(conn, save_key: str | None, save_fp: str | None):
         return None
     try:
         rows = find_event_rows(conn, save_key, save_fp or "")
+        if not rows:
+            return None
+        require_event_rows_active(conn, rows)
     except SaveKeyConflict as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not rows:
-        return None
+    except SaveKeyGone as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     import json
 
     first = rows[0]

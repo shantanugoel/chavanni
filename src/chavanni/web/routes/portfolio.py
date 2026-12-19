@@ -84,11 +84,14 @@ from chavanni.core.ledger.quality import (
     statement_display_amount,
 )
 from chavanni.core.ledger.save_keys import (
+    SAVE_GONE_MESSAGE,
     SaveKeyConflict,
+    SaveKeyGone,
     clean_save_key,
     find_action_row,
     find_event_rows,
     fingerprint_request_body,
+    require_event_rows_active,
     with_save_meta,
 )
 from chavanni.core.log_redaction import redact_text
@@ -1217,6 +1220,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
         with write_tx(conn):
             existing = find_event_rows(conn, save_key, save_fp or "")
             if existing:
+                require_event_rows_active(conn, existing)
                 first = existing[0]
                 detail_obj = json.loads(first["detail"] or "{}")
                 reply = dict(detail_obj.get("save_reply") or {})
@@ -1362,6 +1366,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 check_new_shortfalls(conn, [inst_id], before_unmatched)
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    except SaveKeyGone as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     schedule_price_refresh_if_needed(cfg, conn)
@@ -1411,6 +1417,8 @@ def add_corporate_action(
         with write_tx(conn):
             existing = find_action_row(conn, save_key, save_fp or "")
             if existing is not None:
+                if existing["retired_at"] is not None:
+                    raise HTTPException(status_code=409, detail=SAVE_GONE_MESSAGE)
                 return CorporateActionSavedResponse(id=int(existing["id"]), status="saved")
             new_id = corp_actions.create_action(conn, draft)
     except SaveKeyConflict as exc:
@@ -1445,6 +1453,8 @@ def update_corporate_action(
         except SaveKeyConflict as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if existing is not None:
+            if existing["retired_at"] is not None:
+                raise HTTPException(status_code=409, detail=SAVE_GONE_MESSAGE)
             return CorporateActionSavedResponse(id=int(existing["id"]), status="saved")
     row = conn.execute("SELECT * FROM corporate_actions WHERE id = ?", (action_id,)).fetchone()
     if row is None or row["retired_at"] is not None:

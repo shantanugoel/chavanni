@@ -106,6 +106,8 @@ export function useLedgerData({
   // The scope/epoch this render is showing; a response for any other key is stale even if the
   // next effect has not started its request yet.
   liveHealthKeyRef.current = `${dataEpoch}|${scopeQs()}`;
+  const liveScopeRef = useRef(scopeQs());
+  liveScopeRef.current = scopeQs();
 
   // One shared fetch per epoch/scope for the nav count and the Data Health page, so a fix that
   // calls refreshData() updates both without a manual reload. Only the newest request may update
@@ -180,6 +182,7 @@ export function useLedgerData({
             ? `${epoch}|${qs}|${provisionalFy}`
             : `${epoch}`)
       ) {
+        if (targetTab === activeTabRef.current) setTabError(null);
         return;
       }
 
@@ -199,7 +202,7 @@ export function useLedgerData({
           let m = metaRef.current;
           if (!m || metaEpochRef.current !== epoch) {
             m = await apiJson<MetaResponse>("/api/meta", reqInit);
-            if (signal?.aborted) return;
+            if (signal?.aborted || qs !== liveScopeRef.current) return;
             metaRef.current = m;
             metaEpochRef.current = epoch;
             setMeta(m);
@@ -225,11 +228,11 @@ export function useLedgerData({
                 `/api/overview?${ovQs.toString()}`,
                 reqInit
               );
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setOverview(ov);
             } else if (targetTab === "health") {
               await loadHealth(epoch);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
             } else if (targetTab === "holdings") {
               const [hs, ltList, evList, unmatchedList, sum] = await Promise.all([
                 apiJson<HoldingDto[]>(`/api/holdings?${qs}`, reqInit),
@@ -238,7 +241,7 @@ export function useLedgerData({
                 apiJson<UnmatchedSaleDto[]>(`/api/unmatched-sales?${qs}`, reqInit),
                 apiJson<HoldingsSummaryResponse>(`/api/holdings/summary?${qs}`, reqInit),
               ]);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setHoldings(hs);
               setLots(ltList);
               setEvents(evList);
@@ -276,14 +279,14 @@ export function useLedgerData({
                   ),
                   labelsPromise,
                 ]);
-                if (signal?.aborted) return;
+                if (signal?.aborted || qs !== liveScopeRef.current) return;
                 setIncome(incRes);
                 setGains(gRes);
                 setHarvest(hRes);
                 setTaxLabels(labelsRes);
               } else {
                 const [incRes, labelsRes] = await Promise.all([incPromise, labelsPromise]);
-                if (signal?.aborted) return;
+                if (signal?.aborted || qs !== liveScopeRef.current) return;
                 setIncome(incRes);
                 setGains(null);
                 setHarvest(null);
@@ -295,7 +298,7 @@ export function useLedgerData({
                 apiJson<JobRunDto[]>("/api/jobs", reqInit),
                 apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
               ]);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setImports(impList);
               setJobs(jobList);
               setSettingsSummary(setSum);
@@ -307,7 +310,7 @@ export function useLedgerData({
                   reqInit
                 ),
               ]);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setReconcileRows(rec);
               setDoubleCounts(doubles);
             } else if (targetTab === "overlap") {
@@ -315,7 +318,7 @@ export function useLedgerData({
                 `/api/analytics/look-through?${qs}`,
                 reqInit
               );
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setLookThrough(ltRes);
             } else if (targetTab === "settings") {
               const [setSum, tokList, pkList, secList, jobList, sessList, recStatus] = await Promise.all([
@@ -327,7 +330,7 @@ export function useLedgerData({
                 apiJson<SessionDto[]>("/api/settings/sessions", reqInit),
                 apiJson<RecoveryKeyStatusDto>("/api/settings/recovery-key", reqInit),
               ]);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setSessions(sessList);
               setRecoveryKeyStatus(recStatus);
               setSettingsSummary(setSum);
@@ -343,6 +346,7 @@ export function useLedgerData({
           setLoadedTabs((prev) => (prev[targetTab] ? prev : { ...prev, [targetTab]: true }));
         } catch (err) {
           if ((err as { name?: string })?.name === "AbortError") return;
+          if (qs !== liveScopeRef.current) return;
           const message =
             err instanceof Error ? err.message : "Chavanni can't be reached.";
           // A background refresh for another tab must not put its error over the open page.

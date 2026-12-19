@@ -118,3 +118,66 @@ describe("ManualEventPanel", () => {
     expect(thirdKey).not.toBe(firstKey);
   });
 });
+
+describe("ManualEventPanel save key lifecycle", () => {
+  it("keeps the key when people/accounts reload and when reopened with fields kept", async () => {
+    const onAddManualEvent = vi.fn(async () => {
+      throw new Error("Chavanni can't be reached. The entry may already be saved; pressing Save again is safe.");
+    });
+    const view = render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={onAddManualEvent}
+      />
+    );
+    fireEvent.change(screen.getByLabelText("Instrument name"), {
+      target: { value: "New Person Ltd" },
+    });
+    fireEvent.change(screen.getByLabelText("Price / NAV"), { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(1));
+    const firstKey = (onAddManualEvent.mock.calls[0] as unknown as [Record<string, unknown>])[0].save_key;
+
+    // A refresh added the new person and their account; the open form keeps its fields and key.
+    view.rerender(
+      <ManualEventPanel
+        open
+        pans={[...pans, { pan: "ZZZZZ9999Z", pan_id: "p3", label: "New Person", is_primary: false } as unknown as PanDto]}
+        accounts={[{ id: 99, institution: "Manual", external_id: "REVIEW3", kind: "demat" } as never]}
+        onClose={vi.fn()}
+        onAddManualEvent={onAddManualEvent}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(2));
+    const secondKey = (onAddManualEvent.mock.calls[1] as unknown as [Record<string, unknown>])[0].save_key;
+    expect(secondKey).toBe(firstKey);
+
+    // Closing and reopening a form whose fields were kept keeps its key too.
+    view.rerender(
+      <ManualEventPanel
+        open={false}
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={onAddManualEvent}
+      />
+    );
+    view.rerender(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={onAddManualEvent}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(3));
+    const thirdKey = (onAddManualEvent.mock.calls[2] as unknown as [Record<string, unknown>])[0].save_key;
+    expect(thirdKey).toBe(firstKey);
+  });
+});

@@ -10,16 +10,14 @@ import json
 import logging
 import sys
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
 import uvicorn
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import ConfigDict
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
@@ -119,9 +117,6 @@ from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHead
 
 log = logging.getLogger(__name__)
 
-# Reject unknown argument names on every MCP tool instead of silently ignoring them (#166 review).
-ArgModelBase.model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
-
 _VALID_EVENT_TYPES = tuple(
     sorted(
         set(ALLOWED_EVENT_TYPES)
@@ -203,8 +198,14 @@ BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "fixed
 def _parse_iso_date(raw: str | None, field_name: str) -> date | None:
     if raw is None or not raw.strip():
         return None
+    text = raw.strip()
     try:
-        return date.fromisoformat(raw.strip())
+        return date.fromisoformat(text)
+    except ValueError:
+        pass
+    try:
+        # Clients often send a full ISO timestamp for a date argument; use its date part.
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
     except ValueError as exc:
         raise ValueError(f"Invalid ISO date for {field_name}: '{raw}'. Expected YYYY-MM-DD.") from exc
 
@@ -319,10 +320,10 @@ def _known_people_text(ledger: Ledger) -> str:
 
 
 def _resolve_pan_in(ledger: Ledger, pan: str | None) -> str | None:
-    if pan is None:
+    if pan is None or not pan.strip():
+        # Empty optional strings are common from MCP clients; they mean no person filter, which
+        # for a limited token still covers only its own people.
         return None
-    if not pan.strip():
-        raise ValueError(f"Unknown person. Known people: {_known_people_text(ledger)}.")
     q = pan.strip()
     q_upper = q.upper()
     if q_upper in ledger.pans:
@@ -361,6 +362,18 @@ def _require_instrument(ledger: Ledger, instrument_id: int | None) -> None:
         visible = {ev.instrument_id for ev in ledger.events}
         visible.update(ev.instrument_id for ev in ledger.moved_rows.values())
         visible.update(ev.instrument_id for ev in ledger.settlement_remainders.values())
+        visible.update(snap.instrument_id for snap in ledger.snapshots)
+        for record in ledger.statement_action_records:
+            if len(record) > 1 and isinstance(record[1], int):
+                visible.add(record[1])
+        if instrument_id not in visible:
+            # Shares from a merger/demerger or ISIN change, gains and statement-only balances are
+            # in the restricted replay even when no stored event names that instrument.
+            rep = replay_lots(ledger)
+            visible.update(lot.instrument_id for lot in rep.open_lots)
+            visible.update(match.instrument_id for match in rep.closed_matches)
+            visible.update(disposal.instrument_id for disposal in rep.unmatched_disposals)
+            visible.update(effect.new_instrument_id for effect in rep.share_action_effects)
         known = instrument_id in visible
     else:
         known = instrument_id in ledger.instruments
@@ -1995,6 +2008,26 @@ def create_mcp_server(
             "rules_disclaimer": RULES_DISCLAIMER,
         }
 
+    # Validate argument names before Pydantic drops unknown fields, so the error names valid ones.
+    original_call_tool = mcp.call_tool
+
+    async def strict_call_tool(
+        name: str,
+        arguments: dict[str, Any],
+        context: Any = None,
+    ) -> Any:
+        tool = mcp._tool_manager.get_tool(name)
+        if tool is not None:
+            props = sorted(set((tool.parameters or {}).get("properties", {})))
+            unknown = sorted(set(arguments or {}) - set(props))
+            if unknown:
+                raise ToolError(
+                    f"Unknown argument(s) for {name}: {', '.join(unknown)}. "
+                    f"Valid arguments: {', '.join(props)}."
+                )
+        return await original_call_tool(name, arguments, context)
+
+    mcp.call_tool = strict_call_tool  # type: ignore[method-assign]
     return mcp
 
 

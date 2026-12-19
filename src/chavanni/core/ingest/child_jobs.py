@@ -132,6 +132,67 @@ def table_from_jsonable(data: dict[str, Any], cls: Any, row_cls: Any) -> Any:
     return cls(**kwargs)
 
 
+def pack_result_strings(payload: dict[str, Any]) -> dict[str, Any]:
+    """Write repeated long strings once in a child reply (keeps big workbooks small)."""
+    if not payload.get("ok"):
+        return payload
+    counts: dict[str, int] = {}
+
+    def count(value: Any) -> None:
+        if isinstance(value, str):
+            if len(value) >= 32:
+                counts[value] = counts.get(value, 0) + 1
+        elif isinstance(value, dict):
+            for item in value.values():
+                count(item)
+        elif isinstance(value, list):
+            for item in value:
+                count(item)
+
+    count(payload.get("value"))
+    shared = [text for text, n in counts.items() if n > 1]
+    if not shared:
+        return payload
+    index = {text: i for i, text in enumerate(shared)}
+
+    def replace(value: Any) -> Any:
+        if isinstance(value, str) and value in index:
+            return {"__chv_shared_string__": index[value]}
+        if isinstance(value, dict):
+            return {k: replace(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [replace(v) for v in value]
+        return value
+
+    out = dict(payload)
+    out["value"] = replace(payload.get("value"))
+    out["strings"] = shared
+    return out
+
+
+def unpack_result_strings(payload: dict[str, Any]) -> dict[str, Any]:
+    """Put shared strings back as references to one string object in the parent."""
+    strings = payload.get("strings")
+    if not isinstance(strings, list):
+        return payload
+
+    def replace(value: Any) -> Any:
+        if isinstance(value, dict):
+            if len(value) == 1 and "__chv_shared_string__" in value:
+                idx = value["__chv_shared_string__"]
+                if isinstance(idx, int) and 0 <= idx < len(strings):
+                    return strings[idx]
+                return ""
+            return {k: replace(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [replace(v) for v in value]
+        return value
+
+    out = dict(payload)
+    out["value"] = replace(payload.get("value"))
+    return out
+
+
 def run_child_job(header: dict[str, Any], data: bytes) -> dict[str, Any]:
     """Execute one job in the child and return a plain JSON-ready envelope."""
     job = str(header.get("job") or "")
@@ -163,9 +224,11 @@ def run_child_job(header: dict[str, Any], data: bytes) -> dict[str, Any]:
 __all__ = [
     "decode_scalar",
     "encode_scalar",
+    "pack_result_strings",
     "run_child_job",
     "statement_from_jsonable",
     "statement_to_jsonable",
     "table_from_jsonable",
     "table_to_jsonable",
+    "unpack_result_strings",
 ]

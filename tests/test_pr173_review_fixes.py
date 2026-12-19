@@ -233,7 +233,7 @@ def test_limited_mcp_token_cannot_tell_hidden_from_missing(tmp_path: Path) -> No
         for tool in ("get_realized_gains", "list_events", "get_overview"):
             args = {"pan_id": "nobody"} if tool != "get_overview" else {"unexpected": 1}
             text = _tool_text(client, full, tool, args)
-            assert text and ("Extra inputs are not permitted" in text or "unexpected" in text), (tool, text)
+            assert text and ("Unknown argument" in text or "Valid arguments:" in text), (tool, text)
             with pytest.raises(ToolError):
                 asyncio.run(mcp.call_tool(tool, args))
         # An unknown event_type is an error that names the valid ones.
@@ -263,7 +263,7 @@ def test_pdf_child_cannot_start_gives_one_plain_message(monkeypatch: pytest.Monk
         raise FileNotFoundError("no python")
 
     monkeypatch.setattr(subprocess, "Popen", fail)
-    with pytest.raises(IngestionError, match="refused before reading"):
+    with pytest.raises(IngestionError, match="refused"):
         parse_cas_pdf(b"%PDF-1.4\nnot-actually-valid-xref-trailer")
 
 

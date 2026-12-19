@@ -28,6 +28,28 @@ async function open(page: Page, path: string): Promise<void> {
   await page.goto(`${server.url}${path}`);
 }
 
+test("opening every page normally shows no alert", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await open(page, "/overview");
+  const pages: Array<[string, () => Promise<void>]> = [
+    ["/overview", async () => { await expect(page.getByText("Invested Capital")).toBeVisible(); }],
+    ["/holdings", async () => { await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible(); }],
+    ["/health", async () => { await expect(page.getByRole("heading", { name: "Data Health" }).first()).toBeVisible(); }],
+    ["/tax", async () => { await expect(page.getByRole("heading", { name: "Tax & Schedule 112A" })).toBeVisible(); }],
+    ["/inbox", async () => { await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible(); }],
+    ["/reconcile", async () => { await expect(page.locator("main h1").first()).toBeVisible(); }],
+    ["/overlap", async () => { await expect(page.getByRole("heading", { name: "Look-through, Overlap & Plan Audit" })).toBeVisible(); }],
+    ["/settings", async () => { await expect(page.getByRole("heading", { name: "Add or rename family PAN" })).toBeVisible(); }],
+  ];
+  for (const [path, ready] of pages) {
+    await page.goto(`${server.url}${path}`);
+    await ready();
+    await page.waitForTimeout(450);
+    await expect(page.getByRole("alert"), `${path} should show no error alert`).toHaveCount(0);
+  }
+});
+
 test("a Commit click during Preview diff is never remembered after a PAN change", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -372,4 +394,52 @@ test("a PAN glued inside a file name is masked in the upload list and preview", 
   await page.getByRole("button", { name: "Preview diff" }).click();
   await expect(page.getByRole("heading", { name: /Diff preview: id••••••454Q01011990\.csv/ })).toBeVisible();
   await expect(page.locator("body")).not.toContainText("AAAPZ5454Q");
+});
+
+test("new person, lost answer, data refresh, save again adds one purchase", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1500, height: 900 });
+  await open(page, "/holdings");
+  await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
+  let manualPosts = 0;
+  await page.route("**/api/manual-events", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    manualPosts += 1;
+    if (manualPosts === 1) {
+      await route.fetch();
+      await route.abort("failed");
+      return;
+    }
+    await route.continue();
+  });
+  await page.route("**/api/jobs/sync-all/run", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ summary: {} }) })
+  );
+  await page.getByRole("button", { name: "Add transaction / asset" }).click();
+  const panel = page.getByRole("complementary", { name: "Add manual transaction or asset" });
+  await expect(panel).toBeVisible();
+  const panSelect = panel.getByLabel("Owner PAN");
+  await panSelect.selectOption("__custom__");
+  await panel.getByLabel("Owner PAN").fill("QQQQQ1111Q");
+  await panel.getByLabel("Instrument name").fill("New Person Ltd");
+  await panel.getByLabel("Price / NAV").fill("100");
+  await panel.getByRole("button", { name: "Save transaction" }).click();
+  await expect(panel.getByText(/may already be saved/)).toBeVisible();
+  // Refresh all app data while the form stays open beside the page (non-modal at 1500px).
+  await page.keyboard.press("Control+k");
+  await page.getByRole("button", { name: /Sync free market feeds/ }).click();
+  await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Save transaction" }).click();
+  await expect(panel).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByRole("status").filter({ hasText: /^Saved in / })).toBeVisible();
+  const holdings = await page.evaluate(async () => {
+    const res = await fetch("/api/holdings");
+    return (await res.json()) as Array<{ name: string; units: string }>;
+  });
+  const row = holdings.find((h) => h.name === "New Person Ltd");
+  expect(row?.units).toBe("1.0000");
 });

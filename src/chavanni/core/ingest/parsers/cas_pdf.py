@@ -707,7 +707,11 @@ _PASSWORD_MESSAGE = (
 def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatement:
     """Parse CAMS/KFintech MF CAS or NSDL/CDSL Demat CAS PDF bytes in the limited child."""
     from chavanni.core.ingest.child_jobs import statement_from_jsonable
-    from chavanni.core.ingest.limited_child import PDF_REFUSAL, run_limited_job
+    from chavanni.core.ingest.limited_child import (
+        PDF_CHILD_WALL_SECONDS,
+        PDF_REFUSAL,
+        run_limited_job,
+    )
 
     if casparser.read_cas_pdf is not _ORIGINAL_READ_CAS_PDF:
         # Unit tests replace the CAS reader with a made-up model; no real PDF is read here.
@@ -717,6 +721,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
         data,
         password=password,
         refusal_message=PDF_REFUSAL,
+        timeout=PDF_CHILD_WALL_SECONDS,
     )
     if not isinstance(encoded, dict):
         raise IngestionError(PDF_REFUSAL)
