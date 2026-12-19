@@ -3938,11 +3938,16 @@ export interface components {
             pan: string;
             /**
              * Account Institution
-             * @default Manual
+             * @default
              */
             account_institution: string;
             /** Account External Id */
             account_external_id?: string | null;
+            /**
+             * Account Id
+             * @description An account of the chosen PAN picked from the list; used instead of the name. NPS entries name their account by PRAN.
+             */
+            account_id?: number | null;
             /** Kind */
             kind: string;
             /** Isin */

@@ -1096,23 +1096,6 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if kind == "nps":
-        if not body.pran:
-            raise HTTPException(status_code=400, detail="PRAN is required for an NPS entry.")
-        ext_id = body.pran.strip().upper()
-        acc_kind = "nps"
-        from chavanni.core.nps import (
-            find_or_create_nps_account,
-            find_or_create_nps_instrument,
-            nps_account_institution,
-        )
-
-        acc_institution = nps_account_institution(nps_meta.tier)
-    else:
-        ext_id = body.account_external_id or f"MANUAL-{pan[-4:]}"
-        acc_kind = "fixed_income" if kind in ("epf", "ppf", "custom") else "demat"
-        acc_institution = body.account_institution
-
     try:
         with write_tx(conn):
             if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (pan,)).fetchone() is None:
@@ -1122,29 +1105,34 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     (pan, f"Member {pan[-4:]}", 1 if is_first else 0, now),
                 )
             if kind == "nps":
+                from chavanni.core.nps import (
+                    find_or_create_nps_account,
+                    find_or_create_nps_instrument,
+                )
+
+                if not body.pran:
+                    raise ValueError("PRAN is required for an NPS entry.")
                 acc_id = find_or_create_nps_account(
-                    conn, pan=pan, pran=ext_id, tier=nps_meta.tier, now=now
+                    conn, pan=pan, pran=body.pran, tier=nps_meta.tier, now=now
                 )
                 inst_id = find_or_create_nps_instrument(
                     conn, nps_meta, name=inst_name or None
                 )
             else:
-                acc = conn.execute(
-                    "SELECT id FROM accounts WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'",
-                    (acc_kind, acc_institution, ext_id),
-                ).fetchone()
-                if acc is None:
-                    acc_id = int(
-                        conn.execute(
-                            """
-                            INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at)
-                            VALUES (?, ?, ?, ?, 'single', ?, 'active', ?)
-                            """,
-                            (acc_kind, acc_institution, ext_id, pan, now, now),
-                        ).lastrowid
-                    )
-                else:
-                    acc_id = int(acc["id"])
+                from chavanni.core.ingest.accounts import resolve_manual_account
+
+                _resolved, acc_row = resolve_manual_account(
+                    conn,
+                    pan=pan,
+                    inst_kind=kind,
+                    institution=body.account_institution,
+                    external_id=body.account_external_id,
+                    account_id=body.account_id,
+                    file_isins=(body.isin,) if body.isin else None,
+                    now=now,
+                )
+                assert acc_row is not None
+                acc_id = int(acc_row["id"])
 
                 inst = None
                 if body.isin:
@@ -1202,12 +1190,35 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             )
             if before_unmatched is not None:
                 check_new_shortfalls(conn, [inst_id], before_unmatched)
+            acc_row = conn.execute(
+                "SELECT kind, institution, external_id FROM accounts WHERE id = ?",
+                (acc_id,),
+            ).fetchone()
+            assert acc_row is not None
+            account_label_out = format_account_label(
+                acc_row["institution"], acc_row["external_id"], acc_row["kind"]
+            )
+            account_external_out = (
+                mask_pran(str(acc_row["external_id"]))
+                if acc_row["kind"] == "nps"
+                else str(acc_row["external_id"])
+            )
+            account_institution_out = str(acc_row["institution"])
+            account_kind_out = str(acc_row["kind"])
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     schedule_price_refresh_if_needed(cfg, conn)
-    return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
+    return {
+        "event_id": ev_id,
+        "instrument_id": inst_id,
+        "account_id": acc_id,
+        "account_label": account_label_out,
+        "account_external_id": account_external_out,
+        "account_institution": account_institution_out,
+        "account_kind": account_kind_out,
+    }
 
 
 @actions_router.get("/api/corporate-actions", response_model=list[CorporateActionDto], tags=["portfolio"])
