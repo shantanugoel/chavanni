@@ -416,16 +416,16 @@ def find_or_create_nps_instrument(
     return int(cur.lastrowid)
 
 
-def find_nps_account(
-    conn: sqlite3.Connection, pan: str, pran: str, tier: str
-) -> sqlite3.Row | None:
-    return conn.execute(
-        """
-        SELECT * FROM accounts
-        WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'
-        """,
-        (NPS_ACCOUNT_KIND, nps_account_institution(tier), pran),
+def _account_label_for(conn: sqlite3.Connection, account_id: int) -> str | None:
+    from chavanni.core.account_labels import account_label
+
+    row = conn.execute(
+        "SELECT institution, external_id, kind FROM accounts WHERE id = ?",
+        (int(account_id),),
     ).fetchone()
+    if row is None:
+        return None
+    return account_label(row["institution"], row["external_id"], row["kind"])
 
 
 def find_or_create_nps_account(
@@ -534,6 +534,7 @@ def record_nps_contribution(
         "event_id": event_id,
         "instrument_id": instrument_id,
         "account_id": account_id,
+        "account_label": _account_label_for(conn, account_id),
         "scheme_code": details.scheme_code,
         "tier": details.tier,
     }
@@ -688,6 +689,7 @@ def record_nps_scheme_change(
         "from_instrument_id": int(source_row["id"]),
         "to_instrument_id": dest_instrument_id,
         "account_id": dest_account_id,
+        "account_label": _account_label_for(conn, dest_account_id),
         "units_out": str(units_out),
         "units_in": str(units_in),
         "change_id": change_id,
@@ -780,6 +782,7 @@ def record_nps_charge(
         "event_id": event_id,
         "instrument_id": int(row["id"]),
         "account_id": int(account["id"]),
+        "account_label": _account_label_for(conn, int(account["id"])),
     }
 
 

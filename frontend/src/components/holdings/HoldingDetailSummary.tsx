@@ -4,6 +4,7 @@ import type { components } from "../../api/schema";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import { unmatchedSectionTitle } from "../../lib/unmatched";
+import { accountNameWithOwner } from "../../lib/pan";
 import { Fmv2018Panel } from "./Fmv2018Panel";
 import { SgbDetailsPanel } from "./SgbDetailsPanel";
 import { TaxClassPanel } from "./TaxClassPanel";
@@ -22,6 +23,7 @@ export const HoldingDetailSummary: React.FC<{
   onTaxClassChanged: () => Promise<void>;
   onFmvChanged: () => Promise<void>;
   onQuickAddTransaction: (holding: components["schemas"]["HoldingDto"]) => void;
+  ownerByAccount?: Map<number, string | null>;
 }> = ({
   detail,
   privacy,
@@ -37,6 +39,7 @@ export const HoldingDetailSummary: React.FC<{
   onTaxClassChanged,
   onFmvChanged,
   onQuickAddTransaction,
+  ownerByAccount = new Map(),
 }) => (
   <>
           <div className="grid grid-cols-2 gap-3 p-3.5 rounded-[8px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
@@ -211,7 +214,7 @@ export const HoldingDetailSummary: React.FC<{
                     {Number(sale.units).toLocaleString("en-IN", {
                       maximumFractionDigits: 4,
                     })}{" "}
-                    units ({sale.event_type}) · {sale.account_label}
+                    units ({sale.event_type}) · {accountNameWithOwner(sale.account_label, ownerByAccount.get(sale.account_id))}
                     <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">
                       {sale.cause}
                     </span>

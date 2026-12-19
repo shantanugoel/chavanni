@@ -20,6 +20,7 @@ from casparser.types import (
     Equity,
     Folio,
     InvestorInfo,
+    MutualFund,
     NSDLCASData,
     Scheme,
     SchemeValuation,
@@ -240,6 +241,47 @@ def _demat_cas(day: str, *, bo_id: str, owners: list[DematOwner], shares: int) -
                     )
                 ],
                 mutual_funds=[],
+                bonds=[],
+            )
+        ],
+    )
+
+
+def _mf_pseudo_cas(
+    day: str,
+    folio: str | None,
+    units_qty: int,
+    *,
+    pan: str,
+    isin: str,
+) -> NSDLCASData:
+    mf = MutualFund(
+        name=f"Made Up {isin[3:7]} Fund - Direct Plan - Growth",
+        isin=isin,
+        amfi=isin[3:9],
+        type="Equity Scheme",
+        balance=Decimal(units_qty),
+        nav=Decimal("88"),
+        value=Decimal(units_qty) * Decimal("88"),
+        **({"folio": folio} if folio is not None else {}),
+    )
+    return NSDLCASData(
+        statement_period=StatementPeriod(**{"from": "2025-01-01", "to": day}),
+        investor_info=InvestorInfo(
+            name="Aarav Sharma", email="a@example.com", address="Bengaluru", mobile="9999999999"
+        ),
+        file_type=FileType.CDSL,
+        accounts=[
+            DematAccount(
+                name="Mutual Fund Folios",
+                type="Mutual Fund Folios",
+                dp_id="",
+                client_id="",
+                folios=1,
+                balance=Decimal(units_qty) * Decimal("88"),
+                owners=[DematOwner(name="Aarav Sharma", PAN=pan)],
+                equities=[],
+                mutual_funds=[mf],
                 bonds=[],
             )
         ],
@@ -710,6 +752,93 @@ def test_edit_and_delete_never_move_an_entry_to_another_account(tmp_path: Path) 
         ) == acc_id
     acc_ids = {a[0] for a in active_accounts(conn)}
     assert acc_ids == {acc_id, other_acc_id}
+    conn.close()
+
+
+
+
+def test_manual_entry_account_id_must_belong_to_chosen_pan(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with client_for(cfg, conn) as client:
+        r1 = manual(client, pan=PAN, quantity="10", amount="1000")
+        r2 = manual(client, pan=OTHER_PAN, quantity="4", amount="400")
+        assert r1.status_code == 200 and r2.status_code == 200
+        acc_a = int(r1.json()["account_id"])
+        acc_b = int(r2.json()["account_id"])
+        before = counts(conn)
+        bad = manual(
+            client,
+            pan=OTHER_PAN,
+            account_id=acc_a,
+            account_external_id="IGNORED",
+            quantity="1",
+            amount="100",
+        )
+        assert bad.status_code == 400, bad.text
+        assert "belongs to another PAN" in bad.json()["detail"]
+        assert counts(conn) == before
+        assert conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (acc_a,)).fetchone()[0] == PAN
+        good = manual(
+            client,
+            pan=OTHER_PAN,
+            account_id=acc_b,
+            account_external_id="IGNORED",
+            quantity="3",
+            amount="300",
+            trade_date="2026-05-10",
+        )
+        assert good.status_code == 200, good.text
+        assert int(good.json()["account_id"]) == acc_b
+        assert units(conn, HDFC, OTHER_PAN) == Decimal("7")
+    conn.close()
+
+
+def test_manual_folio_at_another_unnamed_fund_house_gets_own_folio(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    import_file(
+        conn,
+        cfg,
+        b"%PDF-1.4 first-house",
+        "first-house.pdf",
+        pan=PAN,
+        cas_model=_mf_pseudo_cas("2026-04-30", "12345678", 10, pan=PAN, isin=FUND_ISIN),
+    )
+    with client_for(cfg, conn) as client:
+        r = manual(
+            client,
+            pan=OTHER_PAN,
+            kind="mutual_fund",
+            isin=HDFC_FUND_ISIN,
+            ticker="",
+            name="Other House Fund",
+            account_institution="Mutual Fund",
+            account_external_id="12345678",
+            quantity="4",
+            amount="400",
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["account_kind"] == "mf_folio"
+        assert r.json()["account_institution"] == "Mutual Fund (111Q)"
+        assert r.json()["account_external_id"] == "12345678"
+        # A later manual entry for the same person finds that own folio again.
+        r2 = manual(
+            client,
+            pan=OTHER_PAN,
+            kind="mutual_fund",
+            isin=HDFC_FUND_ISIN,
+            ticker="",
+            name="Other House Fund",
+            account_institution="Mutual Fund",
+            account_external_id="12345678",
+            quantity="6",
+            amount="600",
+            trade_date="2026-05-10",
+        )
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["account_id"] == r.json()["account_id"]
+    assert units(conn, FUND_ISIN, PAN) == Decimal("10")
+    assert units(conn, HDFC_FUND_ISIN, OTHER_PAN) == Decimal("10")
+    assert len(active_accounts(conn)) == 2
     conn.close()
 
 

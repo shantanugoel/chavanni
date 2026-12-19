@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import type { Shortfall } from "../../lib/api";
 import { eventFormValues, type EventEditPayload, type EventFormValues } from "../../lib/eventEdit";
@@ -16,6 +16,7 @@ import { HoldingDetailTransactions } from "./HoldingDetailTransactions";
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
 type PanDto = components["schemas"]["PanDto"];
+type AccountDto = components["schemas"]["AccountDto"];
 
 export interface HoldingDetailPanelProps {
   detail: HoldingDetailResponse | null;
@@ -46,6 +47,7 @@ export interface HoldingDetailPanelProps {
   /** Reload every figure after the 31-Jan-2018 value is saved or removed. */
   onFmvChanged: () => Promise<void>;
   pans?: PanDto[];
+  accounts?: AccountDto[];
 }
 
 
@@ -71,7 +73,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onFmvOpenHandled,
   onFmvChanged,
   pans,
+  accounts = [],
 }) => {
+  const ownerByAccount = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
+    [accounts]
+  );
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
   const [evDraft, setEvDraft] = useState<EventFormValues>({
     event_type: "BUY",
@@ -295,6 +302,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             onTaxClassChanged={onTaxClassChanged}
             onFmvChanged={onFmvChanged}
             onQuickAddTransaction={onQuickAddTransaction}
+            ownerByAccount={ownerByAccount}
           />
 
           <HoldingDetailPriceChart detail={detail} privacy={privacy} themeKey={themeKey} />

@@ -9,6 +9,7 @@ import { ManualEventFields } from "./ManualEventFields";
 
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
 type PanDto = components["schemas"]["PanDto"];
+type AccountDto = components["schemas"]["AccountDto"];
 
 export interface ManualPrefill {
   kind: string;
@@ -21,6 +22,7 @@ export interface ManualPrefill {
 export interface ManualEventPanelProps {
   open: boolean;
   pans: PanDto[];
+  accounts?: AccountDto[];
   prefill?: ManualPrefill | null;
   privacy?: boolean;
   onClose: () => void;
@@ -30,6 +32,7 @@ export interface ManualEventPanelProps {
 export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   open,
   pans,
+  accounts = [],
   prefill = null,
   privacy = false,
   onClose,
@@ -63,6 +66,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     employer_amount: "",
     taxable_corpus: "",
     account_institution: "Manual",
+    account_external_id: "",
   });
 
   useEffect(() => {
@@ -140,6 +144,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       mForm.amount ||
       (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
     const payload: Record<string, string> = { ...mForm, amount: amt };
+    if (!payload.account_external_id.trim()) delete payload.account_external_id;
     if (!(mForm.kind === "epf" && mForm.event_type === "CONTRIBUTION")) {
       delete payload.employee_amount;
       delete payload.employer_amount;
@@ -258,6 +263,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
 
         <ManualEventFields
           pans={pans}
+          accounts={accounts}
           mForm={mForm}
           setMForm={setMForm}
           customPanMode={customPanMode}

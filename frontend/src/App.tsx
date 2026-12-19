@@ -632,6 +632,7 @@ export const App: React.FC = () => {
       <ManualEventPanel
         open={true}
         pans={pans}
+        accounts={meta?.accounts || []}
         prefill={manualPrefill}
         privacy={privacy}
         onClose={closeRightPanel}
@@ -688,6 +689,7 @@ export const App: React.FC = () => {
         onFmvOpenHandled={() => setPendingFmvOpen(false)}
         onFmvChanged={refreshData}
         pans={pans}
+        accounts={meta?.accounts || []}
       />
     ) : undefined;
 
@@ -886,6 +888,7 @@ export const App: React.FC = () => {
               onBulkDeleteEvents={handleBulkDeleteEvents}
               onRemoveInstrument={handleRemoveInstrument}
               summary={holdingsSummary}
+              accounts={meta?.accounts || []}
               onDataChanged={refreshData}
             />
           )}

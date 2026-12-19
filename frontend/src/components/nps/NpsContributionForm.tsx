@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { apiJson } from "../../lib/api";
-import { maskPan } from "../../lib/pan";
+import { accountNameWithOwner } from "../../lib/pan";
 import { field, labelCls, todayIstDate, type NpsAccount } from "./npsShared";
 
 export interface NpsContributionFormProps {
@@ -102,7 +102,7 @@ export const NpsContributionForm: React.FC<NpsContributionFormProps> = ({
           >
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.label} · {maskPan(a.owner_pan)}
+                {accountNameWithOwner(a.label, a.owner_pan)}
               </option>
             ))}
           </select>

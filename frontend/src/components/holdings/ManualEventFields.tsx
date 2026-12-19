@@ -1,9 +1,10 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { beforeEpfTaxableStart } from "../../lib/eventEdit";
-import { panOptionLabel } from "../../lib/pan";
+import { accountNameWithOwner, panOptionLabel } from "../../lib/pan";
 
 type PanDto = components["schemas"]["PanDto"];
+type AccountDto = components["schemas"]["AccountDto"];
 
 export interface ManualFormState {
   pan: string;
@@ -21,10 +22,12 @@ export interface ManualFormState {
   employer_amount: string;
   taxable_corpus: string;
   account_institution: string;
+  account_external_id: string;
 }
 
 export const ManualEventFields: React.FC<{
   pans: PanDto[];
+  accounts?: AccountDto[];
   mForm: ManualFormState;
   setMForm: React.Dispatch<React.SetStateAction<ManualFormState>>;
   customPanMode: boolean;
@@ -33,6 +36,7 @@ export const ManualEventFields: React.FC<{
   privacy: boolean;
 }> = ({
   pans,
+  accounts = [],
   mForm,
   setMForm,
   customPanMode,
@@ -88,6 +92,40 @@ export const ManualEventFields: React.FC<{
             </div>
           )}
         </label>
+
+        {mForm.kind !== "nps" && (
+          <label className="block">
+            <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
+              Account name (optional)
+            </span>
+            <input
+              value={mForm.account_external_id}
+              onChange={(e) => setMForm({ ...mForm, account_external_id: e.target.value })}
+              placeholder="e.g. HOME-1; blank uses MANUAL-<last 4 of PAN>"
+              className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+            />
+            {mForm.account_external_id.trim() &&
+              accounts.filter(
+                (a) =>
+                  a.external_id.toLowerCase() ===
+                  mForm.account_external_id.trim().toLowerCase()
+              ).length > 0 && (
+                <span className="block mt-1 text-[11px] text-[var(--cv-ink-muted)] break-words">
+                  Existing:{" "}
+                  {accounts
+                    .filter(
+                      (a) =>
+                        a.external_id.toLowerCase() ===
+                        mForm.account_external_id.trim().toLowerCase()
+                    )
+                    .map((a) =>
+                      accountNameWithOwner(`${a.institution} · ${a.external_id}`, a.owner_pan)
+                    )
+                    .join(" · ")}
+                </span>
+              )}
+          </label>
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
