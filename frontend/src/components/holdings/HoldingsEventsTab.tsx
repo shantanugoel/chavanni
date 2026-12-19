@@ -26,6 +26,7 @@ export const HoldingsEventsTab: React.FC<{
     setDeleteShortfall,
     filteredEvents,
     eventColumns,
+    selectedHasSchemeChange,
   } = ev;
   return (
     <div className="space-y-3">
@@ -97,7 +98,12 @@ export const HoldingsEventsTab: React.FC<{
                         <span>Delete selected ({selectedEventIds.size})</span>
                       </button>
                     ) : (
-                      <span className="inline-flex items-center gap-1">
+                      <span className="inline-flex flex-wrap items-center gap-1">
+                        {selectedHasSchemeChange && (
+                          <span className="text-[11px] font-semibold text-[var(--cv-warning)]">
+                            Includes NPS scheme changes: all rows of each change will be deleted.
+                          </span>
+                        )}
                         <button
                           type="button"
                           disabled={actionBusy}
@@ -110,7 +116,11 @@ export const HoldingsEventsTab: React.FC<{
                               await onBulkDeleteEvents(ids);
                               setSelectedEventIds(new Set());
                               setConfirmBulkDelete(false);
-                              setActionMsg(`Deleted ${ids.length} selected transaction(s).`);
+                              setActionMsg(
+                                selectedHasSchemeChange
+                                  ? "Deleted the selected transactions, including every row of each NPS scheme change."
+                                  : `Deleted ${ids.length} selected transaction(s).`
+                              );
                             } catch (err) {
                               if (
                                 err instanceof ApiError &&

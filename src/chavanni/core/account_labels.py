@@ -7,7 +7,6 @@ shown as stored.
 
 from __future__ import annotations
 
-from chavanni.core.log_redaction import redact_text
 from chavanni.core.secrets import mask_pran
 
 
@@ -18,5 +17,4 @@ def account_label(
     ext = str(external_id or "")
     if kind == "nps":
         ext = mask_pran(ext)
-    label = f"{institution or ''} · {ext}"
-    return redact_text(label)
+    return f"{institution or ''} · {ext}"

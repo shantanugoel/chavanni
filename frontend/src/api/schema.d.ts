@@ -450,6 +450,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nps/nav-feed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Set Nps Nav Feed */
+        post: operations["set_nps_nav_feed_api_nps_nav_feed_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nps/schemes/{instrument_id}/nav": {
         parameters: {
             query?: never;
@@ -1496,6 +1513,8 @@ export interface components {
         BulkDeleteEventsResponse: {
             /** Reversed Events */
             reversed_events: number;
+            /** Message */
+            message?: string | null;
         };
         /** ChangedSaleDto */
         ChangedSaleDto: {
@@ -3944,6 +3963,19 @@ export interface components {
              */
             tax_note: string;
         };
+        /** NpsNavFeedRequest */
+        NpsNavFeedRequest: {
+            /**
+             * Enabled
+             * @description Turn the automatic Protean CRA NPS NAV download on or off.
+             */
+            enabled: boolean;
+        };
+        /** NpsNavFeedResponse */
+        NpsNavFeedResponse: {
+            /** Enabled */
+            enabled: boolean;
+        };
         /** NpsNavRequest */
         NpsNavRequest: {
             /**
@@ -4001,6 +4033,11 @@ export interface components {
              * @default NPS tax isn't supported yet
              */
             tax_note: string;
+            /**
+             * Nav Feed Enabled
+             * @default false
+             */
+            nav_feed_enabled: boolean;
         };
         /** OverlapCellDto */
         OverlapCellDto: {
@@ -4647,6 +4684,11 @@ export interface components {
              * @default false
              */
             nps_scheme_change: boolean;
+            /**
+             * Nps Change Id
+             * @description Shared id of all rows that make up one NPS scheme change.
+             */
+            nps_change_id?: string | null;
             /** Source Kind */
             source_kind: string;
             /**
@@ -6399,6 +6441,39 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_nps_nav_feed_api_nps_nav_feed_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NpsNavFeedRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NpsNavFeedResponse"];
                 };
             };
             /** @description Validation Error */

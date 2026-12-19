@@ -31,19 +31,54 @@ _PAN_SHAPED = re.compile(
 )
 
 
-# A PRAN is a 12-character personal number (usually 12 digits; a masked or legacy value can
-# contain letters). Match a standalone 12-character alphanumeric token that has at least one
-# digit, so ordinary words are left alone. Only the matched span is masked.
-_PRAN_SHAPED = re.compile(
-    r"(?<![A-Za-z0-9])[0-9]{4}[A-Za-z0-9]{4}[0-9]{4}(?![A-Za-z0-9])"
+# PRANs are 12 alphanumeric characters. A number shape alone is never enough: 12-digit fund
+# folios and timestamps look the same. Mask a token only after the word PRAN, or when it is one
+# of the PRANs the app knows from the database (`register_known_pran`).
+_CONTEXT_PRAN = re.compile(
+    r"(?i)\bpran\b[\s:=#\-]*((?:[A-Za-z0-9][ .\-]?){11}[A-Za-z0-9])(?![A-Za-z0-9])"
 )
 # An MCP Bearer token: `chv_` plus URL-safe base64 characters.
 _MCP_TOKEN = re.compile(r"chv_[A-Za-z0-9_-]+")
 TOKEN_MASK = "chv_***"
-_PRAN_CHARS = frozenset(string.ascii_letters + string.digits)
+_PRAN_CHARS = frozenset(string.ascii_letters + string.digits + " .-")
+_KNOWN_PRANS: set[str] = set()
+
+
+def register_known_pran(value: object) -> None:
+    """Remember a PRAN from the database so logs mask it even without the word PRAN."""
+    text = "".join(str(value or "").split()).upper()
+    if len(text) == 12 and text.isascii() and text.isalnum():
+        _KNOWN_PRANS.add(text)
+
+
+def register_known_prans(values: object) -> None:
+    for value in values or ():  # type: ignore[union-attr]
+        register_known_pran(value)
+
+
+def _compact_pran(text: str) -> str:
+    return re.sub(r"[ .-]", "", text).upper()
+
 
 def _mask_pran_match(match: re.Match[str]) -> str:
-    return "******" + match.group(0).upper()[-4:]
+    return "******" + _compact_pran(match.group(0))[-4:]
+
+
+def _mask_context_pran_match(match: re.Match[str]) -> str:
+    token = match.group(1)
+    prefix = match.group(0)[: match.start(1) - match.start(0)]
+    return prefix + "******" + _compact_pran(token)[-4:]
+
+
+def _known_pran_pattern() -> re.Pattern[str] | None:
+    if not _KNOWN_PRANS:
+        return None
+    pieces = []
+    for pran in sorted(_KNOWN_PRANS):
+        pieces.append(r"[ .\-]?".join(re.escape(ch) for ch in pran))
+    return re.compile(
+        r"(?i)(?<![A-Za-z0-9])(?:" + "|".join(pieces) + r")(?![A-Za-z0-9])"
+    )
 
 
 def _mask(match: re.Match[str]) -> str:
@@ -321,15 +356,58 @@ def redact_secrets(text: str) -> str:
     )
 
 
-def redact_prans(text: str) -> str:
-    """Replace standalone 12-character PRAN-shaped tokens with `******` plus their last four."""
-    return _mask_spans(
-        text,
-        _PRAN_SHAPED,
-        _mask_pran_match,
-        need_decode=True,
-        allowed_decode_chars=_PRAN_CHARS,
-    )
+def redact_prans(text: str, *, known_prans: object | None = None) -> str:
+    """Mask PRANs named after the word PRAN or registered from the database.
+
+    A bare 12-digit token that is neither after "PRAN" nor a known PRAN is left alone (fund
+    folios, timestamps and reference numbers are not PRANs).
+    """
+    if known_prans is not None:
+        saved = set(_KNOWN_PRANS)
+        _KNOWN_PRANS.clear()
+        register_known_prans(known_prans)
+        try:
+            out = redact_prans(text)
+        finally:
+            _KNOWN_PRANS.clear()
+            _KNOWN_PRANS.update(saved)
+        return out
+    known_pattern = _known_pran_pattern()
+    lower = text.lower()
+    if known_pattern is None and "pran" not in lower:
+        return text
+    if "%" in text and ("pran" in lower or known_pattern is not None):
+        out = _mask_spans(
+            text,
+            _CONTEXT_PRAN,
+            _mask_context_pran_match,
+            need_decode=True,
+            allowed_decode_chars=_PRAN_CHARS,
+        )
+        if known_pattern is not None:
+            out = _mask_spans(
+                out,
+                known_pattern,
+                _mask_pran_match,
+                need_decode=True,
+                allowed_decode_chars=_PRAN_CHARS,
+            )
+        return out
+    if "pran" in lower:
+        text = _mask_spans(
+            text,
+            _CONTEXT_PRAN,
+            _mask_context_pran_match,
+            need_decode=False,
+        )
+    if known_pattern is not None:
+        text = _mask_spans(
+            text,
+            known_pattern,
+            _mask_pran_match,
+            need_decode=False,
+        )
+    return text
 
 
 def redact_text(text: str) -> str:

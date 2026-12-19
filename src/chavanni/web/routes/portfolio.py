@@ -48,7 +48,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.mutations import (
     ShortfallRequiredError,
     check_new_shortfalls,
-    delete_events,
+    delete_events_info,
     edit_event,
     format_event_decimal,
     insert_manual_event,
@@ -206,6 +206,14 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
         )
         for r in conn.execute("SELECT * FROM pans ORDER BY is_primary DESC, label ASC")
     ]
+    from chavanni.core.log_redaction import register_known_pran
+
+    account_rows = conn.execute(
+        "SELECT * FROM accounts WHERE status = 'active' ORDER BY institution, external_id"
+    ).fetchall()
+    for r in account_rows:
+        if r["kind"] == "nps":
+            register_known_pran(r["external_id"])
     accounts = [
         AccountDto(
             id=r["id"],
@@ -217,7 +225,7 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
             owner_pan=r["owner_pan"],
             status=r["status"],
         )
-        for r in conn.execute("SELECT * FROM accounts WHERE status = 'active' ORDER BY institution, external_id")
+        for r in account_rows
     ]
     today = today_ist()
     cur_fy = indian_fy(today)
@@ -924,12 +932,17 @@ def remove_single_event(
         (body.confirm_shortfall if body is not None else False) or confirm_shortfall
     )
     try:
-        cnt = delete_events(conn, [event_id], confirm_shortfall=confirm)
+        cnt, change_ids = delete_events_info(conn, [event_id], confirm_shortfall=confirm)
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if cnt == 0:
         raise HTTPException(status_code=404, detail=f"Active event #{event_id} not found.")
-    return BulkDeleteEventsResponse(reversed_events=cnt)
+    message = (
+        f"Deleted the whole NPS scheme change ({cnt} rows)." if change_ids else None
+    )
+    return BulkDeleteEventsResponse(reversed_events=cnt, message=message)
 
 
 @router.post("/api/events/bulk-delete", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
@@ -941,7 +954,7 @@ def bulk_remove_events(
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     try:
-        cnt = delete_events(
+        cnt, change_ids = delete_events_info(
             conn,
             body.event_ids,
             reason=body.reason,
@@ -949,7 +962,12 @@ def bulk_remove_events(
         )
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
-    return BulkDeleteEventsResponse(reversed_events=cnt)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    message = (
+        f"Deleted the whole NPS scheme change(s) ({cnt} rows)." if change_ids else None
+    )
+    return BulkDeleteEventsResponse(reversed_events=cnt, message=message)
 
 
 @router.post(
@@ -975,6 +993,8 @@ def remove_instrument(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return RemoveInstrumentResponse(**res)
 
 
@@ -997,17 +1017,33 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
         raise HTTPException(status_code=400, detail="Instrument name is required.")
     try:
         trade_d = parse_event_date(body.trade_date)
+        if kind == "nps" and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"):
+            raise ValueError(
+                f"{ev_type} is not supported for NPS; NPS tax isn't supported yet."
+            )
+        if kind == "nps" and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
+            raise ValueError(
+                "NPS TRANSFER_IN/TRANSFER_OUT is a scheme change with two legs. "
+                "Enter it as a scheme change in Holdings -> NPS (or POST /api/nps/scheme-changes)."
+            )
         qty_d = parse_event_decimal("quantity", body.quantity)
-        px_d = parse_event_decimal("price", body.price)
+        if kind == "nps" and ev_type == "BUY":
+            from chavanni.core.nps import parse_nps_nav
+
+            px_d = parse_nps_nav(body.price)
+        else:
+            px_d = parse_event_decimal("price", body.price)
         amt_d = parse_event_decimal("amount", body.amount)
         fees_d = parse_event_decimal("fees", body.fees.strip() or "0")
         validate_event_values(ev_type, qty_d, px_d, amt_d)
         if kind == "nps":
             from chavanni.core.nps import (
+                normalize_scheme_name,
                 parse_nps_metadata,
                 validate_nps_contribution_amounts,
             )
 
+            normalize_scheme_name(inst_name)
             nps_meta = parse_nps_metadata(
                 scheme_code=body.scheme_code or body.ticker or "",
                 pension_fund_manager=body.pension_fund_manager or "",
@@ -1023,9 +1059,6 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             )
             if ev_type == "BUY":
                 detail["nps_contribution"] = True
-            elif ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
-                if not detail:
-                    detail["nps_scheme_change"] = True
             epf_detail = detail
         else:
             nps_meta = None
@@ -1135,7 +1168,9 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     inst_id = int(inst["id"])
 
             before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
-                None if body.confirm_shortfall else unmatched_units_by_key(conn, [inst_id])
+                None
+                if body.confirm_shortfall and kind != "nps"
+                else unmatched_units_by_key(conn, [inst_id])
             )
             ev_id = insert_manual_event(
                 conn,

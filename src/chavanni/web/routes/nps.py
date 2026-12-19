@@ -10,19 +10,26 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import compute_holdings, replay_lots
-from chavanni.core.ledger.mutations import parse_event_date, parse_event_decimal
+from chavanni.core.ledger.mutations import (
+    ShortfallRequiredError,
+    check_event_decimal_bounds,
+    parse_event_date,
+    parse_event_decimal,
+)
 from chavanni.core.nps import (
     NPS_TAX_NOTE,
     NpsValidationError,
     find_or_create_nps_account,
     normalize_nps_tier,
     normalize_pran,
+    parse_nps_nav,
     record_nps_charge,
     record_nps_contribution,
     record_nps_scheme_change,
     set_nps_nav,
 )
 from chavanni.core.secrets import mask_pran
+from chavanni.core.settings import get_app_settings, set_app_settings
 from chavanni.web.auth import require_full_session
 from chavanni.web.presenters import (
     _event_dto,
@@ -41,6 +48,8 @@ from chavanni.web.schemas import (
     NpsAccountDto,
     NpsChargeRequest,
     NpsContributionRequest,
+    NpsNavFeedRequest,
+    NpsNavFeedResponse,
     NpsNavRequest,
     NpsSchemeChangeRequest,
     NpsSummaryResponse,
@@ -152,6 +161,9 @@ def get_nps_summary(
         holdings=holdings,
         events=events,
         tax_note=NPS_TAX_NOTE,
+        nav_feed_enabled=(
+            get_app_settings(conn).get("nps_nav_feed_enabled", "false") == "true"
+        ),
     )
 
 
@@ -194,7 +206,7 @@ def add_nps_contribution(body: NpsContributionRequest, request: Request, conn: D
             raise HTTPException(status_code=400, detail="NPS tier is required.")
         trade_d = parse_event_date(body.trade_date)
         qty = parse_event_decimal("quantity", body.quantity)
-        price = parse_event_decimal("price", body.price)
+        price = parse_nps_nav(body.price)
         fees = parse_event_decimal("fees", (body.fees or "0").strip() or "0")
         amount_text = (body.amount or "").strip()
         if amount_text:
@@ -203,8 +215,6 @@ def add_nps_contribution(body: NpsContributionRequest, request: Request, conn: D
             with localcontext() as ctx:
                 ctx.prec = 60
                 amount = (qty * price).quantize(Decimal("0.01"))
-        from chavanni.core.ledger.mutations import check_event_decimal_bounds
-
         amount = check_event_decimal_bounds("amount", amount)
     except (ValueError, DecimalException) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -231,6 +241,8 @@ def add_nps_contribution(body: NpsContributionRequest, request: Request, conn: D
                 voluntary_amount=body.voluntary_amount,
                 now=now,
             )
+    except ShortfallRequiredError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     schedule_price_refresh_if_needed(cfg, conn)
@@ -268,6 +280,8 @@ def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: 
                 to_name=body.to_name,
                 now=now,
             )
+    except ShortfallRequiredError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     schedule_price_refresh_if_needed(cfg, conn)
@@ -300,9 +314,23 @@ def add_nps_charge(body: NpsChargeRequest, request: Request, conn: DbDep) -> dic
                 units=units,
                 now=now,
             )
+    except ShortfallRequiredError as exc:
+        raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
+
+
+@router.post("/api/nps/nav-feed", response_model=NpsNavFeedResponse, tags=["portfolio"])
+def set_nps_nav_feed(
+    body: NpsNavFeedRequest, request: Request, conn: DbDep
+) -> NpsNavFeedResponse:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    updated = set_app_settings(
+        conn, {"nps_nav_feed_enabled": "true" if body.enabled else "false"}, config=cfg
+    )
+    return NpsNavFeedResponse(enabled=updated.get("nps_nav_feed_enabled") == "true")
 
 
 @router.post("/api/nps/schemes/{instrument_id}/nav", tags=["portfolio"])
@@ -313,7 +341,7 @@ def set_manual_nps_nav(
     require_full_session(request, conn, cfg)
     try:
         as_of = parse_event_date(body.as_of, field_name="as_of")
-        price = parse_event_decimal("NAV", body.price)
+        price = parse_nps_nav(body.price)
         set_nps_nav(conn, instrument_id=int(instrument_id), as_of=as_of, nav=price)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -903,6 +903,25 @@ def _apply_replay(
                 moved.add(sid)
     stale = [(r, "import_undone") for queue in spare.values() for r, rev in queue if rev is None]
     stale += [(by_id[same[sid]], "reordered") for sid in moved]
+    # One NPS scheme change is one thing: if undo reverses any of its rows, reverse every active
+    # leg of that change in the same transaction.
+    stale_change_ids: set[str] = set()
+    for r, _reason in stale:
+        detail = _detail_dict(r["detail"])
+        if detail.get("nps_scheme_change") and detail.get("change_id"):
+            stale_change_ids.add(str(detail["change_id"]))
+    if stale_change_ids:
+        already_stale = {int(r["id"]) for r, _reason in stale}
+        for r, rev in live:
+            if rev is not None or int(r["id"]) in already_stale:
+                continue
+            detail = _detail_dict(r["detail"])
+            if (
+                detail.get("nps_scheme_change")
+                and str(detail.get("change_id") or "") in stale_change_ids
+            ):
+                stale.append((r, "import_undone"))
+                already_stale.add(int(r["id"]))
 
     reversed_count = 0
     for r, reason in stale:

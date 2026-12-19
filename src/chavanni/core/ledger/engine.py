@@ -408,7 +408,11 @@ def load_ledger(
         )
 
     accounts: dict[int, Account] = {}
+    from chavanni.core.log_redaction import register_known_pran
+
     for r in conn.execute("SELECT * FROM accounts"):
+        if r["kind"] == "nps":
+            register_known_pran(r["external_id"])
         accounts[r["id"]] = Account(
             id=r["id"],
             kind=r["kind"],
@@ -3372,6 +3376,12 @@ def _replay_core(
                         ]
                         donors.sort(key=lambda oid: account_rank.get(oid, 999999))
                         source_aids.extend(donors)
+                    from chavanni.core.nps import is_nps_charge
+
+                    charge_event = is_nps_charge(ev.detail)
+                    charge_carry_cost = ZERO
+                    charge_carry_fees = ZERO
+                    charge_carry_adj = ZERO
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
                             break
@@ -3385,7 +3395,26 @@ def _replay_core(
                             full_lot = take == lot.remaining_units
                             source_bonus_note = lot.bonus_stripping_note
 
-                            if full_lot:
+                            if charge_event:
+                                # A charge cancels units but keeps their cost on the remaining
+                                # units, so the holding shows the loss in value.
+                                if full_lot:
+                                    charge_carry_cost += lot.remaining_cost
+                                    charge_carry_fees += lot.remaining_fees
+                                    charge_carry_adj += lot.bonus_stripping_adjustment
+                                    lot.remaining_units = ZERO
+                                    lot.remaining_cost = ZERO
+                                    lot.remaining_fees = ZERO
+                                    lot.bonus_stripping_adjustment = ZERO
+                                    source_lots.popleft()
+                                else:
+                                    lot.remaining_units -= take
+                                    if lot.remaining_units > ZERO:
+                                        lot.unit_cost = lot.remaining_cost / lot.remaining_units
+                                cost_amt = ZERO
+                                acq_fee = ZERO
+                                adj_amt = ZERO
+                            elif full_lot:
                                 cost_amt = lot.remaining_cost
                                 acq_fee = lot.remaining_fees
                                 adj_amt = lot.bonus_stripping_adjustment
@@ -3484,6 +3513,27 @@ def _replay_core(
                                 )
                             qty_to_close -= take
 
+                    if charge_event and (
+                        charge_carry_cost != ZERO
+                        or charge_carry_fees != ZERO
+                        or charge_carry_adj != ZERO
+                    ):
+                        survivor = next(
+                            (
+                                held_lot
+                                for source_aid in source_aids
+                                for held_lot in lots_by_acc[source_aid]
+                                if held_lot.remaining_units > ZERO
+                            ),
+                            None,
+                        )
+                        if survivor is not None:
+                            survivor.remaining_cost += charge_carry_cost
+                            survivor.remaining_fees += charge_carry_fees
+                            survivor.bonus_stripping_adjustment += charge_carry_adj
+                            survivor.unit_cost = (
+                                survivor.remaining_cost / survivor.remaining_units
+                            )
                     if qty_to_close > ZERO:
                         # Non-taxable transfers and mergers still show as unmatched units for the
                         # holding, but only taxable sales make the tax year incomplete (issue #15).

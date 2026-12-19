@@ -328,6 +328,11 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
         "voluntary_amount": _event_amount_detail(ev, "voluntary_amount"),
         "nps_charge": bool(detail.get("nps_charge")),
         "nps_scheme_change": bool(detail.get("nps_scheme_change")),
+        "nps_change_id": (
+            str(detail.get("change_id"))
+            if detail.get("nps_scheme_change") and detail.get("change_id")
+            else None
+        ),
         "taxable_corpus": _event_amount_detail(ev, "taxable_corpus"),
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,

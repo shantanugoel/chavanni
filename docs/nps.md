@@ -9,8 +9,9 @@ JSON described below.
 - **Instrument (`kind = 'nps'`).** One instrument per scheme. `ticker` and
   `metadata.scheme_code` hold the scheme code, `amc` and `metadata.pension_fund_manager` the
   pension fund manager, `metadata.asset_class` is `E`, `C`, `G` or `A` when known (`null`
-  otherwise), and `metadata.tier` is `I` or `II`. A scheme code belongs to one tier. The
-  display name is entered by the user or built from the manager, asset class and tier.
+  otherwise), and `metadata.tier` is `I` or `II`. A scheme is identified by its scheme code
+  and tier together. The display name is entered by the user or built from the manager,
+  asset class and tier.
 - **Account (`kind = 'nps'`).** One account per PRAN and tier. `institution` is `NPS Tier I`
   or `NPS Tier II` and `external_id` is the 12-character PRAN. A PRAN is a personal number:
   screens, previews, logs, errors and MCP output mask it to `******XXXX` (last four
@@ -21,19 +22,42 @@ JSON described below.
   contribution split is entered; when any of the three is entered, all three must add up to
   the total amount. The split is optional, and edits and the Chavanni CSV accept the same
   fields.
-- **Scheme changes.** Moving units between schemes (within a tier or from Tier II to Tier I)
-  is a non-taxable move carrying cost and acquisition dates: one `TRANSFER_OUT` on the source
-  scheme and one `TRANSFER_IN` per source lot on the destination scheme, both marked
-  `nps_scheme_change` in `detail`. The source account is the PRAN's account for the source
-  scheme's tier and the destination account is the PRAN's account for the destination tier,
-  created if missing. Cost and fees add up to the paisa; the destination lots keep their
-  original acquisition dates.
+- **Scheme changes.** Moving units between schemes (within a tier, or from Tier II to Tier I;
+  Tier I → Tier II is refused) is a non-taxable move carrying cost and acquisition dates:
+  one `TRANSFER_OUT` on the source scheme and one `TRANSFER_IN` per source lot on the
+  destination scheme, all marked `nps_scheme_change` with one shared `change_id` in `detail`.
+  The source account is the PRAN's account for the source scheme's tier and the destination
+  account is the PRAN's account for the destination tier, created if missing. Cost and fees
+  add up exactly; the destination lots keep their original acquisition dates. All rows of one
+  `change_id` are one thing: deleting any leg (single, bulk, removing an instrument, undo of
+  an import) reverses every leg in one transaction, and the confirmation says so. Editing a
+  scheme-change row is refused; delete the whole change and enter it again. A contribution,
+  charge or earlier change that a later scheme change drew units or cost from cannot be
+  edited or deleted in a way that changes units, cost or date while that later change exists.
+  Imports (CSV, conflicts, archive) and manual transfers cannot bring in half a change; a
+  CSV or manual `TRANSFER_OUT`/`TRANSFER_IN` without its complete pair is refused with the
+  way to enter a scheme change. A backdated scheme change or charge that would leave a later
+  row short is refused and writes nothing.
 - **Charges taken by cancelling units.** Stored as a `TRANSFER_OUT` marked `nps_charge`,
-  with zero amount, so the units leave the scheme without a taxable sale or an unvalued
-  transfer.
+  with zero amount. Units are cancelled without a taxable sale or an unvalued transfer, but
+  the holding's cost stays on the remaining units, so the gain/loss shows the value lost.
 - **NAV.** NPS scheme NAVs are stored in `prices` (source `protean_nps_nav` from the official
-  bulk file, or `manual` when entered by hand). Like other prices they load for any NPS
-  instrument that has ledger events, and the full ledger archive exports and imports them.
+  bulk file, or `manual` when entered by hand). One validator is used by the feed, manual
+  entry, CSV and archive: plain ASCII decimal digits, above zero, at most 15 digits before
+  the decimal point and 8 after, no exponents or underscores. Feed rows must carry the date
+  of the requested file and no future date; otherwise the whole file is refused. Like other
+  prices they load for any NPS instrument that has ledger events, and the full ledger archive
+  exports and imports them.
+- **Returns.** After a scheme change, a scheme's own XIRR is left out with the reason
+  "units moved between NPS schemes" (`nps_scheme_change`), shown in the holding, NPS panel,
+  API and MCP. Person, family and whole NPS bucket returns still count both sides of the
+  move. A contribution cannot silently change an existing scheme's manager or asset class;
+  `DIVIDEND` and `INTEREST` for NPS are refused; contribution amounts use the same plain
+  decimal limits as other event forms, names are length-limited with no control characters,
+  and an NPS contribution needs a NAV above zero.
+- **PRAN masking.** Masking follows the account kind, never a number's shape: fund folios
+  stay exactly as stored. Logs mask PRANs the app knows from the database or that follow the
+  word PRAN; unrelated 12-digit numbers such as timestamps are left alone.
 
 ## Tax
 
@@ -43,17 +67,22 @@ left out of realized capital gains, loss set-off, harvesting suggestions and bon
 Tier I is marked **Locked** and no screen offers to take money out of it. The holding detail,
 NPS panel, tax report row and MCP output carry the same wording.
 
-## Official bulk NAV source
+## Official bulk NAV source (off by default)
 
-Chavanni downloads the daily NPS NAV bulk file published by **Protean eGov Technologies
-Limited (NPS CRA)**:
+The automatic download of the daily NPS NAV bulk file published by **Protean eGov
+Technologies Limited (NPS CRA)** is **off by default** and starts switched off (`app_settings
+nps_nav_feed_enabled = false`):
 
 `https://www.npscra.proteantech.in/download/NAV_File_DDMMYYYY.zip`
+
+It is switched on only in **Holdings → NPS** with the "Download NPS NAVs automatically"
+switch. Nothing is requested before the user switches it on. The switch sits beside one
+sentence saying what is downloaded from where and a link to the terms.
 
 ### What its terms say
 
 The Protean CRA Terms of Use (<https://www.npscra.proteantech.in/terms-of-use.php>, checked 19
-December 2026) say:
+December 2026) include:
 
 > You may use information on the services purposely made available on the Website for
 > downloading, provided that You (1) use such information only for your personal,
@@ -63,14 +92,24 @@ December 2026) say:
 > such documents.
 
 The same terms reserve copying, reproduction, republication and distribution of the site's
-content without prior written consent. Chavanni is a self-hosted personal, non-commercial
-tool: it downloads this public file for the user's own portfolio, leaves its content
-unmodified in the local database, and does not republish it. If you use Chavanni for a
-commercial purpose, do not use this automatic feed; enter NAVs by hand or import a full
-ledger archive with prices. Chavanni sends plain `GET` requests with the generic
-`User-Agent: Mozilla/5.0`, no cookies, no authentication, nothing about the user or the
-project, and sends no holding, scheme, PAN or PRAN list: it matches the downloaded file to
-local schemes by scheme code in the local database. A sync makes at most a few requests (one
+content without prior written consent, and say:
+
+> Without the prior written consent of the owner, modification of the materials, use of the
+> materials on any other website or networked computer environment or use of the materials
+> for any purpose other than personal, non-commercial use is a violation of the copyrights,
+> trademarks and other proprietary rights, and is prohibited.
+
+Those clauses mean the terms **do not clearly allow** a self-hosted server connected to a
+network to fetch this file automatically: "do not copy … on any networked computer" and the
+"networked computer environment" clause may conflict with a server's automatic download.
+That is why the feed is off until the user chooses to turn it on. Chavanni does not claim the
+terms allow it. A user who switches it on should make their
+own choice about those terms; for a commercial use, or if unsure, leave it off and enter
+NAVs by hand or import a full ledger archive with prices. When switched on, Chavanni sends
+plain `GET` requests with the generic `User-Agent: Mozilla/5.0`, no cookies, no
+authentication, nothing about the user or the project, and sends no holding, scheme, PAN or
+PRAN list: it matches the downloaded file to local schemes by scheme code in the local
+database and leaves its content unmodified locally. A sync makes at most a few requests (one
 per recent weekday, looking back at most 7 calendar days for the latest published file).
 HTTP 429/5xx answers are treated as errors and retried on the next run; a night with no
 published file does not invent a NAV.
@@ -92,9 +131,10 @@ when checked on the morning of 19 December 2026 (HTTP 404), so the sync falls ba
 last few weekdays. The date-in-filename URL pattern appears stable (public references use it
 for earlier dates), but it is an undocumented website download rather than a published API;
 a change to it is detected as a failed sync and reported in Data Health. Parsing is strict:
-a wrong number of columns, an invalid date, PFM ID, scheme code or non-positive or
-non-finite NAV, a duplicate conflicting row, or a damaged/empty ZIP refuses the whole file
-before any price is written, so a bad file changes nothing. Only schemes already in the
+a wrong number of columns, an invalid date, a future date, a row date that does not match
+the requested file, an invalid PFM ID, scheme code, name or NAV (plain decimal, above zero,
+at most 8 decimals), a duplicate conflicting row, or a damaged/empty ZIP refuses the whole
+file before any price is written, so a bad file changes nothing. Only schemes already in the
 ledger get prices; the catalogue is not created from the feed.
 
 ### Alternative not shipped
@@ -109,6 +149,6 @@ it automatically, Chavanni does not fetch it.
 ### Entering a NAV without the feed
 
 Use **Holdings → NPS → Enter NAV** (`POST /api/nps/schemes/{instrument_id}/nav`, stored with
-source `manual`), or import a full ledger archive whose `prices.csv` carries
-`protean_nps_nav`/`manual` price rows. Missing or old NPS NAVs appear in Data Health as
-`price_missing` / `price_stale` through the same quality model as other holdings.
+source `manual`), or leave the switch off and import a full ledger archive whose `prices.csv`
+carries `protean_nps_nav`/`manual` price rows. Missing or old NPS NAVs appear in Data Health
+as `price_missing` / `price_stale` through the same quality model as other holdings.

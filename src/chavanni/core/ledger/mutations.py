@@ -10,6 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
+from typing import Any
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
@@ -161,45 +162,211 @@ def insert_manual_event(
     return int(cur.lastrowid)
 
 
-def delete_events(
+def _event_detail_dict(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        parsed = json.loads(row["detail"] or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _active_nps_event_rows(
+    conn: sqlite3.Connection,
+) -> list[tuple[sqlite3.Row, dict[str, Any]]]:
+    rows = conn.execute(
+        """
+        SELECT le.*, a.owner_pan, a.institution, a.external_id, a.kind AS account_kind,
+               i.name AS instrument_name, i.kind AS instrument_kind
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        JOIN instruments i ON i.id = le.instrument_id
+        WHERE le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+          AND (i.kind = 'nps' OR a.kind = 'nps' OR le.detail LIKE '%nps%')
+        ORDER BY le.id ASC
+        """
+    ).fetchall()
+    return [(r, _event_detail_dict(r)) for r in rows]
+
+
+def _change_groups(
+    events: list[tuple[sqlite3.Row, dict[str, Any]]],
+) -> tuple[dict[str, list[sqlite3.Row]], dict[int, str]]:
+    groups: dict[str, list[sqlite3.Row]] = {}
+    row_change: dict[int, str] = {}
+    for row, detail in events:
+        if not detail.get("nps_scheme_change"):
+            continue
+        cid = str(detail.get("change_id") or "").strip()
+        if not cid:
+            continue
+        groups.setdefault(cid, []).append(row)
+        row_change[int(row["id"])] = cid
+    return groups, row_change
+
+
+def _scheme_change_dependencies(
+    events: list[tuple[sqlite3.Row, dict[str, Any]]],
+    out_row: sqlite3.Row,
+    out_detail: dict[str, Any],
+) -> set[int]:
+    """Earlier event ids the later scheme change out row drew units/cost from."""
+    deps: set[int] = set()
+    if "source_event_ids" in out_detail:
+        for raw in out_detail.get("source_event_ids") or ():
+            try:
+                deps.add(int(raw))
+            except (TypeError, ValueError):
+                pass
+    else:
+        for row, _detail in events:
+            if int(row["id"]) == int(out_row["id"]):
+                continue
+            if (
+                int(row["account_id"]) == int(out_row["account_id"])
+                and int(row["instrument_id"]) == int(out_row["instrument_id"])
+                and str(row["trade_date"]) <= str(out_row["trade_date"])
+                and row["event_type"] in ("BUY", "TRANSFER_IN")
+            ):
+                deps.add(int(row["id"]))
+    if "protected_charge_ids" in out_detail:
+        for raw in out_detail.get("protected_charge_ids") or ():
+            try:
+                deps.add(int(raw))
+            except (TypeError, ValueError):
+                pass
+    else:
+        for row, detail in events:
+            if detail.get("nps_charge") and (
+                int(row["account_id"]) == int(out_row["account_id"])
+                and int(row["instrument_id"]) == int(out_row["instrument_id"])
+                and str(row["trade_date"]) <= str(out_row["trade_date"])
+            ):
+                deps.add(int(row["id"]))
+    return deps
+
+
+def _expanded_change_deletion(
+    conn: sqlite3.Connection,
+    requested_ids: list[int],
+) -> tuple[list[sqlite3.Row], list[str]]:
+    events = _active_nps_event_rows(conn)
+    by_id = {int(row["id"]): (row, detail) for row, detail in events}
+    requested = sorted({int(i) for i in requested_ids if int(i) > 0})
+    selected: dict[int, sqlite3.Row] = {
+        eid: by_id[eid][0] for eid in requested if eid in by_id
+    }
+    if not selected:
+        return [], []
+    groups, row_change = _change_groups(events)
+    selected_changes: set[str] = set()
+    for eid in list(selected):
+        cid = row_change.get(eid)
+        if cid:
+            selected_changes.add(cid)
+    for cid in selected_changes:
+        for row in groups.get(cid, ()):
+            selected[int(row["id"])] = row
+    selected_ids = set(selected)
+    for _cid, group_events in groups.items():
+        group_ids = {int(r["id"]) for r in group_events}
+        if group_ids <= selected_ids:
+            continue
+        for row, detail in events:
+            if int(row["id"]) not in group_ids or row["event_type"] != "TRANSFER_OUT":
+                continue
+            if selected_ids & _scheme_change_dependencies(events, row, detail):
+                target = str(detail.get("to_scheme_code") or "another scheme")
+                raise ValueError(
+                    f"This row was used by the NPS scheme change on {row['trade_date']} to "
+                    f"scheme {target}; delete that scheme change first."
+                )
+    return [selected[i] for i in sorted(selected)], sorted(selected_changes)
+
+
+def scheme_change_protecting_event(conn: sqlite3.Connection, event_id: int) -> str | None:
+    """Describe the later NPS scheme change that depends on this event, if any."""
+    events = _active_nps_event_rows(conn)
+    groups, row_change = _change_groups(events)
+    selected_id = int(event_id)
+    selected_ids = {selected_id}
+    cid = row_change.get(selected_id)
+    if cid:
+        selected_ids.update(int(r["id"]) for r in groups.get(cid, ()))
+    for _gcid, group_events in groups.items():
+        group_ids = {int(r["id"]) for r in group_events}
+        if group_ids <= selected_ids:
+            continue
+        for row, detail in events:
+            if int(row["id"]) not in group_ids or row["event_type"] != "TRANSFER_OUT":
+                continue
+            if selected_ids & _scheme_change_dependencies(events, row, detail):
+                target = str(detail.get("to_scheme_code") or "another scheme")
+                return f"{row['trade_date']} to scheme {target}"
+    return None
+
+
+def delete_events_info(
     conn: sqlite3.Connection,
     event_ids: list[int],
     *,
     reason: str = "Deleted by user",
     confirm_shortfall: bool = False,
     record: bool = True,
-) -> int:
-    """Append REVERSAL events for the specified active event IDs (idempotent).
+) -> tuple[int, list[str]]:
+    """Delete events, expanding any NPS scheme-change leg to the whole change.
 
-    Each deleted row is saved as a user action (`record`), except where an undo does the delete
-    again on its scratch ledger.
-
-    Deleting an earlier purchase can leave a later sale with no matching purchase; that is
-    refused unless `confirm_shortfall` is true, matching manual add and event edit.
+    Returns (reversed count, scheme-change ids deleted). Protected earlier rows used by a later
+    scheme change are refused.
     """
     clean_ids = sorted({int(eid) for eid in event_ids if int(eid) > 0})
     if not clean_ids:
-        return 0
-
-    placeholders = ",".join("?" for _ in clean_ids)
+        return 0, []
     now = datetime.now(UTC).isoformat()
     reversed_count = 0
     with write_tx(conn):
-        rows = conn.execute(
-            f"""
-            SELECT le.* FROM ledger_events le
-            WHERE le.id IN ({placeholders})
-              AND le.event_type != 'REVERSAL'
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events rev
-                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-              )
-            ORDER BY le.id ASC
-            """,
-            tuple(clean_ids),
-        ).fetchall()
-        if not rows:
-            return 0
+        placeholders = ",".join("?" for _ in clean_ids)
+        expanded_rows, change_ids = _expanded_change_deletion(conn, clean_ids)
+        if expanded_rows:
+            selected_ids = {int(r["id"]) for r in expanded_rows}
+            requested_rows = conn.execute(
+                f"""
+                SELECT le.* FROM ledger_events le
+                WHERE le.id IN ({placeholders})
+                  AND le.event_type != 'REVERSAL'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ledger_events rev
+                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+                  )
+                ORDER BY le.id ASC
+                """,
+                tuple(clean_ids),
+            ).fetchall()
+            rows = list(expanded_rows)
+            for r in requested_rows:
+                if int(r["id"]) not in selected_ids:
+                    rows.append(r)
+                    selected_ids.add(int(r["id"]))
+            rows.sort(key=lambda r: int(r["id"]))
+        else:
+            rows = conn.execute(
+                f"""
+                SELECT le.* FROM ledger_events le
+                WHERE le.id IN ({placeholders})
+                  AND le.event_type != 'REVERSAL'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ledger_events rev
+                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+                  )
+                ORDER BY le.id ASC
+                """,
+                tuple(clean_ids),
+            ).fetchall()
+            if not rows:
+                return 0, []
         instrument_ids = sorted({int(r["instrument_id"]) for r in rows})
         before = None if confirm_shortfall else unmatched_units_by_key(conn, instrument_ids)
         for r in rows:
@@ -211,7 +378,27 @@ def delete_events(
             check_new_shortfalls(
                 conn, instrument_ids, before, verb="Deleting", confirm_word="delete"
             )
-    return reversed_count
+    return reversed_count, change_ids
+
+
+def delete_events(
+    conn: sqlite3.Connection,
+    event_ids: list[int],
+    *,
+    reason: str = "Deleted by user",
+    confirm_shortfall: bool = False,
+    record: bool = True,
+) -> int:
+    """Append REVERSAL events for the specified active event IDs (idempotent)."""
+    return delete_events_info(
+        conn,
+        event_ids,
+        reason=reason,
+        confirm_shortfall=confirm_shortfall,
+        record=record,
+    )[0]
+
+
 
 
 # Acquisitions whose purchase date can differ from the trade date the statement recorded.
@@ -765,6 +952,14 @@ def _event_result(
         "employee_amount": _amount_field(EPF_EMPLOYEE_KEY),
         "employer_amount": _amount_field(EPF_EMPLOYER_KEY),
         "taxable_corpus": _amount_field(EPF_TAXABLE_CORPUS_KEY),
+        "voluntary_amount": _amount_field("voluntary_amount"),
+        "nps_charge": bool(detail.get("nps_charge")),
+        "nps_scheme_change": bool(detail.get("nps_scheme_change")),
+        "nps_change_id": (
+            str(detail.get("change_id"))
+            if detail.get("nps_scheme_change") and detail.get("change_id")
+            else None
+        ),
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
@@ -857,6 +1052,57 @@ def edit_event(
     ).fetchone()
     if row is None:
         raise KeyError(f"Active event #{event_id} not found.")
+
+    try:
+        pre_detail = json.loads(row["detail"] or "{}")
+    except (json.JSONDecodeError, TypeError):
+        pre_detail = {}
+    if isinstance(pre_detail, dict) and (
+        pre_detail.get("nps_scheme_change") or pre_detail.get("change_id")
+    ):
+        # Re-sending exactly the stored values is a no-op, as on every other event; any real
+        # change to one leg would break the group, so it is refused with clear instructions.
+        def _same_number(given: str | None, stored_text: str, label: str) -> bool:
+            if given is None:
+                return True
+            try:
+                stored_val = Decimal(stored_text)
+                return _parse_plain_decimal(label, given, stored=stored_val) == stored_val
+            except (ValueError, InvalidOperation):
+                return False
+
+        no_op = (
+            (event_type is None or event_type.strip().upper() == str(row["event_type"]).upper())
+            and (trade_date is None or str(trade_date).strip() == str(row["trade_date"]))
+            and _same_number(quantity, str(row["quantity"]), "quantity")
+            and _same_number(price, str(row["price"]), "price")
+            and _same_number(amount, str(row["amount"]), "amount")
+            and _same_number(fees, str(row["fees"]), "fees")
+            and employee_amount is None
+            and employer_amount is None
+            and voluntary_amount is None
+            and taxable_corpus is None
+            and cost_known is None
+            and acquired_on is None
+            and display_units is None
+        )
+        if not no_op:
+            raise ValueError(
+                "This row is part of an NPS scheme change. Delete the whole scheme change and enter it again."
+            )
+        return _event_result(
+            row,
+            event_id=int(row["id"]),
+            ev_type=str(row["event_type"]),
+            trade_d=date.fromisoformat(str(row["trade_date"])),
+            qty_d=Decimal(str(row["quantity"])),
+            px_d=Decimal(str(row["price"])),
+            amt_d=Decimal(str(row["amount"])),
+            fees_d=Decimal(str(row["fees"])),
+            source_kind=str(row["source_kind"]),
+            detail=pre_detail,
+            facts=_stored_facts(row, pre_detail),
+        )
 
     stored_event_type = str(row["event_type"])
     ev_type = (event_type if event_type is not None else stored_event_type).strip().upper()
@@ -1320,8 +1566,26 @@ def edit_event(
             raise KeyError(f"Active event #{event_id} not found.")
 
         inst_id = int(still_active["instrument_id"])
+        is_nps = str(row["instrument_kind"] or "").lower() == "nps"
+        changes_units_cost_date = (
+            type_changed
+            or date_changed
+            or qty_changed
+            or amt_changed
+            or fees_changed
+            or px_changed
+            or cost_known is not None
+            or acq_on_provided
+        )
+        if changes_units_cost_date:
+            protecting = scheme_change_protecting_event(conn, int(row["id"]))
+            if protecting is not None:
+                raise ValueError(
+                    f"This entry was used by the NPS scheme change on {protecting}; "
+                    "delete that scheme change first."
+                )
         before_unmatched: dict[tuple[int, int, date], Decimal] | None = None
-        if not confirm_shortfall:
+        if not confirm_shortfall or is_nps:
             before_unmatched = unmatched_units_by_key(conn, [inst_id])
 
         _append_user_reversal(conn, still_active, now=now, reason="Edited by user", user_edited=True)
@@ -1546,7 +1810,7 @@ def remove_instrument_events(
 
     with write_tx(conn):
         if clean_pan:
-            rows = conn.execute(
+            base_rows = conn.execute(
                 """
                 SELECT le.* FROM ledger_events le
                 JOIN accounts a ON a.id = le.account_id
@@ -1561,7 +1825,7 @@ def remove_instrument_events(
                 (instrument_id, clean_pan),
             ).fetchall()
         else:
-            rows = conn.execute(
+            base_rows = conn.execute(
                 """
                 SELECT le.* FROM ledger_events le
                 WHERE le.instrument_id = ?
@@ -1574,6 +1838,18 @@ def remove_instrument_events(
                 """,
                 (instrument_id,),
             ).fetchall()
+        base_ids = [int(r["id"]) for r in base_rows]
+        expanded_rows, _change_ids = _expanded_change_deletion(conn, base_ids)
+        if expanded_rows:
+            rows = list(expanded_rows)
+            seen = {int(r["id"]) for r in rows}
+            for r in base_rows:
+                if int(r["id"]) not in seen:
+                    rows.append(r)
+                    seen.add(int(r["id"]))
+            rows.sort(key=lambda r: int(r["id"]))
+        else:
+            rows = list(base_rows)
 
         # An undo does the removal again at this point of the history, whichever rows exist then.
         if record:

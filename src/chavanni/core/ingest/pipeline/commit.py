@@ -143,6 +143,37 @@ def _upsert_account(
 def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
     row = _find_existing_instrument(conn, inst)
     if row is not None:
+        if inst.kind == "nps":
+            from chavanni.core.nps import nps_details_from_metadata
+
+            wanted = nps_details_from_metadata(inst.metadata, ticker=inst.ticker, amc=inst.amc)
+            try:
+                existing_meta = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                existing_meta = {}
+            existing = nps_details_from_metadata(
+                existing_meta if isinstance(existing_meta, dict) else {},
+                ticker=row["ticker"],
+                amc=row["amc"],
+            )
+            if (
+                wanted is not None
+                and existing is not None
+                and (
+                    existing.pension_fund_manager.strip().casefold()
+                    != wanted.pension_fund_manager.strip().casefold()
+                    or (
+                        existing.asset_class
+                        and wanted.asset_class
+                        and existing.asset_class != wanted.asset_class
+                    )
+                )
+            ):
+                raise IngestionError(
+                    f"Scheme {wanted.scheme_code} is already recorded with pension fund manager "
+                    f"'{existing.pension_fund_manager}' and asset class "
+                    f"'{existing.asset_class or 'unknown'}'; the import's manager/class does not match."
+                )
         return int(row["id"])
     cur = conn.execute(
         """
@@ -532,6 +563,10 @@ def _import_transaction(
                 )
         else:
             acc_id = _upsert_account(conn, acc, pan, now)
+        if acc.kind == "nps":
+            from chavanni.core.log_redaction import register_known_pran
+
+            register_known_pran(acc.external_id)
         acc_row = conn.execute(
             "SELECT owner_pan, kind, institution, external_id FROM accounts WHERE id = ?",
             (acc_id,),
@@ -1010,6 +1045,9 @@ def _import_transaction(
         if match is not None and match.settled > Decimal("0"):
             settled_events += 1
 
+    if not dry_run:
+        _validate_committed_nps(conn)
+
     if record and not dry_run:
         _store_commit(
             conn,
@@ -1047,6 +1085,85 @@ def _import_transaction(
         inserted_event_ids=inserted_event_ids,
         stored_settlements=stored_settlements,
     )
+
+def _validate_committed_nps(conn: sqlite3.Connection) -> None:
+    """Refuse a commit that would leave any active NPS scheme change half-present."""
+    from chavanni.core.nps import validate_nps_scheme_change_events
+
+    rows = conn.execute(
+        """
+        SELECT le.id, le.event_type, le.quantity, le.price, le.amount, le.fees,
+               le.trade_date, le.detail, le.account_id, le.instrument_id,
+               i.kind AS instrument_kind, i.metadata AS instrument_metadata,
+               a.kind AS account_kind, a.owner_pan
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        JOIN instruments i ON i.id = le.instrument_id
+        WHERE le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+          AND (
+              i.kind = 'nps' OR a.kind = 'nps'
+              OR le.detail LIKE '%nps_scheme_change%' OR le.detail LIKE '%nps_charge%'
+          )
+        ORDER BY le.id ASC
+        """
+    ).fetchall()
+    mapped = []
+    for r in rows:
+        tier = None
+        try:
+            meta = json.loads(r["instrument_metadata"] or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        if isinstance(meta, dict) and meta.get("tier"):
+            tier = str(meta["tier"]).upper()
+        mapped.append(
+            {
+                "id": r["id"],
+                "event_type": r["event_type"],
+                "quantity": r["quantity"],
+                "price": r["price"],
+                "amount": r["amount"],
+                "fees": r["fees"],
+                "trade_date": r["trade_date"],
+                "detail": r["detail"],
+                "account_id": r["account_id"],
+                "instrument_id": r["instrument_id"],
+                "owner_pan": r["owner_pan"],
+                "tier": tier,
+                "kind": "nps"
+                if (r["instrument_kind"] == "nps" or r["account_kind"] == "nps")
+                else None,
+            }
+        )
+    try:
+        validate_nps_scheme_change_events(mapped)
+    except ValueError as exc:
+        raise IngestionError(f"Import refused: {exc} Nothing was saved.") from exc
+    # Backdated NPS outgoing rows (scheme change, charge, sale, withdrawal) that leave a later
+    # row short are refused too.
+    nps_ids = [
+        int(r["instrument_id"])
+        for r in rows
+        if r["instrument_kind"] == "nps" or r["account_kind"] == "nps"
+    ]
+    if nps_ids:
+        from chavanni.core.ledger.engine import load_ledger, replay_lots
+
+        ids = sorted(set(nps_ids))
+        ledger = load_ledger(conn, instrument_ids=ids)
+        rep = replay_lots(ledger)
+        for ud in rep.unmatched_disposals:
+            inst = ledger.instruments.get(ud.instrument_id)
+            if inst is not None and inst.kind == "nps":
+                raise IngestionError(
+                    "Import refused: an NPS outgoing row on "
+                    f"{ud.date.isoformat()} leaves later units short. Nothing was saved."
+                )
+
 
 def _store_commit(
     conn: sqlite3.Connection,

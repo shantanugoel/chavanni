@@ -40,6 +40,8 @@ DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 PRICE_MISSING = "price_missing"
 # NPS withdrawals, exit/annuity tax and Tier II sales are not computed yet.
 NPS_TAX_UNSUPPORTED = "nps_tax_unsupported"
+# A scheme's own XIRR after a move between NPS schemes (the person/family totals count both sides).
+NPS_SCHEME_CHANGE = "nps_scheme_change"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -197,6 +199,7 @@ RETURN_LEFT_OUT_LABELS = {
     DISPOSAL_VALUE_UNKNOWN: "a transfer out has no known value",
     PRICE_MISSING: "a holding has no known price",
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
+    NPS_SCHEME_CHANGE: "units moved between NPS schemes",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
@@ -442,6 +445,15 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "NPS withdrawals, exit and annuity tax and Tier II sales are not computed yet. No tax "
         "or gain figure is shown for them; check the rules and your NPS statement with a tax "
         "professional.",
+        UNKNOWN,
+        None,
+        None,
+    ),
+    NPS_SCHEME_CHANGE: ReasonSpec(
+        NPS_SCHEME_CHANGE,
+        "Units moved between NPS schemes",
+        "Units moved between NPS schemes, so this scheme's own return is left out. Person, "
+        "family and whole NPS totals still count both sides of the move.",
         UNKNOWN,
         None,
         None,

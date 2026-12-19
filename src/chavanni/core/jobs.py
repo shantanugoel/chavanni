@@ -249,9 +249,12 @@ def _has_nps_holdings(conn: sqlite3.Connection) -> bool:
 
 
 def _sync_nav_with_nps(conn: sqlite3.Connection, config: Config | None = None) -> dict[str, object]:
-    """AMFI NAVs, plus the official NPS bulk NAV file when any NPS scheme is held."""
+    """AMFI NAVs, plus the official NPS bulk NAV file when an NPS scheme is held and the feed is on."""
+    from chavanni.core.settings import get_app_settings
+
     out = dict(sync_amfi_nav(conn))
-    if _has_nps_holdings(conn):
+    feed_on = get_app_settings(conn).get("nps_nav_feed_enabled", "false") == "true"
+    if feed_on and _has_nps_holdings(conn):
         nps = sync_nps_nav(conn)
         out["nps"] = nps
         if nps.get("data_date") and (

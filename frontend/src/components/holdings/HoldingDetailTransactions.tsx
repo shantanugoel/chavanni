@@ -164,7 +164,12 @@ export const HoldingDetailTransactions: React.FC<{
                       </td>
                       <td>
                         {confirmDeleteEvId === ev.id ? (
-                          <span className="inline-flex items-center gap-1 text-[11px]">
+                          <span className="inline-flex flex-wrap items-center gap-1 text-[11px]">
+                            {ev.nps_scheme_change && (
+                              <span className="font-semibold text-[var(--cv-warning)]">
+                                Delete the whole NPS scheme change (all its rows)?
+                              </span>
+                            )}
                             <button
                               type="button"
                               disabled={mutBusy}
@@ -227,8 +232,14 @@ export const HoldingDetailTransactions: React.FC<{
                             <button
                               type="button"
                               aria-label={`Edit transaction ${ev.id}`}
-                              title="Edit transaction"
+                              title={
+                                ev.nps_scheme_change
+                                  ? "Scheme change rows can't be edited; delete the change and enter it again"
+                                  : "Edit transaction"
+                              }
+                              disabled={ev.nps_scheme_change}
                               onClick={() => {
+                                if (ev.nps_scheme_change) return;
                                 setMutErr(null);
                                 setEditShortfall(null);
                                 setConfirmDeleteEvId(null);
@@ -236,7 +247,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(ev.id);
                                 setEvDraft(eventFormValues(ev));
                               }}
-                              className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
+                              className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>

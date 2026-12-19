@@ -1,11 +1,11 @@
 """NPS scheme NAVs from the Protean CRA daily bulk file.
 
-Licence / terms note (also in docs/nps.md): Protean eGov Technologies' Terms of Use allow a
-private user to use information purposely made available on the Website for downloading for
-their own personal, non-commercial informational purpose, without modifying it or redistributing
-it. The daily ZIP is the same file for everyone and carries no personal data. NPS Trust's
-``nav-report-excel`` was not used because NPS Trust's site has no terms allowing automated
-downloading (all rights reserved).
+The automatic download is off by default: the terms include both a clause against copying the
+information onto any networked computer and a separate clause about use in a networked computer
+environment, which does not clearly permit a self-hosted server to fetch it automatically. The
+user can switch it on in Holdings -> NPS (docs/nps.md has the terms and trade-offs). Until then
+this module makes no network request. The file itself is the same public ZIP for everyone and
+carries no personal data.
 
 The file is a ZIP containing ``NAV_File_DDMMYYYY.out`` (comma-separated, six columns):
 ``NAV date (MM/DD/YYYY), PFM ID, PFM name, scheme ID, scheme name, NAV``. Parsing is strict:
@@ -16,17 +16,24 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import sqlite3
 import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 import httpx
 
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.scope import instruments_that_matter
+from chavanni.core.nps import (
+    NpsValidationError,
+    normalize_manager,
+    normalize_scheme_name,
+    parse_nps_nav,
+)
 
 NPS_NAV_URL_TEMPLATE = "https://www.npscra.proteantech.in/download/NAV_File_{date}.zip"
 NPS_NAV_SOURCE = "protean_nps_nav"
@@ -35,6 +42,7 @@ NPS_HEADERS = {"User-Agent": "Mozilla/5.0"}
 MAX_ZIP_BYTES = 5 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 5 * 1024 * 1024
 MAX_LOOKBACK_DAYS = 7
+_NAV_FILE_RE = re.compile(r"^NAV_File_(\d{2})(\d{2})(\d{4})\.out$", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +55,13 @@ class NpsNavRow:
     nav: Decimal
 
 
-def _parse_row(cells: list[str], line_no: int) -> NpsNavRow:
+def _parse_row(
+    cells: list[str],
+    line_no: int,
+    *,
+    expected_date: date | None = None,
+    today: date | None = None,
+) -> NpsNavRow:
     if len(cells) != 6:
         raise ValueError(f"NPS NAV line {line_no}: expected 6 columns, got {len(cells)}.")
     raw_date, pfm_id, pfm_name, scheme_code, scheme_name, raw_nav = [
@@ -57,20 +71,31 @@ def _parse_row(cells: list[str], line_no: int) -> NpsNavRow:
         nav_date = datetime.strptime(raw_date, "%m/%d/%Y").date()
     except ValueError as exc:
         raise ValueError(f"NPS NAV line {line_no}: invalid NAV date '{raw_date}'.") from exc
+    if today is not None and nav_date > today:
+        raise ValueError(f"NPS NAV line {line_no}: NAV date '{raw_date}' is in the future.")
+    if expected_date is not None and nav_date != expected_date:
+        raise ValueError(
+            f"NPS NAV line {line_no}: date '{raw_date}' does not match the requested file date "
+            f"{expected_date.strftime('%m/%d/%Y')}."
+        )
     if not pfm_id or not pfm_id.startswith("PFM") or not pfm_id[3:].isdigit():
         raise ValueError(f"NPS NAV line {line_no}: invalid PFM ID '{pfm_id}'.")
-    if not pfm_name:
-        raise ValueError(f"NPS NAV line {line_no}: PFM name is missing.")
+    try:
+        pfm_name = normalize_manager(pfm_name)
+    except NpsValidationError as exc:
+        raise ValueError(f"NPS NAV line {line_no}: {exc}") from exc
     if not scheme_code or not any(ch.isdigit() for ch in scheme_code) or len(scheme_code) > 32:
         raise ValueError(f"NPS NAV line {line_no}: invalid scheme code '{scheme_code}'.")
+    try:
+        scheme_name = normalize_scheme_name(scheme_name) or ""
+    except NpsValidationError as exc:
+        raise ValueError(f"NPS NAV line {line_no}: {exc}") from exc
     if not scheme_name:
         raise ValueError(f"NPS NAV line {line_no}: scheme name is missing.")
     try:
-        nav = Decimal(raw_nav)
-    except InvalidOperation as exc:
-        raise ValueError(f"NPS NAV line {line_no}: invalid NAV '{raw_nav}'.") from exc
-    if not nav.is_finite() or nav <= Decimal("0"):
-        raise ValueError(f"NPS NAV line {line_no}: NAV must be a positive finite number.")
+        nav = parse_nps_nav(raw_nav)
+    except NpsValidationError as exc:
+        raise ValueError(f"NPS NAV line {line_no}: {exc}") from exc
     return NpsNavRow(
         nav_date=nav_date,
         pfm_id=pfm_id.upper(),
@@ -81,7 +106,12 @@ def _parse_row(cells: list[str], line_no: int) -> NpsNavRow:
     )
 
 
-def parse_nps_nav_zip(raw_zip: bytes) -> list[NpsNavRow]:
+def parse_nps_nav_zip(
+    raw_zip: bytes,
+    *,
+    expected_date: date | None = None,
+    today: date | None = None,
+) -> list[NpsNavRow]:
     """Parse the daily Protean CRA ZIP strictly; any bad entry or row refuses the whole file."""
     if not raw_zip:
         raise ValueError("NPS NAV ZIP is empty.")
@@ -105,6 +135,22 @@ def parse_nps_nav_zip(raw_zip: bytes) -> list[NpsNavRow]:
         if len(members) != 1:
             raise ValueError("NPS NAV ZIP must contain exactly one .out file.")
         info = members[0]
+        filename_date: date | None = None
+        file_match = _NAV_FILE_RE.match(info.filename)
+        if file_match is not None:
+            dd, mm, yyyy = file_match.groups()
+            try:
+                filename_date = date(int(yyyy), int(mm), int(dd))
+            except ValueError as exc:
+                raise ValueError("NPS NAV .out filename has an invalid date.") from exc
+            if expected_date is not None and filename_date != expected_date:
+                raise ValueError(
+                    "NPS NAV ZIP filename date does not match the requested file date."
+                )
+        if expected_date is None:
+            expected_date = filename_date
+        if today is None:
+            today = today_ist()
         if info.file_size < 0 or info.file_size > MAX_UNCOMPRESSED_BYTES:
             raise ValueError("NPS NAV .out file exceeds the size cap.")
         try:
@@ -127,7 +173,11 @@ def parse_nps_nav_zip(raw_zip: bytes) -> list[NpsNavRow]:
     try:
         reader = csv.reader(io.StringIO("\n".join(lines), newline=""), strict=True)
         for line_no, cells in enumerate(reader, start=1):
-            row = _parse_row(cells, line_no)
+            row = _parse_row(cells, line_no, expected_date=expected_date, today=today)
+            if rows and row.nav_date != rows[0].nav_date:
+                raise ValueError(
+                    f"NPS NAV line {line_no}: a daily file must carry one NAV date."
+                )
             key = (row.scheme_code, row.nav_date)
             prev = seen.get(key)
             if prev is not None and prev != row.nav:
@@ -168,15 +218,35 @@ def sync_nps_nav(
     The file is the same for everyone and names no holding. A bad file creates/updates nothing.
     Only instruments in `instruments_that_matter().priced` get a price.
     """
+    day = today or today_ist()
     if raw_rows is not None:
         rows = list(raw_rows)
+        for row in rows:
+            parse_nps_nav(row.nav)
+            if row.nav_date > day:
+                raise ValueError("NPS NAV date can't be in the future.")
+        if len({row.nav_date for row in rows}) > 1:
+            raise ValueError("A daily NPS NAV file must carry one NAV date.")
     elif raw_zip is not None:
-        rows = parse_nps_nav_zip(raw_zip)
+        rows = parse_nps_nav_zip(raw_zip, today=day)
     else:
-        day = today or today_ist()
+        from chavanni.core.settings import get_app_settings
+
+        settings = get_app_settings(conn)
+        if settings.get("nps_nav_feed_enabled", "false") != "true":
+            return {
+                "skipped": True,
+                "reason": "NPS NAV feed is off; turn it on in Holdings -> NPS.",
+                "parsed_rows": 0,
+                "schemes_matched": 0,
+                "prices_upserted": 0,
+                "data_date": None,
+                "source": NPS_NAV_SOURCE,
+            }
         own = http is None
         client = http or httpx.Client(timeout=30.0, follow_redirects=True, headers=NPS_HEADERS)
         payload: bytes | None = None
+        requested_date: date | None = None
         try:
             for candidate in _candidate_dates(day):
                 url = NPS_NAV_URL_TEMPLATE.format(date=candidate.strftime("%d%m%Y"))
@@ -190,6 +260,7 @@ def sync_nps_nav(
                 resp.raise_for_status()
                 if resp.content and len(resp.content) > 100:
                     payload = resp.content
+                    requested_date = candidate
                     break
             if payload is None:
                 raise RuntimeError(
@@ -199,8 +270,9 @@ def sync_nps_nav(
         finally:
             if own:
                 client.close()
-        # Parse strictly before opening any write transaction.
-        rows = parse_nps_nav_zip(payload)
+        # Parse strictly before opening any write transaction; every row must carry the date
+        # of the file that was requested and no row may be in the future.
+        rows = parse_nps_nav_zip(payload, expected_date=requested_date, today=day)
 
     if not rows:
         raise ValueError("NPS NAV file has no rows.")
@@ -243,7 +315,7 @@ def sync_nps_nav(
                     VALUES (?, ?, ?, ?, 'INR')
                     ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET price = excluded.price
                     """,
-                    (int(iid_s), as_of, NPS_NAV_SOURCE, str(nav)),
+                    (int(iid_s), as_of, NPS_NAV_SOURCE, format(nav, "f")),
                 )
     return {
         "parsed_rows": len(rows),

@@ -312,6 +312,9 @@ class RecentEventDto(BaseModel):
     nps_scheme_change: bool = Field(
         default=False, description="True for either leg of an NPS scheme change."
     )
+    nps_change_id: str | None = Field(
+        default=None, description="Shared id of all rows that make up one NPS scheme change."
+    )
     source_kind: str
     cost_known: bool = True
     acquired_known: bool = True
@@ -2372,6 +2375,7 @@ class BulkDeleteEventsRequest(BaseModel):
 
 class BulkDeleteEventsResponse(BaseModel):
     reversed_events: int
+    message: str | None = None
 
 
 class RemoveInstrumentRequest(BaseModel):
@@ -2576,8 +2580,17 @@ class NpsNavRequest(BaseModel):
     price: str = Field(description="NAV per unit, plain decimal > 0.")
 
 
+class NpsNavFeedRequest(BaseModel):
+    enabled: bool = Field(description="Turn the automatic Protean CRA NPS NAV download on or off.")
+
+
+class NpsNavFeedResponse(BaseModel):
+    enabled: bool
+
+
 class NpsSummaryResponse(BaseModel):
     accounts: list[NpsAccountDto]
     holdings: list[HoldingDto]
     events: list[RecentEventDto]
     tax_note: str = "NPS tax isn't supported yet"
+    nav_feed_enabled: bool = False

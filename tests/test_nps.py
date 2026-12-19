@@ -36,6 +36,7 @@ from chavanni.core.ledger_export import export_ledger_archive, export_ledger_csv
 from chavanni.core.log_redaction import PanRedactingFilter, redact_text
 from chavanni.core.nps import NPS_TAX_NOTE
 from chavanni.core.seed_demo import seed_demo_data
+from chavanni.core.settings import set_app_settings
 from chavanni.mcp.server import create_mcp_server
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
@@ -483,7 +484,9 @@ def test_charge_cancels_units_without_a_taxable_sale(tmp_path: Path) -> None:
     assert r.status_code == 200, r.text
     h = next(h for h in client.get("/api/holdings").json() if h["instrument_id"] == inst)
     assert h["units"] == "90.0000"
-    assert h["cost_basis"] == "1800.00"
+    assert h["cost_basis"] == "2000.00"
+    assert h["market_value"] == "2250.00"
+    assert h["unrealized_gain"] == "250.00"
     gains = client.get(f"/api/gains?fy=2026-27&pan_id={pid}").json()
     assert gains["rows"] == [] and gains["incomplete_rows"] == []
     conn = connect_rw(cfg.db_path)
@@ -829,6 +832,7 @@ def test_nps_feed_parser_and_sync_are_strict_and_update_only_held_schemes(tmp_pa
 
     conn = connect_rw(cfg.db_path)
     try:
+        set_app_settings(conn, {"nps_nav_feed_enabled": "true"})
         with httpx.Client(transport=httpx.MockTransport(handler)) as http:
             res2 = sync_nps_nav(conn, http=http, today=date(2026, 12, 18))
         assert res2["prices_upserted"] == 1
