@@ -94,6 +94,8 @@ export interface BatchItem {
   unknownFile?: UnknownFileDetail | null;
   /** The column mapping used for this file, so a PAN change previews it again (issue #40). */
   mapping?: Record<string, unknown> | null;
+  /** The app state number this preview answer was made for; Commit needs it to match. */
+  previewVersion?: number;
 }
 
 export const PAN_PATTERN = /^[A-Z]{5}\d{4}[A-Z]$/;

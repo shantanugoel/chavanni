@@ -434,9 +434,11 @@ def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int, i
     Row and column limits are checked from the references as the XML is read, so a single cell
     at row 20,000,000 is refused without allocating the rows in between. A row or cell
     reference that is not a plain row/column address (for example 2e7) is refused with a clear
-    message instead of being handed to openpyxl. ``used`` counts only cells that have a value,
-    so a sheet with a blank styled cell far to the right still reads only its real columns.
-    Invalid XML raises ElementTree.ParseError so the caller can turn it into one plain read error.
+    message instead of being handed to openpyxl. Cells without an address are counted left to
+    right as the format defines. ``used`` counts only cells that have a value, including
+    formatted inline text runs, so a sheet with a blank styled cell far to the right still reads
+    only its real columns. Invalid XML raises ElementTree.ParseError so the caller can turn it
+    into one plain read error.
     """
     if not sheet_path:
         return 0, 0, 0, 0
@@ -444,10 +446,28 @@ def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int, i
     max_col = 0
     used_col = 0
     row_seen = 0
+    current_row = 0
+    col_cursor = 0
     formulas = 0
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf, zf.open(sheet_path) as fh:
-        for _, elem in ET.iterparse(fh, events=("end",)):
+        for event, elem in ET.iterparse(fh, events=("start", "end")):
             name = _local(elem.tag)
+            if event == "start":
+                if name == "row":
+                    row_seen += 1
+                    ref = elem.attrib.get("r", "")
+                    if ref:
+                        if not _XLSX_ROW_REF_RE.fullmatch(ref):
+                            raise IngestionError(
+                                "Could not read the Excel file: the sheet has an invalid row "
+                                f"number {ref!r}."
+                            )
+                        current_row = int(ref)
+                    else:
+                        current_row = row_seen
+                    max_row = max(max_row, current_row)
+                    col_cursor = 0
+                continue
             if name == "c":
                 ref = elem.attrib.get("r", "")
                 if ref:
@@ -461,8 +481,13 @@ def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int, i
                     col_number = _xlsx_col_number(letters)
                     max_col = max(max_col, col_number)
                     max_row = max(max_row, int(digits))
-                    if _xlsx_has_value(elem):
-                        used_col = max(used_col, col_number)
+                    col_cursor = col_number
+                else:
+                    col_cursor += 1
+                    col_number = col_cursor
+                    max_col = max(max_col, col_number)
+                if _xlsx_has_value(elem):
+                    used_col = max(used_col, col_number)
                 has_formula = any(_local(ch.tag) == "f" for ch in elem)
                 if has_formula:
                     values = [ch for ch in elem if _local(ch.tag) == "v"]
@@ -470,25 +495,10 @@ def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int, i
                         formulas += 1
                 elem.clear()
             elif name == "row":
-                row_seen += 1
-                ref = elem.attrib.get("r", "")
-                if ref:
-                    if not _XLSX_ROW_REF_RE.fullmatch(ref):
-                        raise IngestionError(
-                            "Could not read the Excel file: the sheet has an invalid row "
-                            f"number {ref!r}."
-                        )
-                    row_number = int(ref)
-                else:
-                    row_number = row_seen
-                max_row = max(max_row, row_number)
-                elem.clear()
-            elif name not in ("v", "is", "t", "f"):
                 elem.clear()
             if max_row > XLSX_MAX_ROWS or max_col > XLSX_MAX_COLUMNS:
                 return max_row, max_col, used_col, formulas
     return max_row, max_col, used_col, formulas
-
 
 def _csv_rows_for(text: str, delimiter: str) -> list[list[str]]:
     rows: list[list[str]] = []
@@ -552,6 +562,7 @@ def _xlsx_rows(raw_bytes: bytes, limit: int = MAX_GUIDANCE_ROWS) -> list[list[st
                     if _local(elem.tag) != "row":
                         continue
                     cells: list[tuple[int, tuple[str, object]]] = []
+                    col_cursor = 0
                     for c in elem:
                         if _local(c.tag) != "c":
                             continue
@@ -561,7 +572,10 @@ def _xlsx_rows(raw_bytes: bytes, limit: int = MAX_GUIDANCE_ROWS) -> list[list[st
                         for ch in letters:
                             col = col * 26 + (ord(ch) - 64)
                         if col <= 0:
-                            col = len(cells) + 1
+                            col_cursor += 1
+                            col = col_cursor
+                        else:
+                            col_cursor = col
                         cell_type = c.attrib.get("t", "")
                         value: object = ""
                         if cell_type == "inlineStr":

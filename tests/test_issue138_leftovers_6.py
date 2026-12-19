@@ -236,6 +236,7 @@ def test_second_person_hand_folio_asks_before_saving_into_joint_folio(tmp_path: 
         assert detail["code"] == "shared_folio"
         assert "already there for PAN ******234F" in detail["message"]
         assert "joint folio is entered once" in detail["message"]
+        assert "Add this entry to it?" in detail["message"]
         assert t153.counts(conn) == before
         confirmed = _fund_manual(
             client,
@@ -636,7 +637,8 @@ def test_undo_refusal_names_the_import_to_undo_first(tmp_path: Path) -> None:
     with pytest.raises(IngestionError) as exc:
         undo.reverse_import(conn, 1)
     msg = str(exc.value)
-    assert f"Undo import #{again} first" in msg
+    assert "no saved copy" in msg
+    assert f"Undo import #{again} first" not in msg
     assert "Nothing was changed" in msg
     assert list(conn.iterdump()) == before
     conn.close()

@@ -203,6 +203,8 @@ class DiffEvent:
     clashing_event_ids: tuple[int, ...] = ()
     # A duplicate the preview matched to ledger rows; the commit checks they are still there.
     held_duplicate: bool = False
+    # A Zerodha row matched to a row under the linked old ISIN (same source, account and trade).
+    linked_duplicate: bool = False
     # The active ledger row a duplicate is the same row as (the one it matched by dedup key).
     held_event_id: int | None = None
     # Depository rows (issue #14): how many units broker trades already settle, and for a

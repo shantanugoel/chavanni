@@ -12,7 +12,8 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, previewReady, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const previewNotReady = previewReady === false;
   const previewHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const firstMissingRef = useRef<HTMLLIElement | null>(null);
   const missingCountRef = useRef(missingPoints.length);
@@ -121,22 +122,25 @@ export const InboxPreview: React.FC<{
                       committableItems.length === 0 ||
                       committing ||
                       previewing ||
+                      previewNotReady ||
                       missingPoints.length > 0 ||
                       needsLostEditConfirmation
                     }
                     onClick={handleCommit}
                     className="px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold disabled:opacity-50 transition-colors"
                   >
-                    {committableItems.length === 0
+                    {committing
+                      ? "Committing…"
+                      : previewNotReady
+                      ? "Nothing to commit yet"
+                      : committableItems.length === 0
                       ? batchItems.some((it) => it.preview?.already_imported)
                         ? "Already imported"
-                        : "Nothing to commit"
+                        : "Nothing to commit yet"
                       : missingPoints.length > 0
                       ? `Fix ${missingPoints.length} missing point${missingPoints.length === 1 ? "" : "s"} first`
                       : needsLostEditConfirmation
                       ? `Confirm ${lostEditMessages.length} lost change${lostEditMessages.length === 1 ? "" : "s"} first`
-                      : committing
-                      ? "Committing…"
                       : rereadNothingChanges
                       ? "Commit re-read (nothing changes)"
                       : rereadHasChanges && totalCommitCount === 0
@@ -232,7 +236,6 @@ export const InboxPreview: React.FC<{
                                       : "password"
                                   }
                                   aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
-                                  disabled={previewing || committing}
                                   autoComplete="off"
                                   value={panMap[key] || ""}
                                   onChange={(e) =>
@@ -409,6 +412,8 @@ export const InboxPreview: React.FC<{
                           setDiffFilter={setDiffFilter}
                           diffFilter={diffFilter}
                           previewWithMapping={s.previewWithMapping}
+                          previewBusy={previewing || committing}
+                          onChoiceChange={s.markPreviewChoiceChanged}
                         />
                       )}
                     </div>

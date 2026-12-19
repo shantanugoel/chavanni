@@ -483,7 +483,10 @@ def preview_statement(
         return True
 
     def _linked_isin_duplicate_row(
-        ev: object, acc_id: int | None, inst_group: tuple[int, ...] | None
+        ev: object,
+        acc_id: int | None,
+        inst_group: tuple[int, ...] | None,
+        current_inst_id: int | None,
     ) -> sqlite3.Row | None:
         """A Zerodha trade re-issued under the linked new ISIN is the same row, not a conflict."""
         if parsed.source_kind != "zerodha_tradebook" or acc_id is None:
@@ -508,9 +511,10 @@ def preview_statement(
                 """,
                 (int(acc_id), parsed.source_kind, *inst_group),
             ).fetchall()
-        occ = int(getattr(ev, "occurrence_index", 0))  # noqa: B009
         for row in linked_group_rows_cache[cache_key]:
-            if int(row["occurrence_index"]) != occ:
+            if int(row["id"]) in used_conflict_ids:
+                continue
+            if current_inst_id is not None and int(row["instrument_id"]) == current_inst_id:
                 continue
             if _same_trade_row(ev, row):
                 return row
@@ -568,6 +572,25 @@ def preview_statement(
         if is_copy(chosen):
             used_conflict_ids.add(int(chosen["id"]))
         return chosen
+
+    # Ordinary duplicates (including a row of the same file under the old ISIN) are matched
+    # before a linked-ISIN duplicate, so one held row is claimed by at most one file row.
+    for ev in parsed.events:
+        if ev.account_key in secondary_joint_keys:
+            continue
+        acc_id = existing_acc_ids.get(ev.account_key)
+        if acc_id is None:
+            continue
+        all_key = (acc_id, ev.dedup_key)
+        if all_key not in dedup_cache:
+            dedup_cache[all_key] = _active_events_for_dedup_all_sources(
+                conn, acc_id, ev.dedup_key
+            )
+        active_matches = [
+            r for r in dedup_cache[all_key] if r["source_kind"] == parsed.source_kind
+        ]
+        if ev.occurrence_index < len(active_matches):
+            used_conflict_ids.add(int(active_matches[ev.occurrence_index]["id"]))
 
     # Old rows that this file already confirms as duplicates are used up before any question
     # is picked. The pass runs over the whole file first because a duplicate may come after
@@ -647,7 +670,9 @@ def preview_statement(
         # row by row here (issue #14).
         if inst_row is None or is_opening_only or ev.detail.get("cdsl_depository_txn"):
             continue
-        linked_dup = _linked_isin_duplicate_row(ev, acc_id, inst_group)
+        linked_dup = _linked_isin_duplicate_row(
+            ev, acc_id, inst_group, int(inst_row["id"]) if inst_row is not None else None
+        )
         if linked_dup is not None:
             linked_duplicate_rows[row_idx] = int(linked_dup["id"])
             used_conflict_ids.add(int(linked_dup["id"]))
@@ -899,11 +924,8 @@ def preview_statement(
                 row_index=row_idx,
                 conflicting_event_id=conflicting_id,
                 clashing_event_ids=tuple(clashing),
-                held_duplicate=(
-                    status == "duplicate"
-                    and not covering_duplicate
-                    and row_idx not in linked_duplicate_rows
-                ),
+                held_duplicate=status == "duplicate" and not covering_duplicate,
+                linked_duplicate=row_idx in linked_duplicate_rows,
                 held_event_id=held_id,
                 skipped_before=skipped_before_flag,
             )

@@ -788,6 +788,21 @@ def _import_transaction(
         new by the normal loop instead of refusing the whole file.
         """
         ev = diff.event
+        if diff.linked_duplicate:
+            held_id = diff.held_event_id
+            row = (
+                conn.execute(
+                    "SELECT 1 FROM ledger_events le WHERE le.id = ? AND le.event_type != 'REVERSAL' "
+                    "AND NOT EXISTS (SELECT 1 FROM ledger_events rev WHERE rev.event_type = 'REVERSAL' "
+                    "AND rev.related_event_id = le.id)",
+                    (int(held_id),),
+                ).fetchone()
+                if held_id is not None
+                else None
+            )
+            if row is not None:
+                return
+            raise IngestionError("Commit refused: a duplicate row changed. Preview the file again.")
         held = _occurrences_held(acc_id, ev)
         if ev.occurrence_index < held or held > 0:
             return
@@ -912,7 +927,7 @@ def _import_transaction(
         """A preview duplicate whose occurrence now lies past the held copies is an extra copy."""
         if diff.status != "duplicate":
             return False
-        if not diff.held_duplicate:
+        if not diff.held_duplicate or diff.linked_duplicate:
             return False
         ev = diff.event
         acc_id = account_ids.get(ev.account_key)

@@ -663,21 +663,18 @@ def _evaluate(
     def _negative_sales_convention(
         rows: list[dict[str, Any]],
     ) -> bool:
-        """Whether this file shows every sale as a negative amount (a signed cash-flow column).
+        """Whether this file shows its sales as negative amounts (a signed cash-flow column).
 
-        One tiny negative sale could simply be a net amount that went below zero because charges
-        were more than its value. Another negative sale that cannot be a net amount (its value
-        would be below zero) shows the file's convention; the tiny one follows it.
+        The sign convention comes from the file as a whole: a minus is the normal sign for sales
+        only when every sale with an amount is negative (and there is more than one sale, since a
+        single row's sign alone cannot settle it). Otherwise each row is read as main does.
         """
-        for r in rows:
-            amount_v = r.get("amount")
-            if amount_v is None:
-                continue
-            if r["event_type"] != "SELL" or amount_v >= 0:
-                continue
-            if amount_v + r["charges"] <= 0:
-                return True
-        return False
+        amounts = [
+            r["amount"]
+            for r in rows
+            if r["event_type"] == "SELL" and r.get("amount") is not None
+        ]
+        return len(amounts) >= 2 and all(amount_v < 0 for amount_v in amounts)
 
     def _trade_for_basis(
         event_type: str,

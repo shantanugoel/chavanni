@@ -15,7 +15,18 @@ export const InboxPreviewItem: React.FC<{
   setDiffFilter: React.Dispatch<React.SetStateAction<Record<string, DiffFilter>>>;
   diffFilter: Record<string, DiffFilter>;
   previewWithMapping?: InboxImportState["previewWithMapping"];
-}> = ({ item, privacy, setAnswers, setDiffFilter, diffFilter, previewWithMapping }) => {
+  previewBusy?: boolean;
+  onChoiceChange?: () => void;
+}> = ({
+  item,
+  privacy,
+  setAnswers,
+  setDiffFilter,
+  diffFilter,
+  previewWithMapping,
+  previewBusy,
+  onChoiceChange,
+}) => {
   const [mappingOpen, setMappingOpen] = useState(false);
   const prev = item.preview;
                   const activeDiffFilter = diffFilter[item.id] || "all";
@@ -74,6 +85,8 @@ export const InboxPreviewItem: React.FC<{
                                 null
                               }
                               onClose={() => setMappingOpen(false)}
+                              previewBusy={!!previewBusy}
+                              onChoiceChange={onChoiceChange}
                               onContinue={async (mapping) => {
                                 await previewWithMapping(item.id, mapping);
                                 setMappingOpen(false);

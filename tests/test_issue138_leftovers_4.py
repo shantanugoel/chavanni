@@ -769,12 +769,13 @@ def test_typed_number_leading_zeros_match_broker_and_folio_the_same_way(tmp_path
         assert r.status_code == 400, r.text
         assert "Pick the right one" in r.json()["detail"]
         assert t153.counts(conn) == before
-        # The exact number is used.
+        # A fund typed with the number of a share account gets a folio of its own (review note 10).
         r = t153.manual(
             client, **{**t153.FUND_ENTRY, "account_external_id": "0012345678"}
         )
         assert r.status_code == 200, r.text
-        assert r.json()["account_id"] == broker_id
+        assert r.json()["account_kind"] == "mf_folio"
+        assert r.json()["account_id"] != broker_id
     conn.close()
 
     # The same for a folio padded with leading zeros.

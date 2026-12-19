@@ -332,6 +332,20 @@ def _own_manual_account_by_name(
             if same is None:
                 continue
             if (
+                is_mf
+                and row_kind != "mf_folio"
+                and prefixes
+                and typed_folio
+                and same == "exact"
+            ):
+                row_prefixes = _account_fund_prefixes(conn, row)
+                # A share account with only shares/ETFs is not a fund folio for this number;
+                # a broker account that does hold funds stays a choice the person is asked about.
+                if not (row_prefixes & prefixes) and not any(
+                    prefix.startswith("INF") for prefix in row_prefixes
+                ):
+                    continue
+            if (
                 not typed_depository
                 and not typed_folio
                 and wanted_institution
@@ -681,12 +695,12 @@ def _find_exact_account(
     ).fetchone()
     if row is not None:
         return row
-    for cand in planned_accounts or []:
+    inst_key = account_name_key(acc.institution)
+    ext_key = account_name_key(acc.external_id)
+    for cand in _active_rows(conn, acc.kind, planned_accounts):
         if (
-            cand.get("kind") == acc.kind
-            and cand.get("institution") == acc.institution
-            and cand.get("external_id") == acc.external_id
-            and cand.get("status", "active") == "active"
+            account_name_key(cand["institution"]) == inst_key
+            and account_name_key(cand["external_id"]) == ext_key
         ):
             return cand
     return None
@@ -896,9 +910,9 @@ def validate_linked_account_pans(
         if row is None or row["owner_pan"] is None:
             continue
         target_pan = str(row["owner_pan"]).strip().upper()
-        holders = set(_account_holder_pans(conn, int(target_id), row)) | set(
-            acc.holder_pans
-        )
+        statement_holders = {
+            str(p).strip().upper() for p in (acc.holder_pans or ()) if str(p).strip()
+        }
         # The PAN in the file counts even when the request sends another one for the account.
         for named_pan, source in (
             (acc.detected_pan, "The file names PAN"),
@@ -908,8 +922,8 @@ def validate_linked_account_pans(
             if named_pan and named_up != target_pan:
                 if (
                     acc.holding_pattern == "joint"
-                    and named_up in holders
-                    and target_pan in holders
+                    and named_up in statement_holders
+                    and target_pan in statement_holders
                 ):
                     continue
                 raise IngestionError(
@@ -1206,9 +1220,13 @@ def resolve_account(
                     label = account_label(
                         row["institution"], row["external_id"], row["kind"]
                     )
-                    if manual and row["kind"] == "mf_folio" and len(holders) <= 1:
-                        # A folio a second person made joint by hand: ask them to confirm it again.
-                        pass
+                    if manual and len(holders) <= 1:
+                        if row["kind"] == "mf_folio":
+                            # A folio a second person made joint by hand: ask them to confirm it again.
+                            pass
+                        else:
+                            # No PAN is known for the other holder, so behave as main did.
+                            return acc, row
                     elif manual:
                         holder_text = ", ".join(mask_pan(p) for p in holders)
                         raise IngestionError(
@@ -1217,7 +1235,7 @@ def resolve_account(
                             "can only be entered by its holders."
                         )
                     else:
-                        if holder_warnings is not None:
+                        if holder_warnings is not None and len(holders) >= 2:
                             holder_text = ", ".join(mask_pan(p) for p in holders)
                             owner_text = mask_pan(owner_pan)
                             holder_warnings.append(
@@ -1245,14 +1263,36 @@ def resolve_account(
                     return acc, row
                 raise OwnerConflictError(message, account_key=acc.account_key)
             if manual and row["kind"] == "mf_folio":
+                parts = folio_parts(row["external_id"])
+                own_folios = [
+                    cand
+                    for cand in _active_rows(conn, "mf_folio", planned_accounts)
+                    if str(cand["owner_pan"] or "").strip().upper() == person_pan
+                    and folio_parts(str(cand["external_id"] or "")) == parts
+                ]
+                if own_folios:
+                    house_matches = [
+                        cand
+                        for cand in own_folios
+                        if not _fund_prefixes(file_isins)
+                        or not _account_fund_prefixes(conn, cand)
+                        or bool(_account_fund_prefixes(conn, cand) & _fund_prefixes(file_isins))
+                    ]
+                    if house_matches:
+                        return acc, house_matches[0]
+                    return (
+                        _own_folio_for_pan(conn, acc, person_pan, planned_accounts),
+                        None,
+                    )
                 label = account_label(
                     row["institution"], row["external_id"], row["kind"]
                 )
                 if not confirm_shared_folio:
                     raise SharedFolioConfirmationRequired(
                         f"Folio {label} is already there for PAN {mask_pan(owner_pan)}. "
-                        "A joint folio is entered once: save this entry under that folio only "
-                        "after you confirm."
+                        "A joint folio is entered once. If this is the same joint folio, the "
+                        "units may already be there. Add this entry to it? Confirm to save under "
+                        "that folio."
                     )
                 if row["holding_pattern"] != "joint":
                     conn.execute(
@@ -1260,6 +1300,10 @@ def resolve_account(
                         (int(row["id"]),),
                     )
                 return acc, row
+            if acc.kind == "mf_folio":
+                if _is_placeholder_account_name(acc.external_id):
+                    return _own_account_for_pan(conn, acc, person_pan, planned_accounts)
+                return _own_folio_for_pan(conn, acc, person_pan, planned_accounts), None
             return _own_account_for_pan(conn, acc, person_pan, planned_accounts)
 
     if (

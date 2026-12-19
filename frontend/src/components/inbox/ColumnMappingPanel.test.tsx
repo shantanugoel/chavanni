@@ -353,7 +353,7 @@ describe("ColumnMappingPanel review fixes", () => {
 
 
 describe("ColumnMappingPanel while the columns are checked", () => {
-  it("locks the matching fields until the answer is there", async () => {
+  it("keeps the matching fields usable and focused while a new answer is checked", async () => {
     let resolveSecond: ((value: unknown) => void) | undefined;
     const second = new Promise((resolve) => {
       resolveSecond = resolve;
@@ -369,11 +369,14 @@ describe("ColumnMappingPanel while the columns are checked", () => {
         onClose={vi.fn()}
       />
     );
-    const select = await screen.findByLabelText("Meaning for Stock Name");
-    expect((select as HTMLSelectElement).disabled).toBe(false);
+    const select = await screen.findByLabelText("Meaning for Stock Name") as HTMLSelectElement;
+    expect(select.disabled).toBe(false);
+    select.focus();
     fireEvent.change(select, { target: { value: "ticker" } });
-    await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(true));
-    expect((screen.getByLabelText("Date order") as HTMLSelectElement).disabled).toBe(true);
+    await waitFor(() => expect(apiJson).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(document.activeElement).toBe(select);
+    expect((screen.getByLabelText("Date order") as HTMLSelectElement).disabled).toBe(false);
     resolveSecond?.(
       plan({
         mapping: { ...plan().mapping, fields: ["date", "type", "ticker", "quantity", "price"] },
@@ -382,6 +385,8 @@ describe("ColumnMappingPanel while the columns are checked", () => {
         can_preview: true,
       })
     );
-    await waitFor(() => expect((select as HTMLSelectElement).disabled).toBe(false));
+    await waitFor(() => expect(select.value).toBe("ticker"));
+    expect(select.disabled).toBe(false);
+    expect(document.activeElement).toBe(select);
   });
 });

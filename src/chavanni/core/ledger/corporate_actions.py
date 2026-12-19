@@ -18,6 +18,7 @@ import json
 import math
 import re
 import sqlite3
+import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -403,7 +404,16 @@ def parse_draft(
     if new_name not in (None, ""):
         if kind not in ("MERGER", "DEMERGER"):
             raise CorporateActionError("A new company name applies to a merger or demerger only.")
-        target_name = str(new_name).strip() or None
+        raw_name = str(new_name)
+        if any(unicodedata.category(ch) in ("Cc", "Cs") for ch in raw_name):
+            raise CorporateActionError(
+                "The new company name can't contain control characters."
+            )
+        target_name = " ".join(raw_name.split()) or None
+        if target_name is not None and len(target_name) > 200:
+            raise CorporateActionError(
+                "The new company name is too long (max 200 characters)."
+            )
     if kind in ("MERGER", "DEMERGER") and target_id is None and target_isin is None and target_name:
         raise CorporateActionError(
             "The new company needs an ISIN: enter its ISIN. A name alone is not enough."
@@ -541,17 +551,42 @@ def _kind_phrase(kind: str) -> str:
 
 
 def _better_company_name(current: str, other: str) -> str:
+    """Keep the target's own name unless it looks like a short price-file symbol."""
     current_text = " ".join(str(current or "").split())
     other_text = " ".join(str(other or "").split())
     if not current_text:
         return other_text
     if not other_text:
         return current_text
+    looks_like_symbol = (
+        len(current_text.split()) == 1
+        and not any(ch.islower() for ch in current_text)
+        and any(ch.isalpha() for ch in current_text)
+    )
+    if looks_like_symbol and any(ch.islower() for ch in other_text):
+        return other_text
+    return current_text
 
-    def score(text: str) -> tuple[bool, int, int]:
-        return (any(ch.islower() for ch in text), len(text.split()), len(text))
 
-    return other_text if score(other_text) > score(current_text) else current_text
+def _traded_instruments(conn: sqlite3.Connection, instrument_ids: Iterable[int]) -> set[int]:
+    ids = sorted({int(i) for i in instrument_ids})
+    if not ids:
+        return set()
+    marks = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT le.instrument_id
+        FROM ledger_events le
+        WHERE le.instrument_id IN ({marks})
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        """,
+        tuple(ids),
+    ).fetchall()
+    return {int(r[0]) for r in rows}
 
 
 def _stored_action_instrument(conn: sqlite3.Connection, instrument_id: int) -> int:
@@ -559,6 +594,9 @@ def _stored_action_instrument(conn: sqlite3.Connection, instrument_id: int) -> i
     group = instrument_group_ids(conn, int(instrument_id))
     if len(group) <= 1:
         return int(instrument_id)
+    traded = _traded_instruments(conn, group)
+    if len(traded) == 1:
+        return next(iter(traded))
     links = conn.execute(
         "SELECT old_instrument_id, new_instrument_id FROM instrument_links "
         "WHERE undone_at IS NULL ORDER BY id"
@@ -1514,6 +1552,51 @@ def delete_action(conn: sqlite3.Connection, action_id: int) -> None:
                 (action_id,),
             ).fetchone()
             if link is not None:
+                old_id = int(link["old_instrument_id"])
+                new_id = int(link["new_instrument_id"])
+                group = list(
+                    dict.fromkeys(
+                        (
+                            *instrument_group_ids(conn, old_id),
+                            *instrument_group_ids(conn, new_id),
+                        )
+                    )
+                )
+                old_traded = bool(_traded_instruments(conn, [old_id]))
+                new_traded = bool(_traded_instruments(conn, [new_id]))
+                live_actions = [
+                    r
+                    for r in conn.execute(
+                        f"SELECT * FROM corporate_actions WHERE retired_at IS NULL "
+                        f"AND action_kind != 'ISIN_CHANGE' "
+                        f"AND (instrument_id IN ({','.join('?' for _ in group)}) "
+                        f"OR new_instrument_id IN ({','.join('?' for _ in group)}))",
+                        (*group, *group),
+                    ).fetchall()
+                    if int(r["id"]) > int(action_id)
+                ]
+                if old_traded and new_traded and live_actions:
+                    first = live_actions[0]
+                    draft_row = draft_of_row(first)
+                    desc = describe(
+                        draft_row.action_kind,
+                        draft_row.ratio_num,
+                        draft_row.ratio_den,
+                        draft_row.retained_cost_pct,
+                        new_label=draft_row.new_name,
+                    )
+                    raise CorporateActionError(
+                        f"Cannot delete this ISIN link while {desc} (#{int(first['id'])}) applies "
+                        "to trades under both ISINs. Delete that action first, then delete the link."
+                    )
+                if old_traded != new_traded:
+                    traded_id = old_id if old_traded else new_id
+                    for action in live_actions:
+                        if int(action["instrument_id"]) != traded_id:
+                            conn.execute(
+                                "UPDATE corporate_actions SET instrument_id = ? WHERE id = ?",
+                                (traded_id, int(action["id"])),
+                            )
                 _undo_link(conn, link, now)
         conn.execute(
             "UPDATE corporate_actions SET retired_at = ?, retired_reason = 'deleted' WHERE id = ?",
@@ -1950,10 +2033,20 @@ def preview_from_saved_change(
         description = "Delete the action"
         if row_kind == "DEMERGER" and stored_target is not None:
             target_name, _target_isin = _row_identity(stored_target)
-            warnings.append(
-                f"Deleting this demerger removes the new company's holding ({target_name}) "
-                "and its shares."
+            target_canon = _canon(before_ledger, stored_target)
+            has_own_rows = any(
+                ev.instrument_id == target_canon for ev in before_ledger.events
             )
+            if has_own_rows:
+                warnings.append(
+                    f"Deleting this demerger removes the shares it gave in {target_name}; "
+                    "the company's other shares stay."
+                )
+            else:
+                warnings.append(
+                    f"Deleting this demerger removes the new company's holding ({target_name}) "
+                    "and its shares."
+                )
 
         def _unmatched_by_key(rep: ReplayResult) -> dict[tuple[int, date, int, int], Decimal]:
             out: dict[tuple[int, date, int, int], Decimal] = defaultdict(lambda: ZERO)

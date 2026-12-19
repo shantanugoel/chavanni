@@ -1124,9 +1124,9 @@ def _no_copy_message(conn: sqlite3.Connection, file_id: int, *, shared_with: int
             "this undo can't be done safely. Nothing was changed."
         )
     return (
-        f"Import #{file_id} shares an instrument with this one and was saved before "
-        "Chavanni kept a copy of what each import contained. "
-        f"Undo import #{file_id} first, then undo this one. Nothing was changed."
+        "Another import that shares an instrument with this one was saved before "
+        "Chavanni kept a copy of what each import contained, so this undo can't be "
+        "done safely. Nothing was changed."
     )
 
 
@@ -1344,7 +1344,7 @@ def reverse_import_in_transaction(
     ):
         raise IngestionError(
             f"Import #{r[0]} has no saved copy of what it contained, so no undo can be done "
-            f"safely. Undo import #{r[0]} first, then undo this one. Nothing was changed."
+            "safely. Nothing was changed."
         )
     for part in _chunks(ids):
         marks = ",".join("?" * len(part))

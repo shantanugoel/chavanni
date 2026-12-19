@@ -96,7 +96,9 @@ export const ColumnMappingPanel: React.FC<{
   initialMapping?: Record<string, unknown> | null;
   onContinue: (mapping: Record<string, unknown>) => Promise<unknown>;
   onClose: () => void;
-}> = ({ file, fileName, initialMapping, onContinue, onClose }) => {
+  previewBusy?: boolean;
+  onChoiceChange?: () => void;
+}> = ({ file, fileName, initialMapping, onContinue, onClose, previewBusy = false, onChoiceChange }) => {
   const [plan, setPlan] = useState<ColumnMappingPlan | null>(null);
   const [draft, setDraft] = useState<MappingDraft | null>(null);
   const [sheet, setSheet] = useState<string>("");
@@ -193,7 +195,11 @@ export const ColumnMappingPanel: React.FC<{
   useEffect(() => {
     if (plan && !firstFocusDoneRef.current) {
       firstFocusDoneRef.current = true;
-      window.setTimeout(() => sectionRef.current?.focus(), 0);
+      window.setTimeout(() => {
+        if (!sectionRef.current?.contains(document.activeElement)) {
+          sectionRef.current?.focus();
+        }
+      }, 0);
     }
   }, [plan]);
 
@@ -211,6 +217,7 @@ export const ColumnMappingPanel: React.FC<{
   }, [loading, plan]);
 
   const refresh = (next: MappingDraft, delay = 0) => {
+    onChoiceChange?.();
     applyDraft(next);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     const run = () =>
@@ -275,6 +282,7 @@ export const ColumnMappingPanel: React.FC<{
 
   const deleteSaved = async () => {
     if (!plan.saved_mapping) return;
+    onChoiceChange?.();
     setBusy(true);
     setError(null);
     try {
@@ -353,20 +361,18 @@ export const ColumnMappingPanel: React.FC<{
         </button>
       </div>
 
-      <fieldset
-        disabled={loading || busy}
-        className="border-0 p-0 m-0 min-w-0 space-y-5"
-      >
+      <fieldset className="border-0 p-0 m-0 min-w-0 space-y-5">
       {plan.sheets.length > 1 && (
         <label className="block max-w-[420px]">
           <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
             Which sheet should I read?
           </span>
           <select
-            disabled={loading || busy}            aria-label="Which sheet should I read?"
+                        aria-label="Which sheet should I read?"
             value={sheet}
             onChange={(e) => {
               const next = e.target.value;
+              onChoiceChange?.();
               setSheet(next);
               sheetRef.current = next;
               void fetchPlan(next, null);
@@ -432,7 +438,7 @@ export const ColumnMappingPanel: React.FC<{
                     What this column means
                   </span>
                   <select
-                    disabled={loading || busy}                    aria-label={`Meaning for ${c.name}`}
+                                        aria-label={`Meaning for ${c.name}`}
                     value={draft.fields[c.index] ?? "ignore"}
                     onChange={(e) => setField(c.index, e.target.value)}
                     className="mt-2 w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
@@ -454,7 +460,7 @@ export const ColumnMappingPanel: React.FC<{
                 What kind of holdings are in this file?
               </span>
               <select
-                disabled={loading || busy}                aria-label="What kind of holdings are in this file?"
+                                aria-label="What kind of holdings are in this file?"
                 value={draft.kind ?? ""}
                 onChange={(e) => {
                   const next = e.target.value || null;
@@ -477,7 +483,7 @@ export const ColumnMappingPanel: React.FC<{
                 Account name
               </span>
               <input
-                disabled={loading || busy}                type="text"
+                                type="text"
                 aria-label="Account name"
                 value={draft.account_name}
                 onChange={(e) =>
@@ -495,7 +501,7 @@ export const ColumnMappingPanel: React.FC<{
                 The amount is:
               </span>
               <select
-                disabled={loading || busy}                aria-label="The amount is"
+                                aria-label="The amount is"
                 value={draft.amount_basis ?? ""}
                 onChange={(e) =>
                   refresh({
@@ -520,7 +526,7 @@ export const ColumnMappingPanel: React.FC<{
           {creditQuestion.needed && (
             <label className="flex items-start gap-2 text-[12px]">
               <input
-                disabled={loading || busy}                type="checkbox"
+                                type="checkbox"
                 aria-label="Negative charges are credits"
                 checked={draft.charges_are_credits}
                 onChange={(e) =>
@@ -548,7 +554,7 @@ export const ColumnMappingPanel: React.FC<{
                 How are dates written in this file?
               </span>
               <select
-                disabled={loading || busy}                aria-label="Date order"
+                                aria-label="Date order"
                 value={draft.date_order ?? ""}
                 onChange={(e) =>
                   refresh({
@@ -576,7 +582,7 @@ export const ColumnMappingPanel: React.FC<{
                 How do we tell a buy from a sell?
               </span>
               <select
-                disabled={loading || busy}                aria-label="How do we tell a buy from a sell?"
+                                aria-label="How do we tell a buy from a sell?"
                 value={draft.type_source ?? ""}
                 onChange={(e) =>
                   refresh({
@@ -613,7 +619,7 @@ export const ColumnMappingPanel: React.FC<{
                         {w.count === 1 ? "" : "s"})
                       </span>
                       <select
-                        disabled={loading || busy}                        aria-label={`Meaning of ${w.word}`}
+                                                aria-label={`Meaning of ${w.word}`}
                         value={draft.words[w.word] ?? ""}
                         onChange={(e) => {
                           const value = e.target.value;
@@ -656,7 +662,7 @@ export const ColumnMappingPanel: React.FC<{
                         {w.count === 1 ? "" : "s"})
                       </span>
                       <select
-                        disabled={loading || busy}                        aria-label={`Meaning of status ${w.word} in ${col.column}`}
+                                                aria-label={`Meaning of status ${w.word} in ${col.column}`}
                         value={draft.status_words[col.column]?.[w.word] ?? ""}
                         onChange={(e) =>
                           setStatusMeaning(col.column, w.word, e.target.value)
@@ -713,7 +719,7 @@ export const ColumnMappingPanel: React.FC<{
                             Closest matches in your catalogue
                           </span>
                           <select
-                            disabled={loading || busy}                            aria-label={`Instrument for ${q.label}`}
+                                                        aria-label={`Instrument for ${q.label}`}
                             value={selectedValue}
                             onChange={(e) => {
                               const value = e.target.value;
@@ -775,7 +781,7 @@ export const ColumnMappingPanel: React.FC<{
                             : "Enter its ISIN (a new instrument is saved with that ISIN)"}
                         </span>
                         <input
-                          disabled={loading || busy}                          type="text"
+                                                    type="text"
                           aria-label={`ISIN for ${q.label}`}
                           value={chosenIsin}
                           onChange={(e) =>
@@ -897,7 +903,7 @@ export const ColumnMappingPanel: React.FC<{
           <span>Saved mapping for these columns is filled in. Change anything you need.</span>
           <button
             type="button"
-            disabled={busy || loading}
+            disabled={busy || loading || previewBusy}
             onClick={() => void deleteSaved()}
             className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] disabled:opacity-50"
           >
@@ -909,7 +915,7 @@ export const ColumnMappingPanel: React.FC<{
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={!plan.can_preview || busy || loading}
+          disabled={!plan.can_preview || busy || loading || previewBusy}
           onClick={() => void continueToPreview()}
           className="px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold disabled:opacity-50"
         >
