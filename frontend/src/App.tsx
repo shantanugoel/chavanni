@@ -3,7 +3,8 @@ import type { components } from "./api/schema";
 import { CommandPalette } from "./components/common/CommandPalette";
 import { PageLoadErrorBoundary } from "./components/common/PageLoadError";
 import { QualityUiContext } from "./components/common/QualityBadge";
-import type { EventEditPayload, ManualPrefill } from "./components/holdings/HoldingsPanels";
+import type { EventEditPayload } from "./lib/eventEdit";
+import type { ManualPrefill } from "./components/holdings/ManualEventPanel";
 import { AppShell, type NavBadge, type NavTab } from "./components/shell/AppShell";
 import { useAuthStatus } from "./hooks/useAuthStatus";
 import { useHoldingDetail } from "./hooks/useHoldingDetail";
@@ -45,12 +46,12 @@ const TaxPage = React.lazy(() =>
   import("./pages/TaxPage").then((m) => ({ default: m.TaxPage }))
 );
 const HoldingDetailPanel = React.lazy(() =>
-  import("./components/holdings/HoldingsPanels").then((m) => ({
+  import("./components/holdings/HoldingDetailPanel").then((m) => ({
     default: m.HoldingDetailPanel,
   }))
 );
 const ManualEventPanel = React.lazy(() =>
-  import("./components/holdings/HoldingsPanels").then((m) => ({
+  import("./components/holdings/ManualEventPanel").then((m) => ({
     default: m.ManualEventPanel,
   }))
 );

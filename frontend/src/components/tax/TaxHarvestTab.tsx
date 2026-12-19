@@ -1,0 +1,177 @@
+import { Sparkles } from "lucide-react";
+import React from "react";
+import type { components } from "../../api/schema";
+import { QualityBadge } from "../common/QualityBadge";
+import { HarvestLeftOutCard, HarvestSuggestionCard } from "./HarvestCards";
+import { qualitySummaryText } from "../../lib/quality";
+import { formatIndianNumber, Money } from "../money/Money";
+import { plainTaxNote } from "../../lib/tax";
+
+type TaxHarvestResponse = components["schemas"]["TaxHarvestResponse"];
+
+export const TaxHarvestTab: React.FC<{
+  harvest: TaxHarvestResponse;
+  privacy: boolean;
+  selectedFy: string;
+}> = ({ harvest, privacy, selectedFy }) => {
+  const excludedCount = harvest.excluded_sales_count ?? 0;
+  const excludedLabel = `${excludedCount} sale${excludedCount === 1 ? "" : "s"}`;
+  const harvestLimitNum = Number(harvest.ltcg_112a_limit || 0);
+  const harvestLimitLabel = `₹${formatIndianNumber(harvestLimitNum, { compact: true })}`;
+  const harvestHeadroomNum = Number(harvest.ltcg_112a_headroom || 0);
+  const totalHarvestGain = (harvest.gain_suggestions || []).reduce(
+    (s, c) => s + Number(c.total_gain || 0),
+    0
+  );
+  const totalHarvestLoss = (harvest.loss_suggestions || []).reduce(
+    (s, c) => s + Number(c.total_gain || 0),
+    0
+  );
+  return (
+        <div className="space-y-4">
+          <div className="cv-card p-4 bg-[var(--cv-accent-soft)]/35 border-[var(--cv-accent)]/30 flex items-start gap-3">
+            <Sparkles className="w-4 h-4 text-[var(--cv-accent)] shrink-0 mt-0.5" />
+            <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong>Harvesting options to discuss:</strong>
+                <QualityBadge
+                  quality={harvest.quality}
+                  subject="Tax harvesting and tax-free room"
+                />
+              </div>{" "}
+              {harvest.year_note ? (
+                <>{harvest.year_note}</>
+              ) : harvest.ltcg_112a_headroom == null ? (
+                <>
+                  The tax-free room left for long-term equity gains in FY {selectedFy} is unknown:{" "}
+                  {excludedLabel} this year need{excludedCount === 1 ? "s" : ""} a cost, purchase
+                  date or earlier purchase on record, and each may be a gain or a loss. Resolve them
+                  on the Realized gains tab. Until then no gain suggestions are listed, because
+                  selling could add to the tax.
+                </>
+              ) : harvestHeadroomNum <= 0 ? (
+                <>
+                  The yearly tax-free limit for long-term equity gains ({harvestLimitLabel}) in FY{" "}
+                  {selectedFy} is already used by earlier gains, so selling at a gain would raise
+                  the estimated tax.
+                </>
+              ) : (
+                <>
+                  At recorded prices, selling up to about{" "}
+                  <strong className="text-[var(--cv-accent)]">
+                    <Money value={harvest.ltcg_112a_headroom} privacy={privacy} />
+                  </strong>{" "}
+                  of further long-term equity gains in FY {selectedFy} fits within this year's
+                  tax-free limit ({harvestLimitLabel}) without raising the estimated tax.{" "}
+                  {harvestHeadroomNum > harvestLimitNum
+                    ? "This includes realised losses that new gains would offset first."
+                    : ""}{" "}
+                  Each suggestion is one option to discuss with a tax adviser, not advice.
+                </>
+              )}
+              {harvest.ltcg_112a_headroom != null && harvest.estimate_note && (
+                <p className="mt-1.5 text-[var(--cv-warning)]">{plainTaxNote(harvest.estimate_note)}</p>
+              )}
+              {harvest.quality.state !== "exact" && (
+                <p className="mt-1.5 text-[var(--cv-warning)] whitespace-pre-line">
+                  {qualitySummaryText(harvest.quality, privacy)}
+                </p>
+              )}
+              {harvest.option_note && (
+                <p className="mt-1.5 text-[11.5px] text-[var(--cv-ink-muted)]">
+                  {harvest.option_note}
+                </p>
+              )}
+              {harvest.separate_lists_note && (
+                <p className="mt-1.5 text-[11.5px] text-[var(--cv-ink-muted)]">
+                  {harvest.separate_lists_note}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {!harvest.year_note && (
+            <>
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h2 className="text-[14px] font-semibold">
+                    Gain suggestions to discuss ({harvest.gain_suggestions.length})
+                  </h2>
+                  <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                    Total: <Money value={totalHarvestGain} privacy={privacy} signed />
+                  </span>
+                </div>
+                {harvest.gain_suggestions.length === 0 ? (
+                  <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] whitespace-normal">
+                    {harvest.ltcg_112a_headroom == null
+                      ? "Tax-free room unknown until every sale has a cost, date, price or earlier purchase, so no gain suggestions are listed."
+                      : harvestHeadroomNum <= 0
+                      ? "No tax-free room left, so no gain suggestions are listed."
+                      : "No gain options to discuss at recorded prices."}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {harvest.gain_suggestions.map((c) => (
+                      <HarvestSuggestionCard
+                        key={`${c.account_id}-${c.instrument_id}`}
+                        c={c}
+                        privacy={privacy}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h2 className="text-[14px] font-semibold">
+                    Loss suggestions to discuss ({harvest.loss_suggestions.length})
+                  </h2>
+                  <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                    Total: <Money value={totalHarvestLoss} privacy={privacy} signed />
+                  </span>
+                </div>
+                {harvest.loss_offset_note && (
+                  <p className="text-[12px] text-[var(--cv-warning)]">{harvest.loss_offset_note}</p>
+                )}
+                {harvest.loss_suggestions.length === 0 ? (
+                  <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] whitespace-normal">
+                    No loss options to discuss at recorded prices.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {harvest.loss_suggestions.map((c) => (
+                      <HarvestSuggestionCard
+                        key={`${c.account_id}-${c.instrument_id}`}
+                        c={c}
+                        privacy={privacy}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-2">
+                <h2 className="text-[14px] font-semibold">
+                  Left out, with the reason ({harvest.left_out.length})
+                </h2>
+                {harvest.left_out.length === 0 ? (
+                  <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] whitespace-normal">
+                    Every holding with units is either listed as an option or has nothing left out.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {harvest.left_out.map((e) => (
+                      <HarvestLeftOutCard
+                        key={`${e.account_id}-${e.instrument_id}`}
+                        e={e}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+  );
+};

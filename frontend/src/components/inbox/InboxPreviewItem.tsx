@@ -1,0 +1,303 @@
+import { AlertTriangle } from "lucide-react";
+import React from "react";
+import { maskPan } from "../../lib/pan";
+import { Money } from "../money/Money";
+import type { BatchItem, DiffFilter } from "../../lib/inbox";
+
+export const InboxPreviewItem: React.FC<{
+  item: BatchItem;
+  privacy: boolean;
+  setBatchItems: React.Dispatch<React.SetStateAction<BatchItem[]>>;
+  setDiffFilter: React.Dispatch<React.SetStateAction<Record<string, DiffFilter>>>;
+  diffFilter: Record<string, DiffFilter>;
+}> = ({ item, privacy, setBatchItems, setDiffFilter, diffFilter }) => {
+  const prev = item.preview;
+                  const activeDiffFilter = diffFilter[item.id] || "all";
+                  const visibleDiffs = prev
+                    ? prev.diff_events.filter((d) => {
+                        const alreadyCounted =
+                          d.event_type === "OPENING_LOT" &&
+                          d.statement_units != null &&
+                          Number(d.quantity) === 0;
+                        if (activeDiffFilter === "all") return true;
+                        if (activeDiffFilter === "already_counted") return alreadyCounted;
+                        if (activeDiffFilter === "new") return d.status === "new" && !alreadyCounted;
+                        return d.status === activeDiffFilter;
+                      })
+                    : [];
+  return (
+                        <div className="p-3.5 pt-3 border-t border-[var(--cv-rule)] space-y-3 bg-[var(--cv-surface-raised)]">
+                          {item.error && (
+                            <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
+                              {item.error}
+                            </div>
+                          )}
+                          {item.commitError && (
+                            <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
+                              {item.commitError}
+                            </div>
+                          )}
+                          {prev && prev.warnings.length > 0 && (
+                            <div className="p-2.5 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[12px] space-y-1">
+                              <div className="font-semibold flex items-center gap-1.5">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  Parser &amp; reconciliation notices ({prev.warnings.length})
+                                </span>
+                              </div>
+                              <ul className="list-disc pl-5 space-y-0.5">
+                                {prev.warnings.map((w, wi) => (
+                                  <li key={wi}>{w}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {prev && (
+                            <div className="space-y-2">
+                              <div className="flex max-w-full flex-wrap items-center gap-0.5 border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface)] p-0.5 text-[11px]">
+                                {(
+                                  [
+                                    ["all", `All (${prev.diff_events.length})`],
+                                    ["new", `+ New (${prev.new_count})`],
+                                    ...(prev.settles_count > 0
+                                      ? ([["settles", `≈ Settles (${prev.settles_count})`]] as const)
+                                      : []),
+                                    ...(prev.question_count > 0
+                                      ? ([["question", `? Questions (${prev.question_count})`]] as const)
+                                      : []),
+                                    ["conflict", `! Conflicts (${prev.conflict_count})`],
+                                    ["duplicate", `= Duplicates (${prev.duplicate_count})`],
+                                  ] as const
+                                ).map(([fid, flbl]) => (
+                                  <button
+                                    key={fid}
+                                    type="button"
+                                    onClick={() =>
+                                      setDiffFilter((p) => ({ ...p, [item.id]: fid }))
+                                    }
+                                    className={`whitespace-nowrap px-2 py-0.5 rounded-[4px] ${
+                                      activeDiffFilter === fid
+                                        ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
+                                        : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
+                                    }`}
+                                  >
+                                    {flbl}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {(prev.depository_groups ?? []).map((g) => (
+                                <div
+                                  key={g.group_key}
+                                  className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] space-y-1.5"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-semibold">{g.instrument_name}</span>
+                                      {g.pan && (
+                                        <span className="ml-1.5 font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+                                          {maskPan(g.pan)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                                      Add: {Number(g.add_units) > 0 ? "+" : ""}
+                                      {g.add_units} units · Skip: {Number(g.skip_units) > 0 ? "+" : ""}
+                                      {g.skip_units} units
+                                    </div>
+                                  </div>
+                                  {g.needs_answer ? (
+                                    <>
+                                      <div className="text-[var(--cv-warning)]">{g.reason}</div>
+                                      <select
+                                        aria-label={`Depository answer for ${g.instrument_name} ${g.pan ? maskPan(g.pan) : ""}`}
+                                        value={item.depositoryAnswers[g.group_key] || ""}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setBatchItems((cur) =>
+                                            cur.map((it) =>
+                                              it.id === item.id
+                                                ? {
+                                                    ...it,
+                                                    depositoryAnswers: {
+                                                      ...it.depositoryAnswers,
+                                                      [g.group_key]: val,
+                                                    },
+                                                  }
+                                                : it
+                                            )
+                                          );
+                                        }}
+                                        className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
+                                      >
+                                        <option value="">Choose…</option>
+                                        <option value="add">
+                                          {g.question_kind === "bonus"
+                                            ? "Add as bonus (cost ₹0)"
+                                            : g.question_kind === "credit"
+                                            ? "Add as transfer in (cost unknown)"
+                                            : g.question_kind === "market_sale"
+                                            ? "Add as a sale (price unknown)"
+                                            : "Add as transfer out"}
+                                        </option>
+                                        <option value="skip">
+                                          {g.question_kind === "credit" || g.question_kind === "bonus"
+                                            ? "Skip (already counted)"
+                                            : "Skip (leave the units)"}
+                                        </option>
+                                      </select>
+                                    </>
+                                  ) : (
+                                    <div className="text-[var(--cv-ink-muted)]">
+                                      {g.reason
+                                        ? g.reason
+                                        : g.has_broker_trades
+                                        ? "No question: these rows settle broker trades."
+                                        : "No question: no broker trades exist for this holding, so these rows are recorded as new."}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+
+                              {(prev.settled_depository ?? []).length > 0 && (
+                                <div className="p-2.5 rounded-[6px] border border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[12px] space-y-1">
+                                  <div className="font-semibold text-[var(--cv-accent)]">
+                                    Settles {(prev.settled_depository ?? []).length} depository row
+                                    {(prev.settled_depository ?? []).length === 1 ? "" : "s"} already in your
+                                    ledger
+                                  </div>
+                                  <p className="text-[var(--cv-ink-muted)]">
+                                    These trades are the shares your depository statement credited or
+                                    debited. The units stay counted once, with the cost and date from
+                                    these trades. Undoing this import brings the depository rows back.
+                                  </p>
+                                  <ul className="space-y-0.5">
+                                    {(prev.settled_depository ?? []).map((r) => (
+                                      <li key={r.event_id}>
+                                        <span className="font-mono-code">#{r.event_id}</span>{" "}
+                                        {r.event_type === "TRANSFER_IN" ? "credit" : "debit"} of{" "}
+                                        {Number(r.quantity).toFixed(4)} on {r.trade_date} ·{" "}
+                                        {r.account_label}
+                                        {Number(r.remainder) > 0
+                                          ? ` · ${Number(r.remainder).toFixed(4)} units stay unsettled`
+                                          : ""}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+
+                              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto max-h-[340px]">
+                                <table className="cv-ledger-table">
+                                  <thead>
+                                    <tr>
+                                      <th>Diff</th>
+                                      <th>Date</th>
+                                      <th>Type</th>
+                                      <th>Instrument</th>
+                                      <th>Account</th>
+                                      <th className="num">Units</th>
+                                      <th className="num">Amount</th>
+                                      <th>Reason / Action</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {visibleDiffs.map((d, idx) => {
+                                      const rowIdx = d.row_index ?? idx;
+                                      const alreadyCounted =
+                                        d.event_type === "OPENING_LOT" &&
+                                        d.statement_units != null &&
+                                        Number(d.quantity) === 0;
+                                      return (
+                                        <tr key={rowIdx}>
+                                          <td>
+                                            <span
+                                              className={`px-1.5 py-0.5 text-[11px] rounded-[4px] border font-semibold whitespace-nowrap ${
+                                                alreadyCounted
+                                                  ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
+                                                  : d.status === "new"
+                                                  ? "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
+                                                  : d.status === "settles"
+                                                  ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
+                                                  : d.status === "conflict" || d.status === "question"
+                                                  ? "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
+                                                  : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
+                                              }`}
+                                            >
+                                              {alreadyCounted
+                                                ? "Already counted"
+                                                : d.status === "new"
+                                                ? "+ New"
+                                                : d.status === "settles"
+                                                ? "≈ Settles trades"
+                                                : d.status === "question"
+                                                ? "? Needs answer"
+                                                : d.status === "conflict"
+                                                ? "! Conflict"
+                                                : "= Duplicate"}
+                                            </span>
+                                          </td>
+                                          <td className="font-mono-code text-[12px] whitespace-nowrap">
+                                            {d.trade_date}
+                                          </td>
+                                          <td>{d.event_type}</td>
+                                          <td className="font-semibold">{d.instrument_name}</td>
+                                          <td className="text-[12px] text-[var(--cv-ink-muted)]">
+                                            {d.account_label}
+                                          </td>
+                                          <td className="num">{Number(d.quantity).toFixed(4)}</td>
+                                          <td className="num">
+                                            {alreadyCounted ? (
+                                              <span className="text-[var(--cv-ink-muted)]">—</span>
+                                            ) : (
+                                              <Money value={d.amount} privacy={privacy} decimals={2} />
+                                            )}
+                                          </td>
+                                          <td className="text-[12px] text-[var(--cv-ink-muted)]">
+                                            <div>{d.reason}</div>
+                                            {d.status === "conflict" && (
+                                              <select
+                                                aria-label={`Conflict resolution for row ${rowIdx}`}
+                                                value={item.conflictResolutions[rowIdx] || "skip"}
+                                                onChange={(e) => {
+                                                  const val = e.target.value;
+                                                  setBatchItems((cur) =>
+                                                    cur.map((it) =>
+                                                      it.id === item.id
+                                                        ? {
+                                                            ...it,
+                                                            conflictResolutions: {
+                                                              ...it.conflictResolutions,
+                                                              [rowIdx]: val,
+                                                            },
+                                                          }
+                                                        : it
+                                                    )
+                                                  );
+                                                }}
+                                                className="mt-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface)] text-[11px] text-[var(--cv-ink)]"
+                                              >
+                                                <option value="skip">Skip (keep existing)</option>
+                                                <option value="keep_both">Keep both</option>
+                                                {d.conflicting_event_id !== null &&
+                                                  d.conflicting_event_id !== undefined && (
+                                                    <option value="replace_existing">
+                                                      Replace existing (#{d.conflicting_event_id})
+                                                    </option>
+                                                  )}
+                                              </select>
+                                            )}
+
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+  );
+};
