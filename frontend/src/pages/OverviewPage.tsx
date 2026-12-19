@@ -25,6 +25,7 @@ export interface OverviewPageProps {
     extra?: { panId?: string; instrumentId?: number; inboxTab?: "upload" | "history" | "jobs" }
   ) => void;
   onOpenManual: () => void;
+  onEnterSample: () => Promise<void> | void;
   onDismissNote: (noteKey: string, action: "dismiss" | "snooze") => void;
   onSyncAll: () => void;
   syncing: boolean;
@@ -38,6 +39,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onSelectPeriod,
   onNavigate,
   onOpenManual,
+  onEnterSample,
   onDismissNote,
   onSyncAll,
   syncing,
@@ -50,6 +52,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         onNavigate={onNavigate}
         onOpenManual={onOpenManual}
         onSyncAll={onSyncAll}
+        onEnterSample={onEnterSample}
       />
     );
   }

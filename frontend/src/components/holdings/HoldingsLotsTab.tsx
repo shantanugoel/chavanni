@@ -100,6 +100,11 @@ export const HoldingsLotsTab: React.FC<{
     <LedgerTable
       data={lots}
       columns={lotColumns}
+      emptyMessage={
+        lots.length === 0
+          ? "No open lots yet. Each purchase or opening balance you import or add will show here with its cost, purchase date and holding term."
+          : "No lots match this filter."
+      }
       getRowId={(r) => r.lot_id}
       selectedRowId={null}
       numericColumnIds={["remaining_units", "remaining_cost", "market_value", "holding_days"]}

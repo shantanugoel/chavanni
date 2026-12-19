@@ -55,6 +55,8 @@ class Config:
     allowed_origins: tuple[str, ...] = ("http://localhost:8765", "https://localhost")
     cookie_secure: bool = True
     staleness_days: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_STALENESS_DAYS))
+    # True only for the derived Config that points at the disposable sample database.
+    sample_mode: bool = False
 
     @classmethod
     def load_paths(

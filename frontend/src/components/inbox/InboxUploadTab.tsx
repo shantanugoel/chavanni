@@ -4,6 +4,7 @@ import { InboxErrorBanner } from "./InboxErrorBanner";
 import { InboxPreview } from "./InboxPreview";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { fileId, type AccountDto, type PanDto } from "../../lib/inbox";
+import { CDSL_CSV_SOURCE_KIND, CDSL_TILDE_SOURCE_KIND, STATEMENT_FILE_ACCEPT } from "../../lib/sourceLabels";
 
 export const InboxUploadTab: React.FC<{
   s: InboxImportState;
@@ -19,8 +20,8 @@ export const InboxUploadTab: React.FC<{
             {(
               [
                 [1, "Select files"],
-                [2, "Review diff & PAN routing"],
-                [3, "Commit to ledger"],
+                [2, "Review changes & account owners"],
+                [3, "Add to ledger"],
               ] as const
             ).map(([stepNum, label], idx) => {
               const active = currentStep === stepNum;
@@ -58,7 +59,8 @@ export const InboxUploadTab: React.FC<{
           <form onSubmit={handlePreview} className="cv-card p-5 space-y-4">
             <div className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
               Drop one or multiple statements (e.g. yearly Zerodha Console CSV/XLSX exports,
-              CAMS/KFintech CAS PDFs, CDSL Easi DPC9/CSV, or Chavanni CSV). Preview computes{" "}
+              CAMS/KFintech CAS PDFs, CDSL Easi transaction files or CSV, or Chavanni CSV). Preview
+              shows{" "}
               <span className="font-semibold text-[var(--cv-gain)]">+ New</span>,{" "}
               <span className="font-semibold text-[var(--cv-accent)]">≈ Settles broker trades</span>,{" "}
               <span className="font-semibold text-[var(--cv-warning)]">? Needs answer</span>,{" "}
@@ -91,7 +93,7 @@ export const InboxUploadTab: React.FC<{
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".pdf,.csv,.xlsx,.dpc9,.txt"
+                accept={STATEMENT_FILE_ACCEPT}
                 onChange={(e) => {
                   if (e.target.files?.length) addFiles(e.target.files);
                   e.target.value = "";
@@ -113,7 +115,7 @@ export const InboxUploadTab: React.FC<{
                   </div>
                   <div className="text-[11px]">
                     Supports: CAMS / KFintech MF CAS PDF · NSDL / CDSL Demat CAS PDF · Zerodha
-                    Console CSV / XLSX · CDSL Easi DPC9 / CSV · Chavanni CSV
+                    Console CSV / XLSX · CDSL Easi transaction file or CSV · Chavanni CSV
                   </div>
                 </div>
               )}
@@ -185,8 +187,8 @@ export const InboxUploadTab: React.FC<{
                   <option value="cas">CAS PDF (CAMS / KFintech / NSDL / CDSL)</option>
                   <option value="zerodha_tradebook">Zerodha Tradebook CSV</option>
                   <option value="zerodha_xlsx">Zerodha Tradebook XLSX</option>
-                  <option value="cdsl_dpc9">CDSL Easi DPC9 (~-delimited)</option>
-                  <option value="cdsl_csv">CDSL Easi Transaction-cum-Holding CSV</option>
+                  <option value={CDSL_TILDE_SOURCE_KIND}>CDSL Easi transaction file (tilde-delimited)</option>
+                  <option value={CDSL_CSV_SOURCE_KIND}>CDSL Easi Transaction-cum-Holding CSV</option>
                   <option value="chavanni_csv">Chavanni Universal CSV</option>
                 </select>
               </label>
@@ -250,8 +252,9 @@ export const InboxUploadTab: React.FC<{
                   </div>
                   <p className="text-[var(--cv-ink-muted)] leading-relaxed">
                     Request a <strong>Detailed CAS PDF</strong> (not Summary) covering your full
-                    transaction history since inception. Save your PDF password in Settings →
-                    Security &amp; Secrets for automatic unlocking.
+                    transaction history since inception: a Summary CAS has no dates or prices, so
+                    returns and tax cannot be worked out from it. Save your PDF password in
+                    Settings → Security &amp; Secrets for automatic unlocking.
                   </p>
                 </div>
                 <div className="p-3 rounded-[6px] bg-[var(--cv-surface)] border border-[var(--cv-rule)] space-y-1">
@@ -270,10 +273,10 @@ export const InboxUploadTab: React.FC<{
                   </div>
                   <p className="text-[var(--cv-ink-muted)] leading-relaxed">
                     Drop your monthly NSDL/CDSL consolidated demat CAS PDF or CDSL Easi{" "}
-                    <span className="font-mono-code">DPC9</span> / Transaction-cum-Holding CSV to
-                    record closing balances for statement reconciliation. Credits and debits that
-                    match your broker&apos;s trades settle them instead of adding units; anything
-                    else is asked about before commit.
+                    transaction file or Transaction-cum-Holding CSV to record closing balances for
+                    statement reconciliation. Credits and debits that match your broker&apos;s
+                    trades settle them instead of adding units; anything else is asked about before
+                    adding the rows.
                   </p>
                 </div>
                 <div className="p-3 rounded-[6px] bg-[var(--cv-surface)] border border-[var(--cv-rule)] space-y-1">

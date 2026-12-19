@@ -488,7 +488,7 @@ def compute_overview(
         )
     for sk, label, thresh in [
         ("zerodha_tradebook", "Zerodha", brk_thresh),
-        ("cdsl_dpc9", "CDSL DPC9", brk_thresh),
+        ("cdsl_dpc9", "CDSL transaction file", brk_thresh),
     ]:
         last_d = ledger.import_latest_dates.get(sk)
         if last_d is not None:

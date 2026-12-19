@@ -1,7 +1,8 @@
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw, Upload } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
+import { EmptyState } from "../components/common/EmptyState";
 import { InfoTip } from "../components/common/InfoTip";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
@@ -114,6 +115,50 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   const mfNoDisclosure = data.uncovered_holdings.filter(
     (u) => u.kind === "mutual_fund" && u.reason_code === "no_disclosure"
   );
+  const nothingToLookThrough =
+    data.total_value === null &&
+    data.funds.length === 0 &&
+    data.uncovered_holdings.length === 0 &&
+    data.underlying_stocks.length === 0;
+
+  if (nothingToLookThrough) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-[20px] font-semibold tracking-tight">
+            Look-through, Overlap &amp; Plan Audit
+          </h1>
+          <p className="text-[13px] text-[var(--cv-ink-muted)]">
+            Combines direct company shares with ETF and mutual fund disclosures using SEBI Feb-2026
+            overlap rules (hedged equity excluded).
+          </p>
+        </div>
+        <EmptyState
+          title="Nothing to look through yet"
+          action={
+            <a
+              href="#inbox"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import statements</span>
+            </a>
+          }
+        >
+          <p>
+            Once you hold shares, ETFs or mutual funds, this page will show which companies they
+            really hold, how much of your portfolio is covered by fund disclosures, the pairwise
+            overlap between your funds, sector and market-cap mix, and Regular vs Direct plan fee
+            drag.
+          </p>
+          <p className="mt-2">
+            Import a statement or add a holding in Holdings, then sync fund disclosures from Inbox
+            &amp; Sync. Nothing is shown yet because there are no holdings in this scope.
+          </p>
+        </EmptyState>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

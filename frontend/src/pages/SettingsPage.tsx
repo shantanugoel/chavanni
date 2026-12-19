@@ -28,6 +28,7 @@ export interface SettingsPageProps {
   accounts: AccountDto[];
   /** Privacy mode: PANs stay masked and cannot be revealed. */
   privacy: boolean;
+  dataMode?: "real" | "sample";
   /** Open a specific tab when arriving from a Data Health fix link. */
   initialSubTab?: "family" | "system" | "security" | "mcp";
   onUpdatePreferences: (
@@ -81,6 +82,7 @@ function base64urlToBuffer(b64u: string): ArrayBuffer {
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacy,
+  dataMode = "real",
   initialSubTab,
   summary,
   mcpTokens,
@@ -337,6 +339,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           ))}
         </div>
       </div>
+
+      {dataMode === "sample" && (
+        <div className="rounded-[6px] border border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] px-3 py-2 text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
+          You are viewing sample data settings. Family members, preferences, secrets and backups on
+          this page belong only to the disposable sample database. Sign-in, passkeys, sessions,
+          recovery keys and MCP always use your real installation and are unchanged.
+        </div>
+      )}
 
       {statusMsg && (
         <div className="p-2.5 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold">

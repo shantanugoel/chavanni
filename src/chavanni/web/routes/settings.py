@@ -55,7 +55,9 @@ from chavanni.web.auth import (
 )
 from chavanni.web.routes.common import (
     DbDep,
+    RealDbDep,
     get_config,
+    get_real_config,
 )
 from chavanni.web.schemas import (
     BackupFileDto,
@@ -290,8 +292,8 @@ def reassign_account_pan(
 
 
 @router.get("/api/settings/mcp-tokens", response_model=list[McpTokenDto], tags=["settings"])
-def get_mcp_tokens(request: Request, conn: DbDep) -> list[McpTokenDto]:
-    cfg = get_config(request)
+def get_mcp_tokens(request: Request, conn: RealDbDep) -> list[McpTokenDto]:
+    cfg = get_real_config(request)
     require_full_session(request, conn, cfg)
     now = datetime.now(UTC).isoformat()
     out = []
@@ -309,9 +311,9 @@ def get_mcp_tokens(request: Request, conn: DbDep) -> list[McpTokenDto]:
 
 @router.post("/api/settings/mcp-tokens", response_model=McpTokenCreatedResponse, tags=["settings"])
 def post_mcp_token(
-    body: McpTokenCreateRequest, request: Request, conn: DbDep
+    body: McpTokenCreateRequest, request: Request, conn: RealDbDep
 ) -> McpTokenCreatedResponse:
-    cfg = get_config(request)
+    cfg = get_real_config(request)
     require_full_session(request, conn, cfg)
     expires_at = (
         datetime.now(UTC) + timedelta(days=body.expires_in_days)
@@ -335,8 +337,8 @@ def post_mcp_token(
 
 
 @router.delete("/api/settings/mcp-tokens/{token_id}", tags=["settings"])
-def delete_mcp_token(token_id: int, request: Request, conn: DbDep) -> dict:
-    cfg = get_config(request)
+def delete_mcp_token(token_id: int, request: Request, conn: RealDbDep) -> dict:
+    cfg = get_real_config(request)
     require_full_session(request, conn, cfg)
     revoked = revoke_mcp_token(conn, token_id)
     if not revoked:
@@ -345,8 +347,8 @@ def delete_mcp_token(token_id: int, request: Request, conn: DbDep) -> dict:
 
 
 @router.get("/api/settings/sessions", response_model=list[SessionDto], tags=["settings"])
-def get_sessions(request: Request, conn: DbDep) -> list[SessionDto]:
-    cfg = get_config(request)
+def get_sessions(request: Request, conn: RealDbDep) -> list[SessionDto]:
+    cfg = get_real_config(request)
     sess = require_full_session(request, conn, cfg)
     return [SessionDto(**r) for r in list_sessions(conn, sess.row_id)]
 
@@ -356,15 +358,15 @@ def get_sessions(request: Request, conn: DbDep) -> list[SessionDto]:
     response_model=SignOutOthersResponse,
     tags=["settings"],
 )
-def sign_out_other_sessions(request: Request, conn: DbDep) -> SignOutOthersResponse:
-    cfg = get_config(request)
+def sign_out_other_sessions(request: Request, conn: RealDbDep) -> SignOutOthersResponse:
+    cfg = get_real_config(request)
     sess = require_full_session(request, conn, cfg)
     return SignOutOthersResponse(signed_out=revoke_other_sessions(conn, sess.row_id))
 
 
 @router.delete("/api/settings/sessions/{session_id}", tags=["settings"])
-def sign_out_session(session_id: int, request: Request, conn: DbDep) -> dict:
-    cfg = get_config(request)
+def sign_out_session(session_id: int, request: Request, conn: RealDbDep) -> dict:
+    cfg = get_real_config(request)
     sess = require_full_session(request, conn, cfg)
     if session_id == sess.row_id:
         raise HTTPException(
@@ -377,24 +379,24 @@ def sign_out_session(session_id: int, request: Request, conn: DbDep) -> dict:
 
 
 @router.get("/api/settings/recovery-key", response_model=RecoveryKeyStatusDto, tags=["settings"])
-def get_recovery_key_status(request: Request, conn: DbDep) -> RecoveryKeyStatusDto:
-    cfg = get_config(request)
+def get_recovery_key_status(request: Request, conn: RealDbDep) -> RecoveryKeyStatusDto:
+    cfg = get_real_config(request)
     require_full_session(request, conn, cfg)
     return RecoveryKeyStatusDto(**recovery_key_status(conn))
 
 
 @router.post("/api/settings/recovery-key", response_model=RecoveryKeyCreatedResponse, tags=["settings"])
-def post_recovery_key(request: Request, conn: DbDep) -> RecoveryKeyCreatedResponse:
+def post_recovery_key(request: Request, conn: RealDbDep) -> RecoveryKeyCreatedResponse:
     """Make a new recovery key; any unused earlier one stops working. Shown once."""
-    cfg = get_config(request)
+    cfg = get_real_config(request)
     require_full_session(request, conn, cfg)
     key, created = regenerate_recovery_key(conn)
     return RecoveryKeyCreatedResponse(recovery_key=key, created_at=created)
 
 
 @router.get("/api/settings/passkeys", response_model=list[PasskeyDto], tags=["settings"])
-def get_passkeys(request: Request, conn: DbDep) -> list[PasskeyDto]:
-    cfg = get_config(request)
+def get_passkeys(request: Request, conn: RealDbDep) -> list[PasskeyDto]:
+    cfg = get_real_config(request)
     require_full_session(request, conn, cfg)
     rows = conn.execute(
         "SELECT id, label, created_at, last_used_at FROM webauthn_credentials ORDER BY id DESC"
@@ -411,8 +413,8 @@ def get_passkeys(request: Request, conn: DbDep) -> list[PasskeyDto]:
 
 
 @router.delete("/api/settings/passkeys/{cred_id}", tags=["settings"])
-def delete_passkey(cred_id: int, request: Request, conn: DbDep) -> dict:
-    cfg = get_config(request)
+def delete_passkey(cred_id: int, request: Request, conn: RealDbDep) -> dict:
+    cfg = get_real_config(request)
     sess = require_full_session(request, conn, cfg)
     cnt = int(conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0])
     if cnt <= 1:

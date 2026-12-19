@@ -15,7 +15,7 @@ import type { InboxSubTab } from "./pages/InboxPage";
 import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
 import { buildSameOriginUrl } from "./lib/url";
 import { currentFyIst } from "./lib/istDate";
-import { apiJson } from "./lib/api";
+import { apiJson, setApiDataMode } from "./lib/api";
 
 // Each page and the holding panels load only when they are first needed. ECharts loads separately
 // when a chart actually renders (see charts/echartsLoader.ts).
@@ -90,7 +90,7 @@ const LoadingCard: React.FC<{ message: string }> = ({ message }) => (
     <div className="cv-card p-6 text-center space-y-1">
       <div className="text-[13px] font-semibold text-[var(--cv-ink)]">{message}</div>
       <div className="text-[12px] text-[var(--cv-ink-muted)]">
-        Calculating directly from your local SQLite ledger.
+        Calculating directly from your local ledger.
       </div>
     </div>
   </div>
@@ -194,6 +194,37 @@ export const App: React.FC = () => {
   const setBannerError = useCallback((message: string | null) => setBannerErrorState(message), []);
   const { themeMode, resolvedTheme, cycleTheme } = useThemeMode();
   const { auth, loadAuth } = useAuthStatus(setBannerError);
+  const dataMode = auth?.data_mode === "sample" ? "sample" : "real";
+  useEffect(() => {
+    setApiDataMode(dataMode);
+  }, [dataMode]);
+
+  // Another tab or a restart can change the active data set; reload this page if it does so a
+  // stale view never keeps showing the other ledger.
+  useEffect(() => {
+    if (!auth?.authenticated || auth.scope !== "full") return;
+    let stopped = false;
+    const check = async () => {
+      try {
+        const res = await apiJson<{ data_mode: string }>("/api/data-mode");
+        if (!stopped && res.data_mode !== dataMode) {
+          window.location.reload();
+        }
+      } catch {
+        // The next poll or focus event tries again.
+      }
+    };
+    const onFocus = () => void check();
+    const timer = window.setInterval(() => void check(), 1500);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [auth?.authenticated, auth?.scope, dataMode]);
   const {
     meta,
     overview,
@@ -504,6 +535,24 @@ export const App: React.FC = () => {
     [privacy, navigateQualityPath]
   );
 
+  const handleEnterSample = useCallback(async () => {
+    try {
+      await apiJson("/api/sample-data/enter", { method: "POST" });
+      window.location.reload();
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : "Could not open sample data");
+    }
+  }, [setBannerError]);
+
+  const handleLeaveSample = useCallback(async () => {
+    try {
+      await apiJson("/api/sample-data/leave", { method: "POST" });
+      window.location.reload();
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : "Could not leave sample data");
+    }
+  }, [setBannerError]);
+
   const navBadges = useMemo<Partial<Record<NavTab, NavBadge>>>(() => {
     const out: Partial<Record<NavTab, NavBadge>> = {};
     const staleCount = overview?.freshness_chips.filter((c) => c.stale).length || 0;
@@ -548,6 +597,7 @@ export const App: React.FC = () => {
             rpId={auth.rp_id ?? ""}
             webauthnError={auth.webauthn_error ?? null}
             scope={auth.scope}
+            dataMode={dataMode}
             themeMode={themeMode}
             onCycleTheme={cycleTheme}
             onAuthenticated={loadAuth}
@@ -701,6 +751,8 @@ export const App: React.FC = () => {
         }
       }}
       loading={tabLoading}
+      dataMode={dataMode}
+      onLeaveSample={handleLeaveSample}
       rightPanel={activeRightPanel}
     >
       <CommandPalette
@@ -764,6 +816,7 @@ export const App: React.FC = () => {
                 setManualPrefill(null);
                 setManualPanelOpen(true);
               }}
+              onEnterSample={handleEnterSample}
               onNavigate={(nextTab, extra) => {
                 if (extra?.panId) setSelectedPan(extra.panId);
                 if (extra?.instrumentId) setSelectedInstrumentId(extra.instrumentId);
@@ -957,6 +1010,7 @@ export const App: React.FC = () => {
               pans={pans}
               accounts={meta?.accounts || []}
               privacy={privacy}
+              dataMode={dataMode}
               initialSubTab={settingsSubTabRequest ?? undefined}
               onUpdatePreferences={async (prefs, confirmBackupSecondDir = false) => {
                 const res = await apiJson<PreferencesUpdateResponse>("/api/settings/preferences", {

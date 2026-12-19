@@ -310,7 +310,7 @@ export const SettingsSystemTab: React.FC<{
                 {(
                   [
                     ["staleness_cas_days", "CAS statements (days)"],
-                    ["staleness_broker_days", "Zerodha / DPC9 (days)"],
+                    ["staleness_broker_days", "Broker & depository statements (days)"],
                     ["staleness_nav_days", "AMFI NAV feed (days)"],
                     ["staleness_bhavcopy_days", "NSE Bhavcopy (days)"],
                   ] as const

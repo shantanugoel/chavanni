@@ -89,7 +89,14 @@ export const InboxJobsTab: React.FC<{
                   </tr>
                 </thead>
                 <tbody>
-                  {jobs.map((r) => (
+                  {jobs.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
+                        No sync or backup runs yet. Use Run now above, or let the scheduler run them
+                        at the times set in Settings.
+                      </td>
+                    </tr>
+                  ) : jobs.map((r) => (
                     <tr key={r.id}>
                       <td className="font-mono-code font-semibold">{r.job_name}</td>
                       <td>

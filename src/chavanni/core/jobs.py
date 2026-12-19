@@ -495,6 +495,10 @@ def run_job(config: Config, job_name: str) -> JobResult:
     """Execute a registered job under non-blocking flock and record job_runs row."""
     if job_name not in JOBS:
         raise KeyError(f"Unknown job '{job_name}'. Available: {', '.join(sorted(JOBS))}")
+    if config.sample_mode and job_name != "backup":
+        raise RuntimeError(
+            "Feeds and sync jobs do not run for sample data; sample mode makes no network requests."
+        )
 
     config.ensure_dirs()
     lock_path: Path = config.locks_dir / f"{job_name}.lock"

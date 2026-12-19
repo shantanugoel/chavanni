@@ -33,6 +33,11 @@ export const HoldingsEventsTab: React.FC<{
           <LedgerTable
             data={filteredEvents}
             columns={eventColumns}
+            emptyMessage={
+              evFilter === "all"
+                ? "No transactions yet. Imported statements and manual entries will be listed here as buys, sells, dividends and contributions."
+                : "No transactions match this filter."
+            }
             getRowId={(r) => r.id}
             numericColumnIds={["quantity", "price", "amount"]}
             onRowClick={(e) => onSelectInstrument(e.instrument_id)}

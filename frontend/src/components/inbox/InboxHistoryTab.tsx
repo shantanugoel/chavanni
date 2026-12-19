@@ -4,6 +4,7 @@ import { formatIst } from "../../lib/istDate";
 import type { ImportFileDto, UndoDecisionDto } from "../../lib/inbox";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { InboxErrorBanner } from "./InboxErrorBanner";
+import { sourceKindLabel } from "../../lib/sourceLabels";
 
 export const InboxHistoryTab: React.FC<{
   s: InboxImportState;
@@ -57,7 +58,8 @@ export const InboxHistoryTab: React.FC<{
                 {imports.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="text-center py-6 text-[var(--cv-ink-muted)]">
-                      No statements imported yet. Drop a CAS PDF or Zerodha tradebook above.
+                      No statements imported yet. Import a CAS PDF or broker tradebook above and it
+                      will be listed here with what it added and an option to reverse it.
                     </td>
                   </tr>
                 ) : (
@@ -65,7 +67,7 @@ export const InboxHistoryTab: React.FC<{
                     <tr key={imp.id}>
                       <td className="font-mono-code">#{imp.id}</td>
                       <td className="font-semibold">{imp.filename}</td>
-                      <td>{imp.source_kind}</td>
+                      <td>{sourceKindLabel(imp.source_kind)}</td>
                       <td className="font-mono-code text-[12px]">
                         {formatIst(imp.imported_at)}
                       </td>

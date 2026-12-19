@@ -59,6 +59,8 @@ export interface AppShellProps {
   themeMode: ThemeMode;
   onCycleTheme: () => void;
   onLogout: () => void;
+  dataMode?: "real" | "sample";
+  onLeaveSample?: () => void | Promise<void>;
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
   badges?: Partial<Record<NavTab, NavBadge>>;
@@ -126,6 +128,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   themeMode,
   onCycleTheme,
   onLogout,
+  dataMode = "real",
+  onLeaveSample,
   onOpenCommandPalette,
   onOpenShortcuts,
   badges = {},
@@ -244,7 +248,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
           <div className="flex items-center gap-1.5 px-1 text-[11px] text-[var(--cv-ink-muted)]">
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--cv-gain)] shrink-0" />
-            <span>Local-first · SQLite WAL</span>
+            <span>Local-first · saved on this computer</span>
           </div>
         </div>
       </aside>
@@ -379,6 +383,32 @@ export const AppShell: React.FC<AppShellProps> = ({
             />
           )}
         </header>
+
+        {dataMode === "sample" && (
+          <div
+            role="status"
+            aria-label="Sample data"
+            className="px-3 sm:px-6 py-2 border-b border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[12.5px] text-[var(--cv-ink)] flex flex-wrap items-center justify-between gap-2"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--cv-gold)] text-[var(--cv-surface)] text-[11px] font-semibold uppercase tracking-wider">
+                Sample data
+              </span>
+              <span className="text-[var(--cv-ink-muted)]">
+                Made-up numbers in a separate database. Your real ledger is unchanged; feeds and
+                scheduled jobs do not run.
+              </span>
+            </div>
+            <button
+              type="button"
+              title="Leave sample data and delete the sample database"
+              onClick={() => void onLeaveSample?.()}
+              className="shrink-0 px-3 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold hover:border-[var(--cv-accent)]"
+            >
+              Leave
+            </button>
+          </div>
+        )}
 
         {/* Mobile Asset Bucket Strip (<640px) when in portfolio scope */}
         {showScopeBar && (

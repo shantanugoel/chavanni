@@ -1,5 +1,5 @@
 import { Download } from "lucide-react";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
 import { InfoTip } from "../components/common/InfoTip";
 import { PanText } from "../components/common/PanText";
@@ -64,6 +64,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   const [expandedSaleKey, setExpandedSaleKey] = useState<string | null>(null);
   const [expandedIncomeKey, setExpandedIncomeKey] = useState<number | null>(null);
   const [expandedSpecKey, setExpandedSpecKey] = useState<string | null>(null);
+  // With exactly one person, a person is required here and there is nothing to choose.
+  // The Family scope option and picker stay wherever multiple people exist.
+  useEffect(() => {
+    if (!selectedPan && pans.length === 1) {
+      onSelectPan(pans[0].pan_id);
+    }
+  }, [pans, selectedPan, onSelectPan]);
   const scopedPan = panById(pans, selectedPan);
   const scopeName = scopedPan ? maskPanText(scopedPan.label) : "this PAN";
 
@@ -388,7 +395,35 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         />
       )}
 
-      {tab !== "income" && !selectedPan && (
+      {tab !== "income" && !selectedPan && pans.length === 0 && (
+        <div className="cv-card p-6 max-w-2xl space-y-3">
+          <h2 className="font-serif-display text-[24px] leading-tight text-[var(--cv-ink)]">
+            No family members yet
+          </h2>
+          <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
+            This page shows realized gains, tax harvesting options and the Schedule 112A export for
+            one person at a time. Import a statement to add your first PAN, or add a PAN in
+            Settings → Family &amp; PANs; then the gains, tax estimate and disposals for the
+            financial year will appear here.
+          </p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            <a
+              href="#inbox"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+            >
+              Import statements
+            </a>
+            <a
+              href="#settings?tab=family"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[13px] font-semibold hover:border-[var(--cv-accent)]"
+            >
+              Add a PAN in Settings
+            </a>
+          </div>
+        </div>
+      )}
+
+      {tab !== "income" && !selectedPan && pans.length > 0 && (
         <TaxPanPicker
           pans={pans}
           selectedFy={selectedFy}

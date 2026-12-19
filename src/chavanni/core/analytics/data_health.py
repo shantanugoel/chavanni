@@ -88,7 +88,7 @@ SOURCE_LABELS: dict[str, str] = {
     "cas_nsdl": "NSDL Demat CAS",
     "cas_cdsl": "CDSL Demat CAS",
     "zerodha_tradebook": "Zerodha tradebook",
-    "cdsl_dpc9": "CDSL Easi DPC9",
+    "cdsl_dpc9": "CDSL Easi transaction file",
     "chavanni_csv": "Chavanni CSV",
 }
 

@@ -340,6 +340,11 @@ export const HoldingsPositionsTab: React.FC<{
         <LedgerTable
           data={filteredHoldings}
           columns={posColumns}
+          emptyMessage={
+            holdings.length === 0
+              ? "No holdings yet. Import a statement or add a transaction to see positions here, with units, cost, value and returns."
+              : "No holdings match this filter."
+          }
           getRowId={(r) => r.instrument_id}
           selectedRowId={selectedInstrumentId}
           numericColumnIds={[

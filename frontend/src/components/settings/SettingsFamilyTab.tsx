@@ -97,7 +97,14 @@ export const SettingsFamilyTab: React.FC<{
                   </tr>
                 </thead>
                 <tbody>
-                  {pans.map((p) => (
+                  {pans.length === 0 ? (
+                    <tr>
+                      <td colSpan={3} className="text-center py-5 text-[var(--cv-ink-muted)]">
+                        No family members yet. Import a statement or add a PAN above; each person
+                        will be listed here with their PAN and label.
+                      </td>
+                    </tr>
+                  ) : pans.map((p) => (
                     <tr key={p.pan_id}>
                       <td className="font-semibold">
                         <PanText pan={p.pan} privacy={privacy} />
@@ -120,7 +127,7 @@ export const SettingsFamilyTab: React.FC<{
           </div>
 
           <div className="cv-card p-5 space-y-3">
-            <h2 className="text-[15px] font-semibold">Accounts &amp; Folios PAN Routing</h2>
+            <h2 className="text-[15px] font-semibold">Accounts &amp; Folios: who owns what</h2>
             <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
               <table className="cv-ledger-table">
                 <thead>
@@ -133,7 +140,14 @@ export const SettingsFamilyTab: React.FC<{
                   </tr>
                 </thead>
                 <tbody>
-                  {accounts.map((a) => (
+                  {accounts.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="text-center py-5 text-[var(--cv-ink-muted)]">
+                        No accounts or folios yet. Import a statement or add a holding to create one;
+                        you can change which person owns each account here.
+                      </td>
+                    </tr>
+                  ) : accounts.map((a) => (
                     <tr key={a.id}>
                       <td>{a.kind}</td>
                       <td className="font-semibold">{a.institution}</td>

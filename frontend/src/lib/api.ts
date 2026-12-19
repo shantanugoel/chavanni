@@ -1,5 +1,12 @@
 /** Fetch JSON and carry structured API errors (including 409 shortfall bodies) to forms. */
 
+let currentDataMode: "real" | "sample" = "real";
+
+/** Remember which data set the page is showing so a leftover tab cannot write after a switch. */
+export function setApiDataMode(mode: string): void {
+  currentDataMode = mode === "sample" ? "sample" : "real";
+}
+
 export interface Shortfall {
   instrument_id: number;
   instrument_name: string;
@@ -33,7 +40,11 @@ export class ApiError extends Error {
 }
 
 export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const headers = new Headers(init?.headers);
+  if (url.startsWith("/api/") && !headers.has("X-Chavanni-Data-Mode")) {
+    headers.set("X-Chavanni-Data-Mode", currentDataMode);
+  }
+  const res = await fetch(url, { ...init, headers });
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     let body: unknown = null;

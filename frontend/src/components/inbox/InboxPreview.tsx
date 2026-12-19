@@ -4,6 +4,7 @@ import { maskPan, panOptionLabel } from "../../lib/pan";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import type { AccountDto, PanDto } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
+import { sourceKindLabel } from "../../lib/sourceLabels";
 
 export const InboxPreview: React.FC<{
   s: InboxImportState;
@@ -59,7 +60,7 @@ export const InboxPreview: React.FC<{
                   >
                     {committableItems.length === 0
                       ? batchItems.some((it) => it.preview?.already_imported)
-                        ? "Already imported (idempotent)"
+                        ? "Already imported"
                         : "Nothing to commit"
                       : unansweredTotal > 0
                       ? `Answer ${unansweredTotal} question${unansweredTotal === 1 ? "" : "s"} first`
@@ -74,7 +75,7 @@ export const InboxPreview: React.FC<{
 
               {mergedAccounts.length > 0 && (
                 <div className="space-y-2">
-                  <h3 className="text-[13px] font-semibold">Account PAN routing</h3>
+                  <h3 className="text-[13px] font-semibold">Whose account is this?</h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {mergedAccounts.map((acc) => {
                       const isCustom = !!customPanAccounts[acc.account_key] || pans.length === 0;
@@ -276,7 +277,7 @@ export const InboxPreview: React.FC<{
                           </span>
                           {prev && (
                             <span className="text-[11px] text-[var(--cv-ink-muted)]">
-                              {prev.source_kind} · +{prev.new_count} new
+                              {sourceKindLabel(prev.source_kind)} · +{prev.new_count} new
                               {prev.settles_count > 0 ? `, ≈ ${prev.settles_count} settle trades` : ""}
                               {prev.question_count > 0 ? `, ? ${prev.question_count} to answer` : ""}, ={" "}
                               {prev.duplicate_count} dup, ! {prev.conflict_count} conflict
