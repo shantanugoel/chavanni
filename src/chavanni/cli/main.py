@@ -191,21 +191,19 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
     try:
-        cfg = Config.load()
-    except ConfigError as exc:
+        if args.command == "export-openapi":
+            cfg = Config.load()
+        else:
+            # Resolve the paths without reading config.toml first: a killed restore may have left a
+            # damaged config.toml from the backup in place, and the undo must run before it is read.
+            from chavanni.core.db.atomic_restore import recover_restore_journal
+
+            cfg = Config.load_paths()
+            recover_restore_journal(cfg)
+            cfg = Config.load()  # the recovery may have put another config.toml in place
+    except (RestoreError, ConfigError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
-
-    if args.command != "export-openapi":
-        # An interrupted restore is finished or undone before anything opens the database.
-        from chavanni.core.db.atomic_restore import recover_restore_journal
-
-        try:
-            if recover_restore_journal(cfg):
-                cfg = Config.load()  # the recovery may have put another config.toml in place
-        except (RestoreError, ConfigError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            raise SystemExit(1) from exc
 
     if args.command == "restore":
         if is_encrypted_full_backup_file(args.file):
