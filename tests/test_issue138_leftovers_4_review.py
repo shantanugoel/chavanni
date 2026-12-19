@@ -942,16 +942,21 @@ def test_depository_number_fund_entry_is_never_a_folio_and_is_not_counted_twice(
     conn.close()
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("Main", "Main"), ("मेरा खाता", "पिताजी"), ("मेरा खाता", "मेरा खाता"), ("A-1", "A1"), ("1", "1")],
+)
 @pytest.mark.parametrize("mode", ["one_file", "zerodha_first", "groww_first"])
-def test_csv_fund_rows_with_different_institutions_are_two_accounts(tmp_path: Path, mode: str) -> None:
+def test_csv_fund_rows_with_different_institutions_are_two_accounts(
+    tmp_path: Path, mode: str, first: str, second: str
+) -> None:
     cfg, conn = t153.setup(tmp_path)
     rows = [
         ("F1", PAN, "mutual_fund", FUND_ISIN, "PPFAS", "Made Up Fund", "BUY", "2025-01-10", "10", "50", "500", "0", "Zerodha"),
         ("Main", PAN, "mutual_fund", FUND_ISIN, "PPFAS", "Made Up Fund", "BUY", "2025-02-10", "10", "100", "1000", "0", "Groww"),
         ("Main", PAN, "mutual_fund", FUND_ISIN, "PPFAS", "Made Up Fund", "SELL", "2026-06-10", "10", "120", "1200", "0", "Groww"),
     ]
-    # Account names must be Main for both rows in the finding.
-    rows[0] = ("Main", *rows[0][1:])
+    rows = [(name, *row[1:]) for name, row in zip((first, second, second), rows, strict=True)]
     if mode == "one_file":
         t153.import_file(conn, cfg, _fund_csv_bytes(rows), "institutions.csv", pan=PAN)
     elif mode == "zerodha_first":
@@ -973,6 +978,29 @@ def test_csv_fund_rows_with_different_institutions_are_two_accounts(tmp_path: Pa
         D("0"),
     )
     assert cost_left == D("500")
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "accounts"),
+    [
+        ("मेरा खाता", "पिताजी", 2),
+        ("மணி", "മണി", 2),
+        ("A-1", "A1", 2),
+        ("मेरा खाता", "मेरा  खाता", 1),
+        ("My Funds", "my funds", 1),
+        ("1208160012345678", "12081600-12345678", 1),
+        ("1234567/8", "1234567 / 8", 1),
+    ],
+)
+def test_names_without_an_institution_are_compared_as_text(
+    tmp_path: Path, first: str, second: str, accounts: int
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    with t153.client_for(cfg, conn) as client:
+        for name, day in ((first, "2025-01-10"), (second, "2025-02-10")):
+            assert _fund_manual(client, account=name, qty="10", day=day).status_code == 200
+    assert len(t153.active_accounts(conn)) == accounts
     conn.close()
 
 
@@ -1131,6 +1159,37 @@ def test_other_merger_xirr_review_cases(mode: str) -> None:
             assert "corporate_action_side" in left.reasons[bb]
         else:
             assert totals.xirr.rate_pct == D("8.4"), (mode, totals.xirr.rate_pct, left.reasons)
+
+
+@pytest.mark.parametrize("own_purchase", [False, True])
+@pytest.mark.parametrize("mode", ["linked", "two_rows", "five_days"])
+def test_xirr_of_a_fund_merged_twice_is_not_a_loss(mode: str, own_purchase: bool) -> None:
+    """Every price stays 10, so the return is 0.0 whichever funds are left out."""
+    b = t130.LedgerBook(as_of="2026-12-19")
+    folio = b.account("F1", kind="mf_folio", institution="CAMS")
+    x, a, bb, c = (
+        b.instrument("mutual_fund", name, f"INF000T0940{n}")
+        for n, name in enumerate(("Fund X", "Fund A", "Fund B", "Fund C"))
+    )
+    for inst in (x, a):
+        b.event("BUY", "2019-01-01", "100", "1000", acc=folio, inst=inst, price="10")
+    if own_purchase:
+        b.event("BUY", "2022-01-03", "50", "500", acc=folio, inst=bb, price="10")
+    b.event("SWITCH_OUT_MERGER", "2021-06-01", "100", "1000", acc=folio, inst=a)
+    b.event("SWITCH_IN_MERGER", "2021-06-01", "100", "1000", acc=folio, inst=bb)
+    total = 150 if own_purchase else 100
+    b.event("SWITCH_OUT_MERGER", "2024-06-03", str(total), str(total * 10), acc=folio, inst=bb)
+    day = "2024-06-08" if mode == "five_days" else "2024-06-03"
+    for units in (total - 40, 40) if mode == "two_rows" else (total,):
+        b.event("SWITCH_IN_MERGER", day, str(units), str(units * 10), acc=folio, inst=c)
+    b.price(x, "2026-12-19", "10")
+    b.price(c, "2026-12-19", "10")
+    ledger = b.ledger()
+    totals = portfolio_totals(ledger, compute_holdings(ledger, pan=t130.PAN), pan=t130.PAN)
+    left = returns_left_out(ledger, pan=t130.PAN)
+    assert totals.xirr.rate_pct == D("0.0"), left.reasons
+    if mode != "linked":
+        assert {a, bb, c} <= set(left.reasons)
 
 
 # --------------------------------------------------------------------------------------

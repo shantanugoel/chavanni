@@ -25,7 +25,7 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.secrets import mask_pan
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
-_FOLIO_NUMBER_RE = re.compile(r"^\s*\d+\s*(?:/\s*\d+)?\s*$")
+_FOLIO_NUMBER_RE = re.compile(r"^\s*(?:\d{5,}|\d+\s*/\s*\d+)\s*$")
 
 
 def is_depository_number(text: str) -> bool:
@@ -34,7 +34,11 @@ def is_depository_number(text: str) -> bool:
 
 
 def is_folio_number(text: str) -> bool:
-    """Whether typed account text is a folio number: digits, optionally with a /suffix."""
+    """Whether typed account text is a folio number: five or more digits, or digits/suffix.
+
+    One person's folio number means one folio whatever institution is typed with it. A shorter
+    number, such as "1", is a name like any other.
+    """
     return not is_depository_number(text) and bool(_FOLIO_NUMBER_RE.match(str(text or "")))
 
 
@@ -73,33 +77,26 @@ def normalize_reported_account(kind: str, external_id: str) -> str:
     return external_id
 
 
-def _lookup_number_key(kind: str, value: str) -> str | None:
-    """Compare a typed account number the same way for a folio and a broker account.
+def _same_typed_account(kind: str, own: str, typed: str) -> str | None:
+    """"exact" or "similar" when typed text means the account stored as `own`, else None.
 
-    Spaces, dashes, slashes and case are ignored, and leading zeros are dropped from the number
-    (both parts of a folio), as the folio helpers do.
+    A name is compared as text. Only numbers are compared without separators: folio numbers, and
+    account numbers with at least eight digits. "similar" is a number equal only after dropping
+    leading zeros.
     """
-    text = str(value or "").strip()
-    if not text:
-        return None
+    if " ".join(own.split()).casefold() == " ".join(typed.split()).casefold():
+        return "exact"
     if kind == "mf_folio":
-        parts = folio_parts(normalize_folio(text))
-        if parts is None:
+        parts = folio_parts(normalize_folio(own))
+        if parts is None or parts != folio_parts(normalize_folio(typed)):
             return None
-        return f"{parts[0]}/{parts[1]}" if parts[1] else parts[0]
-    compact = normalize_demat_id(text)
-    if not compact:
+        return "exact" if normalize_folio_key(own) == normalize_folio_key(typed) else "similar"
+    if any(sum(ch.isdigit() for ch in text) < 8 for text in (own, typed)):
         return None
-    if compact[:1].isdigit():
-        compact = compact.lstrip("0") or "0"
-    return compact
-
-
-def _number_is_exact(kind: str, own: str, typed: str) -> bool:
-    """Whether a typed number is exactly the stored one (not only equal after dropping zeros)."""
-    if kind == "mf_folio":
-        return normalize_folio_key(own) == normalize_folio_key(typed)
-    return normalize_demat_id(own) == normalize_demat_id(typed)
+    own_number, typed_number = normalize_demat_id(own), normalize_demat_id(typed)
+    if own_number == typed_number:
+        return "exact"
+    return "similar" if own_number.lstrip("0") == typed_number.lstrip("0") else None
 
 
 def broker_external_id(client_id: str | None, *, prefix: str, fallback: str) -> str:
@@ -226,7 +223,8 @@ def _own_manual_account_by_name(
             row_kind = str(row["kind"])
             if row_kind == "mf_folio" and typed_depository:
                 continue
-            if _lookup_number_key(row_kind, own) != _lookup_number_key(row_kind, typed):
+            same = _same_typed_account(row_kind, own, typed)
+            if same is None:
                 continue
             if (
                 not typed_depository
@@ -235,7 +233,7 @@ def _own_manual_account_by_name(
                 and _institution_key(row["institution"]) != wanted_institution
             ):
                 continue
-            found.append((row, _number_is_exact(row_kind, own, typed)))
+            found.append((row, same == "exact"))
     exact_rows = [row for row, exact in found if exact]
     if exact_rows:
         rows = exact_rows
