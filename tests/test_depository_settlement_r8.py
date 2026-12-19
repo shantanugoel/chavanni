@@ -520,17 +520,19 @@ def test_r8_single_account_bonus_offmarket_transfer_lot_order_independent(env) -
     units_now, cost_basis, cost_known, open_lots, stcg, tax, complete, incomplete, _rows, _rec = outcomes[0]
     assert units_now == Decimal("8")
     assert cost_known is False
+    # The transfer-in lot joins the FIFO queue on its credit date (20 Apr 2025, Circular 768),
+    # after the 10 Apr bonus and off-market rows, even though its original date is 1 Apr.
     assert open_lots == [
-        ("2025-04-10", Decimal("3"), True, True, Decimal("0")),
-        ("2025-04-10", Decimal("5"), False, False, Decimal("0")),
+        ("2025-04-01", Decimal("5"), True, True, Decimal("5000")),
+        ("2025-04-10", Decimal("3"), False, False, Decimal("0.0")),
     ]
-    # Contents rule: on the same day "Bonus Issue" sorts before "Off-Market Transfer", so the
-    # seven sold units are 5 from the 1-Apr transfer (cost ₹5,000) + 2 bonus units (cost ₹0).
-    # STCG = 7 × ₹1,500 - ₹5,000 = ₹5,500; every sold lot has known cost.
-    assert stcg == Decimal("5500.00")
-    assert tax == Decimal("1100.00")
-    assert complete is True
-    assert incomplete == []
+    # On 10 Apr "Bonus Issue" sorts before "Off-Market Transfer", so the seven sold units are
+    # 5 bonus units (cost ₹0) + 2 unknown-cost off-market units (incomplete): STCG on the known
+    # 5 units is 5 × ₹1,500 = ₹7,500; the 2 unknown units stay out of totals.
+    assert stcg == Decimal("7500.00")
+    assert tax == Decimal("1500.00")
+    assert complete is False
+    assert incomplete == [(Decimal("2"), "None", ("cost_unknown", "purchase_date_unknown"))]
     assert cost_basis is None
 
 
