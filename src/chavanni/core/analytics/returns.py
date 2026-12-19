@@ -1035,9 +1035,8 @@ def _portfolio_totals_impl(
         )
     tax_invested = sum(
         (
-            h.tax_cost_basis
+            h.tax_cost_basis if h.tax_cost_basis is not None else h.cost_basis
             for h in eligible
-            if getattr(h, "tax_cost_basis", None) is not None
         ),
         ZERO,
     )
