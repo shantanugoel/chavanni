@@ -801,7 +801,9 @@ def create_mcp_server(
                                 {
                                     "settles_into_account_id": links.info(a.id).demat_id,
                                     "settles_into_label": (
-                                        links.label(links.info(a.id).demat_id)
+                                        "A demat that isn't in Chavanni"
+                                        if links.info(a.id).source == "outside"
+                                        else links.label(links.info(a.id).demat_id)
                                         if links.info(a.id).demat_id is not None
                                         else None
                                     ),
@@ -811,6 +813,10 @@ def create_mcp_server(
                                         for cid in links.holder_demats(a.id)
                                     ],
                                     "stored_link_account_id": ledger.account_links.get(a.id),
+                                    "stored_link_outside_demat": bool(
+                                        a.id in ledger.account_links
+                                        and ledger.account_links[a.id] is None
+                                    ),
                                     "proven_link_account_id": links.proven_demat(a.id),
                                     "proven_link_label": (
                                         links.label(proven)

@@ -1,16 +1,17 @@
 -- Schema v10: which demat account a broker account settles into (issue #154).
 --
--- One row per broker account, the person's own choice. Proven and single-demat links are worked
--- out when needed and never stored here. The table can also name a fund folio as the target later
+-- One row per broker account, the person's own choice (a demat account, or NULL for a demat that
+-- isn't in Chavanni). Proven and single-demat links are worked out when needed and never stored. The table can also name a fund folio as the target later
 -- (issue #138); only broker to demat is offered now and validation lives in one place.
 -- A link is dropped when either account is superseded or changes owner, so it is asked again.
 -- Changes are recorded as user actions (`kind = 'link'`), so they survive undo and re-import.
 
 CREATE TABLE account_links (
     account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
-    holds_in_account_id INTEGER NOT NULL REFERENCES accounts(id),
+    -- NULL means the person chose a demat that isn't in Chavanni (the broker's own queue).
+    holds_in_account_id INTEGER REFERENCES accounts(id),
     created_at TEXT NOT NULL,
-    CHECK (account_id <> holds_in_account_id)
+    CHECK (holds_in_account_id IS NULL OR account_id <> holds_in_account_id)
 ) STRICT;
 
 CREATE INDEX idx_account_links_target ON account_links(holds_in_account_id);

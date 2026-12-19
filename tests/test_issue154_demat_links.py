@@ -214,7 +214,6 @@ def test_account_link_is_recorded_validated_and_round_trips_through_archive(tmp_
         (set_cell("holds_in_account_id", str(broker_b)), "demat"),
         (set_cell("account_id", str(demat_a)), "broker"),
         (set_cell("account_id", "999999"), "unknown"),
-        (set_cell("holds_in_account_id", ""), "whole number"),
     ]
     for mutated, message in bad:
         data = mutated(archive)

@@ -46,7 +46,10 @@ export interface SettingsPageProps {
   onRevokeMcpToken: (id: number) => Promise<void>;
   onUpsertPan: (pan: string, label: string, isPrimary: boolean) => Promise<void>;
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
-  onSetAccountLink: (accountId: number, dematAccountId: number | null) => Promise<void>;
+  onSetAccountLink: (
+    accountId: number,
+    dematAccountId: number | "outside" | null
+  ) => Promise<void>;
   /** Resolves to how many other sessions were signed out with the passkey. */
   onDeletePasskey: (id: number) => Promise<number>;
   onSignOutSession: (id: number) => Promise<void>;

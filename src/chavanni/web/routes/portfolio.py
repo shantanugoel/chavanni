@@ -248,7 +248,9 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                 status=r["status"],
                 settles_into_account_id=link_info.demat_id if broker and link_info else None,
                 settles_into_label=(
-                    links.label(link_info.demat_id)
+                    "A demat that isn't in Chavanni"
+                    if broker and link_info and link_info.source == "outside"
+                    else links.label(link_info.demat_id)
                     if broker and link_info and link_info.demat_id is not None
                     else None
                 ),
@@ -259,6 +261,11 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                 ],
                 stored_link_account_id=(
                     ledger.account_links.get(int(r["id"])) if broker else None
+                ),
+                stored_link_outside_demat=bool(
+                    broker
+                    and int(r["id"]) in ledger.account_links
+                    and ledger.account_links[int(r["id"])] is None
                 ),
                 proven_link_account_id=(
                     links.proven_demat(int(r["id"])) if broker else None

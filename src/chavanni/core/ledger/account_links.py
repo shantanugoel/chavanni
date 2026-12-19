@@ -34,6 +34,7 @@ LINK_UNVERIFIED_HOLDING_REASON = (
     "This holding's cost may depend on shares from another demat. "
     "Choose the demat of {broker} in Settings."
 )
+OUTSIDE_DEMAT_LABEL = "A demat that isn't in Chavanni"
 
 
 def account_role(acc: Account) -> str:
@@ -80,16 +81,25 @@ class LinkInfo:
 
     account_id: int
     demat_id: int | None
-    source: str | None  # "user" | "files" | "only" | None
+    source: str | None  # "user" | "files" | "only" | "outside" | None
     possible_demats: tuple[int, ...] = ()
+    outside_possible: bool = False
 
     @property
     def known(self) -> bool:
-        return self.demat_id is not None
+        return self.demat_id is not None or self.source == "outside"
+
+    @property
+    def outside(self) -> bool:
+        return self.source == "outside"
 
     @property
     def unknown(self) -> bool:
-        return self.demat_id is None and len(self.possible_demats) > 1
+        return (
+            self.demat_id is None
+            and self.source is None
+            and len(self.possible_demats) + (1 if self.outside_possible else 0) > 1
+        )
 
 
 class AccountLinks:
@@ -104,6 +114,7 @@ class AccountLinks:
         self.forced = dict(forced) if forced else {}
         self._proven: dict[int, int] | None = None
         self._demats: dict[str, tuple[int, ...]] | None = None
+        self._brokers: dict[str, tuple[int, ...]] | None = None
         self._info: dict[int, LinkInfo] = {}
         self._labels: dict[int, str] = {}
         self._reasons: dict[int, str] = {}
@@ -122,6 +133,20 @@ class AccountLinks:
                 for owner, accs in grouped.items()
             }
         return self._demats.get(pan, ())
+
+    def _brokers_for(self, pan: str | None) -> tuple[int, ...]:
+        if not pan:
+            return ()
+        if self._brokers is None:
+            grouped: dict[str, list[Account]] = defaultdict(list)
+            for acc in self.ledger.accounts.values():
+                if acc.owner_pan and account_role(acc) == "broker" and _live(acc):
+                    grouped[acc.owner_pan].append(acc)
+            self._brokers = {
+                owner: tuple(a.id for a in sorted(accs, key=_account_key))
+                for owner, accs in grouped.items()
+            }
+        return self._brokers.get(pan, ())
 
     def _proven_links(self) -> dict[int, int]:
         if self._proven is not None:
@@ -189,11 +214,14 @@ class AccountLinks:
         self._proven = proven
         return proven
 
-    def _stored(self, broker: Account) -> int | None:
-        target = self.ledger.account_links.get(broker.id)
+    def _stored(self, broker: Account) -> tuple[bool, int | None]:
+        """(a stored row exists, its demat id or None for a demat outside Chavanni)."""
+        if broker.id not in self.ledger.account_links:
+            return False, None
+        target = self.ledger.account_links[broker.id]
         if target is None:
-            return None
-        demat = self.ledger.accounts.get(target)
+            return True, None
+        demat = self.ledger.accounts.get(int(target))
         if (
             not _live(demat)
             or demat is None
@@ -201,8 +229,8 @@ class AccountLinks:
             or not broker.owner_pan
             or demat.owner_pan != broker.owner_pan
         ):
-            return None
-        return demat.id
+            return False, None
+        return True, demat.id
 
     def info(self, account_id: int) -> LinkInfo:
         cached = self._info.get(account_id)
@@ -221,23 +249,39 @@ class AccountLinks:
         candidates = self._demats_for(acc.owner_pan)
         if account_id in self.forced:
             value = self.forced[account_id]
-            if value is not None and value in candidates:
+            if value is None:
+                info = LinkInfo(account_id, None, "outside")
+            elif value in candidates:
                 info = LinkInfo(account_id, value, "user", (value,))
             else:
                 info = LinkInfo(account_id, None, None, candidates)
             self._info[account_id] = info
             return info
-        chosen = self._stored(acc)
-        if chosen is not None:
-            info = LinkInfo(account_id, chosen, "user", (chosen,))
+        has_stored, chosen = self._stored(acc)
+        if has_stored:
+            if chosen is None:
+                info = LinkInfo(account_id, None, "outside")
+            else:
+                info = LinkInfo(account_id, chosen, "user", (chosen,))
         elif (proven := self._proven_links().get(account_id)) is not None:
             info = LinkInfo(account_id, proven, "files", (proven,))
-        elif len(candidates) == 1:
+        elif len(candidates) == 1 and len(self._brokers_for(acc.owner_pan)) == 1:
             info = LinkInfo(account_id, candidates[0], "only", candidates)
         else:
-            info = LinkInfo(account_id, None, None, candidates)
+            outside_possible = len(candidates) == 1 and len(self._brokers_for(acc.owner_pan)) >= 2
+            info = LinkInfo(
+                account_id,
+                None,
+                None,
+                candidates,
+                outside_possible=outside_possible,
+            )
         self._info[account_id] = info
         return info
+
+    def only_queue(self, pan: str | None) -> bool:
+        """True when the person has exactly one demat and exactly one broker in the records."""
+        return len(self._demats_for(pan)) == 1 and len(self._brokers_for(pan)) == 1
 
     def demat_of(self, account_id: int) -> int | None:
         acc = self.ledger.accounts.get(account_id)
@@ -264,7 +308,18 @@ class AccountLinks:
         acc = self.ledger.accounts.get(account_id)
         if acc is None or account_role(acc) != "broker" or not acc.owner_pan:
             return ()
-        return self.info(account_id).possible_demats or self._demats_for(acc.owner_pan)
+        return self.info(account_id).possible_demats
+
+    def possible_choices(self, account_id: int) -> tuple[int | None, ...]:
+        """Every demat choice for a broker: ids, and None for a demat outside Chavanni."""
+        info = self.info(account_id)
+        if info.source == "outside":
+            return (None,)
+        if info.demat_id is not None:
+            return (info.demat_id,)
+        if info.unknown:
+            return tuple(info.possible_demats) + ((None,) if info.outside_possible else ())
+        return tuple(info.possible_demats)
 
     def holder_demats(self, account_id: int) -> tuple[int, ...]:
         """All active demats of the broker account's holder (the choices in Settings)."""
@@ -349,6 +404,8 @@ class AccountLinks:
             if account_role(account) == "demat":
                 return {account.id}
             info = self.info(account.id)
+            if info.outside:
+                return set()
             if info.demat_id is not None:
                 return {info.demat_id}
             return set(info.possible_demats)
@@ -441,8 +498,14 @@ def set_account_link(
     conn: sqlite3.Connection,
     account_id: int,
     holds_in_account_id: int | None,
+    *,
+    outside: bool = False,
 ) -> dict[str, object]:
-    """Store, replace or remove one broker account's demat choice, recorded as a user action."""
+    """Store, replace or remove one broker account's demat choice, recorded as a user action.
+
+    `outside=True` stores a choice of a demat that isn't in Chavanni (the broker's own queue).
+    Passing None without `outside` removes the stored choice.
+    """
     from chavanni.core.db.connect import write_tx
     from chavanni.core.ledger.user_actions import record_user_action
 
@@ -456,8 +519,10 @@ def set_account_link(
     owner = broker["owner_pan"]
     if not owner:
         raise ValueError("Give the broker account an owner PAN before linking it.")
+    if outside and holds_in_account_id is not None:
+        raise ValueError("Choose either a demat account or a demat outside Chavanni, not both.")
     target = None
-    if holds_in_account_id is not None:
+    if not outside and holds_in_account_id is not None:
         target = conn.execute(
             "SELECT * FROM accounts WHERE id = ?", (int(holds_in_account_id),)
         ).fetchone()
@@ -473,23 +538,26 @@ def set_account_link(
         if target["owner_pan"] != owner:
             raise ValueError("Only accounts of the same holder can be linked.")
     now = datetime.now(UTC).isoformat()
+    keep_row = outside or target is not None
     with write_tx(conn):
         conn.execute("DELETE FROM account_links WHERE account_id = ?", (int(account_id),))
-        if target is not None:
+        if keep_row:
             conn.execute(
                 "INSERT INTO account_links (account_id, holds_in_account_id, created_at) "
                 "VALUES (?, ?, ?)",
-                (int(account_id), int(target["id"]), now),
+                (int(account_id), None if outside else int(target["id"]), now),
             )
-        record_user_action(
-            conn,
-            "link",
-            None,
-            {"account_id": int(account_id), "holds_in_account_id": None if target is None else int(target["id"])},
-        )
+        content: dict[str, object] = {
+            "account_id": int(account_id),
+            "holds_in_account_id": None if outside or target is None else int(target["id"]),
+        }
+        if outside:
+            content["outside_demat"] = True
+        record_user_action(conn, "link", None, content)
     return {
         "account_id": int(account_id),
-        "holds_in_account_id": None if target is None else int(target["id"]),
+        "holds_in_account_id": None if outside or target is None else int(target["id"]),
+        "outside_demat": outside,
     }
 
 
@@ -501,8 +569,8 @@ class ShareLinkGroup:
     instruments: frozenset[int]
     # Unknown brokers of the holder with rows of this share group, in account order.
     brokers: tuple[int, ...]
-    # All possible demat assignments for these brokers (empty when too_many).
-    combos: tuple[dict[int, int], ...]
+    # All possible choices for these brokers, demat id or None (outside Chavanni).
+    combos: tuple[dict[int, int | None], ...]
     too_many: bool
 
 
@@ -583,9 +651,10 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
     combinations are counted per holding group, only with the unlinked brokers that have rows
     of that share (or a joined share).
     """
-    # Fast path: with no person having more than one live demat, no link needs choosing.
+    # Fast path: one demat with one broker is the only "only demat" known link; anything with
+    # more than one possible choice for a broker needs the plan.
     demats_by_pan: dict[str, int] = defaultdict(int)
-    brokers_by_pan: set[str] = set()
+    brokers_by_pan: dict[str, int] = defaultdict(int)
     for acc in ledger.accounts.values():
         if not _live(acc) or not acc.owner_pan:
             continue
@@ -593,8 +662,12 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
         if role == "demat":
             demats_by_pan[acc.owner_pan] += 1
         elif role == "broker":
-            brokers_by_pan.add(acc.owner_pan)
-    if not any(demats_by_pan.get(pan, 0) > 1 for pan in brokers_by_pan):
+            brokers_by_pan[acc.owner_pan] += 1
+    if not any(
+        demats_by_pan.get(pan, 0) > 1
+        or (demats_by_pan.get(pan, 0) == 1 and brokers_by_pan[pan] >= 2)
+        for pan in brokers_by_pan
+    ):
         return None
     base = account_links(ledger)
     share_groups = _share_groups(ledger)
@@ -656,7 +729,7 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
         )
         if not brokers:
             continue
-        choices = [base.info(broker_id).possible_demats for broker_id in brokers]
+        choices = [base.possible_choices(broker_id) for broker_id in brokers]
         count = 1
         too_many = False
         for candidates in choices:
@@ -675,10 +748,10 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
                 )
             )
             continue
-        combos: list[dict[int, int]] = []
-        todo: list[dict[int, int]] = [{}]
+        combos: list[dict[int, int | None]] = []
+        todo: list[dict[int, int | None]] = [{}]
         for broker_id, cands in zip(brokers, choices, strict=True):
-            next_todo: list[dict[int, int]] = []
+            next_todo: list[dict[int, int | None]] = []
             for combo in todo:
                 for demat in cands:
                     next_todo.append({**combo, broker_id: demat})

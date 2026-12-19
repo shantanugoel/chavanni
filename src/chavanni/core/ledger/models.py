@@ -770,8 +770,9 @@ class Ledger:
     moved_rows: dict[int, LedgerEvent] = field(default_factory=dict)
     # (account, new share, kind of action, units in the statement, units expected), for Reconcile.
     statement_action_records: tuple[tuple[int, int, str, Decimal, Decimal], ...] = ()
-    # The person's own choice of demat for a broker account (issue #154), broker -> demat.
-    account_links: dict[int, int] = field(default_factory=dict)
+    # The person's own choice for a broker account (issue #154), broker -> demat id, or None for
+    # a demat that isn't in Chavanni (the broker's own queue).
+    account_links: dict[int, int | None] = field(default_factory=dict)
     # Live source rows before depository settlement hid matched rows, by id, and the settlement
     # matches (row event id -> RowMatch). Kept as real fields so copies of the ledger that clear
     # `memo` still know which demat a broker's trades settled into.

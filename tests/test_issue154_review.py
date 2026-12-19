@@ -135,15 +135,28 @@ def test_unknown_link_combinations_are_per_share_and_four_unrelated_brokers_ask_
     assert link_replay_plan(b.ledger(), b.as_of) is None
 
 
-def test_one_demat_skips_the_link_plan_with_any_number_of_brokers():
+def test_only_one_demat_and_one_broker_skips_the_link_plan():
     b = Book()
     b.account("D001", kind="demat", institution="CDSL")
-    brokers = [b.account(f"Z{idx}", kind="broker", institution="Zerodha") for idx in range(5)]
+    b.account("Z001", kind="broker", institution="Zerodha")
     inst = b.instrument()
-    for idx, broker in enumerate(brokers):
-        b.event("BUY", f"2020-01-0{idx + 1}", "10", "100", acc=broker, inst=inst, price="10")
-    b.event("SELL", "2025-06-02", "10", "250", acc=brokers[0], inst=inst, price="25")
+    b.event("BUY", "2020-01-01", "10", "100", acc=2, inst=inst, price="10")
+    b.event("SELL", "2025-06-02", "10", "250", acc=2, inst=inst, price="25")
     assert link_replay_plan(b.ledger(), b.as_of) is None
+
+    # One demat with two or more brokers leaves the unknown brokers with a question.
+    b2 = Book()
+    demat = b2.account("D001", kind="demat", institution="CDSL")
+    brokers = [b2.account(f"Z{idx}", kind="broker", institution="Zerodha") for idx in range(2)]
+    inst2 = b2.instrument()
+    b2.event("BUY", "2020-01-01", "10", "100", acc=demat, inst=inst2, price="10")
+    b2.event("BUY", "2025-01-10", "10", "300", acc=brokers[0], inst=inst2, price="30")
+    b2.event("SELL", "2025-06-02", "10", "500", acc=brokers[0], inst=inst2, price="50")
+    plan = link_replay_plan(b2.ledger(), b2.as_of)
+    assert plan is not None and plan.groups
+    group = plan.groups[0]
+    assert group.brokers == (brokers[0],)
+    assert {c[brokers[0]] for c in group.combos} == {demat, None}
 
 
 def test_unknown_link_holdings_and_returns_use_one_replay_rule_with_checkpoints():
@@ -651,3 +664,206 @@ def test_unknown_link_combinations_are_counted_per_holding_not_person():
     report = realized_gains(ledger, FY, PAN, replay=replay_lots(ledger))
     assert len(report.rows) == 2
     assert all(r.rule_note is None for r in report.rows)
+
+
+# --------------------------------------------------------------------------------------
+# Review round 3: moves keep facts, same-day own-account tie, one-demat/outside choice
+# --------------------------------------------------------------------------------------
+
+
+def _move(book, source: int, target: int, inst: int, day: str, units: str) -> None:
+    detail = {"cost_known": False, "acquired_known": False}
+    book.event("TRANSFER_OUT", day, units, "0", acc=source, inst=inst, detail=detail)
+    book.event("TRANSFER_IN", day, units, "0", acc=target, inst=inst, detail=detail)
+
+
+def test_move_from_broker_to_demat_keeps_cost_and_date():
+    b = Book()
+    d = b.account("D001", kind="demat", institution="CDSL")
+    z = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "10", "100", acc=d, inst=inst, price="10")
+    b.event("BUY", "2024-01-01", "10", "300", acc=z, inst=inst, price="30")
+    _move(b, z, d, inst, "2025-01-01", "10")
+    ledger = b.ledger()
+    rep = replay_lots(ledger)
+    h = compute_holdings(ledger, rep, pan=PAN)[0]
+    assert (h.units, h.cost_basis) == (D("20"), D("400"))
+    b.event("SELL", "2025-06-02", "15", "750", acc=d, inst=inst, price="50")
+    ledger = b.ledger()
+    rep = replay_lots(ledger)
+    report = realized_gains(ledger, FY, PAN, replay=rep)
+    assert sorted((r.units, r.gain) for r in report.rows) == [
+        (D("5"), D("100.00")),
+        (D("10"), D("400.00")),
+    ]
+    assert report.incomplete_rows == []
+
+
+def test_move_to_second_demat_carries_the_linked_queue_lot():
+    b = Book()
+    d1 = b.account("D001", kind="demat", institution="CDSL")
+    d2 = b.account("D002", kind="demat", institution="CDSL")
+    z = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "10", "100", acc=d1, inst=inst, price="10")
+    b.event("BUY", "2024-01-01", "10", "300", acc=z, inst=inst, price="30")
+    _move(b, z, d2, inst, "2025-01-01", "10")
+    b.event("SELL", "2025-06-02", "10", "500", acc=d2, inst=inst, price="50")
+    ledger = b.ledger()
+    ledger.account_links = {z: d1}
+    rep = replay_lots(ledger)
+    report = realized_gains(ledger, FY, PAN, replay=rep)
+    assert [(r.units, r.gain, r.term, r.acq_date) for r in report.rows] == [
+        (D("10"), D("400.00"), "LTCG", date(2020, 1, 1))
+    ]
+
+
+def test_same_day_buy_tie_uses_the_selling_account_first_for_both_entry_orders():
+    for broker_first in (False, True):
+        b = Book()
+        d = b.account("D001", kind="demat", institution="CDSL")
+        z = b.account("Z001", kind="broker", institution="Zerodha")
+        inst = b.instrument()
+        if broker_first:
+            b.event("BUY", "2022-01-03", "10", "200", acc=z, inst=inst, price="20")
+            b.event("BUY", "2022-01-03", "10", "100", acc=d, inst=inst, price="10")
+        else:
+            b.event("BUY", "2022-01-03", "10", "100", acc=d, inst=inst, price="10")
+            b.event("BUY", "2022-01-03", "10", "200", acc=z, inst=inst, price="20")
+        sale = b.event("SELL", "2025-06-02", "10", "500", acc=z, inst=inst, price="50")
+        ledger = b.ledger()
+        report = realized_gains(ledger, FY, PAN, replay=replay_lots(ledger))
+        assert [(r.units, r.gain, r.term) for r in report.rows] == [
+            (D("10"), D("300.00"), "LTCG")
+        ], broker_first
+        assert report.rows[0].rule_note is None and report.rows[0].rule_evidence == "verified"
+        # The simple alternative-link calculator makes the same tie choice.
+        from chavanni.core.ledger.engine import (
+            _prepare_simple_group,
+            _sale_signatures,
+            _simple_link_outcomes,
+        )
+
+        rep = replay_lots(ledger)
+        events = [ev for ev in ledger.events if ev.account_id in (d, z)]
+        prepared = _prepare_simple_group(
+            ledger, ledger.as_of, frozenset({inst}), PAN, events
+        )
+        assert prepared is not None
+        sales_sig, _held = _simple_link_outcomes(
+            ledger, account_links(ledger, use_cache=False), {}, prepared, frozenset({inst}), PAN
+        )
+        assert sales_sig[sale] == _sale_signatures(rep)[sale], broker_first
+
+
+def test_one_demat_two_brokers_is_unknown_and_outside_choice_answers_it(tmp_path):
+    w = World(tmp_path)
+    try:
+        d = _demat(w, PAN_A, "D001")
+        inst = w.instrument(name="Only Ltd", isin="INE000A01011")
+
+        def broker(ext: str, institution: str) -> int:
+            from chavanni.core.db.connect import write_tx
+
+            with write_tx(w.conn):
+                return int(
+                    w.conn.execute(
+                        "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+                        "VALUES ('broker', ?, ?, ?, '2026-01-01')",
+                        (institution, ext, PAN_A),
+                    ).lastrowid
+                )
+
+        z = broker("Z001", "Zerodha")
+        g = broker("G001", "Groww")
+        w.buy(z, inst, "2020-01-01", "10", "100")
+        w.buy(g, inst, "2025-01-10", "10", "300")
+        w.sell(g, inst, "2025-06-02", "10", "500")
+        ledger = load_ledger(w.conn)
+        links = account_links(ledger)
+        info_g = links.info(g)
+        assert info_g.source is None and info_g.unknown
+        assert info_g.possible_demats == (d,)
+        assert links.possible_choices(g) == (d, None)
+        report = realized_gains(ledger, FY, PAN_A, replay=replay_lots(ledger))
+        # Main's figures stay until the person answers; the sale is marked because the local
+        # demat would give the 2020 units (₹400 long-term).
+        assert [(r.units, r.gain, r.term) for r in report.rows] == [
+            (D("10"), D("200.00"), "STCG")
+        ]
+        assert report.rows[0].rule_note and "another demat" in report.rows[0].rule_note
+        assert report.rows[0].rule_evidence == "unverified"
+        held = compute_holdings(ledger, replay_lots(ledger), pan=PAN_A)[0]
+        hq = holding_quality(ledger, held, replay=replay_lots(ledger), pan=PAN_A)
+        assert DEMAT_LINK_UNVERIFIED in {r.code for r in hq.reasons}
+
+        with w.client() as client:
+            pid = w.pan_id(PAN_A)
+            # Choosing "A demat that isn't in Chavanni" is a stored choice, distinct from Not known.
+            r = client.put(
+                f"/api/settings/accounts/{g}/link",
+                json={"holds_in_account_id": "outside"},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
+            meta = client.get("/api/meta").json()
+            row = next(a for a in meta["accounts"] if a["id"] == g)
+            assert row["settles_into_account_id"] is None
+            assert row["settles_into_source"] == "outside"
+            assert row["settles_into_label"] == "A demat that isn't in Chavanni"
+            assert row["stored_link_account_id"] is None
+            assert row["stored_link_outside_demat"] is True
+            # With Groww outside and Zerodha outside as well, figures are main's verified ones.
+            r = client.put(
+                f"/api/settings/accounts/{z}/link",
+                json={"holds_in_account_id": None, "outside_demat": True},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
+            gains = client.get(f"/api/gains?fy=2025-26&pan_id={pid}").json()
+            assert [(x["units"], x["gain"], x["term"]) for x in gains["rows"]] == [
+                ("10.0000", "200.00", "STCG")
+            ]
+            assert gains["rows"][0]["rule_note"] is None
+            # The outside choice survives the ledger archive with a NULL target.
+            from chavanni.core.config import Config
+            from chavanni.core.db.migrate import migrate
+            from chavanni.core.ingest.pipeline import commit_import, preview_import
+            from chavanni.core.ledger_export import export_ledger_archive
+
+            cfg2 = Config.load(
+                data_dir=tmp_path / "archive" / "data",
+                config_dir=tmp_path / "archive" / "cfg",
+            )
+            cfg2.ensure_dirs()
+            migrate(cfg2.db_path)
+            conn2 = connect_rw(cfg2.db_path)
+            try:
+                archive = export_ledger_archive(w.conn)
+                prev = preview_import(conn2, archive, "ledger.zip")
+                commit_import(conn2, cfg2, prev, archive)
+                archived = {
+                    int(r["account_id"]): r["holds_in_account_id"]
+                    for r in conn2.execute("SELECT account_id, holds_in_account_id FROM account_links")
+                }
+                assert archived[g] is None and archived[z] is None
+            finally:
+                conn2.close()
+            # Both in the local demat gives the old queue's units: ₹400 long-term.
+            for account in (g, z):
+                r = client.put(
+                    f"/api/settings/accounts/{account}/link",
+                    json={"holds_in_account_id": d},
+                    headers={"Origin": "https://localhost"},
+                )
+                assert r.status_code == 200, r.text
+            gains = client.get(f"/api/gains?fy=2025-26&pan_id={pid}").json()
+            assert [(x["units"], x["gain"], x["term"]) for x in gains["rows"]] == [
+                ("10.0000", "400.00", "LTCG")
+            ]
+            assert gains["rows"][0]["rule_note"] is None
+        rows = [tuple(r) for r in w.conn.execute("SELECT account_id, holds_in_account_id FROM account_links ORDER BY account_id")]
+        assert (g, d) in rows and (z, d) in rows
+    finally:
+        w.conn.close()

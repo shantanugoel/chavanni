@@ -335,15 +335,29 @@ def put_account_link(
 ) -> AccountLinkResponse:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
+    outside = body.outside_demat or body.holds_in_account_id == "outside"
+    if outside and body.holds_in_account_id not in (None, "outside"):
+        raise HTTPException(
+            status_code=400,
+            detail="Choose either a demat account or a demat outside Chavanni, not both.",
+        )
+    target = (
+        None
+        if outside or body.holds_in_account_id is None
+        else int(body.holds_in_account_id)
+    )
     try:
-        result = set_account_link(conn, account_id, body.holds_in_account_id)
+        result = set_account_link(conn, account_id, target, outside=outside)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return AccountLinkResponse(
         account_id=int(result["account_id"]),
         holds_in_account_id=result["holds_in_account_id"],
+        outside_demat=bool(result.get("outside_demat", False)),
         message=(
-            "Broker account link updated."
+            "Broker account set to a demat outside Chavanni."
+            if result.get("outside_demat")
+            else "Broker account link updated."
             if result["holds_in_account_id"] is not None
             else "Broker account link removed."
         ),

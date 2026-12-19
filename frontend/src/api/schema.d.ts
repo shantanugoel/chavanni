@@ -1518,7 +1518,7 @@ export interface components {
             settles_into_label?: string | null;
             /**
              * Settles Into Source
-             * @description user | files | only, or null when not known.
+             * @description user | files | only | outside, or null when not known.
              */
             settles_into_source?: string | null;
             /** Demat Choices */
@@ -1528,6 +1528,11 @@ export interface components {
              * @description The person's stored choice of demat for this broker account, or null.
              */
             stored_link_account_id?: number | null;
+            /**
+             * Stored Link Outside Demat
+             * @description True when the person chose a demat that isn't in Chavanni.
+             */
+            stored_link_outside_demat?: boolean | null;
             /**
              * Proven Link Account Id
              * @description The demat proven by the files for this broker account, or null.
@@ -1542,6 +1547,8 @@ export interface components {
             account_id: number;
             /** Holds In Account Id */
             holds_in_account_id: number | null;
+            /** Outside Demat */
+            outside_demat?: boolean | null;
             /** Message */
             message: string;
         };
@@ -1549,9 +1556,15 @@ export interface components {
         AccountLinkUpdateRequest: {
             /**
              * Holds In Account Id
-             * @description Demat account id, or null to remove the stored choice.
+             * @description Demat account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.
              */
-            holds_in_account_id?: number | null;
+            holds_in_account_id?: number | "outside" | null;
+            /**
+             * Outside Demat
+             * @description True to choose 'A demat that isn't in Chavanni' (same as holds_in_account_id='outside').
+             * @default false
+             */
+            outside_demat: boolean;
         };
         /** AllocationRowDto */
         AllocationRowDto: {

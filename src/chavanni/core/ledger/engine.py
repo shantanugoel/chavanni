@@ -938,7 +938,9 @@ def load_ledger(
         """
     ).fetchall()
     account_links_map = {
-        int(r["account_id"]): int(r["holds_in_account_id"])
+        int(r["account_id"]): (
+            None if r["holds_in_account_id"] is None else int(r["holds_in_account_id"])
+        )
         for r in conn.execute(
             "SELECT account_id, holds_in_account_id FROM account_links ORDER BY account_id"
         )
@@ -4532,7 +4534,7 @@ def _replay_core(
                         gkey_a = ("demat", demat)
                         known_group_of[aid] = gkey_a
                         group_members.setdefault(gkey_a, []).append(aid)
-                    else:
+                    elif links.info(aid).unknown:
                         unknown_brokers_here.append(aid)
         split_credit_units: dict[tuple[int, int], Decimal] = {}
         # What sale_order.py needs to say which lots a sale used (issue #129).
@@ -5080,8 +5082,12 @@ def _replay_core(
                     if pooled_flag and instrument_kind in POOLED_INSTRUMENT_KINDS:
                         aid_role = _account_role(ledger.accounts[aid])
                         known_key = known_group_of.get(aid)
-                        if known_key is None:
-                            # A broker whose link is unknown: today's source order.
+                        if links.only_queue(group_owner_pan):
+                            # One demat and one broker are main's single queue, with its exact
+                            # units, moves and same-day tie order.
+                            legacy_today = True
+                        elif known_key is None:
+                            # A broker whose link is unknown or outside Chavanni: today's order.
                             legacy_today = True
                         elif aid_role == "demat" and unknown_brokers_here:
                             # A demat when a broker of this share has an unknown link: today's order.
@@ -5122,9 +5128,7 @@ def _replay_core(
                         source_aid: int | None = None
                         if group_queue:
                             best_day = None
-                            best_fkey = None
-                            best_own = 0
-                            best_rank = 0
+                            best_lot = None
                             for oid in group_queue:
                                 queue = lots_by_acc[oid]
                                 if not queue:
@@ -5134,25 +5138,37 @@ def _replay_core(
                                 if source_aid is None or qday < best_day:
                                     source_aid = oid
                                     best_day = qday
-                                    best_fkey = None
-                                    best_own = 0 if oid == aid else 1
-                                    best_rank = account_rank.get(oid, 999999)
+                                    best_lot = lot
                                 elif qday == best_day:
-                                    fkey = lot.fifo_key or (lot.acq_date, 0, lot.lot_id)
-                                    if best_fkey is None:
-                                        best_lot = lots_by_acc[source_aid][0]
-                                        best_fkey = best_lot.fifo_key or (
-                                            best_lot.acq_date,
-                                            0,
-                                            best_lot.lot_id,
-                                        )
-                                    own = 0 if oid == aid else 1
-                                    rank = account_rank.get(oid, 999999)
-                                    if (fkey, own, rank) < (best_fkey, best_own, best_rank):
+                                    assert best_lot is not None
+                                    # Follow main's put_oldest_first: two lots that carry a FIFO
+                                    # key (moves, bonuses, mergers) compare those; otherwise only
+                                    # the day, then the selling account's own units first, then
+                                    # account rank, with the lot id (fifo_key fallback) last.
+                                    cand_fkey = lot.fifo_key
+                                    best_fkey = best_lot.fifo_key
+                                    if cand_fkey and best_fkey and cand_fkey != best_fkey:
+                                        take = cand_fkey < best_fkey
+                                    else:
+                                        cand_own = 0 if oid == aid else 1
+                                        best_own = 0 if source_aid == aid else 1
+                                        rank = account_rank.get(oid, 999999)
+                                        best_rank = account_rank.get(source_aid, 999999)
+                                        if cand_own != best_own:
+                                            take = cand_own < best_own
+                                        elif rank != best_rank:
+                                            take = rank < best_rank
+                                        else:
+                                            tail = lot.fifo_key or (lot.acq_date, 0, lot.lot_id)
+                                            best_tail = best_lot.fifo_key or (
+                                                best_lot.acq_date,
+                                                0,
+                                                best_lot.lot_id,
+                                            )
+                                            take = tail < best_tail
+                                    if take:
                                         source_aid = oid
-                                        best_fkey = fkey
-                                        best_own = own
-                                        best_rank = rank
+                                        best_lot = lot
                             if source_aid is None:
                                 group_queue = []
                         if source_aid is None:
@@ -5314,6 +5330,7 @@ def _replay_core(
                                 and (
                                     source_aid == aid
                                     or _account_role(ledger.accounts[source_aid]) != "demat"
+                                    or (bool(group_accounts) and source_aid in group_accounts)
                                 ),
                                 moved_in=lot.moved_in,
                             )
@@ -5751,17 +5768,24 @@ def _prepare_simple_group(
     instruments: frozenset[int],
     owner_pan: str,
     group_events: list[LedgerEvent],
-) -> tuple[list[LedgerEvent], list[int]] | None:
-    """Validate a simple BUY/SELL share group once; None when a full replay is needed."""
-    if any(ledger.corporate_actions.get(iid) for iid in instruments):
-        return None
+) -> tuple[list[LedgerEvent], list[int], dict[int, FillRemainder], list[CorporateAction]] | None:
+    """Validate a simple BUY/SELL share group (bonuses allowed); None when a full replay is needed."""
+    bonus_actions = []
+    for iid in instruments:
+        for ca in ledger.corporate_actions.get(iid, ()):
+            if (
+                ca.action_kind != "BONUS"
+                or ca.allotment_date is not None
+                or ca.ratio_num <= ZERO
+                or ca.ratio_den <= ZERO
+            ):
+                return None
+            bonus_actions.append(ca)
     if any(snap.instrument_id in instruments for snap in ledger.snapshots):
         return None
     if ledger.statement_account_lists or ledger.instrument_links or ledger.memo.get("_instrument_links"):
         return None
     live_events: list[LedgerEvent] = []
-    dates_with_sells: set[date] = set()
-    date_event_count: dict[date, int] = defaultdict(int)
     for ev in group_events:
         if ev.trade_date > cutoff or ev.instrument_id not in instruments:
             continue
@@ -5798,27 +5822,30 @@ def _prepare_simple_group(
             facts = event_facts(ledger, ev)
             if not (facts.cost_known and facts.acquired_known):
                 return None
-        date_event_count[ev.trade_date] += 1
-        if ev.event_type == "SELL":
-            dates_with_sells.add(ev.trade_date)
         live_events.append(ev)
-    if any(date_event_count[day] > 1 for day in dates_with_sells):
-        # Same-day matching owns buy/sell pairs; keep this path for plain FIFO ledgers.
-        return None
     if not live_events:
-        return [], []
+        return [], [], {}, []
     live_events.sort(key=_event_sort_key)
     account_ids = sorted(
         {ev.account_id for ev in live_events}, key=lambda aid: _account_order_key(ledger, aid)
     )
-    return live_events, account_ids
+    instrument_id = next(iter(instruments))
+    remainders = match_same_day_trades(
+        live_events,
+        instrument_kind=ledger.instruments[instrument_id].effective_kind,
+        accounts=ledger.accounts,
+    ).remainders
+    bonus_actions.sort(key=lambda ca: (ca.ex_date, ca.id))
+    return live_events, account_ids, remainders, bonus_actions
 
 
 def _simple_link_outcomes(
     ledger: Ledger,
     base_links: AccountLinks,
-    forced: dict[int, int],
-    prepared: tuple[list[LedgerEvent], list[int]],
+    forced: dict[int, int | None],
+    prepared: tuple[
+        list[LedgerEvent], list[int], dict[int, FillRemainder], list[CorporateAction]
+    ],
     instruments: frozenset[int],
     owner_pan: str,
 ) -> tuple[
@@ -5826,7 +5853,10 @@ def _simple_link_outcomes(
     dict[tuple[str, int], tuple[tuple[object, ...], ...]],
 ]:
     """Sale and held-lot signatures for a simple BUY/SELL ledger group (no replays)."""
-    live_events, account_ids = prepared
+    live_events, account_ids, same_day_remainders, bonus_actions = prepared
+    account_rank = {aid: i for i, aid in enumerate(account_ids)}
+    instrument_id = next(iter(instruments))
+    instrument_kind = ledger.instruments[instrument_id].effective_kind
     with localcontext() as ctx:
         ctx.prec = 60
         group_of: dict[int, tuple[str, int]] = {}
@@ -5843,135 +5873,251 @@ def _simple_link_outcomes(
             group_accounts[gk].append(aid)
         queues: dict[int, deque[list[object]]] = {aid: deque() for aid in account_ids}
         sales_sig: dict[int, tuple[object, ...]] = {}
+        events_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
         for ev in live_events:
-            aid = ev.account_id
-            qty = abs(ev.quantity)
-            if ev.event_type == "BUY":
-                queues[aid].append([ev.trade_date, qty, ev.amount, ev.fees, ev.id])
-                continue
-            detail = ev.detail if isinstance(ev.detail, dict) else {}
-            stt = Decimal(str(detail.get("stt") or "0"))
-            left = qty
-            slices: list[tuple[date, Decimal, Decimal]] = []
-
-            def take_lot(
-                source_aid: int, _slices: list[tuple[date, Decimal, Decimal]] = slices
-            ) -> None:
-                nonlocal left
-                queue = queues[source_aid]
-                while left > ZERO and queue:
-                    lot_day, lot_units, lot_cost, lot_fees, ev_id = queue[0]
-                    piece = min(left, lot_units)
-                    if piece >= lot_units:
-                        queue.popleft()
-                        cost_piece = lot_cost
-                        fee_piece = lot_fees
-                    else:
-                        frac = piece / lot_units
-                        cost_piece = lot_cost * frac
-                        fee_piece = lot_fees * frac
-                        queue[0] = [
-                            lot_day,
-                            lot_units - piece,
-                            lot_cost - cost_piece,
-                            lot_fees - fee_piece,
-                            ev_id,
-                        ]
-                    _slices.append((lot_day, piece, cost_piece + fee_piece))
-                    left -= piece
-
-            gk = group_of.get(aid)
-            fallback = [aid, *[x for x in account_ids if x != aid]]
-            if gk is not None:
-                group_aids = group_accounts.get(gk, [aid])
-                while left > ZERO:
-                    candidates = [a for a in group_aids if queues[a]]
-                    if not candidates:
-                        break
-                    best = min(
-                        candidates,
-                        key=lambda a: (
-                            queues[a][0][0],
-                            queues[a][0][4],
-                            0 if a == aid else 1,
+            events_by_day[ev.trade_date].append(ev)
+        action_index = 0
+        all_days = sorted(
+            set(events_by_day) | {ca.ex_date for ca in bonus_actions}
+        )
+        for current_day in all_days:
+            while (
+                action_index < len(bonus_actions)
+                and bonus_actions[action_index].ex_date == current_day
+            ):
+                ca = bonus_actions[action_index]
+                action_index += 1
+                for aid in account_ids:
+                    held = sum(
+                        (
+                            lot[1]
+                            for lot in queues[aid]
+                            if lot[0] < ca.ex_date and lot[1] > ZERO
                         ),
+                        ZERO,
                     )
-                    queue = queues[best]
-                    lot_day, lot_units, lot_cost, lot_fees, ev_id = queue[0]
-                    piece = min(left, lot_units)
-                    if piece >= lot_units:
-                        queue.popleft()
-                        cost_piece = lot_cost
-                        fee_piece = lot_fees
-                    else:
-                        frac = piece / lot_units
-                        cost_piece = lot_cost * frac
-                        fee_piece = lot_fees * frac
-                        queue[0] = [
+                    if held <= ZERO:
+                        continue
+                    credited, _dropped = _bonus_amounts(
+                        held * ca.ratio_num, ca.ratio_den, instrument_kind
+                    )
+                    if credited > ZERO:
+                        queues[aid].append(
+                            [
+                                ca.ex_date,
+                                credited,
+                                ZERO,
+                                ZERO,
+                                -ca.id,
+                                "BONUS",
+                                ca.id,
+                                (ca.ex_date, -1, ca.id),
+                            ]
+                        )
+            for ev in events_by_day.get(current_day, ()):
+                aid = ev.account_id
+                remainder = same_day_remainders.get(ev.id)
+                qty = remainder.units if remainder is not None else abs(ev.quantity)
+                amount = remainder.amount if remainder is not None else ev.amount
+                fees = remainder.fees if remainder is not None else ev.fees
+                if qty <= ZERO:
+                    continue
+                if ev.event_type == "BUY":
+                    queues[aid].append(
+                        [ev.trade_date, qty, amount, fees, ev.id, "BUY", None, ()]
+                    )
+                    continue
+                detail = ev.detail if isinstance(ev.detail, dict) else {}
+                stt = (
+                    remainder.stt
+                    if remainder is not None
+                    else Decimal(str(detail.get("stt") or "0"))
+                )
+                left = qty
+                slices: list[tuple[date, Decimal, Decimal, str, int | None]] = []
+
+                def take_lot(
+                    source_aid: int,
+                    _slices: list[tuple[date, Decimal, Decimal, str, int | None]] = slices,
+                ) -> None:
+                    nonlocal left
+                    queue = queues[source_aid]
+                    while left > ZERO and queue:
+                        (
                             lot_day,
-                            lot_units - piece,
-                            lot_cost - cost_piece,
-                            lot_fees - fee_piece,
+                            lot_units,
+                            lot_cost,
+                            lot_fees,
                             ev_id,
-                        ]
-                    slices.append((lot_day, piece, cost_piece + fee_piece))
-                    left -= piece
-            if left > ZERO:
-                # Other accounts as today: source account first, then account order.
-                for source_aid in fallback:
-                    if left <= ZERO:
-                        break
-                    take_lot(source_aid)
-            buckets: dict[tuple[object, ...], list[Decimal]] = {}
-            cost_total = ZERO
-            for lot_day, piece, cost in slices:
-                key = _closed_match_sig_key(
-                    lot_day,
-                    True,
-                    True,
-                    None,
-                    "BUY",
-                    None,
-                    None,
-                    False,
-                    None,
-                    False,
-                    True,
-                    (),
-                    None,
-                    None,
-                    False,
-                    None,
+                            lot_event_type,
+                            bonus_action_id,
+                            fifo_key,
+                        ) = queue[0]
+                        piece = min(left, lot_units)
+                        if piece >= lot_units:
+                            queue.popleft()
+                            cost_piece = lot_cost
+                            fee_piece = lot_fees
+                        else:
+                            frac = piece / lot_units
+                            cost_piece = lot_cost * frac
+                            fee_piece = lot_fees * frac
+                            queue[0] = [
+                                lot_day,
+                                lot_units - piece,
+                                lot_cost - cost_piece,
+                                lot_fees - fee_piece,
+                                ev_id,
+                                lot_event_type,
+                                bonus_action_id,
+                                fifo_key,
+                            ]
+                        _slices.append(
+                            (
+                                lot_day,
+                                piece,
+                                cost_piece + fee_piece,
+                                lot_event_type,
+                                bonus_action_id,
+                            )
+                        )
+                        left -= piece
+
+                gk = group_of.get(aid)
+                fallback = [aid, *[x for x in account_ids if x != aid]]
+                if gk is not None:
+                    group_aids = group_accounts.get(gk, [aid])
+                    while left > ZERO:
+                        candidates = [a for a in group_aids if queues[a]]
+                        if not candidates:
+                            break
+                        best_aid = candidates[0]
+                        best_lot = queues[best_aid][0]
+                        for cand_aid in candidates[1:]:
+                            cand_lot = queues[cand_aid][0]
+                            cand_fk = cand_lot[7]
+                            best_fk = best_lot[7]
+                            if cand_lot[0] != best_lot[0]:
+                                take = cand_lot[0] < best_lot[0]
+                            elif cand_fk and best_fk and cand_fk != best_fk:
+                                take = cand_fk < best_fk
+                            else:
+                                cand_own = 0 if cand_aid == aid else 1
+                                best_own = 0 if best_aid == aid else 1
+                                rank = account_rank.get(cand_aid, 999999)
+                                best_rank = account_rank.get(best_aid, 999999)
+                                if cand_own != best_own:
+                                    take = cand_own < best_own
+                                elif rank != best_rank:
+                                    take = rank < best_rank
+                                else:
+                                    tail = cand_fk or (cand_lot[0], 0, cand_lot[4])
+                                    best_tail = best_fk or (
+                                        best_lot[0],
+                                        0,
+                                        best_lot[4],
+                                    )
+                                    take = tail < best_tail
+                            if take:
+                                best_aid = cand_aid
+                                best_lot = cand_lot
+                        queue = queues[best_aid]
+                        (
+                            lot_day,
+                            lot_units,
+                            lot_cost,
+                            lot_fees,
+                            ev_id,
+                            lot_event_type,
+                            bonus_action_id,
+                            fifo_key,
+                        ) = queue[0]
+                        piece = min(left, lot_units)
+                        if piece >= lot_units:
+                            queue.popleft()
+                            cost_piece = lot_cost
+                            fee_piece = lot_fees
+                        else:
+                            frac = piece / lot_units
+                            cost_piece = lot_cost * frac
+                            fee_piece = lot_fees * frac
+                            queue[0] = [
+                                lot_day,
+                                lot_units - piece,
+                                lot_cost - cost_piece,
+                                lot_fees - fee_piece,
+                                ev_id,
+                                lot_event_type,
+                                bonus_action_id,
+                                fifo_key,
+                            ]
+                        slices.append(
+                            (
+                                lot_day,
+                                piece,
+                                cost_piece + fee_piece,
+                                lot_event_type,
+                                bonus_action_id,
+                            )
+                        )
+                        left -= piece
+                if left > ZERO:
+                    # Other accounts as today: source account first, then account order.
+                    for source_aid in fallback:
+                        if left <= ZERO:
+                            break
+                        take_lot(source_aid)
+                buckets: dict[tuple[object, ...], list[Decimal]] = {}
+                cost_total = ZERO
+                for lot_day, piece, cost, lot_event_type, bonus_action_id in slices:
+                    key = _closed_match_sig_key(
+                        lot_day,
+                        True,
+                        True,
+                        None,
+                        lot_event_type,
+                        bonus_action_id,
+                        None,
+                        False,
+                        None,
+                        False,
+                        True,
+                        (),
+                        None,
+                        None,
+                        False,
+                        None,
+                    )
+                    bucket = buckets.setdefault(key, [ZERO, ZERO])
+                    bucket[0] += piece
+                    bucket[1] += cost
+                    cost_total += cost
+                bucket_sig = tuple(
+                    sorted(
+                        (key, str(values[0]), _sig_paisa(values[1]))
+                        for key, values in buckets.items()
+                    )
                 )
-                bucket = buckets.setdefault(key, [ZERO, ZERO])
-                bucket[0] += piece
-                bucket[1] += cost
-                cost_total += cost
-            bucket_sig = tuple(
-                sorted(
-                    (key, str(values[0]), _sig_paisa(values[1]))
-                    for key, values in buckets.items()
+                sale_q = _sig_paisa(amount)
+                fees_q = _sig_paisa(fees)
+                stt_q = _sig_paisa(stt)
+                sales_sig[ev.id] = (
+                    bucket_sig,
+                    sale_q,
+                    fees_q,
+                    stt_q,
+                    _sig_paisa(amount - fees - cost_total),
                 )
-            )
-            sale_q = _sig_paisa(ev.amount)
-            fees_q = _sig_paisa(ev.fees)
-            stt_q = _sig_paisa(stt)
-            sales_sig[ev.id] = (
-                bucket_sig,
-                sale_q,
-                fees_q,
-                stt_q,
-                _sig_paisa(ev.amount - ev.fees - cost_total),
-            )
         held_units = ZERO
         held_cost = ZERO
         for aid in account_ids:
-            for _lot_day, lot_units, lot_cost, lot_fees, _ev_id in queues[aid]:
+            for lot in queues[aid]:
+                lot_units, lot_cost, lot_fees = lot[1], lot[2], lot[3]
                 if lot_units <= ZERO:
                     continue
                 held_units += lot_units
                 held_cost += lot_cost + lot_fees
-        held_key = (owner_pan, next(iter(instruments)))
+        held_key = (owner_pan, instrument_id)
         held_sig = {
             held_key: (
                 str(held_units),
@@ -5985,9 +6131,14 @@ def _simple_link_outcomes(
         return sales_sig, held_sig
 
 
-def _scope_ledger_for_shares(ledger: Ledger, instruments: frozenset[int]) -> Ledger:
+def _scope_ledger_for_shares(
+    ledger: Ledger,
+    instruments: frozenset[int],
+    events: list[LedgerEvent] | None = None,
+) -> Ledger:
     """A copy with only these shares' rows/actions/snapshots, keeping every proof field."""
-    events = [ev for ev in ledger.events if ev.instrument_id in instruments]
+    if events is None:
+        events = [ev for ev in ledger.events if ev.instrument_id in instruments]
     snapshots = [sn for sn in ledger.snapshots if sn.instrument_id in instruments]
     actions = {
         iid: list(acts)
@@ -6054,6 +6205,27 @@ def _mark_link_uncertainty(
         acc = ledger.accounts.get(ev.account_id)
         if acc is not None and acc.owner_pan:
             events_by_key[(acc.owner_pan, ev.instrument_id)].append(ev)
+
+    def note_sales(group, sale_account, uncertain) -> None:
+        for sid in uncertain:
+            aid = sale_account.get(sid)
+            if aid is None:
+                continue
+            broker = _broker_for_sale(ledger, base_links, group, aid)
+            notes[sid] = (base_links.reason_for(broker), broker)
+
+    def mark_held(held_keys, broker: int, reason: str) -> None:
+        for key in held_keys:
+            for lot in baseline.open_lots:
+                if lot.remaining_units > ZERO and (
+                    (lot.owner_pan or "", lot.instrument_id) == key
+                ):
+                    lot.link_note = reason
+                    lot.link_account_id = broker
+
+    # Non-simple groups that need real replays share one scoped replay when they have the same
+    # owner and brokers and the same combinations (e.g. many holdings held by the same accounts).
+    batch_entries: dict[tuple[object, ...], list[tuple]] = defaultdict(list)
     for group in plan.groups:
         group_matches = [
             m
@@ -6069,79 +6241,101 @@ def _mark_link_uncertainty(
         }
         if group.too_many:
             broker = group.brokers[0]
-            reason = base_links.reason_for(broker)
-            for sid in sale_ids:
-                notes[sid] = (reason, broker)
+            note_sales(group, sale_account, sale_ids)
             if held_keys:
-                hreason = base_links.holding_reason_for(broker)
-                for key in held_keys:
-                    for lot in baseline.open_lots:
-                        if lot.remaining_units > ZERO and (
-                            (lot.owner_pan or "", lot.instrument_id) == key
-                        ):
-                            lot.link_note = hreason
-                            lot.link_account_id = broker
+                mark_held(held_keys, broker, base_links.holding_reason_for(broker))
+            # note_sales used its own broker choice; consistent with the first unlinked broker.
+            for sid in sale_ids:
+                notes[sid] = (base_links.reason_for(broker), broker)
             continue
         if not group.combos:
             continue
-        uncertain: set[int] = set()
-        held_uncertain = False
         group_events = [
             ev for iid in group.instruments for ev in events_by_key.get((group.owner_pan, iid), ())
         ]
         prepared = _prepare_simple_group(
             ledger, cutoff, group.instruments, group.owner_pan, group_events
         )
-        scoped: Ledger | None = None
-        for combo in group.combos:
-            forced = dict(combo)
-            if prepared is not None:
+        if prepared is not None:
+            uncertain: set[int] = set()
+            held_uncertain = False
+            for combo in group.combos:
                 alt_sales, alt_held = _simple_link_outcomes(
                     ledger,
                     base_links,
-                    forced,
+                    dict(combo),
                     prepared,
                     group.instruments,
                     group.owner_pan,
                 )
-            else:
-                if scoped is None:
-                    scoped = _scope_ledger_for_shares(ledger, group.instruments)
-                alt_links = AccountLinks(scoped, forced)
-                alt_rep, _ = _replay_with_links(
-                    scoped,
-                    cutoff,
-                    None,
-                    links=alt_links,
-                    opening_adjustments=None,
-                    carry_moves=True,
-                )
-                alt_sales = _sale_signatures(alt_rep)
-                alt_held = _held_signatures(alt_rep)
-            for sid in sale_ids:
-                if base_sales.get(sid) != alt_sales.get(sid):
-                    uncertain.add(sid)
-            for key in held_keys:
-                if base_held.get(key) != alt_held.get(key):
-                    held_uncertain = True
-            if len(uncertain) >= len(sale_ids) and (not held_keys or held_uncertain):
+                for sid in sale_ids:
+                    if base_sales.get(sid) != alt_sales.get(sid):
+                        uncertain.add(sid)
+                for key in held_keys:
+                    if base_held.get(key) != alt_held.get(key):
+                        held_uncertain = True
+                if len(uncertain) >= len(sale_ids) and (not held_keys or held_uncertain):
+                    break
+            note_sales(group, sale_account, uncertain)
+            if held_uncertain and held_keys:
+                broker = group.brokers[0]
+                mark_held(held_keys, broker, base_links.holding_reason_for(broker))
+            continue
+        combos_key = tuple(
+            tuple(sorted(combo.items(), key=lambda item: item[0])) for combo in group.combos
+        )
+        key = (group.owner_pan, group.brokers, combos_key)
+        batch_entries[key].append(
+            (group, sale_ids, sale_account, held_keys, group_events)
+        )
+
+    for entries in batch_entries.values():
+        first = entries[0][0]
+        union_instruments = frozenset().union(*(entry[0].instruments for entry in entries))
+        union_events = [ev for entry in entries for ev in entry[4]]
+        scoped = _scope_ledger_for_shares(
+            ledger, union_instruments, events=union_events
+        )
+        state = [
+            [set(), False]  # uncertain sales, held uncertain
+            for _entry in entries
+        ]
+        for combo in first.combos:
+            forced = dict(combo)
+            alt_links = AccountLinks(scoped, forced)
+            alt_rep, _ = _replay_with_links(
+                scoped,
+                cutoff,
+                None,
+                links=alt_links,
+                opening_adjustments=None,
+                carry_moves=True,
+            )
+            alt_sales = _sale_signatures(alt_rep)
+            alt_held = _held_signatures(alt_rep)
+            for idx, (_group, sale_ids, _sale_account, held_keys, _events) in enumerate(entries):
+                uncertain, held_uncertain = state[idx]
+                for sid in sale_ids:
+                    if base_sales.get(sid) != alt_sales.get(sid):
+                        uncertain.add(sid)
+                if not held_uncertain:
+                    for key in held_keys:
+                        if base_held.get(key) != alt_held.get(key):
+                            held_uncertain = True
+                            break
+                state[idx][1] = held_uncertain
+            if all(
+                len(state[idx][0]) >= len(entries[idx][1])
+                and (not entries[idx][3] or state[idx][1])
+                for idx in range(len(entries))
+            ):
                 break
-        for sid in uncertain:
-            aid = sale_account.get(sid)
-            if aid is None:
-                continue
-            broker = _broker_for_sale(ledger, base_links, group, aid)
-            notes[sid] = (base_links.reason_for(broker), broker)
-        if held_uncertain and held_keys:
-            broker = group.brokers[0]
-            hreason = base_links.holding_reason_for(broker)
-            for key in held_keys:
-                for lot in baseline.open_lots:
-                    if lot.remaining_units > ZERO and (
-                        (lot.owner_pan or "", lot.instrument_id) == key
-                    ):
-                        lot.link_note = hreason
-                        lot.link_account_id = broker
+        for idx, (group, _sale_ids, sale_account, held_keys, _events) in enumerate(entries):
+            uncertain, held_uncertain = state[idx]
+            note_sales(group, sale_account, uncertain)
+            if held_uncertain and held_keys:
+                broker = group.brokers[0]
+                mark_held(held_keys, broker, base_links.holding_reason_for(broker))
     baseline.link_notes = notes
 
 

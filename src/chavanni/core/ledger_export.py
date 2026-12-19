@@ -700,7 +700,7 @@ def _convert_table(
         elif table == "account_links":
             rec = {
                 "account_id": i("account_id"),
-                "holds_in_account_id": i("holds_in_account_id"),
+                "holds_in_account_id": i("holds_in_account_id", nullable=True),
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             }
         elif table == "instruments":
@@ -1223,20 +1223,31 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an account link names an unknown broker account."
             )
-        if demat not in accounts:
-            raise IngestionError(
-                "The ledger archive is damaged: an account link names an unknown demat account."
-            )
         if broker in seen_links:
             raise IngestionError(
                 "The ledger archive is damaged: a broker account has more than one link."
             )
         seen_links.add(broker)
-        b_row, d_row = account_rows[broker], account_rows[demat]
+        b_row = account_rows[broker]
         if account_role_of_fields(b_row["kind"], b_row["institution"], b_row["external_id"]) != "broker":
             raise IngestionError(
                 "The ledger archive is damaged: an account link must start at a broker account."
             )
+        if b_row["status"] != "active" or b_row["superseded_by"] is not None:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link names a superseded or inactive account."
+            )
+        if demat is None:
+            if not b_row["owner_pan"]:
+                raise IngestionError(
+                    "The ledger archive is damaged: an account link must join accounts of the same holder."
+                )
+            continue
+        if demat not in accounts:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link names an unknown demat account."
+            )
+        d_row = account_rows[demat]
         if account_role_of_fields(d_row["kind"], d_row["institution"], d_row["external_id"]) != "demat":
             raise IngestionError(
                 "The ledger archive is damaged: an account link must point to a demat account."
@@ -1245,12 +1256,7 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an account link joins an account to itself."
             )
-        if (
-            b_row["status"] != "active"
-            or b_row["superseded_by"] is not None
-            or d_row["status"] != "active"
-            or d_row["superseded_by"] is not None
-        ):
+        if d_row["status"] != "active" or d_row["superseded_by"] is not None:
             raise IngestionError(
                 "The ledger archive is damaged: an account link names a superseded or inactive account."
             )

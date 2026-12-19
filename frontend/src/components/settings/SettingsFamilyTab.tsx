@@ -24,7 +24,10 @@ export const SettingsFamilyTab: React.FC<{
   setAcctPanDraft: React.Dispatch<React.SetStateAction<Record<number, string>>>;
   onUpsertPan: (pan: string, label: string, isPrimary: boolean) => Promise<void>;
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
-  onSetAccountLink: (accountId: number, dematAccountId: number | null) => Promise<void>;
+  onSetAccountLink: (
+    accountId: number,
+    dematAccountId: number | "outside" | null
+  ) => Promise<void>;
   setErrMsg: React.Dispatch<React.SetStateAction<string | null>>;
   setStatusMsg: React.Dispatch<React.SetStateAction<string | null>>;
 }> = ({
@@ -196,8 +199,14 @@ export const SettingsFamilyTab: React.FC<{
                             <div>
                               {a.settles_into_account_id !== null && a.settles_into_label ? (
                                 <>
-                                  Settles into: <span className="font-semibold">{a.settles_into_label}</span>{" "}
-                                  ({a.settles_into_source === "user"
+                                  Settles into:{" "}
+                                  <span className="font-semibold">
+                                    {a.settles_into_source === "outside"
+                                      ? "A demat that isn't in Chavanni"
+                                      : a.settles_into_label}
+                                  </span>{" "}
+                                  ({a.settles_into_source === "user" ||
+                                  a.settles_into_source === "outside"
                                     ? "your choice"
                                     : a.settles_into_source === "files"
                                       ? "from your files"
@@ -207,8 +216,10 @@ export const SettingsFamilyTab: React.FC<{
                                 <>Settles into: not known</>
                               )}
                             </div>
-                            {a.settles_into_source === "user" &&
-                              a.stored_link_account_id !== null &&
+                            {(a.settles_into_source === "user" ||
+                              a.settles_into_source === "outside") &&
+                              (a.stored_link_account_id !== null ||
+                                a.stored_link_outside_demat === true) &&
                               a.proven_link_account_id !== null &&
                               a.proven_link_account_id !== a.stored_link_account_id && (
                                 <div className="text-[11px] text-[var(--cv-warning)]">
@@ -218,19 +229,28 @@ export const SettingsFamilyTab: React.FC<{
                             <select
                               aria-label={`Settles into for ${a.institution} ${a.external_id}`}
                               value={
-                                a.settles_into_account_id !== null
-                                  ? String(a.settles_into_account_id)
-                                  : ""
+                                a.settles_into_source === "outside"
+                                  ? "outside"
+                                  : a.settles_into_account_id !== null
+                                    ? String(a.settles_into_account_id)
+                                    : ""
                               }
                               onChange={async (e) => {
-                                const next = e.target.value ? Number(e.target.value) : null;
+                                const next =
+                                  e.target.value === ""
+                                    ? null
+                                    : e.target.value === "outside"
+                                      ? "outside"
+                                      : Number(e.target.value);
                                 setErrMsg(null);
                                 try {
                                   await onSetAccountLink(a.id, next);
                                   setStatusMsg(
                                     next === null
                                       ? `Cleared the demat choice for ${a.institution} · ${a.external_id}.`
-                                      : `Set the demat for ${a.institution} · ${a.external_id}.`
+                                      : next === "outside"
+                                        ? `Set ${a.institution} · ${a.external_id} to a demat outside Chavanni.`
+                                        : `Set the demat for ${a.institution} · ${a.external_id}.`
                                   );
                                 } catch (err) {
                                   setErrMsg(err instanceof Error ? err.message : "Failed to save the link");
@@ -240,7 +260,10 @@ export const SettingsFamilyTab: React.FC<{
                             >
                               <option
                                 value=""
-                                disabled={a.settles_into_source !== "user"}
+                                disabled={
+                                  a.settles_into_source !== "user" &&
+                                  a.settles_into_source !== "outside"
+                                }
                               >
                                 {a.settles_into_source === "files"
                                   ? "From your files"
@@ -253,6 +276,7 @@ export const SettingsFamilyTab: React.FC<{
                                   {c.label}
                                 </option>
                               ))}
+                              <option value="outside">A demat that isn&apos;t in Chavanni</option>
                             </select>
                           </div>
                         ) : (

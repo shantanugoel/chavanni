@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, StrictBool
 
@@ -159,12 +159,16 @@ class AccountDto(BaseModel):
     settles_into_label: str | None = None
     settles_into_source: str | None = Field(
         default=None,
-        description="user | files | only, or null when not known.",
+        description="user | files | only | outside, or null when not known.",
     )
     demat_choices: list[AccountDematChoiceDto] = Field(default_factory=list)
     stored_link_account_id: int | None = Field(
         default=None,
         description="The person's stored choice of demat for this broker account, or null.",
+    )
+    stored_link_outside_demat: bool | None = Field(
+        default=None,
+        description="True when the person chose a demat that isn't in Chavanni.",
     )
     proven_link_account_id: int | None = Field(
         default=None,
@@ -174,14 +178,20 @@ class AccountDto(BaseModel):
 
 
 class AccountLinkUpdateRequest(BaseModel):
-    holds_in_account_id: SqliteId | None = Field(
-        default=None, description="Demat account id, or null to remove the stored choice."
+    holds_in_account_id: SqliteId | Literal["outside"] | None = Field(
+        default=None,
+        description="Demat account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.",
+    )
+    outside_demat: bool = Field(
+        default=False,
+        description="True to choose 'A demat that isn't in Chavanni' (same as holds_in_account_id='outside').",
     )
 
 
 class AccountLinkResponse(BaseModel):
     account_id: int
     holds_in_account_id: int | None
+    outside_demat: bool | None = None
     message: str
 
 

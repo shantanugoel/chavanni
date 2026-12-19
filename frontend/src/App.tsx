@@ -129,6 +129,23 @@ const NAV_TABS: readonly NavTab[] = [
   "settings",
 ];
 
+type SettingsSubTab = "family" | "system" | "security" | "mcp";
+
+function settingsPathParts(hash: string): { tab: SettingsSubTab | null; account: number | null } {
+  if (typeof window === "undefined") return { tab: null, account: null };
+  const search = new URLSearchParams(window.location.search);
+  const hashQuery = hash.includes("?") ? new URLSearchParams(hash.split("?")[1]) : null;
+  const tabParam = search.get("tab") ?? hashQuery?.get("tab");
+  const account = search.get("account") ?? hashQuery?.get("account");
+  return {
+    tab:
+      tabParam === "family" || tabParam === "system" || tabParam === "security" || tabParam === "mcp"
+        ? tabParam
+        : null,
+    account: account && /^\d+$/.test(account) ? Number(account) : null,
+  };
+}
+
 function initialTab(): NavTab {
   const fromHash = INITIAL_URL_STATE.hash.replace("#", "").split("?")[0] as NavTab;
   if (NAV_TABS.includes(fromHash)) return fromHash;
@@ -174,10 +191,12 @@ export const App: React.FC = () => {
     };
   });
   const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>("upload");
-  const [settingsSubTabRequest, setSettingsSubTabRequest] = useState<
-    "family" | "system" | "security" | "mcp" | null
-  >(null);
-  const [settingsAccountRequest, setSettingsAccountRequest] = useState<number | null>(null);
+  const [settingsSubTabRequest, setSettingsSubTabRequest] = useState<SettingsSubTab | null>(
+    () => settingsPathParts(typeof window === "undefined" ? "" : window.location.hash).tab
+  );
+  const [settingsAccountRequest, setSettingsAccountRequest] = useState<number | null>(
+    () => settingsPathParts(typeof window === "undefined" ? "" : window.location.hash).account
+  );
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
   const [holdingsNotice, setHoldingsNotice] = useState<string | null>(null);
@@ -315,8 +334,9 @@ export const App: React.FC = () => {
           // Keep the current URL rather than crashing the app.
         }
       }
-      if (!panRef) return;
-      pendingPanRefFromUrl.current = panRef;
+      if (panRef) {
+        pendingPanRefFromUrl.current = panRef;
+      }
       const inst = hash.match(/[?&]instrument=(\d+)/);
       if (inst) setSelectedInstrumentId(Number(inst[1]));
       const nextTab = hash.replace("#", "").split("?")[0] as NavTab;
@@ -324,6 +344,11 @@ export const App: React.FC = () => {
         ["overview", "holdings", "health", "tax", "inbox", "reconcile", "overlap", "settings"].includes(nextTab)
       ) {
         setTab(nextTab);
+      }
+      if (nextTab === "settings") {
+        const parts = settingsPathParts(hash);
+        setSettingsSubTabRequest(parts.tab);
+        setSettingsAccountRequest(parts.account);
       }
       setHashPanTick((n) => n + 1);
     };

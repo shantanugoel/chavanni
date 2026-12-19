@@ -411,10 +411,36 @@ def test_random_fee_and_stt_ledgers_mark_only_real_differences():
             )
         for idx in range(4):
             acc = rng.choice(accounts)
+            sell_day = day + timedelta(days=50 + idx * 5)
+            if seed % 3 == 0 and idx == 1:
+                # Same-day buy and sell in one account (speculative matching), and another
+                # account buys the same day (ordinary same-day tie across accounts).
+                qty_b = rng.randint(1, 5)
+                b.event(
+                    "BUY",
+                    sell_day.isoformat(),
+                    str(qty_b),
+                    str(qty_b * D("18.00")),
+                    acc=acc,
+                    inst=inst,
+                    price="18.00",
+                    fees="2.00",
+                )
+                other = next(a for a in accounts if a != acc)
+                b.event(
+                    "BUY",
+                    sell_day.isoformat(),
+                    "2",
+                    "34.00",
+                    acc=other,
+                    inst=inst,
+                    price="17.00",
+                    fees="1.00",
+                )
             qty = rng.randint(1, 3)
             b.event(
                 "SELL",
-                (day + timedelta(days=50 + idx * 5)).isoformat(),
+                sell_day.isoformat(),
                 str(qty),
                 str(qty * D("25.00")),
                 acc=acc,
