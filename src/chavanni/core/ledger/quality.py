@@ -263,6 +263,11 @@ class AcquisitionFacts:
 KNOWN = AcquisitionFacts()
 _ZERO = Decimal("0")
 
+OPENING_BONUS_UNVERIFIED_NOTE = (
+    "A bonus falls between the purchase date and the statement, so some of these units "
+    "may be bonus units."
+)
+
 
 def is_opening_balance(detail: Mapping[str, object]) -> bool:
     return any(bool(detail.get(k)) for k in _OPENING_MARKERS)
@@ -288,10 +293,100 @@ def is_bonus_credit(detail: Mapping[str, object]) -> bool:
     if detail.get(BONUS_CREDIT_KEY) is True:
         return True
     raw = detail.get("narration") or detail.get("description") or ""
+    if not raw:
+        return False
     text = " ".join(re.findall(r"[a-z0-9]+", str(raw).lower()))
     if not _BONUS_WORD_RE.search(text):
         return False
     return bool(_CORPORATE_ACTION_RE.search(text)) or not _OTHER_MOVEMENT_RE.search(text)
+
+
+SEGREGATION_COST_NOTE = (
+    "Not verified: part of this fund's cost belongs to the segregated portfolio units; the cost "
+    "has not been reduced by their NAV share because splitting by NAV is not done yet."
+)
+SEGREGATION_COST_UNVERIFIED = "segregation_cost_unverified"
+SEGREGATION_COST_RULE_ID = "segregated_cost_not_split"
+
+_SEGREGATED_PORTFOLIO_RE = re.compile(
+    r"\bsegregated\s+portfolio(?:\s+(?:[0-9]+|[ivx]+))?\b", re.IGNORECASE
+)
+_FUND_NAME_KEY_RE = re.compile(r"[^a-z0-9]+")
+
+
+def segregation_fund_key(name: str | None) -> str:
+    """The main fund's name with any 'Segregated Portfolio N' wording removed."""
+    text = _SEGREGATED_PORTFOLIO_RE.sub(" ", str(name or ""))
+    return " ".join(_FUND_NAME_KEY_RE.sub(" ", text.lower()).split())
+
+
+def segregation_parent_instrument(ledger, ev) -> int | None:
+    """The original fund instrument for a SEGREGATION row in the same account, when certain."""
+    inst = ledger.instruments.get(ev.instrument_id)
+    if inst is None:
+        return None
+    key = segregation_fund_key(inst.name)
+    from chavanni.core.ledger.engine import ACQUISITION_EVENTS
+
+    in_account = [
+        e
+        for e in ledger.events
+        if e.account_id == ev.account_id
+        and e.trade_date <= ev.trade_date
+        and e.event_type in ACQUISITION_EVENTS
+        and e.instrument_id in ledger.instruments
+    ]
+    candidates: set[int] = set()
+    if key:
+        for e in in_account:
+            if e.instrument_id == ev.instrument_id:
+                continue
+            other = ledger.instruments[e.instrument_id]
+            if segregation_fund_key(other.name) == key:
+                candidates.add(e.instrument_id)
+    if not candidates:
+        # A folio holding exactly one other fund is the original fund.
+        others = {
+            e.instrument_id
+            for e in in_account
+            if e.instrument_id != ev.instrument_id
+            and ledger.instruments[e.instrument_id].kind in ("mutual_fund", "etf")
+        }
+        if len(others) == 1:
+            candidates = others
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+def segregation_inherited_date(ledger, ev) -> date | None:
+    """The original units' single purchase date for a SEGREGATION row, when it can be told."""
+    parent = segregation_parent_instrument(ledger, ev)
+    if parent is None:
+        return None
+    from chavanni.core.ledger.engine import (
+        ACQUISITION_EVENTS,
+        acquisition_date,
+        event_facts,
+        statement_balance_adds_nothing,
+    )
+
+    dates: set[date] = set()
+    for e in ledger.events:
+        if (
+            e.account_id != ev.account_id
+            or e.instrument_id != parent
+            or e.trade_date > ev.trade_date
+            or e.event_type not in ACQUISITION_EVENTS
+            or e.event_type == "SEGREGATION"
+        ):
+            continue
+        if statement_balance_adds_nothing(e):
+            continue
+        if not event_facts(ledger, e).acquired_known:
+            return None
+        dates.add(acquisition_date(e))
+    if len(dates) == 1:
+        return next(iter(dates))
+    return None
 
 
 def acquisition_facts(
@@ -305,22 +400,25 @@ def acquisition_facts(
     A statement's transfer credit gives a date and sometimes an amount, but those are not the
     original purchase date or the previous owner's cost (#13, #24). Only explicit flags or an
     explicit original acquisition date with a real cost make it known; a bonus credit is known nil.
+    A zero or missing amount means cost unknown for every acquisition that really costs money
+    (#165), unless the row explicitly says cost_known true (the user entered a zero cost).
     """
     bonus = is_bonus_credit(detail)
     transfer_like = event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER") and not bonus
+    zero_amount = amount <= _ZERO
     if transfer_like:
         has_original_date = bool(detail.get(ACQUIRED_ON_KEY))
-        default_cost = has_original_date and amount + fees > 0
+        default_cost = has_original_date and not zero_amount
         default_acquired = has_original_date
+    elif event_type == "SEGREGATION" and not bonus:
+        default_cost = not zero_amount
+        # The purchase date belongs to the original units; without the original fund/date it
+        # is unknown, never the segregation date.
+        default_acquired = bool(detail.get(ACQUIRED_ON_KEY))
     else:
-        zero_cost_transfer = event_type == "TRANSFER_IN" and amount + fees == 0 and not bonus
         # A purchase nobody priced is not a known zero cost unless it is a bonus (nil by law).
-        zero_cost_purchase = event_type == "BUY" and amount + fees == 0 and not bonus
-        zero_cost = zero_cost_transfer or zero_cost_purchase
-        default_cost = not zero_cost
-        default_acquired = (
-            not zero_cost or event_type == "BUY" or bool(detail.get(ACQUIRED_ON_KEY))
-        )
+        default_cost = not (zero_amount and not bonus)
+        default_acquired = True
     cost_known = detail.get(COST_KNOWN_KEY, default_cost) is not False
     acquired_known = detail.get(ACQUIRED_KNOWN_KEY, default_acquired) is not False
     if cost_known and acquired_known:
@@ -330,8 +428,10 @@ def acquisition_facts(
         note = OPENING_BALANCE_NOTE
     elif event_type == "SWITCH_IN_MERGER":
         note = MERGER_NOTE
+    elif event_type == "SEGREGATION":
+        note = SEGREGATION_COST_NOTE
     elif event_type == "TRANSFER_IN" and (
-        (amount + fees == 0 and not bonus)
+        (zero_amount and not bonus)
         or detail.get("cdsl_depository_txn")
         or detail.get("transfer_reason")
     ):
@@ -695,6 +795,14 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/holdings",
         "Enter SGB details",
     ),
+    SEGREGATION_COST_UNVERIFIED: ReasonSpec(
+        SEGREGATION_COST_UNVERIFIED,
+        "Cost not verified",
+        SEGREGATION_COST_NOTE,
+        ESTIMATED,
+        None,
+        None,
+    ),
 }
 # The codes in output order (worst first, then established order), one place for every reader.
 REASON_ORDER: tuple[str, ...] = (
@@ -725,6 +833,7 @@ REASON_ORDER: tuple[str, ...] = (
     UNKNOWN_CLASS,
     PARTIAL_DISCLOSURE,
     SGB_PRICE_ESTIMATED,
+    SEGREGATION_COST_UNVERIFIED,
 )
 _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 
@@ -741,7 +850,9 @@ def reason_spec(code: str) -> ReasonSpec:
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
 _NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED})
-_COST_CODES = frozenset({COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN, DEMAT_LINK_UNVERIFIED})
+_COST_CODES = frozenset(
+    {COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN, DEMAT_LINK_UNVERIFIED, SEGREGATION_COST_UNVERIFIED}
+)
 # Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
 _INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
 _GAIN_CODES = frozenset(
@@ -753,6 +864,7 @@ _GAIN_CODES = frozenset(
         PRICE_STALE,
         UNITS_MISMATCH,
         BONUS_STRIPPING,
+        SEGREGATION_COST_UNVERIFIED,
         SGB_PRICE_ESTIMATED,
     }
 )
@@ -764,6 +876,7 @@ _REALIZED_CODES = frozenset(
         PURCHASE_DATE_UNKNOWN,
         BONUS_STRIPPING,
         DEMAT_LINK_UNVERIFIED,
+        SEGREGATION_COST_UNVERIFIED,
         SGB_MATURITY_UNKNOWN,
         TAX_RULE_UNSUPPORTED,
         NPS_TAX_UNSUPPORTED,
@@ -1502,6 +1615,14 @@ def event_facts_with_replay(ledger, ev, replay=None) -> AcquisitionFacts:
 
     facts = event_facts(ledger, ev)
     detail = ev.detail if isinstance(ev.detail, dict) else {}
+    if ev.event_type == "SEGREGATION" and not facts.acquired_known:
+        inherited = segregation_inherited_date(ledger, ev)
+        if inherited is not None:
+            facts = AcquisitionFacts(
+                cost_known=facts.cost_known,
+                acquired_known=True,
+                note=facts.note if not facts.cost_known else None,
+            )
     if facts.cost_known and facts.acquired_known:
         return facts
     if ev.event_type not in ("TRANSFER_IN", "SWITCH_IN_MERGER") and not detail.get("nps_scheme_change"):
@@ -1783,10 +1904,17 @@ def lot_quality(
             rule_note = ctx_note
     if guessed:
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
+    opening_bonus_unverified = bool(
+        getattr(lot, "quality_note", None)
+        and OPENING_BONUS_UNVERIFIED_NOTE in str(lot.quality_note)
+    )
+    if opening_bonus_unverified and rule_note is None:
+        rule_note = OPENING_BONUS_UNVERIFIED_NOTE
     inst_lot = ledger.instruments.get(lot.instrument_id)
     nps_lot = inst_lot is not None and inst_lot.effective_kind == "nps"
     if not nps_lot and (
         getattr(lot, "split_date", None) is not None
+        or opening_bonus_unverified
         or (rule_note and not (guessed and _guess_only_note(rule_note)))
     ):
         reasons.append(
@@ -1794,6 +1922,14 @@ def lot_quality(
         )
     if bonus_note := getattr(lot, "bonus_stripping_note", None):
         _add_bonus_stripping(reasons, {bonus_note}, value=value)
+    if SEGREGATION_COST_RULE_ID in tuple(getattr(lot, "transfer_rule_ids", ()) or ()):
+        reasons.append(
+            make_reason(
+                SEGREGATION_COST_UNVERIFIED,
+                value=value,
+                detail=SEGREGATION_COST_NOTE,
+            )
+        )
     if link_note := getattr(lot, "link_note", None):
         account_id = getattr(lot, "link_account_id", None)
         link = "/settings?tab=family" + (f"&account={account_id}" if account_id else "")
@@ -2089,12 +2225,19 @@ def holding_quality(
                 if "fmv_2018_merger_demerger" in (getattr(lot, "transfer_rule_ids", ()) or ())
                 else None
             )
+            opening_bonus_note = (
+                OPENING_BONUS_UNVERIFIED_NOTE
+                if getattr(lot, "quality_note", None)
+                and OPENING_BONUS_UNVERIFIED_NOTE in str(lot.quality_note)
+                else None
+            )
             if not nps_holding and (
                 lot.split_date is not None
                 or fmv_note is not None
+                or opening_bonus_note is not None
                 or (note and not (guessed and _guess_only_note(note)))
             ):
-                split_lots.append((lot, fmv_note or note))
+                split_lots.append((lot, fmv_note or opening_bonus_note or note))
         if guessed_lots:
             units = sum((lot.remaining_units for lot in guessed_lots), _ZERO)
             reasons.append(
@@ -2113,6 +2256,21 @@ def holding_quality(
                     count=len(split_lots),
                     value=units * unit_price if unit_price is not None else None,
                     detail=next(iter(details)) if len(details) == 1 else None,
+                )
+            )
+        segregation_lots = [
+            lot
+            for lot in lots
+            if SEGREGATION_COST_RULE_ID in tuple(getattr(lot, "transfer_rule_ids", ()) or ())
+        ]
+        if segregation_lots:
+            units = sum((lot.remaining_units for lot in segregation_lots), _ZERO)
+            reasons.append(
+                make_reason(
+                    SEGREGATION_COST_UNVERIFIED,
+                    count=len(segregation_lots),
+                    value=units * unit_price if unit_price is not None else None,
+                    detail=SEGREGATION_COST_NOTE,
                 )
             )
     else:
@@ -2309,6 +2467,14 @@ def realized_row_quality(
         )
     if bonus_note:
         _add_bonus_stripping(reasons, {bonus_note}, value=value)
+    if SEGREGATION_COST_RULE_ID in tuple(getattr(row, "rule_ids", ()) or ()):
+        reasons.append(
+            make_reason(
+                SEGREGATION_COST_UNVERIFIED,
+                value=value,
+                detail=SEGREGATION_COST_NOTE,
+            )
+        )
     if getattr(row, "unsupported", False):
         reasons.append(
             make_reason(
@@ -2385,6 +2551,13 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
         link_path, link_label = _statement_bonus_fix_link(
             getattr(row, "instrument_id", None),
             getattr(row, "bonus_stripping_credit_date", None),
+        )
+    if SEGREGATION_COST_RULE_ID in tuple(getattr(row, "rule_ids", ()) or ()):
+        reasons.append(
+            make_reason(
+                SEGREGATION_COST_UNVERIFIED,
+                detail=SEGREGATION_COST_NOTE,
+            )
         )
     return build_quality(
         reasons,

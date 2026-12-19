@@ -867,3 +867,30 @@ def test_one_demat_two_brokers_is_unknown_and_outside_choice_answers_it(tmp_path
         assert (g, d) in rows and (z, d) in rows
     finally:
         w.conn.close()
+
+
+def test_simple_link_replay_steps_aside_when_a_bonus_stripping_loss_is_possible():
+    """With a bonus and a loss in its window the full replay compares the alternatives."""
+    b = Book()
+    d1 = b.account("D1", kind="demat", institution="CDSL")
+    d2 = b.account("D2", kind="demat", institution="CDSL")
+    z = b.account("Z1", kind="broker", institution="Broker")
+    inst = b.instrument(name="Bonus Ltd")
+    b.event("BUY", "2025-01-10", "10", "1000", acc=d1, inst=inst, price="100")
+    b.event("BUY", "2025-01-10", "10", "1000", acc=d2, inst=inst, price="100")
+    b.event("SELL", "2025-03-01", "10", "500", acc=z, inst=inst, price="50")
+    b.action(inst, "BONUS", "2025-02-01", "1", "1")
+    led = b.ledger()
+    led.account_links = {}
+    rep = replay_lots(led)
+    from chavanni.core.ledger.account_links import account_links
+
+    links = account_links(led)
+    assert links.info(z).unknown
+    sale = next(m for m in rep.closed_matches if m.sell_event_type == "SELL")
+    # Both linked demats hold identical lots, so the link cannot change the figures and the
+    # sale must not be marked just because bonus stripping ignores its loss.
+    assert sale.link_note is None
+    assert sale.bonus_stripping_loss_ignored == D("500.00")
+    bonuses = [lot for lot in rep.open_lots if lot.event_type == "BONUS"]
+    assert [lot.bonus_stripping_adjustment for lot in bonuses] == [D("250.00"), D("250.00")]

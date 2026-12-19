@@ -18,7 +18,7 @@ from decimal import (
     localcontext,
 )
 from fractions import Fraction
-from typing import cast
+from typing import Any, cast
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import to_ist_date, today_ist
@@ -81,7 +81,10 @@ from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
     ENTERED_FOR_UNITS_KEY,
     KNOWN,
+    OPENING_BONUS_UNVERIFIED_NOTE,
     OPENING_PARTIAL_NOTE,
+    SEGREGATION_COST_RULE_ID,
+    UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
     UNMATCHED_SALE_NOTE,
     AcquisitionFacts,
     acquisition_facts,
@@ -90,6 +93,8 @@ from chavanni.core.ledger.quality import (
     folio_covers,
     folio_exactness,
     is_opening_balance,
+    segregation_inherited_date,
+    segregation_parent_instrument,
 )
 from chavanni.core.ledger.sale_order import (
     Companies,
@@ -97,6 +102,8 @@ from chavanni.core.ledger.sale_order import (
     SaleBook,
     SaleSlice,
     StatementUnits,
+    _split,
+    _unknown,
     arrival_id,
     join_slices,
     keep_sold_units_undated,
@@ -130,8 +137,10 @@ from chavanni.core.tax.bonus_stripping import (
     PendingBonusUpdate,
     StatementBonusCredit,
     _claim_statement_credit,
+    add_months,
     apply_bonus_stripping_day,
     bonus_cost_adjustment_note,
+    effective_record_date,
     is_statement_bonus_credit_event,
     statement_bonus_credit_action,
     updated_bonus_cost_adjustment_note,
@@ -434,6 +443,12 @@ def _dec(val: str | None, default: Decimal = ZERO) -> Decimal:
     return Decimal(val)
 
 
+def _json_obj(raw: str | None) -> dict[str, Any]:
+    if not raw or raw == "{}":
+        return {}
+    return json.loads(raw)
+
+
 def load_ledger(
     conn: sqlite3.Connection,
     as_of: date | None = None,
@@ -576,7 +591,7 @@ def load_ledger(
             market_cap=r["market_cap"],
             ter=_dec(r["ter"]) if r["ter"] is not None else None,
             currency=r["currency"],
-            metadata=json.loads(r["metadata"] or "{}"),
+            metadata=_json_obj(r["metadata"]),
         )
 
     raw_events = conn.execute(
@@ -618,7 +633,7 @@ def load_ledger(
                 import_file_id=r["import_file_id"],
                 dedup_key=r["dedup_key"],
                 occurrence_index=r["occurrence_index"],
-                detail=json.loads(r["detail"] or "{}"),
+                detail=_json_obj(r["detail"]),
                 stored_instrument_id=stored_iid,
             )
         )
@@ -656,7 +671,7 @@ def load_ledger(
             record_date=date.fromisoformat(r["record_date"]) if r["record_date"] else None,
             ratio_num=Decimal(r["ratio_num"]),
             ratio_den=Decimal(r["ratio_den"]),
-            detail=json.loads(r["detail"] or "{}"),
+            detail=_json_obj(r["detail"]),
             source=r["source"],
             allotment_date=(
                 date.fromisoformat(r["allotment_date"]) if r["allotment_date"] else None
@@ -1145,6 +1160,8 @@ def is_statement_share_credit_event(ev: LedgerEvent) -> bool:
     """A statement credit of a new company that a merger/demerger action may explain."""
     if ev.event_type not in ("TRANSFER_IN", "BUY") or abs(ev.quantity) <= ZERO:
         return False
+    if ev.event_type == "BUY" and (ev.amount != ZERO or ev.fees != ZERO):
+        return False
     if is_statement_bonus_credit_event(ev):
         return False
     detail = ev.detail if isinstance(ev.detail, dict) else {}
@@ -1317,6 +1334,137 @@ def _bonus_amounts(scaled: Decimal, den: Decimal, instrument_kind: str) -> tuple
             dropped = remainder / den if remainder > ZERO else ZERO
             return credited, dropped
         return quotient, ZERO
+
+
+def _fraction_decimal(value: Fraction, max_places: int = 8) -> Decimal | None:
+    """Exact Decimal for a Fraction up to `max_places`, or None when it does not terminate."""
+    if value == 0:
+        return ZERO
+    negative = value < 0
+    value = abs(value)
+    den = value.denominator
+    twos = fives = 0
+    while den % 2 == 0:
+        den //= 2
+        twos += 1
+    while den % 5 == 0:
+        den //= 5
+        fives += 1
+    if den != 1 or max(twos, fives) > max_places:
+        return None
+    places = max(twos, fives)
+    scaled = value.numerator * (10**places) // value.denominator
+    out = Decimal(scaled).scaleb(-places)
+    return -out if negative else out
+
+
+def _split_scale_between(
+    actions: Sequence[CorporateAction], start: date, end: date
+) -> Fraction:
+    factor = Fraction(1)
+    for ca in actions:
+        if (
+            ca.action_kind == "SPLIT"
+            and ca.ratio_num > ZERO
+            and ca.ratio_den > ZERO
+            and start < ca.ex_date <= end
+        ):
+            factor *= Fraction(ca.ratio_num) / Fraction(ca.ratio_den)
+    return factor
+
+
+def _inverse_opening_actions(
+    actions: Sequence[CorporateAction],
+    kind: str,
+    units: Decimal,
+    acq_date: date,
+    day: date,
+) -> tuple[
+    Decimal,
+    list[tuple[CorporateAction, Decimal, Decimal, Decimal, date]],
+    list[tuple[CorporateAction, Decimal, date]],
+] | None:
+    """Undo the bonuses and splits between an entered purchase date and a statement.
+
+    Returns (original units now, bonus lots [(action, pre-split bonus units, bonus units now,
+    units held before the bonus, credited date)], pending bonuses later [(action, units held
+    now, credited date)]), or None when the units before a bonus cannot be told.
+    """
+    applied: list[tuple[date, int, int, CorporateAction, date]] = []
+    pending: list[tuple[CorporateAction, date]] = []
+    for ca in actions:
+        if ca.action_kind not in ("SPLIT", "BONUS"):
+            continue
+        if ca.ex_date <= acq_date or ca.ex_date > day:
+            continue
+        if ca.ratio_num <= ZERO or ca.ratio_den <= ZERO:
+            continue
+        credited_on = ca.allotment_date or ca.ex_date
+        if ca.action_kind == "SPLIT":
+            applied.append((ca.ex_date, 0, ca.id, ca, ca.ex_date))
+        elif credited_on <= day:
+            applied.append((credited_on, 1, ca.id, ca, credited_on))
+        else:
+            pending.append((ca, credited_on))
+    applied.sort()
+    total = Fraction(units)
+    bonuses: list[tuple[CorporateAction, Fraction, Fraction, date]] = []
+    for _when, _rank, _cid, ca, credited_on in reversed(applied):
+        if ca.action_kind == "SPLIT":
+            total = total * Fraction(ca.ratio_den) / Fraction(ca.ratio_num)
+            continue
+        num = Fraction(ca.ratio_num)
+        den = Fraction(ca.ratio_den)
+        if kind in BONUS_WHOLE_UNIT_KINDS:
+            if total.denominator != 1:
+                return None
+            after = total.numerator
+            lo, hi = 0, after
+            before_int = None
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                value = mid + (mid * num) // den
+                if value < after:
+                    lo = mid + 1
+                elif value > after:
+                    hi = mid - 1
+                else:
+                    before_int = mid
+                    break
+            if before_int is None:
+                return None
+            before = Fraction(before_int)
+            bonus = total - before
+        else:
+            before = total * den / (den + num)
+            bonus = total - before
+        if before < 0 or bonus < 0:
+            return None
+        bonuses.append((ca, bonus, before, credited_on))
+        total = before
+    if total <= 0:
+        return None
+    original_current = total * _split_scale_between(actions, acq_date, day)
+    original_dec = _fraction_decimal(original_current)
+    if original_dec is None or original_dec <= ZERO:
+        return None
+    bonus_lots: list[tuple[CorporateAction, Decimal, Decimal, Decimal, date]] = []
+    for ca, bonus_pre, before, credited_on in sorted(
+        bonuses, key=lambda item: (item[3], item[0].id)
+    ):
+        bonus_current = bonus_pre * _split_scale_between(actions, credited_on, day)
+        bonus_current_dec = _fraction_decimal(bonus_current)
+        bonus_pre_dec = _fraction_decimal(bonus_pre)
+        before_dec = _fraction_decimal(before)
+        if bonus_current_dec is None or bonus_pre_dec is None or before_dec is None:
+            return None
+        bonus_lots.append((ca, bonus_pre_dec, bonus_current_dec, before_dec, credited_on))
+    pending_lots = [
+        (ca, original_dec, credited_on) for ca, credited_on in sorted(
+            pending, key=lambda item: (item[0].ex_date, item[0].id)
+        )
+    ]
+    return original_dec, bonus_lots, pending_lots
 
 
 @dataclass(frozen=True, slots=True)
@@ -3829,6 +3977,214 @@ def _mark_sale_books(
     closed_matches[:] = [sl.match for book in sale_books for sl in book.slices]
 
 
+def _split_opening_bonus_lots(
+    ledger: Ledger,
+    ev: LedgerEvent,
+    actions: Sequence[CorporateAction],
+    instrument_kind: str,
+    opening_added: Decimal,
+    new_lots: list[OpenLot],
+    acq_date: date,
+    aid: int,
+    instrument_id: int,
+    group_owner_pan: str,
+    lots_by_acc: Mapping[int, list[OpenLot]],
+    corporate_action_effects: list[BonusEffect],
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
+) -> list[OpenLot]:
+    """Split an entered opening balance only when the bonus split is certain (#138).
+
+    Otherwise keep main's result (all statement units get the entered cost and date) and mark it
+    not verified with the reason.
+    """
+    bonus_between = [
+        ca
+        for ca in actions
+        if ca.action_kind == "BONUS" and acq_date < ca.ex_date <= ev.trade_date
+    ]
+    if not bonus_between:
+        return new_lots
+    base_lot = new_lots[0]
+
+    def unverified() -> list[OpenLot]:
+        note = base_lot.quality_note
+        if note and OPENING_BONUS_UNVERIFIED_NOTE in note:
+            return new_lots
+        return [
+            replace(
+                base_lot,
+                quality_note=_join_notes(note, OPENING_BONUS_UNVERIFIED_NOTE),
+            )
+        ]
+
+    if any(ca.ratio_num <= ZERO or ca.ratio_den <= ZERO for ca in bonus_between):
+        return unverified()
+    # The credit date must be known and on or before the statement; something else changed
+    # the holding between the entered purchase date and the statement; or a credit row for
+    # this bonus is already on record. Any of these falls back to main's result with the note.
+    if any(
+        ca.allotment_date is None or ca.allotment_date > ev.trade_date
+        for ca in bonus_between
+    ):
+        return unverified()
+    if any(
+        ca.action_kind not in ("SPLIT", "BONUS")
+        and acq_date < ca.ex_date <= ev.trade_date
+        for ca in actions
+    ):
+        return unverified()
+    for other in ledger.events:
+        if other.id == ev.id or other.instrument_id != instrument_id:
+            continue
+        if is_statement_bonus_credit_event(other):
+            other_acc = ledger.accounts.get(other.account_id)
+            if other.account_id == aid or (
+                other_acc is not None
+                and group_owner_pan
+                and other_acc.owner_pan == group_owner_pan
+            ):
+                return unverified()
+        if other.account_id == aid and acq_date < other.trade_date <= ev.trade_date:
+            if abs(other.quantity) > ZERO:
+                return unverified()
+    plan = _inverse_opening_actions(
+        actions,
+        instrument_kind,
+        opening_added,
+        acq_date,
+        ev.trade_date,
+    )
+    if plan is None:
+        return unverified()
+    orig_units, bonus_plan, pending_plan = plan
+    if pending_plan or {item[0].id for item in bonus_plan} != {ca.id for ca in bonus_between}:
+        return unverified()
+    if orig_units + sum((item[2] for item in bonus_plan), ZERO) != opening_added:
+        return unverified()
+    original_lot = replace(
+        base_lot,
+        original_units=orig_units,
+        remaining_units=orig_units,
+        unit_cost=(
+            base_lot.remaining_cost / orig_units
+            if orig_units > ZERO
+            else ZERO
+        ),
+    )
+    rebuilt_lots = [original_lot]
+    for (
+        ca,
+        _bonus_pre,
+        bonus_current,
+        before_units,
+        credited_on,
+    ) in bonus_plan:
+        if bonus_current <= ZERO:
+            continue
+        credited_pre, dropped = _bonus_amounts(
+            before_units * ca.ratio_num,
+            ca.ratio_den,
+            instrument_kind,
+        )
+        effect_idx = next(
+            (
+                i
+                for i, eff in enumerate(corporate_action_effects)
+                if eff.action_id == ca.id
+                and eff.account_id == aid
+                and eff.instrument_id == instrument_id
+            ),
+            None,
+        )
+        if effect_idx is not None:
+            eff = corporate_action_effects[effect_idx]
+            corporate_action_effects[effect_idx] = replace(
+                eff,
+                units_held=eff.units_held + before_units,
+                exact_units=eff.exact_units + credited_pre + dropped,
+                credited_units=eff.credited_units + credited_pre,
+                dropped_units=eff.dropped_units + dropped,
+            )
+        else:
+            corporate_action_effects.append(
+                BonusEffect(
+                    action_id=ca.id,
+                    account_id=aid,
+                    instrument_id=instrument_id,
+                    units_held=before_units,
+                    exact_units=credited_pre + dropped,
+                    credited_units=credited_pre,
+                    dropped_units=dropped,
+                    credited_on=credited_on,
+                    credited_on_is_allotment_date=(ca.allotment_date is not None),
+                )
+            )
+        existing_bonus = next(
+            (
+                lot
+                for lot in lots_by_acc[aid]
+                if lot.lot_id == bonus_lot_id(ca.id, aid)
+                and lot.event_type == "BONUS"
+            ),
+            None,
+        )
+        if existing_bonus is not None:
+            existing_bonus.original_units += bonus_current
+            existing_bonus.remaining_units += bonus_current
+            existing_bonus.unit_cost = (
+                existing_bonus.remaining_cost / existing_bonus.remaining_units
+                if existing_bonus.remaining_units > ZERO
+                else ZERO
+            )
+        else:
+            bonus_split = max(
+                (
+                    sp.ex_date
+                    for sp in actions
+                    if (
+                        sp.action_kind == "SPLIT"
+                        and sp.ratio_num > ZERO
+                        and sp.ratio_den > ZERO
+                        and credited_on < sp.ex_date <= ev.trade_date
+                    )
+                ),
+                default=None,
+            )
+            rebuilt_lots.append(
+                OpenLot(
+                    lot_id=bonus_lot_id(ca.id, aid),
+                    account_id=aid,
+                    instrument_id=instrument_id,
+                    owner_pan=group_owner_pan,
+                    acq_date=credited_on,
+                    event_type="BONUS",
+                    original_units=bonus_current,
+                    remaining_units=bonus_current,
+                    unit_cost=ZERO,
+                    remaining_cost=ZERO,
+                    remaining_fees=ZERO,
+                    cost_known=True,
+                    acquired_known=True,
+                    split_date=bonus_split,
+                    bonus_action_id=ca.id,
+                    fifo_key=(credited_on, -1, ca.id),
+                    fmv_2018_source_instrument_id=(
+                        _isin_instrument_on_reference(
+                            ledger,
+                            (
+                                int(ca.stored_instrument_id)
+                                if ca.stored_instrument_id is not None
+                                else int(instrument_id)
+                            ),
+                        )
+                    ),
+                )
+            )
+    if sum((lot.remaining_units for lot in rebuilt_lots), ZERO) != opening_added:
+        return unverified()
+    return rebuilt_lots
+
+
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -3843,6 +4199,7 @@ def _replay_core(
     preset_nps_slices: Mapping[int, Sequence[CarriedSlice]] | None = None,
     nps_slice_sink: dict[int, tuple[CarriedSlice, ...]] | None = None,
     nps_fallback_used: list[bool] | None = None,
+    forced_unknown: Mapping[tuple[int, int, int | None, int], tuple[Decimal, int, str]] | None = None,
     links: object | None = None,
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
     if links is None:
@@ -4451,6 +4808,19 @@ def _replay_core(
             key = (eff.action_id, eff.account_id)
             share_effect_units[key] = share_effect_units.get(key, ZERO) + eff.units_after
         explained_share_by_action_account: dict[tuple[int, int], Fraction] = {}
+        connected_credit_instruments = connected_shares(ledger, {instrument_id})
+        if connected_credit_instruments <= {instrument_id}:
+            credit_events = events_all
+        else:
+            credit_events = [
+                ev
+                for ev in ledger.events
+                if ev.instrument_id in connected_credit_instruments
+                and ev.trade_date <= cutoff
+                and (acc := ledger.accounts.get(ev.account_id)) is not None
+                and acc.status != "superseded"
+                and acc.superseded_by is None
+            ]
         statement_credits = [
             StatementBonusCredit(
                 event_id=ev.id,
@@ -4459,7 +4829,7 @@ def _replay_core(
                 credit_date=ev.trade_date,
                 units=abs(ev.quantity),
             )
-            for ev in events_all
+            for ev in credit_events
             if is_statement_bonus_credit_event(ev)
         ]
         explained_by_action_account: dict[tuple[int, int], Fraction] = {}
@@ -4762,9 +5132,9 @@ def _replay_core(
                                 continue
                             qty = remaining_units
                     elif (
-                        is_statement_share_credit_event(ev)
-                        and targeting_share_actions
+                        targeting_share_actions
                         and ev.id not in matched_in_ids
+                        and is_statement_share_credit_event(ev)
                     ):
                         credit_effect_units = {
                             **share_effect_units,
@@ -4841,6 +5211,15 @@ def _replay_core(
                         )
                     acq_date = acquisition_date(facts_event)
                     facts = event_facts(ledger, facts_event)
+                    if ev.event_type == "SEGREGATION" and not facts.acquired_known:
+                        inherited_date = segregation_inherited_date(ledger, ev)
+                        if inherited_date is not None:
+                            acq_date = inherited_date
+                            facts = AcquisitionFacts(
+                                cost_known=facts.cost_known,
+                                acquired_known=True,
+                                note=facts.note if not facts.cost_known else None,
+                            )
                     statement_original_date: date | None = None
                     if opening_added is not None:
                         raw_statement_date = ev.detail.get("_statement_date")
@@ -4923,6 +5302,28 @@ def _replay_core(
                                 queue_by_credit=carry_moves,
                             )
                         ]
+                    if (
+                        opening_added is not None
+                        and len(new_lots) == 1
+                        and facts.cost_known
+                        and facts.acquired_known
+                        and acq_date < ev.trade_date
+                    ):
+                        new_lots = _split_opening_bonus_lots(
+                            ledger,
+                            ev,
+                            actions,
+                            instrument_kind,
+                            opening_added,
+                            new_lots,
+                            acq_date,
+                            aid,
+                            instrument_id,
+                            group_owner_pan,
+                            lots_by_acc,
+                            corporate_action_effects,
+                            awaiting_credit,
+                        )
                     if (ledger.instrument_links or ledger.memo.get("_instrument_links")) or any(
                         lot.fmv_2018_source_instrument_id is not None for lot in new_lots
                     ):
@@ -5339,6 +5740,37 @@ def _replay_core(
 
                     if len(sale_slices) > 1:
                         sale_slices = join_slices(sale_slices)
+                    if forced_unknown:
+                        forced_slices: list[SaleSlice] = []
+                        for sl in sale_slices:
+                            fm = sl.match
+                            spec = forced_unknown.get(
+                                (fm.sell_event_id, fm.lot_id, fm.lot_account_id, fm.account_id)
+                            )
+                            if spec is None or spec[0] <= ZERO:
+                                forced_slices.append(sl)
+                                continue
+                            unknown_units, source_id, note = spec
+                            if fm.units - unknown_units <= Decimal("0.00005"):
+                                forced_slices.append(
+                                    replace(
+                                        sl,
+                                        match=_unknown(fm, source_id, note),
+                                    )
+                                )
+                            else:
+                                rest_match, part_match = _split(fm, unknown_units)
+                                forced_slices.append(
+                                    replace(sl, match=rest_match, full_lot=False)
+                                )
+                                forced_slices.append(
+                                    replace(
+                                        sl,
+                                        match=_unknown(part_match, source_id, note),
+                                        full_lot=False,
+                                    )
+                                )
+                        sale_slices = forced_slices
                     if has_undated and not charge_event:
                         sale_slices = mark_undated_still_held(
                             sale_slices,
@@ -5520,6 +5952,40 @@ def _replay_core(
             sale_books, book_matches, books_by_person, companies, closed_matches, moves
         )
 
+    segregation_links: dict[tuple[int, int], date] = {}
+    for seg_ev in ledger.events:
+        if (
+            seg_ev.event_type != "SEGREGATION"
+            or seg_ev.trade_date > cutoff
+        ):
+            continue
+        seg_acc = ledger.accounts.get(seg_ev.account_id)
+        if seg_acc is None or seg_acc.status == "superseded" or seg_acc.superseded_by is not None:
+            continue
+        parent_id = segregation_parent_instrument(ledger, seg_ev)
+        if parent_id is None:
+            continue
+        link_key = (seg_ev.account_id, parent_id)
+        prev = segregation_links.get(link_key)
+        if prev is None or seg_ev.trade_date < prev:
+            segregation_links[link_key] = seg_ev.trade_date
+    if segregation_links:
+        for lot in open_lots:
+            link_day = segregation_links.get((lot.account_id, lot.instrument_id))
+            if link_day is not None:
+                lot.transfer_rule_ids = tuple(
+                    dict.fromkeys((*lot.transfer_rule_ids, SEGREGATION_COST_RULE_ID))
+                )
+        for idx, match in enumerate(closed_matches):
+            link_day = segregation_links.get((match.account_id, match.instrument_id))
+            if link_day is not None and match.sell_date >= link_day:
+                closed_matches[idx] = replace(
+                    match,
+                    transfer_rule_ids=tuple(
+                        dict.fromkeys((*match.transfer_rule_ids, SEGREGATION_COST_RULE_ID))
+                    ),
+                )
+
     ledger.memo["_statement_action_mismatches"] = tuple(statement_action_mismatches)
     if cycle_instrument_ids:
         cycle_note = (
@@ -5568,6 +6034,23 @@ def _replay_core(
         cp_out,
     )
 
+# Each change of a whole NPS holding back to an earlier scheme needs one more pass. A subscriber
+# may change schemes only a few times a year, so this is far more than a lifetime of changes.
+# Same-day circles with missing units never settle, so a ledger gets only the passes its own
+# number of changes can need.
+NPS_REPLAY_PASSES = 400
+NPS_MIN_REPLAY_PASSES = 64
+
+
+def _nps_replay_passes(ledger: Ledger) -> int:
+    changes = sum(
+        1
+        for ev in ledger.events
+        if ev.event_type == "TRANSFER_IN" and ev.detail.get("nps_scheme_change")
+    )
+    return min(NPS_REPLAY_PASSES, max(NPS_MIN_REPLAY_PASSES, changes + 2))
+
+
 def _replay_with_links(
     ledger: Ledger,
     cutoff: date,
@@ -5580,10 +6063,11 @@ def _replay_with_links(
     """Replay with statement cut points resolved against settlement and holidays (fix122d point 2)."""
     plan = _build_statement_cut_plan(ledger, cutoff)
     schedule = dict(plan.schedule)
+    nps_passes = _nps_replay_passes(ledger)
     while True:
         temp_adj: dict[int, tuple[Decimal, Decimal]] = {}
         preset: dict[int, tuple[CarriedSlice, ...]] | None = None
-        for _pass in range(64):
+        for _pass in range(nps_passes):
             pre_sink: dict[
                 tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
             ] = {}
@@ -5616,6 +6100,45 @@ def _replay_with_links(
         if refined == schedule:
             break
         schedule = refined
+    # A later statement can mark part of an earlier sale's cost/date unknown after bonus
+    # stripping already ran on that day. Replay once with those slices marked unknown from the
+    # start, so the rule uses no known loss and says that it can't be worked out (#138).
+    bonus_instruments = {
+        iid
+        for iid, actions in ledger.corporate_actions.items()
+        if any(ca.action_kind == "BONUS" for ca in actions)
+    }
+    if bonus_instruments:
+        forced: dict[tuple[int, int, int | None, int], tuple[Decimal, int, str]] = {}
+        for m in rep.closed_matches:
+            if (
+                m.instrument_id not in bonus_instruments
+                or not m.order_uncertain
+                or m.order_source_event_id is None
+                or not m.quality_note
+                or UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE not in m.quality_note
+            ):
+                continue
+            key = (m.sell_event_id, m.lot_id, m.lot_account_id, m.account_id)
+            note = UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE
+            prev = forced.get(key)
+            if prev is None:
+                forced[key] = (m.units, m.order_source_event_id, note)
+            else:
+                forced[key] = (prev[0] + m.units, prev[1], prev[2])
+        if forced:
+            rep, cp = _replay_core(
+                ledger,
+                cutoff,
+                checkpoints,
+                opening_adjustments=temp_adj,
+                cut_plan=plan,
+                schedule=schedule,
+                carry_moves=carry_moves,
+                preset_nps_slices=preset,
+                forced_unknown=forced,
+                links=links,
+            )
     if opening_adjustments is not None:
         opening_adjustments.clear()
         opening_adjustments.update(temp_adj)
@@ -5783,7 +6306,12 @@ def _prepare_simple_group(
             bonus_actions.append(ca)
     if any(snap.instrument_id in instruments for snap in ledger.snapshots):
         return None
-    if ledger.statement_account_lists or ledger.instrument_links or ledger.memo.get("_instrument_links"):
+    if (
+        len(instruments) != 1
+        or ledger.statement_account_lists
+        or ledger.instrument_links
+        or ledger.memo.get("_instrument_links")
+    ):
         return None
     live_events: list[LedgerEvent] = []
     for ev in group_events:
@@ -5825,6 +6353,34 @@ def _prepare_simple_group(
         live_events.append(ev)
     if not live_events:
         return [], [], {}, []
+    if bonus_actions:
+        # A bonus stripping loss needs the full replay; use the fast path only when no sale in
+        # a bonus's window can be at a loss (the benchmark's rising prices).
+        for ca in bonus_actions:
+            record, _ = effective_record_date(ca)
+            buy_start = add_months(record, -3)
+            sale_end = add_months(record, 9)
+            buy_costs: list[Decimal] = []
+            sale_nets: list[Decimal] = []
+            for ev in live_events:
+                detail = ev.detail if isinstance(ev.detail, dict) else {}
+                if (
+                    ev.event_type == "BUY"
+                    and buy_start <= ev.trade_date < record
+                    and ev.trade_date < ca.ex_date
+                    and ev.quantity > ZERO
+                ):
+                    buy_costs.append((ev.amount + ev.fees) / ev.quantity)
+                elif (
+                    ev.event_type == "SELL"
+                    and record < ev.trade_date <= sale_end
+                    and ev.quantity > ZERO
+                ):
+                    stt_raw = detail.get("stt")
+                    stt = Decimal(str(stt_raw)) if stt_raw not in (None, "") else ZERO
+                    sale_nets.append((ev.amount - ev.fees - stt) / ev.quantity)
+            if buy_costs and sale_nets and min(sale_nets) < max(buy_costs):
+                return None
     live_events.sort(key=_event_sort_key)
     account_ids = sorted(
         {ev.account_id for ev in live_events}, key=lambda aid: _account_order_key(ledger, aid)
@@ -6434,14 +6990,9 @@ def _per_unit_on(ledger: Ledger, pt: PricePoint, target: date) -> PricePoint:
     )
 
 
-def _trade_price_on(
-    ledger: Ledger, instrument_id: int, target: date, pan: str | None
-) -> tuple[date, Decimal] | None:
-    """Latest trade price on or before target, from live accounts in scope.
-
-    Several trade prices on one date are averaged weighted by units, so the chosen price comes
-    from the trades themselves and not from import or event-id order (issue #79, from #110).
-    """
+def _trade_price_pairs(
+    ledger: Ledger, instrument_id: int, pan: str | None
+) -> list[tuple[date, Decimal]]:
     key = ("trade_price_series", instrument_id, pan)
     pairs = ledger.memo.get(key)
     if pairs is None:
@@ -6472,9 +7023,31 @@ def _trade_price_on(
         by_day = {d: amount / weight for d, (amount, weight) in totals.items()}
         pairs = sorted(by_day.items())
         ledger.memo[key] = pairs
+    return pairs
+
+
+def _trade_price_on(
+    ledger: Ledger, instrument_id: int, target: date, pan: str | None
+) -> tuple[date, Decimal] | None:
+    """Latest trade price on or before target, from live accounts in scope.
+
+    Several trade prices on one date are averaged weighted by units, so the chosen price comes
+    from the trades themselves and not from import or event-id order (issue #79, from #110).
+    """
+    pairs = _trade_price_pairs(ledger, instrument_id, pan)
     days = [p[0] for p in pairs]
     idx = bisect_right(days, target) - 1
     return pairs[idx] if idx >= 0 else None
+
+
+def _trade_price_after(
+    ledger: Ledger, instrument_id: int, target: date, pan: str | None
+) -> tuple[date, Decimal] | None:
+    """Earliest trade price strictly after target, from live accounts in scope."""
+    pairs = _trade_price_pairs(ledger, instrument_id, pan)
+    days = [p[0] for p in pairs]
+    idx = bisect_right(days, target)
+    return pairs[idx] if idx < len(pairs) else None
 
 
 def price_on(
@@ -6526,6 +7099,35 @@ def price_on(
         return None
     return _per_unit_on(ledger, chosen, target)
 
+
+def price_after(
+    ledger: Ledger,
+    instrument_id: int,
+    on_date: date,
+    *,
+    pan: str | None = None,
+) -> PricePoint | None:
+    """Earliest stored or trade price strictly after `on_date`, for arrivals with no day price."""
+    series = ledger.prices_by_inst.get(instrument_id) or []
+    stored: PricePoint | None = None
+    if series:
+        dates = _price_dates(ledger, instrument_id, series)
+        idx = bisect_right(dates, on_date)
+        if idx < len(dates):
+            stored = series[idx]
+    trade = _trade_price_after(ledger, instrument_id, on_date, pan)
+    if stored is not None and (trade is None or stored.as_of <= trade[0]):
+        return stored
+    if trade is not None:
+        return PricePoint(
+            instrument_id=instrument_id,
+            as_of=trade[0],
+            source="trade",
+            price=trade[1],
+            prev_close=None,
+            currency="INR",
+        )
+    return None
 
 def previous_distinct_price(
     ledger: Ledger, instrument_id: int, latest: PricePoint
@@ -6642,6 +7244,11 @@ def open_lot_tax_context(
             market_value=mv,
             cost=cost,
             guessed=cls.guessed,
+            in_demat=(
+                ledger.accounts.get(lot.account_id).kind in ("demat", "broker")
+                if ledger.accounts.get(lot.account_id) is not None
+                else None
+            ),
         )
         if lot.acquired_known
         else None

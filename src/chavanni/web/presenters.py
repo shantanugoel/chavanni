@@ -394,7 +394,7 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     facts = event_facts_with_replay(ledger, ev)
     acq_on = (
         ev.detail.get(ACQUIRED_ON_KEY)
-        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER")
+        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER", "SEGREGATION")
         and facts.acquired_known
         else None
     )

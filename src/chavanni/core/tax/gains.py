@@ -39,6 +39,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     NPS_TAX_UNSUPPORTED,
+    OPENING_BONUS_UNVERIFIED_NOTE,
     PURCHASE_DATE_UNKNOWN,
     SALE_PRICE_UNKNOWN,
     SGB_MATURITY_UNKNOWN,
@@ -74,6 +75,7 @@ from chavanni.core.tax.rules import (
     RULES_DISCLAIMER,
     SGB_MATURITY_UNKNOWN_NOTE,
     SGB_REDEMPTION_FROM_2026,
+    account_holds_in_demat,
     add_months,
     classify_disposal,
     equity_ltcg_exemption,
@@ -1494,6 +1496,7 @@ def realized_gains(
             continue
 
         acc = ledger.accounts[m.account_id]
+        in_demat = account_holds_in_demat(acc, ledger, m.instrument_id)
         cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
         basis = cls.basis
 
@@ -1609,6 +1612,7 @@ def realized_gains(
                     lot_event_type=m.lot_event_type,
                     guessed=cls.guessed,
                     sgb_details=sgb_details,
+                    in_demat=in_demat,
                 )
                 if m.acquired_known and not needs_gain
                 else None
@@ -1762,6 +1766,7 @@ def realized_gains(
             loss=lot_is_loss(
                 sale=m.sale_amount, sell_costs=m.allocated_sell_fees, cost=actual_cost
             ),
+            in_demat=in_demat,
         )
         if decision.incomplete_reason:
             incomplete.append(
@@ -1925,11 +1930,21 @@ def realized_gains(
                     _note_with_guess(decision.not_verified_note, cls.source),
                     dual_listing_note,
                     m.bonus_stripping_note,
+                    (
+                        OPENING_BONUS_UNVERIFIED_NOTE
+                        if m.quality_note and OPENING_BONUS_UNVERIFIED_NOTE in m.quality_note
+                        else None
+                    ),
                     user_value_note,
                     link_note,
                     (
                         rule_sentence("fmv_2018_merger_demerger")
                         if "fmv_2018_merger_demerger" in row_rule_ids_tuple
+                        else None
+                    ),
+                    (
+                        rule_sentence("segregated_cost_not_split")
+                        if "segregated_cost_not_split" in row_rule_ids_tuple
                         else None
                     ),
                 ),
@@ -4573,6 +4588,7 @@ def has_approaching_ltcg_lot(
             market_value=lot.remaining_units * pt.price if pt is not None else None,
             cost=lot.cost_with_fees if lot.cost_known else None,
             guessed=cls.guessed,
+            in_demat=account_holds_in_demat(ledger.accounts.get(lot.account_id), ledger, lot.instrument_id),
         )
         if decision is None:
             continue
