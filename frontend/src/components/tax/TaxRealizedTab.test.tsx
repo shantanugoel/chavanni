@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { components } from "../../api/schema";
-import { TaxRealizedTab } from "./TaxRealizedTab";
+import { TaxRealizedTab, realizedEmptyMessage } from "./TaxRealizedTab";
 
 type GainsResponse = components["schemas"]["GainsResponse"];
 
@@ -63,5 +63,19 @@ describe("TaxRealizedTab empty state", () => {
     );
     expect(screen.getByText(/No realized disposals/)).toBeTruthy();
     expect(screen.getByText(/Import a statement or add a sale/)).toBeTruthy();
+  });
+});
+
+describe("TaxRealizedTab incomplete-only empty message", () => {
+  it("does not tell the user to import or add a sale above listed unknown sales", () => {
+    const message = realizedEmptyMessage({
+      rowsFiltered: false,
+      scopeName: "Member 1111A",
+      selectedFy: SAMPLE_TAX_YEAR,
+      hasIncomplete: true,
+    });
+    expect(message).toContain("Sales with unknown figures are listed below.");
+    expect(message).not.toContain("Import a statement or add a sale");
+    expect(message).not.toMatch(/^No realized disposals/);
   });
 });
