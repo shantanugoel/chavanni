@@ -461,6 +461,69 @@ def test_own_transfer_matching_rules(
     assert bool(match_own_transfers(b.ledger()).out_to_in) is matched
 
 
+@pytest.mark.parametrize("receiver_has_history", [False, True])
+def test_same_day_own_move_never_takes_receiving_account_units(
+    receiver_has_history: bool,
+) -> None:
+    # Decision 2: an outgoing same-day row never draws units from the receiving account; if the
+    # sender is short the shortfall is an unmatched disposal, as on main.
+    b = LedgerBook()
+    a1 = b.account("A", institution="CDSL")
+    a2 = b.account("B", institution="CDSL")
+    inst = b.instrument()
+    if receiver_has_history:
+        b.event("BUY", "2024-01-01", "10", "1000", acc=a2, inst=inst)
+    out_detail = {"cdsl_depository_txn": True, "description": "Off Market Transfer",
+                  "narration": "Off Market Transfer"}
+    in_detail = {"cdsl_depository_txn": True, "description": "Off Market Transfer",
+                 "narration": "Off Market Transfer", "cost_known": False, "acquired_known": False}
+    b.event("TRANSFER_OUT", "2025-06-10", "10", "0", acc=a1, inst=inst,
+            detail=out_detail, source="cdsl_dpc9")
+    b.event("TRANSFER_IN", "2025-06-10", "10", "0", acc=a2, inst=inst,
+            detail=in_detail, source="cdsl_dpc9")
+    ledger = b.ledger()
+    assert match_own_transfers(ledger).out_to_in
+    rep = replay_lots(ledger)
+    b_units = sum((lot.remaining_units for lot in rep.open_lots if lot.account_id == a2), D(0))
+    assert b_units == (D(20) if receiver_has_history else D(10))
+    assert not any(m.sell_event_type == "TRANSFER_OUT" for m in rep.closed_matches)
+    unmatched = [u for u in rep.unmatched_disposals if u.event_type == "TRANSFER_OUT"]
+    assert sum((u.units for u in unmatched), D(0)) == D(10)
+    # The reordered replay never has fewer units in the person's accounts than main.
+    off = replay_lots(ledger, carry_moves=False)
+    assert sum((lot.remaining_units for lot in rep.open_lots), D(0)) >= sum(
+        (lot.remaining_units for lot in off.open_lots), D(0)
+    )
+
+
+def test_same_day_statement_opening_on_sender_blocks_carry() -> None:
+    # Decision 2: any statement opening balance in either replay group on the day keeps main's
+    # order and does not carry the facts.
+    b = LedgerBook()
+    a1 = b.account("A", institution="CDSL")
+    a2 = b.account("B", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2024-01-01", "100", "10000", acc=a1, inst=inst)
+    out_detail = {"cdsl_depository_txn": True, "description": "Off Market Transfer",
+                  "narration": "Off Market Transfer"}
+    in_detail = {"cdsl_depository_txn": True, "description": "Off Market Transfer",
+                 "narration": "Off Market Transfer", "cost_known": False, "acquired_known": False}
+    b.event("TRANSFER_OUT", "2025-06-10", "100", "0", acc=a1, inst=inst,
+            detail=out_detail, source="cdsl_dpc9")
+    b.event("TRANSFER_IN", "2025-06-10", "100", "0", acc=a2, inst=inst,
+            detail=in_detail, source="cdsl_dpc9")
+    b.event("OPENING_LOT", "2025-06-10", "100", "15000", acc=a1, inst=inst,
+            detail={"opening_balance_only": True, "demat_opening_balance": True,
+                    "cost_known": False, "acquired_known": False},
+            statement_units="100")
+    ledger = b.ledger()
+    assert match_own_transfers(ledger).out_to_in
+    rep = replay_lots(ledger)
+    b_lots = [lot for lot in rep.open_lots if lot.account_id == a2]
+    assert b_lots and all(not lot.cost_known and not lot.acquired_known for lot in b_lots)
+    assert all(lot.remaining_cost == D(0) for lot in b_lots)
+
+
 @pytest.mark.parametrize("kind", ["SPLIT", "BONUS", "DEMERGER"])
 def test_corporate_action_between_transfer_rows_keeps_the_transfer_unknown(kind: str) -> None:
     b = LedgerBook()

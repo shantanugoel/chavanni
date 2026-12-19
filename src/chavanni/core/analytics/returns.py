@@ -577,9 +577,12 @@ def xirr_for_instrument(
     pan: str | None = None,
     current_value: Decimal | None = None,
 ) -> XirrResult:
-    if returns_left_out(ledger, pan=pan, instrument_id=instrument_id).reasons.get(
-        instrument_id
-    ):
+    left = returns_left_out(ledger, pan=pan, instrument_id=instrument_id).reasons.get(
+        instrument_id, ()
+    )
+    # `price_missing` does not hide a caller-supplied current value; every other left-out reason
+    # means the instrument must not show a return. An empty result then keeps its reason.
+    if any(code != PRICE_MISSING for code in left):
         return XirrResult(rate_pct=None, annualised=True)
     cfs = portfolio_cashflows(
         ledger,

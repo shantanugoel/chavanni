@@ -1672,28 +1672,18 @@ def _reorder_matched_day(
     matches: EventPairMatches,
     same_day_ids: set[int],
 ) -> list[LedgerEvent]:
-    """Move only same-day matched rows so each outgoing row runs before its incoming one.
-
-    Non-matched rows keep main's order. An outgoing row runs after its own account's purchases
-    that day; chains (A to B to C) run out -> in -> next out.
-    """
+    """Reorder only same-day matched rows: out before in, after the sender's own purchases."""
     day_ids = {ev.id for ev in day_events}
-    out_ids = {
-        out_id
-        for out_id in matches.out_to_in
-        if out_id in day_ids and out_id in same_day_ids
-    }
-    if not out_ids:
-        return day_events
-    moving = set(out_ids)
-    for out_id in out_ids:
-        in_id = matches.out_to_in[out_id]
-        if in_id in day_ids:
-            moving.add(in_id)
-    if not moving:
+    by_id = {ev.id: ev for ev in day_events}
+    moving: set[int] = set()
+    links: list[tuple[int, int]] = []
+    for out_id, in_id in matches.out_to_in.items():
+        if out_id in day_ids and out_id in same_day_ids and in_id in day_ids:
+            moving.update((out_id, in_id))
+            links.append((out_id, in_id))
+    if not links:
         return day_events
     original_pos = {ev.id: i for i, ev in enumerate(day_events)}
-    by_id = {ev.id: ev for ev in day_events}
     rest = [ev for ev in day_events if ev.id not in moving]
     adj: dict[int, list[int]] = defaultdict(list)
     indeg = {ev.id: 0 for ev in day_events}
@@ -1701,13 +1691,13 @@ def _reorder_matched_day(
     def add_edge(u: int, v: int) -> None:
         if u == v or v in adj.get(u, ()):
             return
-        seen = {v}
-        stack = [v]
+        seen = {u}
+        stack = [u]
         while stack:
             cur = stack.pop()
-            if cur == u:
-                return
             for nxt in adj.get(cur, ()):
+                if nxt == v:
+                    return
                 if nxt not in seen:
                     seen.add(nxt)
                     stack.append(nxt)
@@ -1716,27 +1706,15 @@ def _reorder_matched_day(
 
     for a, b in zip(rest, rest[1:], strict=False):
         add_edge(a.id, b.id)
-    for out_id in out_ids:
-        in_id = matches.out_to_in[out_id]
-        if in_id in moving:
-            add_edge(out_id, in_id)
-    # Same-day chains: an incoming row credits an account before a matched outgoing row there.
-    incoming_by_account: dict[int, list[int]] = defaultdict(list)
-    outgoing_by_account: dict[int, list[int]] = defaultdict(list)
-    for ev in day_events:
-        if ev.id not in moving or ev.id not in same_day_ids:
-            continue
-        if ev.id in matches.in_to_out:
-            incoming_by_account[ev.account_id].append(ev.id)
-        elif ev.id in matches.out_to_in:
-            outgoing_by_account[ev.account_id].append(ev.id)
-    for aid, ins in incoming_by_account.items():
-        for in_id in ins:
-            for out_id in outgoing_by_account.get(aid, ()):
+    for out_id, in_id in links:
+        add_edge(out_id, in_id)
+    incoming = {in_id: out_id for out_id, in_id in links}
+    for in_id in incoming:
+        in_acc = by_id[in_id].account_id
+        for out_id in day_ids.intersection(matches.out_to_in):
+            if out_id in moving and by_id[out_id].account_id == in_acc:
                 add_edge(in_id, out_id)
-    # The outgoing row comes after the day's purchases in its own account (never the receiver's),
-    # and the matched block runs before the day's other disposals.
-    for out_id in out_ids:
+    for out_id in moving:
         out_acc = by_id[out_id].account_id
         for ev in rest:
             if (
@@ -1750,17 +1728,19 @@ def _reorder_matched_day(
             for moved_id in moving:
                 add_edge(moved_id, ev.id)
 
-    ready = sorted([eid for eid, deg in indeg.items() if deg == 0], key=original_pos.__getitem__)
+    ready = sorted((eid for eid, deg in indeg.items() if deg == 0), key=original_pos.__getitem__)
     ordered: list[int] = []
+    done: set[int] = set()
     while ready:
         eid = ready.pop(0)
         ordered.append(eid)
+        done.add(eid)
         for nxt in adj.get(eid, ()):
             indeg[nxt] -= 1
             if indeg[nxt] == 0:
                 ready.append(nxt)
                 ready.sort(key=original_pos.__getitem__)
-    ordered.extend(ev.id for ev in day_events if ev.id not in set(ordered))
+    ordered.extend(ev.id for ev in day_events if ev.id not in done)
     return [by_id[eid] for eid in ordered]
 
 

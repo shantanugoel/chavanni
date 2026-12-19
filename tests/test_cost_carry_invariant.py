@@ -15,7 +15,6 @@ from chavanni.core.ledger.engine import (
     replay_checkpoints,
     replay_lots,
 )
-from chavanni.core.ledger.moves import move_matches
 from chavanni.core.ledger.models import (
     Account,
     CorporateAction,
@@ -26,6 +25,7 @@ from chavanni.core.ledger.models import (
     SchemeClassRow,
     StatementSnapshot,
 )
+from chavanni.core.ledger.moves import move_matches
 
 PAN = "QQQQQ1111Q"
 D = Decimal
