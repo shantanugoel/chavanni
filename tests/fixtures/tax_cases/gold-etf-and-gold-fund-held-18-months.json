@@ -1,0 +1,163 @@
+{
+  "id": "gold-etf-and-gold-fund-held-18-months",
+  "title": "Gold ETF and gold fund of funds sold in October 2026",
+  "rules": [
+    "holding-periods",
+    "gold-funds"
+  ],
+  "financial_year": "2026-27",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      },
+      {
+        "id": "folio",
+        "pan": "ABCDE1234F",
+        "kind": "mf_folio",
+        "institution": "Example Mutual Fund",
+        "number": "55501"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "GETF",
+        "kind": "etf",
+        "name": "Example Gold ETF",
+        "isin": "INF000A01029",
+        "facts": {
+          "listed": true,
+          "amfi_category": "Other Scheme - Gold ETF"
+        }
+      },
+      {
+        "id": "GFOF",
+        "kind": "mutual_fund",
+        "name": "Example Gold Fund of Fund",
+        "isin": "INF000A01037",
+        "facts": {
+          "listed": false,
+          "amfi_category": "Other Scheme - FoF Domestic"
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2025-04-01",
+        "account": "demat",
+        "instrument": "GETF",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2026-10-05",
+        "account": "demat",
+        "instrument": "GETF",
+        "type": "SELL",
+        "units": "1000",
+        "amount": "140000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2025-04-01",
+        "account": "folio",
+        "instrument": "GFOF",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2026-10-05",
+        "account": "folio",
+        "instrument": "GFOF",
+        "type": "REDEMPTION",
+        "units": "1000",
+        "amount": "140000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "1000",
+        "acquired": "2025-04-01",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112",
+        "sale_amount": "140000.00",
+        "cost": "100000.00",
+        "gain": "40000.00",
+        "rate_percent": "12.5",
+        "evidence": "Supported"
+      },
+      {
+        "sale": "t4",
+        "units": "1000",
+        "acquired": "2025-04-01",
+        "bought_by": "t3",
+        "term": "STCG",
+        "section": "SLAB",
+        "sale_amount": "140000.00",
+        "cost": "100000.00",
+        "gain": "40000.00",
+        "rate_percent": null,
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112": "40000.00",
+      "slab_gains": "40000.00",
+      "estimated_tax": "5000.00"
+    }
+  },
+  "working": [
+    "Tax year 2026-27: the Income-tax Act, 2025 applies (s.1(3)); the 1961 Act section names are written in `section` and the 2025 Act sections are named here.",
+    "GETF t1 buy on 2025-04-01: cost = 100000.00 + 0.00 purchase charges = 100000.00 (1000 units).",
+    "GETF t2 SELL on 2026-10-05: sale amount = 140000.00 - 0.00 selling charges = 140000.00; STT 0.00 is not deducted. Gain = 140000.00 - 100000.00 = 40000.00.",
+    "GETF is a listed gold ETF (facts listed true; AMFI category Other Scheme - Gold ETF). For tax year 2026-27 the 2025 Act s.76(5)(b) specified-fund test (same as FY 2025-26) covers funds with more than 65% in debt/money-market instruments or 65% or more in units of such a fund; gold ETFs fall outside it. As a listed unit that is not equity-oriented, its holding period is 12 months from 23 July 2024 and under the 2025 Act s.2(101).",
+    "Held from 2025-04-01 to 2026-10-05: more than 12 months (18 months and 4 days), so LTCG. 2025 Act s.197 (1961 s.112 in `section`) taxes it at 12.5% without indexation. Evidence Supported: the 12-month period for listed non-equity units from 23 July 2024 is Supported; the rate is Verified.",
+    "GFOF t3 buy on 2025-04-01: cost = 100000.00 + 0.00 = 100000.00.",
+    "GFOF t4 REDEMPTION on 2026-10-05: sale amount = 140000.00 - 0.00 = 140000.00; STT 0.00 is not deducted. Gain = 140000.00 - 100000.00 = 40000.00.",
+    "GFOF is an unlisted non-equity gold fund of funds (listed false; not equity-oriented because a gold fund does not invest 65% in domestic listed equity shares; it also falls outside the new specified-fund definition because it does not invest in debt/money-market instruments, and in any case a specified fund would also be short-term at slab rates).",
+    "An unlisted non-equity fund unit is held long-term only if held more than 24 months for transfers from 23 July 2024 and under the 2025 Act s.2(101). Held from 2025-04-01 to 2026-10-05: 18 months and 4 days, not more than 24 months, so STCG at slab rates (no fixed rate, so rate_percent is null; slab-rate tax is not in estimated_tax).",
+    "Totals: ltcg_112 = 40000.00; slab_gains = 40000.00.",
+    "estimated_tax = 40000.00 x 12.5% = 5000.00 (the slab-rate gain of 40000.00 is left out of estimated_tax)."
+  ],
+  "working_b": [
+    "Sales on 5 Oct 2026 are in tax year 2026-27, so the 2025 Act applies: s.2(101) for the period, s.197 (1961: s.112) for the long-term gain, s.76 (1961: s.50AA) for specified funds.",
+    "Both were bought on or after 1 Apr 2023, so s.76 must be checked. From FY 2025-26 a specified fund has more than 65% in debt and money-market instruments, or 65% or more in units of such a fund. Gold ETFs and gold funds fall outside, so the holding period decides.",
+    "Neither is equity-oriented, so s.198 (112A) and s.196 (111A) don't apply.",
+    "Gold ETF (t2): 140000.00 - 100000.00 = 40000.00. A listed unit needs more than 12 months; 1 Apr 2025 to 5 Oct 2026 is 18 months and 4 days, so long-term at 12.5% without indexation, s.197.",
+    "Gold fund of funds (t4): 140000.00 - 100000.00 = 40000.00. An unlisted unit that is not equity-oriented needs more than 24 months; 18 months and 4 days is less, so short-term at slab rates (rate null: the slab isn't known).",
+    "Tax: 40000.00 x 12.5% = 5000.00. The slab gain of 40000.00 is not in the estimate. The 1,25,000 exemption is only for s.198 gains, so none is used.",
+    "Evidence: t2 Supported, because that listed fund units get the 12-month period is Supported. t4 Verified: the 24-month period is Verified, and the gain would be short-term at slab rates even if the fund were specified."
+  ]
+}

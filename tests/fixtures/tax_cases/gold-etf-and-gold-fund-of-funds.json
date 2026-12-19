@@ -1,0 +1,173 @@
+{
+  "id": "gold-etf-and-gold-fund-of-funds",
+  "title": "Gold ETF and gold fund of funds sold in FY 2025-26: outside the new specified definition",
+  "rules": [
+    "section-50aa-specified-mutual-fund",
+    "section-112-ltcg",
+    "holding-periods",
+    "equity-oriented-fund"
+  ],
+  "financial_year": "2025-26",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      },
+      {
+        "id": "mf_folio",
+        "pan": "ABCDE1234F",
+        "kind": "mf_folio",
+        "institution": "Example AMC",
+        "number": "3001"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "GOLDETF",
+        "kind": "etf",
+        "name": "Gold Bullion ETF",
+        "isin": "INF000A01009",
+        "facts": {
+          "amfi_category": "Other Scheme - Gold ETF",
+          "fund_class": "other",
+          "domestic_equity_percent": "0",
+          "debt_percent": "0",
+          "listed": true
+        }
+      },
+      {
+        "id": "GOLDFOF",
+        "kind": "mutual_fund",
+        "name": "Gold Fund of Funds",
+        "isin": "INF000A01010",
+        "facts": {
+          "amfi_category": "Other Scheme - FoF Domestic",
+          "fund_class": "other",
+          "domestic_equity_percent": "0",
+          "debt_percent": "0",
+          "listed": false
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2023-04-05",
+        "account": "demat",
+        "instrument": "GOLDETF",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2025-06-01",
+        "account": "demat",
+        "instrument": "GOLDETF",
+        "type": "SELL",
+        "units": "1000",
+        "amount": "300000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2023-04-05",
+        "account": "mf_folio",
+        "instrument": "GOLDFOF",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2025-06-01",
+        "account": "mf_folio",
+        "instrument": "GOLDFOF",
+        "type": "SELL",
+        "units": "1000",
+        "amount": "300000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "1000",
+        "acquired": "2023-04-05",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112",
+        "sale_amount": "300000.00",
+        "cost": "100000.00",
+        "gain": "200000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t4",
+        "units": "1000",
+        "acquired": "2023-04-05",
+        "bought_by": "t3",
+        "term": "LTCG",
+        "section": "112",
+        "sale_amount": "300000.00",
+        "cost": "100000.00",
+        "gain": "200000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112": "400000.00",
+      "estimated_tax": "50000.00"
+    }
+  },
+  "working": [
+    "GOLDETF: bought 1,000 listed units × ₹100.00 = ₹100000.00 on 2023-04-05; sold 1,000 × ₹300.00 = ₹300000.00 on 2025-06-01; gain = ₹300000.00 − ₹100000.00 = ₹200000.00.",
+    "GOLDFOF: bought 1,000 unlisted units × ₹100.00 = ₹100000.00 on 2023-04-05; sold 1,000 × ₹300.00 = ₹300000.00 on 2025-06-01; gain = ₹300000.00 − ₹100000.00 = ₹200000.00.",
+    "The transfer is in FY 2025-26, so the new s.50AA definition applies to every transfer in the year, even units acquired in 2023. A specified fund now needs more than 65% in debt and money-market instruments, or 65% or more in units of such a fund. Gold ETFs and gold funds fall outside that test (0% debt and not funds of debt funds).",
+    "GOLDETF is a listed unit that is not equity-oriented; for a transfer after 23 July 2024 the holding period is 12 months. Held 2023-04-05 to 2025-06-01 = 25 months 27 days, more than 12 months: LTCG s.112 at 12.5% = ₹200000.00 × 12.5% = ₹25000.00.",
+    "GOLDFOF is an unlisted non-equity fund unit; for a transfer after 23 July 2024 the holding period is 24 months. Held 25 months 27 days, more than 24 months: LTCG s.112 at 12.5% = ₹200000.00 × 12.5% = ₹25000.00.",
+    "Totals: ltcg_112 = ₹200000.00 + ₹200000.00 = ₹400000.00; estimated tax = ₹25000.00 + ₹25000.00 = ₹50000.00. Under the old definition both would have been specified funds and their ₹400000.00 gains would be slab-rate short-term gains instead."
+  ],
+  "working_b": [
+    "0% domestic equity: neither is equity-oriented. Both are sold in FY 2025-26, so the new specified-fund test applies whatever the purchase date: 0% debt is not more than 65%: neither is specified.",
+    "t2: listed unit that is not equity-oriented, sold from 23 July 2024: 12 months (this period for listed units is Supported, but the units were also held more than the general 24 months, so the result does not depend on it).",
+    "t2: 1000 of 1000 units sold on 2025-06-01. Sale amount 300000.00 x 1000/1000 = 300000.00; less selling charges 0.00 x 1000/1000 = 0.00; net 300000.00 - 0.00 = 300000.00.",
+    "t2: cost from t1 = 100000.00 x 1000/1000 = 100000.00, plus purchase charges 0.00 x 1000/1000 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t2: held from 2023-04-05 to 2025-06-01; 12 months end on 2024-04-05; 2025-06-01 is after that, so held more than 12 months: long-term.",
+    "t2: section 112, transfer on or after 23 July 2024: 12.5%.",
+    "t2: gain = 300000.00 - 100000.00 = 200000.00.",
+    "t4: unlisted non-equity fund unit, sold from 23 July 2024: 24 months.",
+    "t4: 1000 of 1000 units sold on 2025-06-01. Sale amount 300000.00 x 1000/1000 = 300000.00; less selling charges 0.00 x 1000/1000 = 0.00; net 300000.00 - 0.00 = 300000.00.",
+    "t4: cost from t3 = 100000.00 x 1000/1000 = 100000.00, plus purchase charges 0.00 x 1000/1000 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t4: held from 2023-04-05 to 2025-06-01; 24 months end on 2025-04-05; 2025-06-01 is after that, so held more than 24 months: long-term.",
+    "t4: section 112, transfer on or after 23 July 2024: 12.5%.",
+    "t4: gain = 300000.00 - 100000.00 = 200000.00.",
+    "Section 112 gain 400000.00 x 12.5% = 50000.00; the 112A exemption does not apply to it.",
+    "Estimated tax (no surcharge, cess or slab-rate tax) = 50000.00."
+  ]
+}

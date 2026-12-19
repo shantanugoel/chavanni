@@ -7,7 +7,7 @@ would then show two different gains. Round every worked-out cost or gain with `t
 
 from __future__ import annotations
 
-from decimal import Context, Decimal
+from decimal import ROUND_HALF_UP, Context, Decimal
 
 PAISE = Decimal("0.01")
 _KEPT = Decimal("1E-12")
@@ -15,8 +15,8 @@ _CONTEXT = Context(prec=60)
 
 
 def without_noise(value: Decimal) -> Decimal:
-    return value.quantize(_KEPT, context=_CONTEXT)
+    return value.quantize(_KEPT, rounding=ROUND_HALF_UP, context=_CONTEXT)
 
 
 def to_paisa(value: Decimal) -> Decimal:
-    return without_noise(value).quantize(PAISE)
+    return without_noise(value).quantize(PAISE, rounding=ROUND_HALF_UP)

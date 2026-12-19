@@ -1,0 +1,219 @@
+{
+  "id": "sgb-maturity-and-early-redemption-2026",
+  "title": "Three Sovereign Gold Bond redemptions in tax year 2026-27",
+  "rules": [
+    "sgb-redemption-exemption",
+    "holding-periods"
+  ],
+  "financial_year": "2026-27",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      },
+      {
+        "id": "certificate",
+        "pan": "ABCDE1234F",
+        "kind": "other",
+        "institution": "RBI certificate",
+        "number": "C-1",
+        "facts": {
+          "form_of_holding": "certificate, not in demat"
+        }
+      }
+    ],
+    "instruments": [
+      {
+        "id": "SGB1",
+        "kind": "gold_bond",
+        "name": "Sovereign Gold Bond 2018-19 Series A",
+        "isin": "IN0000SGB001",
+        "facts": {
+          "sgb_issue_date": "2018-10-01",
+          "sgb_maturity_date": "2026-10-01",
+          "sgb_series": "2018-19"
+        }
+      },
+      {
+        "id": "SGB2",
+        "kind": "gold_bond",
+        "name": "Sovereign Gold Bond 2018-19 Series B",
+        "isin": "IN0000SGB002",
+        "facts": {
+          "sgb_issue_date": "2018-11-01",
+          "sgb_maturity_date": "2026-11-01",
+          "sgb_series": "2018-19"
+        }
+      },
+      {
+        "id": "SGB3",
+        "kind": "gold_bond",
+        "name": "Sovereign Gold Bond 2018-19 Series C",
+        "isin": "IN0000SGB003",
+        "facts": {
+          "sgb_issue_date": "2018-12-03",
+          "sgb_maturity_date": "2026-12-03",
+          "sgb_series": "2018-19"
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2018-10-01",
+        "account": "demat",
+        "instrument": "SGB1",
+        "type": "SGB_ISSUE",
+        "units": "10",
+        "amount": "50000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2026-10-01",
+        "account": "demat",
+        "instrument": "SGB1",
+        "type": "SGB_MATURITY",
+        "units": "10",
+        "amount": "65000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2018-11-01",
+        "account": "certificate",
+        "instrument": "SGB2",
+        "type": "SGB_ISSUE",
+        "units": "10",
+        "amount": "50000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2026-04-01",
+        "account": "certificate",
+        "instrument": "SGB2",
+        "type": "SGB_PREMATURE",
+        "units": "10",
+        "amount": "68000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t5",
+        "date": "2023-06-01",
+        "account": "demat",
+        "instrument": "SGB3",
+        "type": "BUY",
+        "units": "10",
+        "amount": "55000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {
+          "bought_on_exchange": true
+        }
+      },
+      {
+        "id": "t6",
+        "date": "2026-06-03",
+        "account": "demat",
+        "instrument": "SGB3",
+        "type": "SGB_PREMATURE",
+        "units": "10",
+        "amount": "71000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "10",
+        "acquired": "2018-10-01",
+        "bought_by": "t1",
+        "term": "EXEMPT",
+        "section": "EXEMPT",
+        "sale_amount": "65000.00",
+        "cost": "50000.00",
+        "gain": "15000.00",
+        "rate_percent": "0",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t4",
+        "units": "10",
+        "acquired": "2018-11-01",
+        "bought_by": "t3",
+        "term": "STCG",
+        "section": "SLAB",
+        "sale_amount": "68000.00",
+        "cost": "50000.00",
+        "gain": "18000.00",
+        "rate_percent": null,
+        "evidence": "Unverified"
+      },
+      {
+        "sale": "t6",
+        "units": "10",
+        "acquired": "2023-06-01",
+        "bought_by": "t5",
+        "term": "LTCG",
+        "section": "112",
+        "sale_amount": "71000.00",
+        "cost": "55000.00",
+        "gain": "16000.00",
+        "rate_percent": "12.5",
+        "evidence": "Unverified"
+      }
+    ],
+    "totals": {
+      "ltcg_112": "16000.00",
+      "slab_gains": "18000.00",
+      "estimated_tax": "2000.00"
+    }
+  },
+  "working": [
+    "Tax year 2026-27: the Income-tax Act, 2025 applies; s.70(1)(x) as substituted by Finance Act, 2026 s.43 (with effect from 1 April 2026) exempts redemption of a Sovereign Gold Bond only if an individual held it from the date of original issue till maturity. The 1961 Act section names are written in `section`, and the 2025 Act section is named here.",
+    "SGB1 t1 SGB_ISSUE on 2018-10-01: original subscriber, issue date is 2018-10-01 (same date), cost = 50000.00 + 0.00 purchase charges = 50000.00 for 10 units.",
+    "SGB1 t2 SGB_MATURITY on 2026-10-01: redemption on the maturity date 2026-10-01; held from original issue 2018-10-01 till maturity 2026-10-01. Exempt under 2025 Act s.70(1)(x) as substituted by FA26 s.43. Sale amount = 65000.00 - 0.00 = 65000.00; STT 0.00 is not deducted. Gain shown = 65000.00 - 50000.00 = 15000.00; term EXEMPT, section EXEMPT, rate 0%, no tax.",
+    "SGB2 t3 SGB_ISSUE on 2018-11-01: original subscriber, issue date 2018-11-01, cost = 50000.00 + 0.00 = 50000.00; account is an RBI certificate not in demat (facts form_of_holding).",
+    "SGB2 t4 SGB_PREMATURE on 2026-04-01: early redemption before maturity 2026-11-01, in tax year 2026-27. Under 2025 Act s.70(1)(x) as substituted, early redemption is taxable even for the original subscriber. Sale amount = 68000.00 - 0.00 = 68000.00; gain = 68000.00 - 50000.00 = 18000.00.",
+    "Because SGB2 is held only as an RBI certificate (not in demat), it is treated as not listed (Unverified, holding periods); a taxable redemption on or after 23 July 2024 falls under the unlisted bond limb of s.50AA / 2025 Act s.76(2)(b): always short-term, taxed at slab rates. Term STCG, section SLAB, rate_percent null; slab-rate tax is not in estimated_tax. Evidence Unverified.",
+    "SGB3 t5 BUY on 2023-06-01: bought on the exchange (facts bought_on_exchange true), cost = 55000.00 + 0.00 = 55000.00 for 10 units; held in demat (listed security).",
+    "SGB3 t6 SGB_PREMATURE on 2026-06-03: early redemption before maturity 2026-12-03 and not the original subscriber, so taxable in tax year 2026-27 under 2025 Act s.70(1)(x) as substituted. Sale amount = 71000.00 - 0.00 = 71000.00; gain = 71000.00 - 55000.00 = 16000.00.",
+    "Held in demat from 2023-06-01 to 2026-06-03 (over 3 years, more than 12 months), so LTCG. Section 112 in `section` (1961 name); 2025 Act s.197 taxes it at 12.5% without indexation. Every taxable SGB row carries the listed/not-listed 'not verified' note, so evidence is Unverified.",
+    "Totals: ltcg_112 = 16000.00; slab_gains = 18000.00; the exempt gain on t2 (15000.00) is not a taxable total.",
+    "estimated_tax = 16000.00 x 12.5% = 2000.00 (the slab-rate gain on t4 of 18000.00 is left out of estimated_tax; no surcharge, cess or basic-exemption adjustment)."
+  ],
+  "working_b": [
+    "All three redemptions are on or after 1 Apr 2026, so the 2025 Act applies. Under s.70(1)(x) as replaced by the Finance Act, 2026, a redemption is exempt only if the individual held the bond from original issue till maturity. It covers later series too.",
+    "SGB1 (t2): subscribed on the issue date 1 Oct 2018 and redeemed on the maturity date 1 Oct 2026, so exempt. 65000.00 - 50000.00 = 15000.00, which is not taxed and is in no total.",
+    "SGB2 (t4): the original subscriber redeemed on 1 Apr 2026, before maturity on 1 Nov 2026, so taxable. 68000.00 - 50000.00 = 18000.00.",
+    "SGB2 is held only as an RBI certificate, so it is treated as not listed. A taxable redemption of an unlisted bond from 23 Jul 2024 is always short-term at slab rates (s.76(2)(b); 1961: s.50AA), though it was held more than 7 years. Rate null: the slab isn't known.",
+    "SGB3 (t6): bought on the exchange on 1 Jun 2023 and redeemed on 3 Jun 2026, before maturity on 3 Dec 2026, so taxable for both reasons. 71000.00 - 55000.00 = 16000.00.",
+    "SGB3 is held in demat, so it is treated as listed and needs more than 12 months; 1 Jun 2023 to 3 Jun 2026 is more: long-term at 12.5% without indexation, s.197 (1961: s.112).",
+    "Tax: 16000.00 x 12.5% = 2000.00. The slab gain of 18000.00 is not in the estimate. The 1,25,000 exemption is only for s.198 gains.",
+    "Evidence: the exemption and its limits are Verified. Whether a certificate or a demat bond counts as listed is marked not verified, so t4 and t6 are Unverified."
+  ]
+}

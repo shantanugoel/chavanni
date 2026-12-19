@@ -95,6 +95,11 @@ export const TaxHarvestTab: React.FC<{
               {harvest.ltcg_112a_headroom != null && harvest.estimate_note && (
                 <p className="mt-1.5 text-[var(--cv-warning)]">{plainTaxNote(harvest.estimate_note)}</p>
               )}
+              {harvest.exemption_order_note && (
+                <p className="mt-1.5 text-[var(--cv-warning)]">
+                  {plainTaxNote(harvest.exemption_order_note)}
+                </p>
+              )}
               {harvest.quality.state !== "exact" && (
                 <p className="mt-1.5 text-[var(--cv-warning)] whitespace-pre-line">
                   {qualitySummaryText(harvest.quality, privacy)}

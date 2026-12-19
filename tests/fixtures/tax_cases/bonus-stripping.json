@@ -1,0 +1,155 @@
+{
+  "id": "bonus-stripping",
+  "title": "Bonus stripping: loss on original shares ignored and added to bonus cost",
+  "rules": [
+    "bonus-stripping",
+    "corporate-actions-and-transfers",
+    "section-111a-stcg"
+  ],
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "STRIPCO",
+        "kind": "equity",
+        "name": "Strip Test Ltd",
+        "isin": "INE000A01021",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2024-02-15",
+        "account": "demat",
+        "instrument": "STRIPCO",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2025-02-15",
+        "account": "demat",
+        "instrument": "STRIPCO",
+        "type": "SELL",
+        "units": "100",
+        "amount": "80000.00",
+        "charges": "0.00",
+        "stt": "80.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2025-03-01",
+        "account": "demat",
+        "instrument": "STRIPCO",
+        "type": "SELL",
+        "units": "50",
+        "amount": "45000.00",
+        "charges": "0.00",
+        "stt": "45.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": [
+      {
+        "id": "c1",
+        "instrument": "STRIPCO",
+        "kind": "BONUS",
+        "ex_date": "2024-05-14",
+        "record_date": "2024-05-15",
+        "allotment_date": "2024-05-20",
+        "ratio": "1:1",
+        "resulting_instrument": null,
+        "cost_share_percent": null
+      }
+    ]
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "100",
+        "acquired": "2024-02-15",
+        "bought_by": "t1",
+        "term": "STCG",
+        "section": "111A",
+        "sale_amount": "80000.00",
+        "cost": "100000.00",
+        "gain": "0.00",
+        "rate_percent": "20",
+        "evidence": "Unverified",
+        "loss_ignored": "20000.00"
+      },
+      {
+        "sale": "t3",
+        "units": "50",
+        "acquired": "2024-05-20",
+        "bought_by": "c1",
+        "term": "STCG",
+        "section": "111A",
+        "sale_amount": "45000.00",
+        "cost": "10000.00",
+        "gain": "35000.00",
+        "rate_percent": "20",
+        "evidence": "Unverified",
+        "cost_adjustment": "10000.00"
+      }
+    ],
+    "totals": {
+      "stcg_111a": "35000.00",
+      "estimated_tax": "7000.00",
+      "units_held": "50",
+      "cost_held": "10000.00"
+    }
+  },
+  "working": [
+    "Bought 100 shares on 2024-02-15 at ₹1,000.00 = ₹100000.00, exactly 3 months before the record date 2024-05-15 (inside the 3-month window; the boundary day is included). Bonus action c1: 1:1 bonus, ex-date 2024-05-14, record date 2024-05-15, allotment 2024-05-20, so 100 bonus shares of nil cost are allotted on 2024-05-20.",
+    "Sold the 100 original shares on 2025-02-15 at ₹800.00 = ₹80000.00, exactly 9 months after the record date 2024-05-15 (inside the 9-month window; the boundary day is included), while holding all 100 bonus shares. Actual loss = ₹100000.00 − ₹80000.00 = ₹20000.00.",
+    "Bonus stripping rule (s.94(8); shares covered from FY 2022-23): the loss of ₹20000.00 on the original shares is ignored, so taxable gain on that sale is ₹0.00 (the row shows cost equal to sale amount ₹80000.00). The ignored loss becomes the cost of the 100 bonus shares still held on the sale date: ₹20000.00 / 100 = ₹200.00 per bonus share.",
+    "Original shares held 2024-02-15 to 2025-02-15 = exactly 12 months, not more than 12 months: STCG s.111A at 20%. Bonus shares held from 2024-05-20. On 2025-03-01 sold 50 bonus shares at ₹900.00 = ₹45000.00; adjusted cost = 50 × ₹200.00 = ₹10000.00; gain = ₹45000.00 − ₹10000.00 = ₹35000.00; held under 12 months: STCG s.111A at 20%.",
+    "Tax = ₹35000.00 × 20% = ₹7000.00. 50 bonus shares remain held with adjusted cost 50 × ₹200.00 = ₹10000.00. Without the rule, the original loss ₹20000.00 would set off against the bonus gain ₹45000.00 (same rate) leaving ₹25000.00 × 20% = ₹5000.00; if the rule applied but the cost adjustment were forgotten, tax would be ₹9000.00. Both differ from ₹7000.00. Marked Unverified for the boundary/reading."
+  ],
+  "working_b": [
+    "c1: bonus 1 for every 1 held: 100 x 1/1 = 100 bonus shares, allotted 2024-05-20, cost nil. Holding 100 + 100 = 200.",
+    "t2 takes the 100 original shares first (FIFO).",
+    "t2: 100 of 100 units sold on 2025-02-15. Sale amount 80000.00 x 100/100 = 80000.00; less selling charges 0.00 x 100/100 = 0.00; net 80000.00 - 0.00 = 80000.00.",
+    "t2: cost from t1 = 100000.00 x 100/100 = 100000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t2: STT 80.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t2: held from 2024-02-15 to 2025-02-15; 12 months end on 2025-02-15; 2025-02-15 is not after that, so held not more than 12 months: short-term.",
+    "t2: section 111A, transfer on or after 23 July 2024: 20%.",
+    "t2: gain = 80000.00 - 100000.00 = -20000.00.",
+    "Bonus stripping, FY 2024-25, shares are covered. Record date 2024-05-15: three months before is 2024-02-15 = purchase date, inside; nine months after is 2025-02-15 = sale date, inside (counting both boundary days as inside is Unverified); 100 bonus shares were still held.",
+    "t2: the loss 100000.00 - 80000.00 = 20000.00 is ignored; taxable result 0.00. It becomes the cost of the 100 bonus shares: 20000.00 / 100 = 200.00 each.",
+    "t3: 50 of 50 units sold on 2025-03-01. Sale amount 45000.00 x 50/50 = 45000.00; less selling charges 0.00 x 50/50 = 0.00; net 45000.00 - 0.00 = 45000.00.",
+    "t3: bonus shares: nil cost 0.00 + ignored loss 20000.00 x 50/100 = 10000.00; cost 10000.00.",
+    "t3: STT 45.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t3: held from 2024-05-20 to 2025-03-01; 12 months end on 2025-05-20; 2025-03-01 is not after that, so held not more than 12 months: short-term.",
+    "t3: section 111A, transfer on or after 23 July 2024: 20%.",
+    "t3: gain = 45000.00 - 10000.00 = 35000.00.",
+    "Left: 100 - 50 = 50 bonus shares with cost 20000.00 - 10000.00 = 10000.00.",
+    "Section 111A gain 35000.00 x 20% = 7000.00; the 112A exemption does not apply to it.",
+    "Estimated tax (no surcharge, cess or slab-rate tax) = 7000.00."
+  ]
+}

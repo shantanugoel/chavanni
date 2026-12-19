@@ -1,0 +1,214 @@
+{
+  "id": "short-term-loss-beside-two-long-term-gains",
+  "title": "A short-term loss beside long-term gains in shares and a debt fund",
+  "rules": [
+    "loss-set-off",
+    "section-112a-exemption"
+  ],
+  "financial_year": "2025-26",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      },
+      {
+        "id": "folio",
+        "pan": "ABCDE1234F",
+        "kind": "mf_folio",
+        "institution": "Example Mutual Fund",
+        "number": "55501"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "INFY",
+        "kind": "equity",
+        "name": "Infosys",
+        "isin": "INE009A01021",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "TCS",
+        "kind": "equity",
+        "name": "TCS",
+        "isin": "INE467B01029",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "DEBT",
+        "kind": "mutual_fund",
+        "name": "Example Corporate Bond Fund",
+        "isin": "INF000A01045",
+        "facts": {
+          "amfi_category": "Debt Scheme - Corporate Bond Fund"
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2023-01-10",
+        "account": "demat",
+        "instrument": "INFY",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2025-08-04",
+        "account": "demat",
+        "instrument": "INFY",
+        "type": "SELL",
+        "units": "100",
+        "amount": "280000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2025-05-05",
+        "account": "demat",
+        "instrument": "TCS",
+        "type": "BUY",
+        "units": "100",
+        "amount": "300000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2025-08-04",
+        "account": "demat",
+        "instrument": "TCS",
+        "type": "SELL",
+        "units": "100",
+        "amount": "240000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t5",
+        "date": "2022-06-01",
+        "account": "folio",
+        "instrument": "DEBT",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t6",
+        "date": "2025-08-04",
+        "account": "folio",
+        "instrument": "DEBT",
+        "type": "REDEMPTION",
+        "units": "1000",
+        "amount": "190000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "100",
+        "acquired": "2023-01-10",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "280000.00",
+        "cost": "100000.00",
+        "gain": "180000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t4",
+        "units": "100",
+        "acquired": "2025-05-05",
+        "bought_by": "t3",
+        "term": "STCG",
+        "section": "111A",
+        "sale_amount": "240000.00",
+        "cost": "300000.00",
+        "gain": "-60000.00",
+        "rate_percent": "20",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t6",
+        "units": "1000",
+        "acquired": "2022-06-01",
+        "bought_by": "t5",
+        "term": "LTCG",
+        "section": "112",
+        "sale_amount": "190000.00",
+        "cost": "100000.00",
+        "gain": "90000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "180000.00",
+      "stcg_111a": "-60000.00",
+      "ltcg_112": "90000.00",
+      "exemption_used": "120000.00",
+      "exemption_left": "5000.00",
+      "loss_carried_forward": "0.00",
+      "estimated_tax": "11250.00"
+    }
+  },
+  "working": [
+    "FY 2025-26: Income-tax Act, 1961, s.111A, s.112, s.112A, s.50AA and the loss set-off rules in s.70-74.",
+    "INFY t1 buy on 2023-01-10: cost = 100000.00 + 0.00 purchase charges = 100000.00. SELL t2 on 2025-08-04: sale amount = 280000.00 - 0.00 selling charges = 280000.00; STT 0.00 is not deducted. Gain = 280000.00 - 100000.00 = 180000.00. Held from 2023-01-10 to 2025-08-04, more than 12 months, so LTCG under s.112A at 12.5%.",
+    "TCS t3 buy on 2025-05-05: cost = 300000.00 + 0.00 = 300000.00. SELL t4 on 2025-08-04: sale amount = 240000.00 - 0.00 = 240000.00; STT 0.00 is not deducted. Gain = 240000.00 - 300000.00 = -60000.00 (a loss of 60000.00). Held from 2025-05-05 to 2025-08-04, not more than 12 months, so STCG under s.111A; transfer is after 23 July 2024, so the s.111A rate is 20%.",
+    "DEBT t5 buy on 2022-06-01: cost = 100000.00 + 0.00 = 100000.00. REDEMPTION t6 on 2025-08-04: sale amount = 190000.00 - 0.00 = 190000.00; STT 0.00 is not deducted. Gain = 190000.00 - 100000.00 = 90000.00.",
+    "DEBT was acquired on 2022-06-01, before the 1 April 2023 acquisition cutoff in s.50AA, so it is never caught by the specified mutual fund rule even though it is a debt fund. As an unlisted non-equity fund unit sold on or after 23 July 2024, its holding period is 24 months; held from 2022-06-01 to 2025-08-04 (over 3 years), more than 24 months, so LTCG under s.112 at 12.5% (no indexation after 23 July 2024).",
+    "Netting inside term and rate: the only short-term result is the 111A loss of 60000.00; 112A gain 180000.00 and s.112 gain 90000.00 are both long-term gains in the 12.5% group (no long-term loss to net).",
+    "Losses are set off before the s.112A exemption. A short-term loss may be set off against long-term gains. The Act prescribes no order across rate buckets (Unverified); the app puts each loss against the lowest-taxed eligible gains first, with 112A gain first: 112A gain after set-off = 180000.00 - 60000.00 = 120000.00; s.112 gain remains 90000.00; short-term loss left = 60000.00 - 60000.00 = 0.00 (loss_carried_forward = 0.00).",
+    "112A exemption on the gain left after set-off: exemption used = min(120000.00, 125000.00) = 120000.00; exemption left = 125000.00 - 120000.00 = 5000.00; taxable 112A gain = 120000.00 - 120000.00 = 0.00.",
+    "Tax: 112A = 0.00 x 12.5% = 0.00; s.112 = 90000.00 x 12.5% = 11250.00; 111A = 0.00 x 20% = 0.00. estimated_tax = 0.00 + 11250.00 + 0.00 = 11250.00 (without surcharge, cess, slab-rate tax or basic-exemption adjustment).",
+    "Note: the loss is larger than the 112A gain left above the exemption had the exemption been applied first (180000.00 - 125000.00 = 55000.00); because losses are set off before the exemption, the full 60000.00 loss reduces the 112A gain to 120000.00 and no loss is carried forward. Setting the loss against the s.112 gain first would give 10625.00 (Unverified order), while the app's order gives 11250.00, which does not understate tax."
+  ],
+  "working_b": [
+    "Infosys (t2): 280000.00 - 100000.00 = 180000.00. 10 Jan 2023 to 4 Aug 2025 is more than 12 months: long-term, s.112A, 12.5%.",
+    "TCS (t4): 240000.00 - 300000.00 = -60000.00. 5 May 2025 to 4 Aug 2025 is less than 12 months: a short-term loss, s.111A.",
+    "Corporate bond fund (t6): 190000.00 - 100000.00 = 90000.00. Bought 1 Jun 2022, before 1 Apr 2023, so s.50AA doesn't apply. An unlisted non-equity unit needs more than 24 months; 1 Jun 2022 to 4 Aug 2025 is more: long-term, s.112, 12.5% without indexation.",
+    "No STT is recorded (0.00). The shares are listed and the sale is taken as an exchange sale chargeable to STT, so the listed-equity sections apply. STT would change no gain.",
+    "The totals ltcg_112a, stcg_111a and ltcg_112 are the sums of the rows, before set-off.",
+    "There is no other short-term result to net the loss with, so a net short-term loss of 60000.00 goes to other gains. A short-term loss can be set off against any capital gain, and before the exemption.",
+    "The loss goes to the lowest-taxed gains first, and s.112A gains come first: 180000.00 - 60000.00 = 120000.00. Nothing is left for the s.112 gain, which stays 90000.00.",
+    "Exemption: 120000.00 of the remaining s.112A gain is below 1,25,000, so 120000.00 is used, 5000.00 is left and the s.112A tax is 0.00. The exemption can't be used for the s.112 gain.",
+    "Tax: 90000.00 x 12.5% = 11250.00. Loss carried forward: 0.00.",
+    "Check with the loss against the s.112 gain first: (180000.00 - 125000.00) x 12.5% + (90000.00 - 60000.00) x 12.5% = 10625.00, which is lower, so the order used doesn't understate tax.",
+    "Evidence: every row's own figures are Verified, and so is taking losses before the exemption for FY 2025-26. The order across sections is Unverified, so estimated_tax, exemption_used and exemption_left are Unverified."
+  ]
+}

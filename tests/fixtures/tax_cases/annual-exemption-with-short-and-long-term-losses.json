@@ -1,0 +1,315 @@
+{
+  "id": "annual-exemption-with-short-and-long-term-losses",
+  "title": "Annual exemption with a short-term loss and a long-term loss",
+  "rules": [
+    "section-112a-exemption",
+    "loss-set-off",
+    "holding-periods",
+    "section-111a-stcg",
+    "section-112-ltcg",
+    "section-50aa-specified-mutual-fund"
+  ],
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      },
+      {
+        "pan": "FGHIJ5678K",
+        "name": "Ravi Sample"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      },
+      {
+        "id": "demat_ravi",
+        "pan": "FGHIJ5678K",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "2201"
+      },
+      {
+        "id": "mf_folio_ravi",
+        "pan": "FGHIJ5678K",
+        "kind": "mf_folio",
+        "institution": "Example AMC",
+        "number": "3002"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "A_LTCG",
+        "kind": "equity",
+        "name": "Asha Gain Ltd",
+        "isin": "INE000A01012",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "A_STCLOSS",
+        "kind": "equity",
+        "name": "Asha Loss Ltd",
+        "isin": "INE000A01013",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "R_LTCG",
+        "kind": "equity",
+        "name": "Ravi Gain Ltd",
+        "isin": "INE000A01014",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "R_DEBTFUND",
+        "kind": "mutual_fund",
+        "name": "Ravi Debt Fund",
+        "isin": "INF000A01002",
+        "facts": {
+          "amfi_category": "Debt Scheme - Corporate Bond Fund",
+          "fund_class": "specified_mf",
+          "listed": false
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2021-01-10",
+        "account": "demat",
+        "instrument": "A_LTCG",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2024-08-15",
+        "account": "demat",
+        "instrument": "A_LTCG",
+        "type": "SELL",
+        "units": "100",
+        "amount": "350000.00",
+        "charges": "0.00",
+        "stt": "350.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2024-01-10",
+        "account": "demat",
+        "instrument": "A_STCLOSS",
+        "type": "BUY",
+        "units": "100",
+        "amount": "250000.00",
+        "charges": "0.00",
+        "stt": "250.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2024-08-15",
+        "account": "demat",
+        "instrument": "A_STCLOSS",
+        "type": "SELL",
+        "units": "100",
+        "amount": "50000.00",
+        "charges": "0.00",
+        "stt": "50.00",
+        "facts": {}
+      },
+      {
+        "id": "t5",
+        "date": "2021-01-10",
+        "account": "demat_ravi",
+        "instrument": "R_LTCG",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t6",
+        "date": "2024-08-15",
+        "account": "demat_ravi",
+        "instrument": "R_LTCG",
+        "type": "SELL",
+        "units": "100",
+        "amount": "350000.00",
+        "charges": "0.00",
+        "stt": "350.00",
+        "facts": {}
+      },
+      {
+        "id": "t7",
+        "date": "2022-01-10",
+        "account": "mf_folio_ravi",
+        "instrument": "R_DEBTFUND",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "300000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t8",
+        "date": "2024-08-15",
+        "account": "mf_folio_ravi",
+        "instrument": "R_DEBTFUND",
+        "type": "SELL",
+        "units": "1000",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "100",
+        "acquired": "2021-01-10",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "350000.00",
+        "cost": "100000.00",
+        "gain": "250000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t4",
+        "units": "100",
+        "acquired": "2024-01-10",
+        "bought_by": "t3",
+        "term": "STCG",
+        "section": "111A",
+        "sale_amount": "50000.00",
+        "cost": "250000.00",
+        "gain": "-200000.00",
+        "rate_percent": "20",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t6",
+        "units": "100",
+        "acquired": "2021-01-10",
+        "bought_by": "t5",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "350000.00",
+        "cost": "100000.00",
+        "gain": "250000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t8",
+        "units": "1000",
+        "acquired": "2022-01-10",
+        "bought_by": "t7",
+        "term": "LTCG",
+        "section": "112",
+        "sale_amount": "100000.00",
+        "cost": "300000.00",
+        "gain": "-200000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "500000.00",
+      "stcg_111a": "-200000.00",
+      "ltcg_112": "-200000.00",
+      "exemption_used": "100000.00",
+      "exemption_left": "150000.00",
+      "loss_carried_forward": "0.00",
+      "estimated_tax": "0.00",
+      "by_pan": {
+        "ABCDE1234F": {
+          "ltcg_112a": "250000.00",
+          "stcg_111a": "-200000.00",
+          "loss_carried_forward": "0.00",
+          "exemption_used": "50000.00",
+          "exemption_left": "75000.00",
+          "estimated_tax": "0.00"
+        },
+        "FGHIJ5678K": {
+          "ltcg_112a": "250000.00",
+          "ltcg_112": "-200000.00",
+          "loss_carried_forward": "0.00",
+          "exemption_used": "50000.00",
+          "exemption_left": "75000.00",
+          "estimated_tax": "0.00"
+        }
+      }
+    }
+  },
+  "working": [
+    "Asha LTCG (A_LTCG): 100 × ₹1,000.00 = ₹100000.00 cost; 100 × ₹3,500.00 = ₹350000.00 sale; gain = ₹350000.00 − ₹100000.00 = ₹250000.00. Held over 12 months; sale after 23 July 2024: s.112A at 12.5%.",
+    "Asha short-term loss (A_STCLOSS): 100 × ₹2,500.00 = ₹250000.00 cost; 100 × ₹500.00 = ₹50000.00 sale; gain = ₹50000.00 − ₹250000.00 = −₹200000.00. Held under 12 months; sale after 23 July 2024: STCG s.111A.",
+    "Asha: a short-term capital loss can be set off against any capital gain, and losses are set off before the s.112A exemption. Set-off: ₹250000.00 − ₹200000.00 = ₹50000.00. Exemption used = lower of ₹50000.00 and ₹1,25,000.00 = ₹50000.00; exemption left = ₹1,25,000.00 − ₹50000.00 = ₹75000.00; taxable gain = ₹50000.00 − ₹50000.00 = ₹0.00. Tax = ₹0.00. The loss is fully used; ₹0.00 carried forward.",
+    "Ravi LTCG (R_LTCG): 100 × ₹1,000.00 = ₹100000.00 cost; 100 × ₹3,500.00 = ₹350000.00 sale; gain = ₹350000.00 − ₹100000.00 = ₹250000.00. Held over 12 months; sale after 23 July 2024: s.112A at 12.5%.",
+    "Ravi long-term loss (R_DEBTFUND): bought 1,000 units × ₹300.00 = ₹300000.00 on 2022-01-10; sold 1,000 × ₹100.00 = ₹100000.00 on 2024-08-15; gain = ₹100000.00 − ₹300000.00 = −₹200000.00. Units acquired before 1 April 2023 are not caught by s.50AA; unlisted non-equity fund units held from 2022-01-10 to 2024-08-15 are held more than 24 months for a transfer after 23 July 2024, so the loss is long-term under s.112 at 12.5%.",
+    "Ravi: a long-term loss may be set off only against long-term gains. Both are long-term, so set-off before exemption: ₹250000.00 − ₹200000.00 = ₹50000.00. Exemption used = lower of ₹50000.00 and ₹1,25,000.00 = ₹50000.00; exemption left = ₹75000.00; taxable gain = ₹50000.00 − ₹50000.00 = ₹0.00. Tax = ₹0.00; loss fully used, ₹0.00 carried forward.",
+    "Totals across both people (each PAN has its own ₹1,25,000 exemption): ltcg_112a rows = ₹250000.00 + ₹250000.00 = ₹500000.00; stcg_111a row = −₹200000.00; ltcg_112 row = −₹200000.00; exemption used = ₹50000.00 + ₹50000.00 = ₹100000.00; exemption left = ₹150000.00; tax = ₹0.00. If exemption were applied before losses, Ravi and Asha would each show ₹1,00,000 of loss carried forward and exemption used ₹2,50,000 (wrong)."
+  ],
+  "working_b": [
+    "t2: 100 of 100 units sold on 2024-08-15. Sale amount 350000.00 x 100/100 = 350000.00; less selling charges 0.00 x 100/100 = 0.00; net 350000.00 - 0.00 = 350000.00.",
+    "t2: cost from t1 = 100000.00 x 100/100 = 100000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t2: STT 350.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t2: held from 2021-01-10 to 2024-08-15; 12 months end on 2022-01-10; 2024-08-15 is after that, so held more than 12 months: long-term.",
+    "t2: section 112A, transfer on or after 23 July 2024: 12.5%.",
+    "t2: gain = 350000.00 - 100000.00 = 250000.00.",
+    "t4: 100 of 100 units sold on 2024-08-15. Sale amount 50000.00 x 100/100 = 50000.00; less selling charges 0.00 x 100/100 = 0.00; net 50000.00 - 0.00 = 50000.00.",
+    "t4: cost from t3 = 250000.00 x 100/100 = 250000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 250000.00 + 0.00 = 250000.00.",
+    "t4: STT 50.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t4: held from 2024-01-10 to 2024-08-15; 12 months end on 2025-01-10; 2024-08-15 is not after that, so held not more than 12 months: short-term.",
+    "t4: section 111A, transfer on or after 23 July 2024: 20%.",
+    "t4: gain = 50000.00 - 250000.00 = -200000.00.",
+    "t6: 100 of 100 units sold on 2024-08-15. Sale amount 350000.00 x 100/100 = 350000.00; less selling charges 0.00 x 100/100 = 0.00; net 350000.00 - 0.00 = 350000.00.",
+    "t6: cost from t5 = 100000.00 x 100/100 = 100000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t6: STT 350.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t6: held from 2021-01-10 to 2024-08-15; 12 months end on 2022-01-10; 2024-08-15 is after that, so held more than 12 months: long-term.",
+    "t6: section 112A, transfer on or after 23 July 2024: 12.5%.",
+    "t6: gain = 350000.00 - 100000.00 = 250000.00.",
+    "t8: the debt fund units were bought before 1 April 2023, so section 50AA does not apply; unlisted non-equity fund unit sold from 23 July 2024: 24 months.",
+    "t8: 1000 of 1000 units sold on 2024-08-15. Sale amount 100000.00 x 1000/1000 = 100000.00; less selling charges 0.00 x 1000/1000 = 0.00; net 100000.00 - 0.00 = 100000.00.",
+    "t8: cost from t7 = 300000.00 x 1000/1000 = 300000.00, plus purchase charges 0.00 x 1000/1000 = 0.00; cost 300000.00 + 0.00 = 300000.00.",
+    "t8: held from 2022-01-10 to 2024-08-15; 24 months end on 2024-01-10; 2024-08-15 is after that, so held more than 24 months: long-term.",
+    "t8: section 112, transfer on or after 23 July 2024: 12.5%.",
+    "t8: gain = 100000.00 - 300000.00 = -200000.00.",
+    "Totals ltcg_112a, stcg_111a and ltcg_112 are the sums of the rows, before set-off.",
+    "ABCDE1234F: Loss set-off before the exemption: 200000.00 of section 111A short-term loss against the 250000.00 section 112A gain: 250000.00 - 200000.00 = 50000.00; loss left 200000.00 - 200000.00 = 0.00.",
+    "ABCDE1234F: 112A gain at 12.5%: 50000.00 - exemption 50000.00 = 0.00; tax 0.00 x 12.5% = 0.00.",
+    "ABCDE1234F: Exemption for the year 125000.00: used 50000.00, left 125000.00 - 50000.00 = 75000.00.",
+    "ABCDE1234F: Estimated tax (no surcharge, cess or slab-rate tax) = 0.00.",
+    "FGHIJ5678K: Loss set-off before the exemption: 200000.00 of section 112 long-term loss against the 250000.00 section 112A gain: 250000.00 - 200000.00 = 50000.00; loss left 200000.00 - 200000.00 = 0.00.",
+    "FGHIJ5678K: 112A gain at 12.5%: 50000.00 - exemption 50000.00 = 0.00; tax 0.00 x 12.5% = 0.00.",
+    "FGHIJ5678K: Exemption for the year 125000.00: used 50000.00, left 125000.00 - 50000.00 = 75000.00.",
+    "FGHIJ5678K: Estimated tax (no surcharge, cess or slab-rate tax) = 0.00.",
+    "The exemption is per PAN per year, so each person is worked out alone (totals.by_pan); the flat totals are the two people's figures added up."
+  ]
+}

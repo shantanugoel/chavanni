@@ -1,0 +1,69 @@
+{
+  "id": "dividend-after-1-april-2020",
+  "title": "Dividend received on 1 April 2020 is taxable at slab rates",
+  "rules": [
+    "dividends-and-interest"
+  ],
+  "financial_year": "2020-21",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "DOMCO",
+        "kind": "equity",
+        "name": "Dividend Textiles Ltd",
+        "isin": "INE000A01032",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "d1",
+        "date": "2020-04-01",
+        "account": "demat",
+        "instrument": "DOMCO",
+        "type": "DIVIDEND",
+        "units": "1000",
+        "amount": "50000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {
+          "payer": "domestic_company"
+        }
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [],
+    "totals": {
+      "exempt_dividend": "0.00",
+      "taxable_dividend": "50000.00"
+    }
+  },
+  "working": [
+    "Dividend d1 received 2020-04-01 from a domestic Indian company: ₹50,000.00. FA20 s.7(e) withdraws the s.10(34) exemption for dividends received on or after 1 April 2020, so the whole dividend is taxable in the investor's hands at slab rates. The receipt date is exactly the 1 April 2020 boundary day and is therefore taxable.",
+    "The s.115BBDA ₹10 lakh threshold governs the old pre-April-2020 excess-dividend charge; after 1 April 2020 the dividend is chargeable at slab rates under the normal dividend rule in rules.md. Slab rate is not known and slab-rate tax is not included in estimated_tax.",
+    "Taxable dividend = ₹50,000.00; exempt dividend = ₹0.00. A receipt one day earlier on 2020-03-31 would be exempt."
+  ],
+  "working_b": [
+    "Received on 2020-04-01, on or after 1 April 2020: taxable at slab rates in the investor's hands. 50000.00 - 0.00 exempt = 50000.00 taxable.",
+    "Evidence: Verified. Slab-rate tax is not estimated."
+  ]
+}

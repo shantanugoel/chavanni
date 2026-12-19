@@ -1,0 +1,161 @@
+{
+  "id": "listed-share-before-23-july-2024",
+  "title": "Listed shares sold on 22 July 2024: one short-term, one long-term",
+  "rules": [
+    "section-111a-stcg",
+    "section-112a-exemption",
+    "holding-periods"
+  ],
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "SHORTCO",
+        "kind": "equity",
+        "name": "Short Term Textiles Ltd",
+        "isin": "INE000A01001",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "LONGCO",
+        "kind": "equity",
+        "name": "Long Term Motors Ltd",
+        "isin": "INE000A01002",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2024-01-10",
+        "account": "demat",
+        "instrument": "SHORTCO",
+        "type": "BUY",
+        "units": "100",
+        "amount": "10000.00",
+        "charges": "0.00",
+        "stt": "10.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2024-07-22",
+        "account": "demat",
+        "instrument": "SHORTCO",
+        "type": "SELL",
+        "units": "100",
+        "amount": "15000.00",
+        "charges": "0.00",
+        "stt": "15.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2022-01-10",
+        "account": "demat",
+        "instrument": "LONGCO",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2024-07-22",
+        "account": "demat",
+        "instrument": "LONGCO",
+        "type": "SELL",
+        "units": "100",
+        "amount": "250000.00",
+        "charges": "0.00",
+        "stt": "250.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "100",
+        "acquired": "2024-01-10",
+        "bought_by": "t1",
+        "term": "STCG",
+        "section": "111A",
+        "sale_amount": "15000.00",
+        "cost": "10000.00",
+        "gain": "5000.00",
+        "rate_percent": "15",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t4",
+        "units": "100",
+        "acquired": "2022-01-10",
+        "bought_by": "t3",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "250000.00",
+        "cost": "100000.00",
+        "gain": "150000.00",
+        "rate_percent": "10",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "150000.00",
+      "stcg_111a": "5000.00",
+      "exemption_used": "125000.00",
+      "exemption_left": "0.00",
+      "estimated_tax": "3250.00"
+    }
+  },
+  "working": [
+    "SHORTCO: 100 × ₹100.00 = ₹10000.00 cost; 100 × ₹150.00 = ₹15000.00 sale; charges ₹0.00; gain = ₹15000.00 − ₹10000.00 = ₹5000.00. STT ₹10.00 on purchase and ₹15.00 on sale is recorded separately and not used (open_questions.md).",
+    "Holding 2024-01-10 to 2024-07-22 is under 12 months, and the sale is before 23 July 2024: STCG under s.111A at 15%. Tax = ₹5000.00 × 15% = ₹750.00.",
+    "LONGCO: 100 × ₹1,000.00 = ₹100000.00 cost; 100 × ₹2,500.00 = ₹250000.00 sale; charges ₹0.00; gain = ₹250000.00 − ₹100000.00 = ₹150000.00. STT ₹100.00 on purchase and ₹250.00 on sale is recorded separately and not used.",
+    "Holding 2022-01-10 to 2024-07-22 is more than 12 months: LTCG under s.112A. Sale is before 23 July 2024, so the rate is 10% and the FY 2024-25 exemption is ₹1,25,000 for the whole year.",
+    "Exemption used = lower of gain ₹150000.00 and ₹1,25,000.00 = ₹125000.00. Taxable LTCG = ₹150000.00 − ₹125000.00 = ₹25000.00. LTCG tax = ₹25000.00 × 10% = ₹2500.00.",
+    "Total estimated tax = ₹750.00 + ₹2500.00 = ₹3250.00. Using the post-23-July 2024 rates (20% and 12.5%) would change both figures; a ₹1,00,000 exemption would give ₹5000.00 on LONGCO instead of ₹2500.00."
+  ],
+  "working_b": [
+    "t2: 100 of 100 units sold on 2024-07-22. Sale amount 15000.00 x 100/100 = 15000.00; less selling charges 0.00 x 100/100 = 0.00; net 15000.00 - 0.00 = 15000.00.",
+    "t2: cost from t1 = 10000.00 x 100/100 = 10000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 10000.00 + 0.00 = 10000.00.",
+    "t2: STT 15.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t2: held from 2024-01-10 to 2024-07-22; 12 months end on 2025-01-10; 2024-07-22 is not after that, so held not more than 12 months: short-term.",
+    "t2: section 111A, transfer before 23 July 2024: 15%.",
+    "t2: gain = 15000.00 - 10000.00 = 5000.00.",
+    "t4: 100 of 100 units sold on 2024-07-22. Sale amount 250000.00 x 100/100 = 250000.00; less selling charges 0.00 x 100/100 = 0.00; net 250000.00 - 0.00 = 250000.00.",
+    "t4: cost from t3 = 100000.00 x 100/100 = 100000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t4: STT 250.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t4: held from 2022-01-10 to 2024-07-22; 12 months end on 2023-01-10; 2024-07-22 is after that, so held more than 12 months: long-term.",
+    "t4: section 112A, transfer before 23 July 2024: 10%.",
+    "t4: gain = 250000.00 - 100000.00 = 150000.00.",
+    "112A gain at 10%: 150000.00 - exemption 125000.00 = 25000.00; tax 25000.00 x 10% = 2500.00.",
+    "Exemption for the year 125000.00: used 125000.00, left 125000.00 - 125000.00 = 0.00.",
+    "Section 111A gain 5000.00 x 15% = 750.00; the 112A exemption does not apply to it.",
+    "Estimated tax (no surcharge, cess or slab-rate tax) = 3250.00."
+  ]
+}
