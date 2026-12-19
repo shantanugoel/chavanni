@@ -1234,6 +1234,47 @@ def test_family_cashflow_does_not_take_an_own_transfer_for_a_gift(world: World) 
     assert (family["2026-02"], family["2026-06"]) == ("10000.00", "10000.00")
 
 
+def test_family_cashflow_keeps_a_gift_when_another_transfer_out_also_fits(world: World) -> None:
+    # A sends 100 units outside the family; on the same day C, whose purchase isn't on record,
+    # gives 100 to B. Which one B received can't be told, so nothing is left out.
+    pan_c = "ZZZZZ9999Z"
+    inst = world.instrument()
+    with write_tx(world.conn):
+        world.conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'C', 0, '2026-01-01')",
+            (pan_c,),
+        )
+    world.buy(world.acc_a, inst, "2026-02-10", "100", "10000")
+    world.event(world.account(pan_c, "C1"), inst, "TRANSFER_OUT", "2026-06-10", "100", "0")
+    _gift_of_100(world, inst)
+    family = _cashflow_in(world)
+    assert (family["2026-02"], family["2026-06"]) == ("10000.00", "10000.00")
+
+
+def test_family_cashflow_keeps_the_money_of_gifts_that_go_round_in_a_circle(world: World) -> None:
+    inst = world.instrument()
+    entered = {"cost_known": True, "acquired_known": True}
+    world.event(world.acc_a, inst, "TRANSFER_IN", "2026-06-10", "100", "10000", detail=entered)
+    _gift_of_100(world, inst)
+    world.event(world.acc_b, inst, "TRANSFER_OUT", "2026-06-10", "100", "0")
+    assert D(_cashflow_in(world)["2026-06"]) >= D("10000")
+
+
+def test_cashflow_keeps_the_cost_entered_on_an_own_transfer_of_undated_units(world: World) -> None:
+    inst = world.instrument()
+    second = world.account(PAN, "A2")
+    world.event(
+        world.acc_a, inst, "OPENING_LOT", "2026-02-10", "100", "10000",
+        detail={"cost_known": True, "acquired_known": False},
+    )
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2026-06-10", "100", "0")
+    entered = {"cost_known": True, "acquired_known": True, "cost_entered_by_user": True}
+    world.event(second, inst, "TRANSFER_IN", "2026-06-10", "100", "10000", detail=entered)
+    for pan in (None, PAN):
+        flows = _cashflow_in(world, pan)
+        assert (flows["2026-02"], flows["2026-06"]) == ("0.00", "10000.00")
+
+
 @pytest.mark.parametrize(
     ("kind", "isin", "opening", "interest", "pct"),
     [("ppf", "PPF0001", "850000", "60350", "7.1"), ("custom", "GOLD0001", "100000", "5000", "5.0")],

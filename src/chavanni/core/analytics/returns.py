@@ -780,6 +780,21 @@ def internal_return_event_ids(
     return internal
 
 
+def _units_with_counted_money(
+    ledger: Ledger, cutoff: date
+) -> tuple[dict[int, Decimal], dict[int, set[int]]]:
+    """For each row that takes units out: units whose money counts as put in, and their rows."""
+    units: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    sources: dict[int, set[int]] = defaultdict(set)
+    for match in _replay_for(ledger, cutoff).closed_matches:
+        if match.cost_known and match.acquired_known:
+            units[match.sell_event_id] += match.units
+            sources[match.sell_event_id].add(
+                match.lot_id if match.origin_event_id is None else match.origin_event_id
+            )
+    return units, sources
+
+
 def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
     """Both rows of every gift from one person in the ledger to another.
 
@@ -794,10 +809,6 @@ def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
         for mv in _matched_moves_for(ledger, cutoff)
         for eid in (mv.out_event_id, mv.in_event_id)
     }
-    counted_units: dict[int, Decimal] = defaultdict(lambda: ZERO)
-    for match in _replay_for(ledger, cutoff).closed_matches:
-        if match.cost_known and match.acquired_known:
-            counted_units[match.sell_event_id] += match.units
     outs: list[LedgerEvent] = []
     ins: dict[tuple[int, Decimal], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:
@@ -810,11 +821,10 @@ def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
         ):
             continue
         if ev.event_type == "TRANSFER_OUT":
-            if counted_units[ev.id] == abs(ev.quantity):
-                outs.append(ev)
+            outs.append(ev)
         elif ev.event_type == "TRANSFER_IN":
             ins[(ev.instrument_id, abs(ev.quantity))].append(ev)
-    fits: list[tuple[int, int]] = []
+    fits: list[tuple[LedgerEvent, int]] = []
     for out in outs:
         owner = ledger.accounts[out.account_id].owner_pan
         for credit in ins.get((out.instrument_id, abs(out.quantity)), ()):
@@ -822,10 +832,43 @@ def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
                 ledger.accounts[credit.account_id].owner_pan != owner
                 and 0 <= (credit.trade_date - out.trade_date).days <= 3
             ):
-                fits.append((out.id, credit.id))
-    seen = Counter(eid for pair in fits for eid in pair)
+                fits.append((out, credit.id))
+    if not fits:
+        return frozenset()
+    units, sources = _units_with_counted_money(ledger, cutoff)
+    seen = Counter(eid for out, credit_id in fits for eid in (out.id, credit_id))
+    waiting = {
+        credit_id: out.id
+        for out, credit_id in fits
+        if seen[out.id] == 1 and seen[credit_id] == 1 and units[out.id] == abs(out.quantity)
+    }
+    # Units given on count only when the gift they came from does, so two gifts that go round in
+    # a circle never vouch for each other.
+    gifts: set[int] = set()
+    while ready := [
+        credit_id for credit_id, out_id in waiting.items() if not sources[out_id] & waiting.keys()
+    ]:
+        for credit_id in ready:
+            gifts.update((waiting.pop(credit_id), credit_id))
+    return frozenset(gifts)
+
+
+def own_moves_with_uncounted_money(ledger: Ledger, cutoff: date) -> frozenset[int]:
+    """Rows of own transfers and fund mergers whose first purchase doesn't count as money put in.
+
+    Units bought without a date are not money put in. When the person enters the cost and date on
+    the row that arrived, that row is the only one that shows the money.
+    """
+    moves = _matched_moves_for(ledger, cutoff)
+    if not moves:
+        return frozenset()
+    units, _sources = _units_with_counted_money(ledger, cutoff)
+    quantities = {ev.id: abs(ev.quantity) for ev in ledger.events}
     return frozenset(
-        eid for pair in fits if all(seen[side] == 1 for side in pair) for eid in pair
+        eid
+        for mv in moves
+        if units[mv.out_event_id] < quantities.get(mv.out_event_id, ZERO)
+        for eid in (mv.out_event_id, mv.in_event_id)
     )
 
 

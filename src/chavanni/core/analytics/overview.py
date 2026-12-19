@@ -15,6 +15,7 @@ from chavanni.core.analytics.returns import (
     day_change_summary,
     gifts_between_people,
     internal_return_event_ids,
+    own_moves_with_uncounted_money,
     portfolio_totals,
     returns_left_out,
     twr_and_series,
@@ -757,7 +758,7 @@ def compute_overview(
 
     internal_ids = internal_return_event_ids(
         ledger, today, pan=pan, bucket=bucket
-    )
+    ) - own_moves_with_uncounted_money(ledger, today)
     if pan is None:
         internal_ids |= gifts_between_people(ledger, today)
     for ev in ledger.events:
