@@ -18,6 +18,7 @@ const EDIT_EVENT_TYPES = [
   "BUY",
   "SELL",
   "SWITCH_IN",
+  "SWITCH_IN_MERGER",
   "SWITCH_OUT",
   "REDEMPTION",
   "DIVIDEND",

@@ -54,6 +54,26 @@ INFLOW_TYPES = frozenset(
 OUTFLOW_TYPES = frozenset({"SELL", "SWITCH_OUT", "REDEMPTION", "WITHDRAWAL", "DIVIDEND", "TRANSFER_OUT"})
 
 
+def _matched_moves_for(ledger: Ledger, cutoff: date | None = None):
+    """Replay-derived matched moves (cost carries) for `cutoff`, cached in the ledger memo."""
+    cut = cutoff or ledger.as_of
+    key = ("matched_moves", cut)
+    moves = ledger.memo.get(key)
+    if moves is None:
+        moves = replay_lots(ledger, cut).matched_moves
+    return tuple(moves)
+
+
+def _known_move_event_ids(ledger: Ledger, cutoff: date | None = None) -> set[int]:
+    """Both event ids of matched moves that carried known cost for all their units."""
+    out: set[int] = set()
+    for mv in _matched_moves_for(ledger, cutoff):
+        if mv.cost_known:
+            out.add(mv.out_event_id)
+            out.add(mv.in_event_id)
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class XirrResult:
     rate_pct: Decimal | None
@@ -235,34 +255,6 @@ class ReturnsLeftOut:
         return tuple(out)
 
 
-def _event_reasons(ledger: Ledger, pan: str | None) -> dict[int, frozenset[str]]:
-    """Reasons that come from single events: an unknown cost or date, or a disposal with no value."""
-    key = ("returns_left_out_events", pan)
-    cached = ledger.memo.get(key)
-    if cached is not None:
-        return cached
-    found: dict[int, set[str]] = defaultdict(set)
-    for ev in ledger.events:
-        if ev.trade_date > ledger.as_of:
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        if pan and acc.owner_pan != pan:
-            continue
-        if statement_balance_adds_nothing(ev):
-            continue
-        if ev.event_type in ACQUISITION_EVENTS:
-            found[ev.instrument_id].update(event_facts(ledger, ev).reasons)
-        elif is_market_sale(ev.event_type, ev.detail):
-            found[ev.instrument_id].add(SALE_PRICE_UNKNOWN)
-        elif is_unvalued_transfer_out(ev):
-            found[ev.instrument_id].add(DISPOSAL_VALUE_UNKNOWN)
-    result = {i: frozenset(codes) for i, codes in found.items() if codes}
-    ledger.memo[key] = result
-    return result
-
-
 def is_unvalued_transfer_out(ev: LedgerEvent) -> bool:
     """A transfer out with no amount: the units left, but what they were worth is not recorded.
 
@@ -271,37 +263,114 @@ def is_unvalued_transfer_out(ev: LedgerEvent) -> bool:
     return ev.event_type == "TRANSFER_OUT" and ev.amount == ZERO and not ev.detail.get("merger")
 
 
-def returns_left_out(
+def _event_scope_reason_codes(
     ledger: Ledger,
-    replay: ReplayResult | None = None,
+    ev: LedgerEvent,
     *,
-    pan: str | None = None,
-    bucket: str | None = None,
-) -> ReturnsLeftOut:
-    """Which instruments XIRR and TWR leave out for a PAN and bucket scope, and why (issue #84).
+    cutoff: date,
+    pan: str | None,
+    instrument_ok,
+    twr: bool,
+) -> set[str]:
+    if ev.trade_date > cutoff or not instrument_ok(ev.instrument_id):
+        return set()
+    acc = ledger.accounts.get(ev.account_id)
+    if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+        return set()
+    if pan and acc.owner_pan != pan:
+        return set()
+    if statement_balance_adds_nothing(ev):
+        return set()
+    codes: set[str] = set()
+    if ev.event_type in ACQUISITION_EVENTS:
+        facts = event_facts(ledger, ev)
+        if twr:
+            if not facts.cost_known and price_on(
+                ledger, ev.instrument_id, ev.trade_date, pan=pan
+            ) is None:
+                codes.add(COST_UNKNOWN)
+        else:
+            codes.update(facts.reasons)
+    elif is_market_sale(ev.event_type, ev.detail):
+        codes.add(SALE_PRICE_UNKNOWN)
+    elif is_unvalued_transfer_out(ev):
+        codes.add(DISPOSAL_VALUE_UNKNOWN)
+    if twr:
+        codes &= TWR_LEFT_OUT_REASONS | {COST_UNKNOWN}
+    return codes
 
-    One rule for the Overview, Holdings, the API and MCP. An instrument is left out when, in scope,
 
-    - an acquisition has an unknown cost or purchase date (XIRR only),
-    - a depository debit was a market sale with no price (`sale_price_unknown`),
-    - a transfer out has no amount and is not a fund merger (`disposal_value_unknown`), or
-    - a disposal is larger than the purchases before it (`unmatched_disposal`).
+def _scope_return_reasons(
+    ledger: Ledger,
+    replay: ReplayResult,
+    cutoff: date,
+    *,
+    pan: str | None,
+    bucket: str | None,
+    only_instrument: int | None,
+    twr: bool,
+) -> tuple[dict[int, frozenset[str]], frozenset[int]]:
+    """Reasons and internal matched event ids for one counting scope.
 
-    Entering the cost, date, sale price or earlier purchase removes the reason.
+    A merger pair is internal only when both funds are in the counted scope and neither has a
+    reason of its own; otherwise the rows keep main's unknown-cost behaviour.
     """
-    rep = replay or replay_lots(ledger)
-    found: dict[int, set[str]] = {i: set(codes) for i, codes in _event_reasons(ledger, pan).items()}
-    for ud in rep.unmatched_disposals:
+    moves = _matched_moves_for(ledger, cutoff)
+    events_by_id = {ev.id: ev for ev in ledger.events}
+
+    def instrument_ok(iid: int) -> bool:
+        if only_instrument is not None:
+            return iid == only_instrument
+        inst = ledger.instruments.get(iid)
+        return inst is not None and inst.matches_bucket(bucket)
+
+    def account_ok(ev: LedgerEvent) -> bool:
+        acc = ledger.accounts.get(ev.account_id)
+        return (
+            acc is not None
+            and acc.status != "superseded"
+            and acc.superseded_by is None
+            and (not pan or acc.owner_pan == pan)
+        )
+
+    own_event_ids: set[int] = set()
+    merger_pairs: list[tuple[object, LedgerEvent, LedgerEvent]] = []
+    pair_event_ids: set[int] = set()
+    for mv in moves:
+        if not mv.cost_known:
+            continue
+        out_ev = events_by_id.get(mv.out_event_id)
+        in_ev = events_by_id.get(mv.in_event_id)
+        if out_ev is None or in_ev is None:
+            continue
+        if mv.kind == "own_transfer":
+            own_event_ids.update((mv.out_event_id, mv.in_event_id))
+        elif mv.kind == "fund_merger":
+            merger_pairs.append((mv, out_ev, in_ev))
+            pair_event_ids.update((mv.out_event_id, mv.in_event_id))
+
+    base: dict[int, set[str]] = defaultdict(set)
+    for ev in ledger.events:
+        if ev.id in own_event_ids or ev.id in pair_event_ids:
+            continue
+        codes = _event_scope_reason_codes(
+            ledger, ev, cutoff=cutoff, pan=pan, instrument_ok=instrument_ok, twr=twr
+        )
+        if codes:
+            base[ev.instrument_id].update(codes)
+    for ud in replay.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+        if (
+            acc is None
+            or acc.status == "superseded"
+            or acc.superseded_by is not None
+            or (pan and acc.owner_pan != pan)
+            or not instrument_ok(ud.instrument_id)
+        ):
             continue
-        if pan and acc.owner_pan != pan:
-            continue
-        found.setdefault(ud.instrument_id, set()).add(UNMATCHED_DISPOSAL)
-    # A holding with units but no price cannot be valued (issue #111): leave it out of XIRR and TWR
-    # with `price_missing`, so its flows are not counted without a terminal value.
+        base[ud.instrument_id].add(UNMATCHED_DISPOSAL)
     units_by_inst: dict[int, Decimal] = defaultdict(Decimal)
-    for lot in rep.open_lots:
+    for lot in replay.open_lots:
         if lot.remaining_units <= HELD_UNITS_MIN:
             continue
         if pan and lot.owner_pan != pan:
@@ -309,46 +378,108 @@ def returns_left_out(
         inst = ledger.instruments.get(lot.instrument_id)
         if inst is None or inst.kind in CASH_LEDGER_KINDS:
             continue
-        if not inst.matches_bucket(bucket):
+        if not instrument_ok(lot.instrument_id):
             continue
         units_by_inst[lot.instrument_id] += lot.remaining_units
     for inst_id, units in units_by_inst.items():
         if units <= HELD_UNITS_MIN:
             continue
-        if latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None) is None:
-            found.setdefault(inst_id, set()).add(PRICE_MISSING)
-    # Decision 7: a no-known-cost arrival that cannot be valued on its own date leaves the
-    # instrument out of TWR with cost_unknown, as XIRR does.
-    twr_cost_unknown: set[int] = set()
-    for ev in ledger.events:
-        if ev.trade_date > ledger.as_of or ev.event_type not in ACQUISITION_EVENTS:
+        if latest_price(ledger, inst_id, cutoff, max_step_back_days=None) is None:
+            base[inst_id].add(PRICE_MISSING)
+
+    pair_contrib: dict[int, dict[int, set[str]]] = {}
+    pair_counted: dict[int, bool] = {}
+    for mv, out_ev, in_ev in merger_pairs:
+        contrib: dict[int, set[str]] = defaultdict(set)
+        for ev in (out_ev, in_ev):
+            codes = _event_scope_reason_codes(
+                ledger, ev, cutoff=cutoff, pan=pan, instrument_ok=instrument_ok, twr=twr
+            )
+            if codes:
+                contrib[ev.instrument_id].update(codes)
+        pair_contrib[mv.out_event_id] = dict(contrib)
+        pair_counted[mv.out_event_id] = (
+            instrument_ok(mv.out_instrument_id)
+            and instrument_ok(mv.in_instrument_id)
+            and account_ok(out_ev)
+            and account_ok(in_ev)
+        )
+
+    internal: set[int] = {
+        out_id for out_id, counted in pair_counted.items() if counted
+    }
+    while True:
+        total: dict[int, set[str]] = {i: set(codes) for i, codes in base.items()}
+        for out_id, contrib in pair_contrib.items():
+            if out_id in internal:
+                continue
+            for iid, codes in contrib.items():
+                total.setdefault(iid, set()).update(codes)
+        drop: set[int] = set()
+        by_out = {mv.out_event_id: mv for mv, _oev, _iev in merger_pairs}
+        for out_id in internal:
+            mv = by_out[out_id]
+            if total.get(mv.out_instrument_id) or total.get(mv.in_instrument_id):
+                drop.add(out_id)
+        if not drop:
+            break
+        internal -= drop
+    total = {i: set(codes) for i, codes in base.items()}
+    for out_id, contrib in pair_contrib.items():
+        if out_id in internal:
             continue
-        if statement_balance_adds_nothing(ev):
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        if pan and acc.owner_pan != pan:
-            continue
-        if not ledger.instruments[ev.instrument_id].matches_bucket(bucket):
-            continue
-        if not event_facts(ledger, ev).cost_known and price_on(
-            ledger, ev.instrument_id, ev.trade_date, pan=pan
-        ) is None:
-            twr_cost_unknown.add(ev.instrument_id)
+        for iid, codes in contrib.items():
+            total.setdefault(iid, set()).update(codes)
+    internal_ids = set(own_event_ids)
+    for mv, _oev, _iev in merger_pairs:
+        if mv.out_event_id in internal:
+            internal_ids.update((mv.out_event_id, mv.in_event_id))
+    reasons = {
+        iid: frozenset(codes)
+        for iid, codes in total.items()
+        if codes and instrument_ok(iid)
+    }
+    return reasons, frozenset(internal_ids)
+
+
+def returns_left_out(
+    ledger: Ledger,
+    replay: ReplayResult | None = None,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+    instrument_id: int | None = None,
+) -> ReturnsLeftOut:
+    """Which instruments XIRR and TWR leave out for a PAN/bucket (or one instrument) scope."""
+    rep = replay or replay_lots(ledger)
+    xirr_reasons, _xirr_internal = _scope_return_reasons(
+        ledger,
+        rep,
+        ledger.as_of,
+        pan=pan,
+        bucket=bucket,
+        only_instrument=instrument_id,
+        twr=False,
+    )
+    twr_reasons, _twr_internal = _scope_return_reasons(
+        ledger,
+        rep,
+        ledger.as_of,
+        pan=pan,
+        bucket=bucket,
+        only_instrument=instrument_id,
+        twr=True,
+    )
     order = list(RETURN_LEFT_OUT_LABELS)
     scoped = {
         i: tuple(sorted(codes, key=order.index))
-        for i, codes in sorted(found.items())
-        if ledger.instruments[i].matches_bucket(bucket)
+        for i, codes in sorted(xirr_reasons.items())
     }
-    twr_scoped: dict[int, tuple[str, ...]] = {}
-    for i, codes in scoped.items():
-        twr_codes = [c for c in codes if c in TWR_LEFT_OUT_REASONS]
-        if i in twr_cost_unknown and COST_UNKNOWN not in twr_codes:
-            twr_codes.append(COST_UNKNOWN)
-        if twr_codes:
-            twr_scoped[i] = tuple(sorted(twr_codes, key=order.index))
+    twr_scoped = {
+        i: tuple(sorted(codes, key=order.index))
+        for i, codes in sorted(twr_reasons.items())
+        if codes
+    }
     return ReturnsLeftOut(reasons=scoped, twr_reasons=twr_scoped)
 
 
@@ -383,10 +514,31 @@ def portfolio_cashflows(
     cfs: list[tuple[date, Decimal]] = []
 
     source = ledger.events if instrument_id is None else _events_for_instrument(ledger, instrument_id)
+    if instrument_id is not None:
+        internal_known = {
+            eid
+            for mv in _matched_moves_for(ledger, cutoff)
+            if mv.cost_known and mv.kind == "own_transfer"
+            for eid in (mv.out_event_id, mv.in_event_id)
+        }
+    else:
+        rep = replay_lots(ledger, cutoff)
+        _reasons, internal_set = _scope_return_reasons(
+            ledger,
+            rep,
+            cutoff,
+            pan=pan,
+            bucket=bucket,
+            only_instrument=None,
+            twr=False,
+        )
+        internal_known = set(internal_set)
     for ev in source:
         if ev.trade_date > cutoff:
             continue
         if start_date and ev.trade_date < start_date:
+            continue
+        if ev.id in internal_known:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
@@ -425,6 +577,13 @@ def xirr_for_instrument(
     pan: str | None = None,
     current_value: Decimal | None = None,
 ) -> XirrResult:
+    left = returns_left_out(ledger, pan=pan, instrument_id=instrument_id).reasons.get(
+        instrument_id, ()
+    )
+    # `price_missing` does not hide a caller-supplied current value; every other left-out reason
+    # means the instrument must not show a return. An empty result then keeps its reason.
+    if any(code != PRICE_MISSING for code in left):
+        return XirrResult(rate_pct=None, annualised=True)
     cfs = portfolio_cashflows(
         ledger,
         pan=pan,
@@ -446,6 +605,17 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
         if pt is not None:
             return abs(ev.quantity) * pt.price
     return ev.amount + ev.fees
+
+
+def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) -> Decimal:
+    """Market value of one leg of a matched move on its own date, for TWR."""
+    pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+    units = abs(ev.quantity)
+    if pt is not None:
+        return units * pt.price
+    if ev.event_type in INFLOW_TYPES:
+        return ev.amount + ev.fees
+    return max(ZERO, ev.amount - ev.fees)
 
 
 def _portfolio_value_on(
@@ -579,6 +749,25 @@ def twr_and_series(
     columns still show the whole portfolio, since they are amounts and not a return.
     """
     twr_left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket).twr_ids
+    twr_rep = replay or replay_lots(ledger, end)
+    _twr_reasons, twr_internal = _scope_return_reasons(
+        ledger,
+        twr_rep,
+        end,
+        pan=pan,
+        bucket=bucket,
+        only_instrument=None,
+        twr=True,
+    )
+    known_move_by_event = {}
+    for mv in _matched_moves_for(ledger, end):
+        if (
+            mv.cost_known
+            and mv.out_event_id in twr_internal
+            and mv.in_event_id in twr_internal
+        ):
+            known_move_by_event[mv.out_event_id] = mv
+            known_move_by_event[mv.in_event_id] = mv
     # Group external cashflows by date
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
@@ -602,6 +791,17 @@ def twr_and_series(
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
+        move = known_move_by_event.get(ev.id)
+        if move is not None:
+            # A matched move with known cost is not outside money. Same-day legs add no flow;
+            # different-day legs value both legs at market price so TWR stays linked.
+            if move.out_date != move.in_date:
+                value = _matched_move_market_value(ledger, ev, pan=pan)
+                if ev.id == move.out_event_id:
+                    flows_by_date[ev.trade_date] -= value
+                else:
+                    flows_by_date[ev.trade_date] += value
+            continue
         if ev.event_type in INFLOW_TYPES:
             flows_by_date[ev.trade_date] += _inflow_value(ledger, ev, pan=pan)
         elif ev.event_type in OUTFLOW_TYPES:
