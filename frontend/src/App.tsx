@@ -179,6 +179,7 @@ export const App: React.FC = () => {
   >(null);
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
+  const [holdingsNotice, setHoldingsNotice] = useState<string | null>(null);
   const [pendingEditEventId, setPendingEditEventId] = useState<number | null>(null);
   const [pendingFmvOpen, setPendingFmvOpen] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
@@ -658,13 +659,18 @@ export const App: React.FC = () => {
         prefill={manualPrefill}
         privacy={privacy}
         onClose={closeRightPanel}
+        onSaved={(message) => setHoldingsNotice(message)}
         onAddManualEvent={async (payload) => {
-          await apiJson("/api/manual-events", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
+          const result = await apiJson<{ account_label?: string | null }>(
+            "/api/manual-events",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            }
+          );
           await refreshData();
+          return result;
         }}
       />
     ) : (tab === "holdings" || tab === "tax") && holdingDetail !== null ? (
@@ -712,6 +718,7 @@ export const App: React.FC = () => {
         onFmvChanged={refreshData}
         pans={pans}
         accounts={meta?.accounts || []}
+        returnFocusKey={selectedInstrumentId}
       />
     ) : undefined;
 
@@ -746,6 +753,7 @@ export const App: React.FC = () => {
           setPendingEditEventId(null);
           setPendingFmvOpen(false);
           setManualPanelOpen(false);
+          setHoldingsNotice(null);
         }
       }}
       pans={pans}
@@ -808,6 +816,7 @@ export const App: React.FC = () => {
           setTab("holdings");
           setSelectedInstrumentId(null);
           setManualPrefill(null);
+          setHoldingsNotice(null);
           setManualPanelOpen(true);
         }}
         onSyncAll={handleSyncAll}
@@ -844,6 +853,7 @@ export const App: React.FC = () => {
                 setTab("holdings");
                 setSelectedInstrumentId(null);
                 setManualPrefill(null);
+                setHoldingsNotice(null);
                 setManualPanelOpen(true);
               }}
               onEnterSample={handleEnterSample}
@@ -898,6 +908,7 @@ export const App: React.FC = () => {
                 setSelectedInstrumentId(null);
                 setPendingFmvOpen(false);
                 setManualPrefill(null);
+                setHoldingsNotice(null);
                 setManualPanelOpen(true);
               }}
               onOpenInbox={() => {
@@ -913,6 +924,7 @@ export const App: React.FC = () => {
               summary={holdingsSummary}
               accounts={meta?.accounts || []}
               onDataChanged={refreshData}
+              notice={holdingsNotice}
             />
           )}
 

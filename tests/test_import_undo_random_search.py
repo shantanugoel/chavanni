@@ -72,9 +72,11 @@ from test_import_undo_shared_rows import (
     INFY,
     PAN,
     RELIANCE,
+    Scenario,
     _setup,
     _state,
     cdsl,
+    zerodha,
 )
 
 PAN2 = "FGHIJ5678K"
@@ -1051,7 +1053,6 @@ def test_random_imports_undos_and_user_changes_match_fresh_database(tmp_path: Pa
 DECIDED = [
     (111, "replaced"),
     (791, "kept_both"),
-    (1342, "units_added"),
     (6343, "units_removed"),
     (10007, "sale_price_unknown"),
     (9394, "bonus_added"),
@@ -1073,3 +1074,30 @@ def test_an_undo_says_what_it_decided_where_nobody_was_asked(
     monkeypatch.setattr(Run, "undo", undo)
     assert run_sequence(seed, tmp_path) is None
     assert [d for d in told if d.kind == kind], f"no {kind} decision in {[d.kind for d in told]}"
+
+
+def test_an_undo_says_what_it_decided_units_added(tmp_path: Path) -> None:
+    raw_buy = zerodha(("RELIANCE", RELIANCE, "2026-11-23", "buy", "10", "1000.00", "T1"))
+    raw_late = zerodha(("RELIANCE", RELIANCE, "2026-11-26", "buy", "3", "1000.00", "T2"))
+    raw_dep = cdsl(
+        [("24-11-2026", RELIANCE, "CR", "7.000", "Market Purchase")],
+        [(RELIANCE, "RELIANCE", "7.000")],
+    )
+    sc = Scenario(
+        tmp_path,
+        {
+            "buy": (raw_buy, "buy.csv", {}),
+            "late": (raw_late, "late.csv", {}),
+            "dep": (raw_dep, "dep.csv", {}),
+        },
+    )
+    try:
+        sc.imp("buy")
+        sc.imp("late")
+        sc.imp("dep")  # settled by the broker buy: no question yet
+        result = reverse_import(sc.conn, sc.ids["buy"])
+        assert [d.kind for d in result.decisions] == ["units_added"]
+        assert "cost unknown" in result.decisions[0].what_was_done
+        assert result.decisions[0].filename == "dep.csv"
+    finally:
+        sc.close()

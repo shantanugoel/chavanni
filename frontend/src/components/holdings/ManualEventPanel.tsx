@@ -5,7 +5,7 @@ import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { RightPanel } from "../shell/RightPanel";
-import { chosenAccountId } from "../../lib/manualAccounts";
+import { chosenAccountId, eventTypeForKind } from "../../lib/manualAccounts";
 import { ManualEventFields } from "./ManualEventFields";
 
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
@@ -20,6 +20,11 @@ export interface ManualPrefill {
   price: string;
 }
 
+export interface ManualEntryResult {
+  account_label?: string | null;
+  account_external_id?: string | null;
+}
+
 export interface ManualEventPanelProps {
   open: boolean;
   pans: PanDto[];
@@ -27,7 +32,10 @@ export interface ManualEventPanelProps {
   prefill?: ManualPrefill | null;
   privacy?: boolean;
   onClose: () => void;
-  onAddManualEvent: (payload: Record<string, string | boolean>) => Promise<void>;
+  onSaved?: (message: string) => void;
+  onAddManualEvent: (
+    payload: Record<string, string | boolean>
+  ) => Promise<ManualEntryResult | void>;
 }
 
 export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
@@ -37,6 +45,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   prefill = null,
   privacy = false,
   onClose,
+  onSaved,
   onAddManualEvent,
 }) => {
   const [busy, setBusy] = useState(false);
@@ -91,8 +100,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           isin: prefill.isin,
           ticker: prefill.ticker,
           price: prefill.price,
-          event_type:
-            prefill.kind === "epf" || prefill.kind === "ppf" ? "CONTRIBUTION" : "BUY",
+          event_type: eventTypeForKind(prefill.kind, "BUY"),
         }));
       } else {
         setSearchQuery("");
@@ -164,7 +172,9 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     setBusy(true);
     setFormErr(null);
     try {
-      await onAddManualEvent(payload);
+      const result = await onAddManualEvent(payload);
+      const accountLabel = result?.account_label?.trim();
+      if (accountLabel) onSaved?.(`Saved in ${accountLabel}`);
       setManualShortfall(null);
       setMForm((prev) => ({
         ...prev,
@@ -239,10 +249,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
                       isin: item.isin || "",
                       ticker: item.ticker || "",
                       price: item.latest_price || prev.price,
-                      event_type:
-                        item.kind === "epf" || item.kind === "ppf"
-                          ? "CONTRIBUTION"
-                          : prev.event_type,
+                      event_type: eventTypeForKind(item.kind, prev.event_type),
                     }));
                     setSearchQuery(item.name);
                     setDropdownOpen(false);
