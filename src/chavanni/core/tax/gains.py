@@ -897,7 +897,9 @@ def _omission_ids_for(
     if any(r.unsupported for r in rows):
         ids.append("indexation_before_2024")
     if fy == "2017-18" and any(
-        r.section == "10(38)" and r.gain < ZERO for r in rows
+        r.gain < ZERO
+        and (r.section == "10(38)" or "ltcg_112a_fy2017_18_loss_bar" in r.rule_ids)
+        for r in rows
     ):
         ids.append("s10_38_loss_bar")
     return ids

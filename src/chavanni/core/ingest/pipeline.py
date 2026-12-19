@@ -2296,6 +2296,22 @@ def _import_transaction(
         if conflict_actions.get(diff.row_index) == "replace_existing"
         and diff.conflicting_event_id is not None
     )
+    # A tradebook purchase skipped as a copy of a purchase already in another account (a detailed
+    # CAS folio): a later sale in the same tradebook can still use the lot that purchase holds.
+    skipped_purchase_accounts: dict[tuple[str, str], list[tuple[date, int]]] = defaultdict(list)
+    for diff in preview.diff_events:
+        if diff.status != "conflict" or conflict_actions.get(diff.row_index) != "skip":
+            continue
+        ev = diff.event
+        if ev.event_type not in ACQUISITION_TYPES or diff.conflicting_event_id is None:
+            continue
+        crow = conn.execute(
+            "SELECT account_id FROM ledger_events WHERE id = ?", (diff.conflicting_event_id,)
+        ).fetchone()
+        if crow is not None:
+            skipped_purchase_accounts[(diff.account_key, ev.instrument_key)].append(
+                (ev.trade_date, int(crow["account_id"]))
+            )
     for diff in preview.diff_events:
         ev = diff.event
         if diff.status == "duplicate":
@@ -2574,6 +2590,16 @@ def _import_transaction(
             skipped_dups += 1
             continue
         detail = dict(ev.detail)
+        if ev.event_type == "SELL":
+            lot_accounts = [
+                aid
+                for bought_on, aid in skipped_purchase_accounts.get(
+                    (ev.account_key, ev.instrument_key), ()
+                )
+                if ev.trade_date >= bought_on
+            ]
+            if lot_accounts:
+                detail["cross_source_lot_accounts"] = sorted(set(lot_accounts))
         if is_dep and gkey is not None and not dry_run:
             pg = expected_by_current.get(gkey)
             if (

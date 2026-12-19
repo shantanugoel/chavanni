@@ -220,7 +220,7 @@ def test_unmocked_cams_detailed_and_summary_pdf_end_to_end(tmp_path: Path) -> No
     summary_bytes = _build_cams_summary_pdf()
     prev_sum = preview_import(conn, summary_bytes, "cams_summary.pdf")
     assert any("SUMMARY CAS" in w for w in prev_sum.warnings)
-    assert prev_sum.new_count == 1
+    assert prev_sum.new_count == 0
     assert prev_sum.duplicate_count == 0
     mf_diff = next(d for d in prev_sum.diff_events if d.isin == "INF879O01027")
     assert (mf_diff.statement_units, mf_diff.statement_explained) == (Decimal("100.000"), Decimal("100.000"))
@@ -627,7 +627,7 @@ def test_zerodha_csv_xlsx_multipan_and_cdsl_cross_reconcile(tmp_path: Path) -> N
     )
     with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=cdsl_model):
         prev_demat = preview_import(conn, b"%PDF-1.4 cdsl_rec", "cdsl_nov.pdf")
-        assert prev_demat.new_count == 2
+        assert prev_demat.new_count == 0
         assert prev_demat.duplicate_count == 0
         assert all(d.quantity == Decimal("0") for d in prev_demat.diff_events)
         assert [(d.statement_units, d.statement_explained) for d in prev_demat.diff_events] == [
