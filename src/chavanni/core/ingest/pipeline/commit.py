@@ -14,6 +14,11 @@ from functools import partial
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ingest.accounts import (
+    PAN_RE,
+    preferred_institution,
+    resolve_account,
+)
 from chavanni.core.ingest.depository import (
     BROKER_EVENT_TYPES,
     CapturedState,
@@ -38,7 +43,6 @@ from chavanni.core.ingest.models import (
     statement_to_json,
 )
 from chavanni.core.ingest.pipeline.common import (
-    PAN_FORMAT_RE,
     VALID_CONFLICT_RESOLUTIONS,
     VALID_QUESTION_ANSWERS,
     _active_events_for_dedup,
@@ -47,8 +51,6 @@ from chavanni.core.ingest.pipeline.common import (
     _GroupRunInfo,
     _is_depository_event,
     _is_opening_only,
-    _preferred_institution,
-    _resolve_account,
     _RunOutcome,
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
@@ -95,7 +97,7 @@ def _upsert_account(
     confirmed_pan: str | None,
     now: str,
 ) -> int:
-    acc, row = _resolve_account(conn, acc, confirmed_pan)
+    acc, row = resolve_account(conn, acc, confirmed_pan)
     if row is not None:
         acc_id = int(row["id"])
         if acc.kind == "mf_folio":
@@ -104,7 +106,7 @@ def _upsert_account(
             new_ext = str(row["external_id"] or "")
             if old_parts is not None and old_parts == new_parts:
                 new_ext = new_parts[0] + (f"/{new_parts[1]}" if new_parts[1] else "")
-            new_inst = _preferred_institution(str(row["institution"] or ""), acc.institution)
+            new_inst = preferred_institution(str(row["institution"] or ""), acc.institution)
             if new_ext != row["external_id"] or new_inst != row["institution"]:
                 conn.execute(
                     "UPDATE accounts SET external_id = ?, institution = ? WHERE id = ?",
@@ -363,7 +365,7 @@ def commit_import(
 
     confirmations = {k: v.strip().upper() for k, v in (pan_confirmations or {}).items() if v.strip()}
     for acc_k, pan_val in confirmations.items():
-        if not PAN_FORMAT_RE.match(pan_val):
+        if not PAN_RE.match(pan_val):
             raise IngestionError(
                 f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
             )
@@ -516,7 +518,7 @@ def _import_transaction(
     account_identities: dict[str, tuple[str, str, str]] = {}
     for acc in preview.accounts:
         pan = confirmations.get(acc.account_key) or acc.detected_pan
-        if pan and not PAN_FORMAT_RE.match(pan):
+        if pan and not PAN_RE.match(pan):
             raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {acc.external_id}.")
         if pan:
             _upsert_pan(conn, pan, now)

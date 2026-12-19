@@ -17,6 +17,8 @@ from chavanni.core.export_format import (
     LEDGER_CSV_SPREADSHEET_MESSAGE,
     looks_like_exported_ledger_csv,
 )
+from chavanni.core.ingest import parsers as parser_registry
+from chavanni.core.ingest.accounts import clean_confirmations
 from chavanni.core.ingest.depository import (
     QUESTION_CREDIT,
     IncomingRow,
@@ -41,10 +43,6 @@ from chavanni.core.ingest.models import (
     SettledDepositoryRow,
     UnconfirmedAccount,
 )
-from chavanni.core.ingest.parsers.cas_pdf import parse_cas_pdf
-from chavanni.core.ingest.parsers.cdsl_dpc9 import parse_cdsl_csv, parse_cdsl_dpc9
-from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
-from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
 from chavanni.core.ingest.pipeline.commit import (
     _import_transaction,
 )
@@ -52,12 +50,10 @@ from chavanni.core.ingest.pipeline.common import (
     MAX_UPLOAD_BYTES,
     ZERO_DEC,
     _active_events_for_dedup,
-    _clean_confirmations,
     _covering_folio_duplicates,
     _cross_source_conflicts,
     _find_existing_instrument,
     _is_depository_event,
-    _resolve_account,
     _RunOutcome,
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
@@ -82,19 +78,6 @@ from chavanni.core.secrets import get_secret, list_secret_names
 from chavanni.core.tax.bonus_stripping import statement_bonus_preview_messages
 
 
-def _is_cdsl_csv_head(head: str) -> bool:
-    if "central depository services" in head or "bo id" in head or "boid" in head:
-        if "isin" in head or "holding" in head or "debit/credit" in head or "dr/cr" in head:
-            return True
-    if "free quantity" in head or "total holding quantity" in head:
-        return True
-    if "isin" in head and ("debit/credit" in head or "dr/cr" in head) and (
-        "txn date" in head or "transaction date" in head or "settlement id" in head
-    ):
-        return True
-    return False
-
-
 def detect_and_parse(
     raw_bytes: bytes,
     filename: str,
@@ -109,69 +92,15 @@ def detect_and_parse(
         raise IngestionError("Uploaded file is empty.")
     if looks_like_exported_ledger_csv(raw_bytes):
         raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
-
-    lower_name = filename.lower()
-    kind = source_kind.strip().lower() if source_kind and source_kind.strip() else None
-
-    if kind is not None:
-        if kind in ("cas", "cas_cams", "cas_kfintech", "cas_nsdl", "cas_cdsl"):
-            return parse_cas_pdf(raw_bytes, password=password)
-        if kind == "zerodha_xlsx":
-            return parse_zerodha_tradebook(raw_bytes, is_xlsx=True, filename=filename)
-        if kind == "zerodha_tradebook":
-            is_xlsx = lower_name.endswith(".xlsx") or raw_bytes[:4] == b"PK\x03\x04"
-            return parse_zerodha_tradebook(raw_bytes, is_xlsx=is_xlsx, filename=filename)
-        if kind == "cdsl_csv":
-            return parse_cdsl_csv(raw_bytes)
-        if kind == "cdsl_dpc9":
-            return parse_cdsl_dpc9(raw_bytes)
-        if kind == "chavanni_csv":
-            return parse_chavanni_csv(raw_bytes)
-        raise IngestionError(f"Unsupported source_kind '{source_kind}'.")
-
-    if lower_name.endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-":
-        return parse_cas_pdf(raw_bytes, password=password)
-
-    if lower_name.endswith(".xlsx"):
-        return parse_zerodha_tradebook(raw_bytes, is_xlsx=True, filename=filename)
-
-    if lower_name.endswith(".xls"):
-        if raw_bytes[:4] == b"PK\x03\x04":
-            return parse_zerodha_tradebook(raw_bytes, is_xlsx=True, filename=filename)
-        raise IngestionError(
-            "Legacy .xls format is not supported directly. Please download/save as .xlsx or .csv from Zerodha Console."
-        )
-
-    if lower_name.endswith(".dpc9") or raw_bytes.lstrip(b"\xef\xbb\xbf \t\r\n")[:3] == b"01~":
-        return parse_cdsl_dpc9(raw_bytes)
-
-    if lower_name.endswith(".csv") or lower_name.endswith(".txt"):
-        head = raw_bytes[:32768].decode("utf-8-sig", errors="replace").lower()
-        if (
-            ("symbol" in head or "trading symbol" in head or "scrip" in head)
-            and (
-                "trade_date" in head
-                or "trade date" in head
-                or "trade-date" in head
-                or "order_execution_time" in head
-                or "execution time" in head
-            )
-            and (
-                "trade_type" in head
-                or "trade type" in head
-                or "buy/sell" in head
-                or "trade_id" in head
-                or "trade id" in head
-            )
-        ):
-            return parse_zerodha_tradebook(raw_bytes, is_xlsx=False, filename=filename)
-        if _is_cdsl_csv_head(head):
-            return parse_cdsl_csv(raw_bytes)
-        return parse_chavanni_csv(raw_bytes)
-
-    raise IngestionError(
-        f"Unrecognized file format for '{filename}'. Supported: CAS PDF, Zerodha CSV/XLSX, CDSL DPC9/CSV, Chavanni CSV."
+    detection = parser_registry.detect(raw_bytes, filename, source_kind)
+    return parser_registry.parse(
+        detection,
+        raw_bytes,
+        filename,
+        password=password,
+        source_kind=source_kind,
     )
+
 
 def preview_import(
     conn: sqlite3.Connection,
@@ -184,7 +113,7 @@ def preview_import(
     pan_confirmations: Mapping[str, str] | None = None,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
-    confirmations = _clean_confirmations(pan_confirmations)
+    confirmations = clean_confirmations(pan_confirmations)
     if looks_like_exported_ledger_csv(raw_bytes):
         raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
     kind_hint = source_kind.strip().lower() if source_kind and source_kind.strip() else None
@@ -221,7 +150,7 @@ def preview_statement(
     `ask_depository=False` skips the trial runs that work out depository questions when the file
     has no depository rows; it never changes the answer for a file that has some.
     """
-    confirmations = _clean_confirmations(pan_confirmations)
+    confirmations = clean_confirmations(pan_confirmations)
     warnings = list(parsed.warnings)
 
     existing_file = conn.execute(
@@ -236,50 +165,13 @@ def preview_statement(
     )
 
     acc_by_key = {a.account_key: a for a in parsed.accounts}
-    known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
-    assumed_pan = known_pans[0] if len(known_pans) == 1 else None
-    unconfirmed: list[UnconfirmedAccount] = []
-    existing_acc_ids: dict[str, int] = {}
-    account_identities: dict[str, tuple[str, str, str]] = {}
-    effective_pan_by_key: dict[str, str | None] = {}
-    secondary_joint_keys: set[str] = set()
-
-    for acc in parsed.accounts:
-        row = _resolve_account(conn, acc, confirmations.get(acc.account_key) or acc.detected_pan)[1]
-        existing_pan = row["owner_pan"] if row else None
-        if row:
-            existing_acc_ids[acc.account_key] = int(row["id"])
-            account_identities[acc.account_key] = (row["kind"], row["institution"], row["external_id"])
-        else:
-            account_identities[acc.account_key] = (acc.kind, acc.institution, acc.external_id)
-
-        is_secondary = False
-        if acc.holding_pattern == "joint" and existing_pan and acc.detected_pan and existing_pan != acc.detected_pan:
-            is_secondary = True
-            secondary_joint_keys.add(acc.account_key)
-
-        needs_conf = existing_pan is None or (
-            acc.detected_pan is not None and existing_pan != acc.detected_pan and not is_secondary
-        )
-        if acc.external_id == "ZERODHA-PRIMARY" and row is not None and acc.detected_pan is None:
-            needs_conf = True
-
-        effective_pan_by_key[acc.account_key] = (
-            existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
-        )
-        unconfirmed.append(
-            UnconfirmedAccount(
-                account_key=acc.account_key,
-                institution=acc.institution,
-                external_id=acc.external_id,
-                kind=acc.kind,
-                detected_pan=acc.detected_pan,
-                existing_pan=existing_pan,
-                holding_pattern=acc.holding_pattern,
-                needs_confirmation=needs_conf,
-                is_secondary_joint_copy=is_secondary,
-            )
-        )
+    matching = parser_registry.match_accounts(conn, parsed, confirmations)
+    assumed_pan = matching.assumed_pan
+    unconfirmed = matching.unconfirmed
+    existing_acc_ids = matching.existing_acc_ids
+    account_identities = matching.account_identities
+    effective_pan_by_key = matching.effective_pan_by_key
+    secondary_joint_keys = matching.secondary_joint_keys
 
     if parsed.source_kind == "zerodha_tradebook" and parsed.instruments:
         demat_overlap_names: list[str] = []

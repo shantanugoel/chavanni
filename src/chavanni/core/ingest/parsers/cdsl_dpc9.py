@@ -11,6 +11,11 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from chavanni.core.clock import today_ist
+from chavanni.core.ingest.accounts import (
+    PAN_RE,
+    account_key,
+    normalize_demat_account,
+)
 from chavanni.core.ingest.models import (
     ParsedAccount,
     ParsedEvent,
@@ -19,13 +24,13 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.quality import is_bonus_credit, normalize_demat_id
 from chavanni.core.ledger.settlement import classify_narration
 
 PARSER_VERSION = "cdsl-dpc9-v2"
 
 ISIN_RE = re.compile(r"^IN[A-Z0-9]{10}$")
-PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 BOID_RE = re.compile(r"^\d{16}$")
 DEMAT_NUMBER_RE = re.compile(r"^(?:\d{16}|IN\d{14})$")
 DPID_RE = re.compile(r"^\d{8}$")
@@ -47,10 +52,6 @@ def transfer_quality(ev_type: str, detail: dict[str, Any]) -> dict[str, bool]:
     if is_bonus_credit(detail):
         return {"cost_known": True, "acquired_known": True}
     return {"cost_known": False, "acquired_known": False}
-
-def _bo_norm(value: str) -> str:
-    return normalize_demat_id(value) or str(value or "").strip()
-
 
 def _is_bo_token(value: str) -> bool:
     """A full demat number: 16 digits (CDSL), or IN and 14 digits (NSDL).
@@ -282,7 +283,7 @@ def _parse_dpc9_positional_fields(
 def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi DPC9 line-typed (~-separated) statement text."""
     text = data.decode("utf-8-sig", errors="replace")
-    cur_bo_id = _bo_norm("CDSL-DEMAT")
+    cur_bo_id = normalize_demat_account("CDSL-DEMAT")
     cur_stmt_date = today_ist()
     cur_isin: str | None = None
     cur_name: str | None = None
@@ -318,7 +319,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             row_date: date | None = None
             if len(parts) <= 5 and len(parts) >= 3:
                 if parts[1] and _is_bo_token(parts[1]):
-                    cur_bo_id = _bo_norm(parts[1])
+                    cur_bo_id = normalize_demat_account(parts[1])
                 if parts[2]:
                     cand_pan = parts[2].upper()
                     if PAN_RE.match(cand_pan):
@@ -329,7 +330,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 for p in parts[1:]:
                     up = p.upper()
                     if BOID_RE.match(p) or _is_bo_token(p):
-                        cur_bo_id = _bo_norm(p)
+                        cur_bo_id = normalize_demat_account(p)
                     elif PAN_RE.match(up):
                         row_pan = up
                     else:
@@ -346,7 +347,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             for p in parts[1:]:
                 up = p.upper()
                 if BOID_RE.match(p) or _is_bo_token(p):
-                    cur_bo_id = _bo_norm(p)
+                    cur_bo_id = normalize_demat_account(p)
                 elif PAN_RE.match(up):
                     pan_by_bo[cur_bo_id] = up
             if rec == "02":
@@ -500,7 +501,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             row_bo = cur_bo_id
             for p in parts[1:]:
                 if BOID_RE.match(p) or _is_bo_token(p):
-                    row_bo = _bo_norm(p)
+                    row_bo = normalize_demat_account(p)
                     break
             _register_bo(row_bo)
             isin_idx = next((i for i, p in enumerate(parts) if ISIN_RE.match(p.upper())), None)
@@ -544,7 +545,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
         if qty <= Decimal("0"):
             continue
         detail = {**detail, **transfer_quality(ev_type, detail)}
-        acc_key = f"demat:CDSL:{bo_id}"
+        acc_key = account_key("demat", "CDSL", bo_id)
         amt = (qty * price).quantize(Decimal("0.01"))
         dkey = compute_dedup_key(
             event_type=ev_type,
@@ -583,7 +584,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             slot[1] = ((slot[1] or Decimal("0")) + val) if val is not None else None
     snapshots = [
         ParsedSnapshot(
-            account_key=f"demat:CDSL:{bo_id}",
+            account_key=account_key("demat", "CDSL", bo_id),
             instrument_key=isin,
             as_of=snap_d,
             reported_units=units,
@@ -597,7 +598,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
 
     accounts = [
         ParsedAccount(
-            account_key=f"demat:CDSL:{bo_id}",
+            account_key=account_key("demat", "CDSL", bo_id),
             kind="demat",
             institution="CDSL",
             external_id=bo_id,
@@ -657,7 +658,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
     open_row = len(rows) if _ends_open(text) else None
     open_number = open_row is not None and not text.endswith('"')
 
-    cur_bo_id = _bo_norm("CDSL-DEMAT")
+    cur_bo_id = normalize_demat_account("CDSL-DEMAT")
     pan_by_bo: dict[str, str] = {}
     holder_by_bo: dict[str, str] = {}
     cov_start_by_bo: dict[str, date] = {}
@@ -695,7 +696,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
         if section is None:
             first = norm_cells[0] if norm_cells else ""
             if first in ("bo id", "boid", "demat account") and len(cells) >= 2 and cells[1]:
-                cur_bo_id = _bo_norm(cells[1])
+                cur_bo_id = normalize_demat_account(cells[1])
                 _register_bo(cur_bo_id)
                 continue
             if first in ("client name", "holder name", "name") and len(cells) >= 2 and cells[1]:
@@ -722,7 +723,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
 
             for c in cells:
                 if BOID_RE.match(c) or _is_bo_token(c):
-                    cur_bo_id = _bo_norm(c)
+                    cur_bo_id = normalize_demat_account(c)
                     _register_bo(cur_bo_id)
                 elif PAN_RE.match(c.upper()):
                     pan_by_bo[cur_bo_id] = c.upper()
@@ -752,7 +753,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
         if not whole.issuperset(h for h in _QUANTITY_COLUMNS if h in headers):
             warnings.append(f"Row {line_no} ({isin}): skipped an incomplete row.")
             continue
-        row_bo = _bo_norm(str(row_map.get("bo id") or row_map.get("boid") or cur_bo_id).strip() or cur_bo_id)
+        row_bo = normalize_demat_account(str(row_map.get("bo id") or row_map.get("boid") or cur_bo_id).strip() or cur_bo_id)
         _register_bo(row_bo)
 
         name = str(
@@ -824,7 +825,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
     seen_occ_by_acc: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     events: list[ParsedEvent] = []
     for row_bo, isin, ev_type, t_date, qty, desc, detail, ext_ref in raw_events:
-        acc_key = f"demat:CDSL:{row_bo}"
+        acc_key = account_key("demat", "CDSL", row_bo)
         detail = {**detail, **transfer_quality(ev_type, detail)}
         dkey = compute_dedup_key(
             event_type=ev_type,
@@ -865,7 +866,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
             slot[1] = ((slot[1] or Decimal("0")) + val) if val is not None else None
     snapshots = [
         ParsedSnapshot(
-            account_key=f"demat:CDSL:{row_bo}",
+            account_key=account_key("demat", "CDSL", row_bo),
             instrument_key=isin,
             as_of=snap_d,
             reported_units=qty,
@@ -885,7 +886,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
 
     accounts = [
         ParsedAccount(
-            account_key=f"demat:CDSL:{row_bo}",
+            account_key=account_key("demat", "CDSL", row_bo),
             kind="demat",
             institution="CDSL",
             external_id=row_bo,
@@ -905,3 +906,67 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
         snapshots=snapshots,
         warnings=warnings,
     )
+
+
+def _is_cdsl_csv_head(head: str) -> bool:
+    if "central depository services" in head or "bo id" in head or "boid" in head:
+        if "isin" in head or "holding" in head or "debit/credit" in head or "dr/cr" in head:
+            return True
+    if "free quantity" in head or "total holding quantity" in head:
+        return True
+    if "isin" in head and ("debit/credit" in head or "dr/cr" in head) and (
+        "txn date" in head or "transaction date" in head or "settlement id" in head
+    ):
+        return True
+    return False
+
+
+NAME_DPC9 = "cdsl_dpc9"
+NAME_CSV = "cdsl_csv"
+
+
+def detect_dpc9(data: bytes, filename: str, source_kind: str | None = None) -> Detection | None:
+    if source_kind is not None:
+        if source_kind == NAME_DPC9:
+            return Detection(NAME_DPC9, f"source_kind is '{source_kind}'", 1.0)
+        return None
+    if filename.lower().endswith(".dpc9"):
+        return Detection(NAME_DPC9, "filename ends with .dpc9", 0.8)
+    if data.lstrip(b"\xef\xbb\xbf \t\r\n")[:3] == b"01~":
+        return Detection(NAME_DPC9, "file starts with 01~", 0.8)
+    return None
+
+
+def parse_dpc9(
+    data: bytes,
+    filename: str | None = None,
+    password: str | None = None,
+    source_kind: str | None = None,
+) -> ParsedStatement:
+    return parse_cdsl_dpc9(data)
+
+
+def detect_csv(data: bytes, filename: str, source_kind: str | None = None) -> Detection | None:
+    if source_kind is not None:
+        if source_kind == NAME_CSV:
+            return Detection(NAME_CSV, f"source_kind is '{source_kind}'", 1.0)
+        return None
+    lower = filename.lower()
+    if lower.endswith(".csv") or lower.endswith(".txt"):
+        head = data[:32768].decode("utf-8-sig", errors="replace").lower()
+        if _is_cdsl_csv_head(head):
+            return Detection(NAME_CSV, "CDSL CSV header found", 0.6)
+    return None
+
+
+def parse_csv(
+    data: bytes,
+    filename: str | None = None,
+    password: str | None = None,
+    source_kind: str | None = None,
+) -> ParsedStatement:
+    return parse_cdsl_csv(data)
+
+
+DPC9_PARSER = Parser(NAME_DPC9, detect_dpc9, parse_dpc9)
+CSV_PARSER = Parser(NAME_CSV, detect_csv, parse_csv)

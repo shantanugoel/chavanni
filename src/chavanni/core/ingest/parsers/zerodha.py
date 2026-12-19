@@ -14,6 +14,7 @@ from typing import Any
 import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
 
+from chavanni.core.ingest.accounts import account_key, broker_external_id
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -22,6 +23,7 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.models import is_etf_instrument
 
 PARSER_VERSION = "zerodha-v2"
@@ -337,8 +339,10 @@ def parse_zerodha_tradebook(
     if detected_client_id is None:
         detected_client_id = _extract_client_id_from_filename(filename)
 
-    external_id = f"ZERODHA-{detected_client_id}" if detected_client_id else "ZERODHA-PRIMARY"
-    acc_key = f"demat:Zerodha:{external_id}"
+    external_id = broker_external_id(
+        detected_client_id, prefix="ZERODHA", fallback="ZERODHA-PRIMARY"
+    )
+    acc_key = account_key("demat", "Zerodha", external_id)
 
     instruments: dict[str, ParsedInstrument] = {}
     staged_events: list[tuple[date, str, int, int, dict[str, Any]]] = []
@@ -545,3 +549,70 @@ def parse_zerodha_tradebook(
         snapshots=[],
         warnings=warnings,
     )
+
+
+NAME = "zerodha"
+
+
+def _is_tradebook_csv_head(head: str) -> bool:
+    return (
+        ("symbol" in head or "trading symbol" in head or "scrip" in head)
+        and (
+            "trade_date" in head
+            or "trade date" in head
+            or "trade-date" in head
+            or "order_execution_time" in head
+            or "execution time" in head
+        )
+        and (
+            "trade_type" in head
+            or "trade type" in head
+            or "buy/sell" in head
+            or "trade_id" in head
+            or "trade id" in head
+        )
+    )
+
+
+def detect(data: bytes, filename: str, source_kind: str | None = None) -> Detection | None:
+    lower = filename.lower()
+    if source_kind is not None:
+        if source_kind in ("zerodha_xlsx", "zerodha_tradebook"):
+            return Detection(NAME, f"source_kind is '{source_kind}'", 1.0)
+        return None
+    if lower.endswith(".xlsx"):
+        return Detection(NAME, "filename ends with .xlsx", 0.8)
+    if lower.endswith(".xls"):
+        return Detection(NAME, "filename ends with .xls", 0.8)
+    if lower.endswith(".csv") or lower.endswith(".txt"):
+        head = data[:32768].decode("utf-8-sig", errors="replace").lower()
+        if _is_tradebook_csv_head(head):
+            return Detection(NAME, "tradebook CSV header found", 0.6)
+    return None
+
+
+def parse(
+    data: bytes,
+    filename: str | None = None,
+    password: str | None = None,
+    source_kind: str | None = None,
+) -> ParsedStatement:
+    lower_name = (filename or "").lower()
+    kind = source_kind.strip().lower() if source_kind and source_kind.strip() else None
+    if kind == "zerodha_xlsx":
+        return parse_zerodha_tradebook(data, is_xlsx=True, filename=filename)
+    if kind == "zerodha_tradebook":
+        is_xlsx = lower_name.endswith(".xlsx") or data[:4] == b"PK\x03\x04"
+        return parse_zerodha_tradebook(data, is_xlsx=is_xlsx, filename=filename)
+    if lower_name.endswith(".xlsx"):
+        return parse_zerodha_tradebook(data, is_xlsx=True, filename=filename)
+    if lower_name.endswith(".xls"):
+        if data[:4] == b"PK\x03\x04":
+            return parse_zerodha_tradebook(data, is_xlsx=True, filename=filename)
+        raise IngestionError(
+            "Legacy .xls format is not supported directly. Please download/save as .xlsx or .csv from Zerodha Console."
+        )
+    return parse_zerodha_tradebook(data, is_xlsx=False, filename=filename)
+
+
+PARSER = Parser(NAME, detect, parse)

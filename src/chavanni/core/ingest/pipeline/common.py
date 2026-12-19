@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import re
 import sqlite3
 from collections.abc import Iterator, Mapping
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
+from chavanni.core.ingest.accounts import (
+    amc_first_token,
+)
 from chavanni.core.ingest.depository import (
     DEPOSITORY_EVENT_TYPES,
     CapturedState,
@@ -19,24 +21,18 @@ from chavanni.core.ingest.depository import (
 from chavanni.core.ingest.models import (
     GroupSnapshot,
     ImportResult,
-    IngestionError,
     ParsedAccount,
     ParsedEvent,
     ParsedInstrument,
 )
-from chavanni.core.ingest.parsers.cas_pdf import normalize_folio
 from chavanni.core.ledger.quality import (
     folio_covers,
-    folio_parts,
-    normalize_demat_id,
 )
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_TXN_KEY,
 )
-from chavanni.core.secrets import mask_pan
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
-PAN_FORMAT_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 VALID_CONFLICT_RESOLUTIONS = frozenset({"skip", "keep_both", "replace_existing"})
 # Answers to a `question` row (an unmatched depository credit or debit, issue #14).
 VALID_QUESTION_ANSWERS = frozenset({"add", "skip"})
@@ -57,97 +53,6 @@ DISPOSAL_TYPES = frozenset(
     {"SELL", "SWITCH_OUT", "SWITCH_OUT_MERGER", "REDEMPTION", "TRANSFER_OUT"}
 )
 ZERO_DEC = Decimal("0")
-
-def _split_folio(ext_id: str) -> tuple[str, str]:
-    norm = normalize_folio(ext_id).upper()
-    if "/" in norm:
-        base_raw, suffix_raw = norm.split("/", 1)
-    else:
-        base_raw, suffix_raw = norm, ""
-    base = base_raw.strip().lstrip("0") or base_raw.strip()
-    suf = suffix_raw.strip().lstrip("0")
-    return base, suf
-
-
-def _amc_first_token(inst: str) -> str:
-    tokens = [t for t in inst.strip().lower().split() if t]
-    return tokens[0] if tokens else ""
-
-
-def _preferred_folio_external(old: str, new: str) -> str:
-    """A deterministic label when a no-suffix and a full folio (or their zero-padded forms) merge."""
-    op = folio_parts(old)
-    np = folio_parts(new)
-    if op is None or np is None:
-        return old
-    if op[1] and not np[1]:
-        return old
-    if np[1] and not op[1]:
-        return new
-    if op[1] == "" and np[1] == "" and op[0] == np[0]:
-        return np[0]
-    return old
-
-
-def _preferred_institution(old: str, new: str) -> str:
-    generic = {"", "mutual fund", "unknown"}
-    if old.strip().lower() in generic and new.strip().lower() not in generic:
-        return new
-    return old
-
-def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlite3.Row | None:
-    row = conn.execute(
-        """
-        SELECT * FROM accounts
-        WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'
-        """,
-        (acc.kind, acc.institution, acc.external_id),
-    ).fetchone()
-    if row is not None:
-        return row
-
-    if acc.kind in ("demat", "broker") and acc.institution in ("CDSL", "NSDL"):
-        wanted = normalize_demat_id(acc.external_id)
-        if wanted:
-            for cand in conn.execute(
-                "SELECT * FROM accounts WHERE kind = ? AND status = 'active'", (acc.kind,)
-            ).fetchall():
-                if cand["institution"] in ("CDSL", "NSDL") and normalize_demat_id(cand["external_id"]) == wanted:
-                    if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
-                        if acc.holding_pattern != "joint":
-                            continue
-                    return cand
-
-    if acc.kind == "mf_folio":
-        parts = folio_parts(acc.external_id)
-        amc_tok = _amc_first_token(acc.institution)
-        candidates = conn.execute(
-            "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active' ORDER BY id"
-        ).fetchall()
-        generic_amcs = {"mutual fund", "unknown", ""}
-        is_acc_generic = acc.institution.strip().lower() in generic_amcs
-        eligible: list[tuple[sqlite3.Row, tuple[str, str] | None]] = []
-        for cand in candidates:
-            cand_tok = _amc_first_token(cand["institution"])
-            is_cand_generic = cand["institution"].strip().lower() in generic_amcs
-            if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
-                if acc.holding_pattern != "joint":
-                    continue
-            if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
-                continue
-            eligible.append((cand, folio_parts(cand["external_id"])))
-        if parts is None:
-            for cand, cand_parts in eligible:
-                if cand_parts is None:
-                    return cand
-            return None
-        # A folio number is its own account: no-suffix and suffixed numbers stay apart at import.
-        # The replay compares and moves lots between covering folios (fix122d point 3).
-        for cand, cand_parts in eligible:
-            if cand_parts == parts:
-                return cand
-    return None
-
 
 def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> sqlite3.Row | None:
     if inst.isin:
@@ -384,7 +289,7 @@ def _covering_folio_duplicates(
         return []
     generic_amcs = {"mutual fund", "unknown", ""}
     incoming_generic = incoming.institution.strip().lower() in generic_amcs
-    incoming_amc = _amc_first_token(incoming.institution)
+    incoming_amc = amc_first_token(incoming.institution)
     found: list[sqlite3.Row] = []
     for crow in conn.execute(
         """
@@ -408,7 +313,7 @@ def _covering_folio_duplicates(
         if _is_opening_only(_detail_dict(crow["detail"])):
             continue
         cand_generic = str(crow["institution"] or "").strip().lower() in generic_amcs
-        cand_amc = _amc_first_token(str(crow["institution"] or ""))
+        cand_amc = amc_first_token(str(crow["institution"] or ""))
         if not (incoming_generic or cand_generic or (incoming_amc and incoming_amc == cand_amc)):
             continue
         cand_ext = str(crow["external_id"] or "")
@@ -423,20 +328,6 @@ def _covering_folio_duplicates(
             continue
         found.append(crow)
     return found
-
-
-def _clean_confirmations(pan_confirmations: Mapping[str, str] | None) -> dict[str, str]:
-    confirmations = {
-        str(k): str(v).strip().upper()
-        for k, v in (pan_confirmations or {}).items()
-        if str(v).strip()
-    }
-    for acc_k, pan_val in confirmations.items():
-        if not PAN_FORMAT_RE.match(pan_val):
-            raise IngestionError(
-                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
-            )
-    return confirmations
 
 
 @dataclasses.dataclass(slots=True)
@@ -468,41 +359,6 @@ def _is_depository_event(ev: ParsedEvent) -> bool:
         ev.event_type in DEPOSITORY_EVENT_TYPES
         and bool(ev.detail.get(DEPOSITORY_TXN_KEY))
     )
-
-def _resolve_account(
-    conn: sqlite3.Connection, acc: ParsedAccount, confirmed_pan: str | None
-) -> tuple[ParsedAccount, sqlite3.Row | None]:
-    """The account a statement account is filed under, and its row if it exists yet.
-
-    The one place that chooses: the preview shows the rows of this account and the commit
-    writes to it. A Zerodha file with no PAN of its own whose name is already held by another
-    PAN goes to an account of its own (`ZERODHA-<last 4 of the PAN>`).
-    """
-    row = _find_existing_account(conn, acc)
-    if (
-        row is not None
-        and acc.external_id == "ZERODHA-PRIMARY"
-        and confirmed_pan
-        and row["owner_pan"]
-        and row["owner_pan"] != confirmed_pan
-    ):
-        disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
-        return _resolve_account(
-            conn,
-            ParsedAccount(
-                account_key=f"demat:Zerodha:{disambig_ext}",
-                kind=acc.kind,
-                institution=acc.institution,
-                external_id=disambig_ext,
-                detected_pan=confirmed_pan,
-                holding_pattern=acc.holding_pattern,
-                holder_names=acc.holder_names,
-                coverage_start=acc.coverage_start,
-                coverage_end=acc.coverage_end,
-            ),
-            confirmed_pan,
-        )
-    return acc, row
 
 def _is_opening_only(detail: Mapping[str, object]) -> bool:
     return bool(detail.get("opening_balance_only") or detail.get("demat_opening_balance"))
