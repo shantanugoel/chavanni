@@ -22,6 +22,7 @@ from typing import cast
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import to_ist_date, today_ist
+from chavanni.core.ledger.account_links import account_links, account_role as _account_role
 from chavanni.core.ledger.action_rows import ACTION_WORDS_RE, settle_replaced_share_rows
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
@@ -891,6 +892,12 @@ def load_ledger(
         FROM instrument_links WHERE undone_at IS NULL ORDER BY changed_on, id
         """
     ).fetchall()
+    account_links_map = {
+        int(r["account_id"]): int(r["holds_in_account_id"])
+        for r in conn.execute(
+            "SELECT account_id, holds_in_account_id FROM account_links ORDER BY account_id"
+        )
+    }
     ledger = Ledger(
         as_of=effective_as_of,
         pans=pans,
@@ -932,6 +939,7 @@ def load_ledger(
             "_fmv_2018_by_stored": fmv_by_stored,
         },
         settlement_remainders=settled.remainders,
+        account_links=account_links_map,
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
     for survivor in survivors:
@@ -2787,22 +2795,6 @@ def _merge_pool_events(
 
 def _units_in_lots(lots: Iterable[OpenLot]) -> Decimal:
     return sum((lot.remaining_units for lot in lots), ZERO)
-
-
-def _account_role(acc: Account) -> str:
-    """Demat statement account, broker, numbered folio or folio without a number."""
-    if acc.kind == "mf_folio":
-        return "unnumbered_folio" if is_unnumbered_folio(acc.external_id) else "numbered_folio"
-    if acc.kind == "broker":
-        return "broker"
-    if acc.kind == "demat":
-        inst = (acc.institution or "").strip().upper()
-        if inst in ("CDSL", "NSDL"):
-            return "demat"
-        return "broker"
-    if acc.kind == "nps":
-        return "nps"
-    return "broker"
 
 
 _OPENING_ROLE_ORDER = {

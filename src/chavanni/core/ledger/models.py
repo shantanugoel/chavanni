@@ -753,6 +753,8 @@ class Ledger:
     events_as_printed: list[LedgerEvent] | None = None
     # (old share, kind of action, units in the statement, units expected), for Reconcile.
     statement_action_records: tuple[tuple[int, str, Decimal, Decimal], ...] = ()
+    # The person's own choice of demat for a broker account (issue #154), broker -> demat.
+    account_links: dict[int, int] = field(default_factory=dict)
 
     @property
     def listed_events(self) -> list[LedgerEvent]:

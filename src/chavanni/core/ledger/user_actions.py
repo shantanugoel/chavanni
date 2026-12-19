@@ -23,7 +23,7 @@ from typing import Any
 
 from chavanni.core.ledger.settlement import _VOLATILE_DETAIL_KEYS
 
-ACTION_KINDS = ("edit", "delete", "remove", "add")
+ACTION_KINDS = ("edit", "delete", "remove", "add", "link")
 
 # The values of a row that make it the row it is (apart from where it came from).
 _VALUE_FIELDS = (
@@ -168,7 +168,7 @@ def commits_so_far(conn: sqlite3.Connection) -> int:
 
 
 def record_user_action(
-    conn: sqlite3.Connection, kind: str, instrument_id: int, content: dict[str, Any]
+    conn: sqlite3.Connection, kind: str, instrument_id: int | None, content: dict[str, Any]
 ) -> int:
     """Save one user action, inside the transaction that does it.
 
