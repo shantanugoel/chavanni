@@ -543,6 +543,10 @@ class ClosedLotMatch:
     # but marking it not settled (#125); the credit date is used only for the warning.
     bonus_stripping_pending: bool = False
     bonus_stripping_credit_date: date | None = None
+    # True when unknown-date units in the pool may have been sold first (issue #129). The slice's
+    # cost, date and term are then unknown; `order_source_event_id` is the old lot to enter them on.
+    order_uncertain: bool = False
+    order_source_event_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

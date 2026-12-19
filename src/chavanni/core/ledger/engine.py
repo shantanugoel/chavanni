@@ -70,6 +70,7 @@ from chavanni.core.ledger.quality import (
     ENTERED_FOR_UNITS_KEY,
     KNOWN,
     OPENING_PARTIAL_NOTE,
+    UNKNOWN_ORDER_NOTE,
     UNMATCHED_SALE_NOTE,
     AcquisitionFacts,
     acquisition_facts,
@@ -2520,6 +2521,306 @@ def _group_statement_opening_days(
     return days
 
 
+# Purchase event types whose own trade date is the acquisition date (no original date field).
+_FIRST_PURCHASE_EVENT_TYPES = frozenset(
+    {"BUY", "DIVIDEND_REINVEST", "SWITCH_IN", "SGB_ISSUE", "RSU_VEST"}
+)
+_TAXABLE_SALE_EVENT_TYPES = frozenset({"SELL", "REDEMPTION", "SWITCH_OUT"})
+_MATCH_MONEY_FIELDS = (
+    "cost_amount",
+    "allocated_acq_fees",
+    "sale_amount",
+    "allocated_sell_fees",
+    "stt",
+    "bonus_stripping_adjustment",
+    "bonus_stripping_loss_ignored",
+    "bonus_stripping_unallocated_loss",
+)
+
+
+def _unknown_order_meta(ledger: Ledger) -> dict[str, object]:
+    """Replay-level facts for issue #129, built once per ledger event/snapshot list.
+
+    Returns:
+    - `first_purchase`: (account_id, instrument_id) -> earliest known purchase date when the
+      account's own recorded history starts with that purchase.
+    - `statement_facts`: (account_id, instrument_id) -> list of (date, units, event_id), for
+      statement balances before an unknown lot.
+    - `complete_dates`: account_id -> statement dates of complete depository CAS account lists.
+    - `snapshot_dates`: (account_id, instrument_id) -> dates with a statement snapshot.
+    - `unknown_keys`: (account_id, instrument_id) pairs that may have an unknown-date lot.
+    """
+    cache_key = (
+        "unknown_order_meta",
+        id(ledger.events),
+        id(ledger.snapshots),
+        id(getattr(ledger, "statement_account_lists", None)),
+    )
+    cached = ledger.memo.get(cache_key)
+    if cached is not None:
+        return cached
+    earliest: dict[tuple[int, int], LedgerEvent] = {}
+    statement_facts: dict[tuple[int, int], list[tuple[date, Decimal, int | None]]] = (
+        defaultdict(list)
+    )
+    unknown_keys: set[tuple[int, int]] = set()
+    for ev in ledger.events:
+        if ev.event_type == "REVERSAL":
+            continue
+        key = (ev.account_id, ev.instrument_id)
+        cur = earliest.get(key)
+        if cur is None or _event_sort_key(ev) < _event_sort_key(cur):
+            earliest[key] = ev
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if ev.statement_units is not None:
+            statement_facts[key].append(
+                (ev.trade_date, abs(ev.statement_units), ev.id)
+            )
+        elif ev.event_type == "OPENING_LOT" and is_opening_balance(detail):
+            statement_facts[key].append((ev.trade_date, abs(ev.quantity), ev.id))
+        if ev.event_type in ACQUISITION_EVENTS:
+            if (
+                ev.event_type in ("OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER")
+                or detail.get("cost_known") is False
+                or detail.get("acquired_known") is False
+                or detail.get("opening_balance_only") is True
+            ):
+                unknown_keys.add(key)
+    first_purchase: dict[tuple[int, int], date] = {}
+    for key, first in earliest.items():
+        if first.event_type not in _FIRST_PURCHASE_EVENT_TYPES:
+            continue
+        if not event_facts(ledger, first).acquired_known:
+            continue
+        first_purchase[key] = acquisition_date(first)
+    snapshot_dates: dict[tuple[int, int], set[date]] = defaultdict(set)
+    for snap in ledger.snapshots:
+        key = (snap.account_id, snap.instrument_id)
+        statement_facts[key].append((snap.as_of, abs(snap.reported_units), None))
+        snapshot_dates[key].add(snap.as_of)
+    complete_dates: dict[int, set[date]] = defaultdict(set)
+    for listed in getattr(ledger, "statement_account_lists", ()):
+        if (
+            listed.complete
+            and listed.source_kind in ("cas_cdsl", "cas_nsdl")
+        ):
+            complete_dates[listed.account_id].add(listed.as_of)
+    meta: dict[str, object] = {
+        "first_purchase": first_purchase,
+        "statement_facts": statement_facts,
+        "complete_dates": complete_dates,
+        "snapshot_dates": snapshot_dates,
+        "unknown_keys": unknown_keys,
+    }
+    ledger.memo[cache_key] = meta
+    return meta
+
+
+def _unknown_order_first_purchase_date(
+    ledger: Ledger, account_id: int, instrument_id: int
+) -> date | None:
+    """Earliest known purchase date of this instrument in the account, when history starts there."""
+    meta = _unknown_order_meta(ledger)
+    first_purchase = meta["first_purchase"]
+    assert isinstance(first_purchase, dict)
+    return first_purchase.get((account_id, instrument_id))
+
+
+def _unknown_order_statement_facts(
+    ledger: Ledger,
+    account_id: int,
+    instrument_id: int,
+    before: date,
+    *,
+    exclude_event_id: int | None,
+) -> list[tuple[date, Decimal]]:
+    """Statement balances of the account before an unknown lot, as (date, units)."""
+    meta = _unknown_order_meta(ledger)
+    key = (account_id, instrument_id)
+    facts_by_key = meta["statement_facts"]
+    assert isinstance(facts_by_key, dict)
+    snapshot_dates = meta["snapshot_dates"]
+    assert isinstance(snapshot_dates, dict)
+    complete_dates = meta["complete_dates"]
+    assert isinstance(complete_dates, dict)
+    out: list[tuple[date, Decimal]] = []
+    for day, units, event_id in facts_by_key.get(key, ()):
+        if day >= before or (exclude_event_id is not None and event_id == exclude_event_id):
+            continue
+        out.append((day, units))
+    seen_days = snapshot_dates.get(key, set())
+    for day in complete_dates.get(account_id, ()):
+        if day >= before or day in seen_days:
+            continue
+        out.append((day, ZERO))
+    return out
+
+
+def _has_unknown_order_keys(
+    ledger: Ledger, source_aids: Sequence[int], instrument_id: int
+) -> bool:
+    meta = _unknown_order_meta(ledger)
+    unknown_keys = meta["unknown_keys"]
+    assert isinstance(unknown_keys, set)
+    return any((aid, instrument_id) in unknown_keys for aid in source_aids)
+
+
+def _unknown_lot_proven_not_older(
+    ledger: Ledger,
+    lot: OpenLot,
+    known_slices: Sequence[ClosedLotMatch],
+    *,
+    first_purchase: date | None,
+    statement_facts: Sequence[tuple[date, Decimal]],
+) -> bool:
+    """Whether every known-date slice in the sale provably predates this unknown-date lot."""
+    if not known_slices:
+        return True
+    for match in known_slices:
+        known_date = match.acq_date
+        if first_purchase is not None and first_purchase >= known_date:
+            continue
+        lot_units = lot.original_units if lot.original_units > ZERO else lot.remaining_units
+        statement_proof = any(units < lot_units for _day, units in statement_facts)
+        if statement_proof:
+            continue
+        # This unknown lot could still be older than this known-date slice.
+        return False
+    return True
+
+
+def _order_source_event_id(ledger: Ledger, lots: Sequence[OpenLot]) -> int | None:
+    """The old lot's event to edit when the user enters its purchase date and cost."""
+    candidates: list[tuple[date, int]] = []
+    for lot in lots:
+        event_id = lot.origin_event_id if lot.origin_event_id is not None else lot.lot_id
+        if event_id is None or event_id <= 0:
+            continue
+        # Only a real ledger event can be opened in the edit form.
+        candidates.append((lot.recorded_on or lot.acq_date, event_id))
+    if not candidates:
+        return None
+    candidates.sort()
+    return candidates[0][1]
+
+
+def _mark_uncertain_match(
+    match: ClosedLotMatch, source_event_id: int | None
+) -> ClosedLotMatch:
+    return replace(
+        match,
+        cost_known=False,
+        acquired_known=False,
+        quality_note=_join_notes(match.quality_note, UNKNOWN_ORDER_NOTE),
+        order_uncertain=True,
+        order_source_event_id=source_event_id,
+    )
+
+
+def _split_match_units(
+    match: ClosedLotMatch, known_units: Decimal
+) -> tuple[ClosedLotMatch, ClosedLotMatch]:
+    """Split a sale slice into an earlier known part and a later uncertain part, conserving money."""
+    uncertain_units = match.units - known_units
+    frac = uncertain_units / match.units
+    uncertain_changes: dict[str, Decimal] = {}
+    known_changes: dict[str, Decimal] = {}
+    for name in _MATCH_MONEY_FIELDS:
+        total = getattr(match, name)
+        uncertain_value = (total * frac).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if total >= ZERO:
+            uncertain_value = max(ZERO, min(total, uncertain_value))
+        else:
+            uncertain_value = min(ZERO, max(total, uncertain_value))
+        uncertain_changes[name] = uncertain_value
+        known_changes[name] = total - uncertain_value
+    known = replace(match, units=known_units, **known_changes)
+    uncertain = replace(match, units=uncertain_units, **uncertain_changes)
+    return known, uncertain
+
+
+def _mark_uncertain_sale_order(
+    ledger: Ledger,
+    closed_matches: list[ClosedLotMatch],
+    start: int,
+    unknown_lots: Sequence[OpenLot],
+) -> None:
+    """Mark the last units of a sale that could have come from unknown-date open lots (#129).
+
+    Replay order and units are unchanged. The earliest known-date slices stay known (they are
+    certainly sold even if unknown units come first); the latest min(unknown units, sale units)
+    become unknown in cost, date and term, with the old lot's event named for the user to fix.
+    """
+    if not unknown_lots:
+        return
+    event_slices = closed_matches[start:]
+    known_slices = [m for m in event_slices if m.acquired_known]
+    if not known_slices:
+        return
+    eligible: list[OpenLot] = []
+    for lot in unknown_lots:
+        if lot.remaining_units <= ZERO or lot.acquired_known:
+            continue
+        first_purchase = _unknown_order_first_purchase_date(
+            ledger, lot.account_id, lot.instrument_id
+        )
+        before = lot.recorded_on or lot.acq_date
+        facts = _unknown_order_statement_facts(
+            ledger,
+            lot.account_id,
+            lot.instrument_id,
+            before,
+            exclude_event_id=lot.origin_event_id or lot.lot_id,
+        )
+        if not _unknown_lot_proven_not_older(
+            ledger,
+            lot,
+            known_slices,
+            first_purchase=first_purchase,
+            statement_facts=facts,
+        ):
+            eligible.append(lot)
+    if not eligible:
+        return
+    unknown_units = sum((lot.remaining_units for lot in eligible), ZERO)
+    sale_units = sum((m.units for m in event_slices), ZERO)
+    target = min(unknown_units, sale_units)
+    if target <= ZERO:
+        return
+    existing_unknown = sum(
+        (m.units for m in event_slices if not m.acquired_known), ZERO
+    )
+    need = target - existing_unknown
+    if need <= ZERO:
+        return
+    source_event_id = _order_source_event_id(ledger, eligible)
+    marks: dict[int, Decimal] = {}
+    for idx in range(len(event_slices) - 1, -1, -1):
+        if need <= ZERO:
+            break
+        m = event_slices[idx]
+        if not m.acquired_known:
+            continue
+        take = min(m.units, need)
+        if take > ZERO:
+            marks[idx] = take
+            need -= take
+    if not marks:
+        return
+    rebuilt: list[ClosedLotMatch] = []
+    for idx, match in enumerate(event_slices):
+        take = marks.get(idx, ZERO)
+        if take <= ZERO:
+            rebuilt.append(match)
+        elif take >= match.units:
+            rebuilt.append(_mark_uncertain_match(match, source_event_id))
+        else:
+            known_part, uncertain_part = _split_match_units(match, match.units - take)
+            rebuilt.append(known_part)
+            rebuilt.append(_mark_uncertain_match(uncertain_part, source_event_id))
+    closed_matches[start:] = rebuilt
+
+
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -3368,6 +3669,22 @@ def _replay_core(
                         ]
                         donors.sort(key=lambda oid: account_rank.get(oid, 999999))
                         source_aids.extend(donors)
+                    order_candidates: list[OpenLot] = []
+                    if (
+                        (not sale_price_known or ev.event_type in _TAXABLE_SALE_EVENT_TYPES)
+                        and _has_unknown_order_keys(ledger, source_aids, instrument_id)
+                    ):
+                        # Snapshot unknown-date units open in the pool before this sale consumes
+                        # any, so the sale's units can be marked uncertain (issue #129).
+                        seen_candidate_accs: set[int] = set()
+                        for source_aid in source_aids:
+                            if source_aid in seen_candidate_accs:
+                                continue
+                            seen_candidate_accs.add(source_aid)
+                            for open_lot in lots_by_acc[source_aid]:
+                                if open_lot.remaining_units > ZERO and not open_lot.acquired_known:
+                                    order_candidates.append(replace(open_lot))
+                    event_match_start = len(closed_matches)
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
                             break
@@ -3480,6 +3797,10 @@ def _replay_core(
                                 )
                             qty_to_close -= take
 
+                    if order_candidates:
+                        _mark_uncertain_sale_order(
+                            ledger, closed_matches, event_match_start, order_candidates
+                        )
                     if qty_to_close > ZERO:
                         # Non-taxable transfers and mergers still show as unmatched units for the
                         # holding, but only taxable sales make the tax year incomplete (issue #15).

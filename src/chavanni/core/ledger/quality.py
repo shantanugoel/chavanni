@@ -56,6 +56,13 @@ OPENING_PARTIAL_NOTE = (
     "Only the units not already in your records were added from this statement balance; "
     "their cost and purchase date are unknown."
 )
+# The sale took a known-date lot while older units with an unknown purchase date were open in the
+# same pool: their order is uncertain, so the sale's units could have come from them (issue #129).
+UNKNOWN_ORDER_NOTE = (
+    "Older units with an unknown purchase date were open in the same account pool, so they may "
+    "have been sold first. Enter the purchase date and cost of those old units to show this "
+    "sale's real cost, date and term."
+)
 
 _FOLIO_SEPARATOR_RE = re.compile(r"[\s/\-]+")
 _UNNUMBERED_FOLIO_KEYS = frozenset({"", "SOAMF", "UNKNOWN"})
