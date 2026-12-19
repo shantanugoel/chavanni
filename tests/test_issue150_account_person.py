@@ -42,8 +42,8 @@ from chavanni.web.auth import create_session, session_cookie_name
 
 PAN = "ABCDE1234F"
 OTHER_PAN = "QQQQQ1111Q"
-SAME_LAST_PAN = "ZZZZZ1234Z"
-SAME_LAST_PAN_2 = "MMMMM1234M"
+SAME_LAST_PAN = "QQQQQ1234F"  # privacy-scan: allow
+SAME_LAST_PAN_2 = "ZZZZZ1234F"  # privacy-scan: allow
 HDFC = "INE040A01034"
 REL = "INE002A01018"
 ORIGIN = {"Origin": "https://localhost"}
@@ -448,7 +448,7 @@ def test_later_file_for_the_same_person_finds_the_same_account(tmp_path: Path) -
 
 def test_three_people_with_the_same_last_four_characters(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
-    pans = [PAN, "QQQQQ1234F", "ZZZZZ1234F"]
+    pans = [PAN, SAME_LAST_PAN, SAME_LAST_PAN_2]
     for i, pan in enumerate(pans):
         import_file(
             conn,
@@ -478,7 +478,7 @@ def test_three_people_with_the_same_last_four_characters(tmp_path: Path) -> None
 
 def test_zerodha_primary_rule_is_generalised_and_handles_same_last_four(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
-    pans = [PAN, "QQQQQ1234F", "ZZZZZ1234F"]
+    pans = [PAN, SAME_LAST_PAN, SAME_LAST_PAN_2]
     for i, pan in enumerate(pans):
         raw = zerodha(None, ("INFY", "INE009A01021", f"2026-04-1{i}", "buy", "1", "100.00", f"T{i}"))
         prev = preview_import(conn, raw, f"tb{i}.csv")
@@ -731,7 +731,7 @@ def test_archive_export_and_import_keeps_both_same_named_accounts(tmp_path: Path
 
 def test_random_imports_and_undos_add_up_per_person(tmp_path: Path) -> None:
     rng = random.Random(150)
-    pans = [PAN, "QQQQQ1234F", "ZZZZZ1234F"]
+    pans = [PAN, SAME_LAST_PAN, SAME_LAST_PAN_2]
     account_names = ["HOME-1", "PPF-SBI", "ZERODHA"]
     for seq in range(3):
         cfg, conn = setup(tmp_path / f"seq{seq}")
@@ -810,7 +810,7 @@ def test_nps_pran_held_by_another_pan_is_refused_and_stays_masked(tmp_path: Path
     assert active_accounts(conn)[0][4] == PAN
     before = counts(conn)
 
-    second = nps_csv(OTHER_PAN, "50", "2025-05-10")
+    second = nps_csv(OTHER_PAN, "100", "2025-05-10")
     with pytest.raises(IngestionError) as exc:
         preview_import(conn, second, "ravi-nps.csv")
     msg = str(exc.value)
