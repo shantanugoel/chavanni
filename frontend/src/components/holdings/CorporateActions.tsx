@@ -850,7 +850,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
             className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
           >
             <Plus className="w-3 h-3" aria-hidden />
-            Add corporate action
+            Add split / bonus
           </button>
         )}
       </div>

@@ -160,8 +160,6 @@ def _uncertain_merged_holdings(
             continue
         candidate = False
         for ev in ledger.events:
-            if ev.trade_date > in_ev.trade_date:
-                continue
             if ev.instrument_id == in_ev.instrument_id:
                 continue
             if ev.id in matched_in or ev.id in matched_out:
@@ -590,17 +588,23 @@ def _scope_return_reasons(
         else:
             share_links.add((eff.source_instrument_id, eff.new_instrument_id))
     # A reason on either side of a share merger/demerger leaves both sides out: counting only one
-    # side would mix the old purchase with the new value or drop the cost of the new value.
+    # side would mix the old purchase with the new value or drop the cost of the new value. A
+    # company that received no shares and has no rows of its own is not a holding to list.
+    event_instruments = {ev.instrument_id for ev in ledger.events if ev.trade_date <= cutoff}
+
+    def _side_exists(iid: int) -> bool:
+        return iid in units_by_inst or iid in event_instruments
+
     while True:
         changed_share = False
         for src_iid, new_iid in share_links:
             combined = set(base.get(src_iid, ())) | set(base.get(new_iid, ()))
             if not combined:
                 continue
-            if not combined <= base.get(src_iid, set()):
+            if _side_exists(src_iid) and not combined <= base.get(src_iid, set()):
                 base[src_iid].update(combined)
                 changed_share = True
-            if not combined <= base.get(new_iid, set()):
+            if _side_exists(new_iid) and not combined <= base.get(new_iid, set()):
                 base[new_iid].update(combined)
                 changed_share = True
         if not changed_share:

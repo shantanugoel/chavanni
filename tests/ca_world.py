@@ -17,6 +17,7 @@ from chavanni.core.pans import pan_ids
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
+
 def bump_far_ids(world: World) -> World:
     """Start all id sequences far apart so one table's id can never be read as another's.
 

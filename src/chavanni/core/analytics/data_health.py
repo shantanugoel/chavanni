@@ -1149,10 +1149,10 @@ def _isin_link_suggestion_items(
                     count=1,
                     value=h.market_value,
                     explanation=(
-                        "This held share has had no new price for some days, while a similarly "
-                        "named share with a new ISIN now appears in the price file. If this is an "
-                        "ISIN change, link the old ISIN to the new instrument. Nothing is linked "
-                        "until you confirm."
+                        "This held share has had no new price for some days, while a share with "
+                        "the same name or exact ticker and a new ISIN now appears in the price "
+                        "file. If this is an ISIN change, link the old ISIN to the new instrument. "
+                        "Nothing is linked until you confirm."
                     ),
                     detail=detail,
                     instrument_id=int(h.instrument_id),
@@ -1575,6 +1575,14 @@ def build_data_health(
             )
             link_label = (override_label or spec.link_label) if link_path else None
             category = str(bucket_data["category"])
+            explanation = spec.explanation
+            bucket_detail = bucket_data["detail"]
+            if (
+                code == SALE_PRICE_UNKNOWN
+                and bucket_detail
+                and "fraction" in str(bucket_detail).lower()
+            ):
+                explanation = str(bucket_detail)
             items.append(
                 _item(
                     key=f"{category}:{code}:{person_part}:{inst_id}",
@@ -1586,8 +1594,8 @@ def build_data_health(
                     subject_kind="instrument",
                     count=count,
                     value=value,
-                    explanation=spec.explanation,
-                    detail=bucket_data["detail"],
+                    explanation=explanation,
+                    detail=bucket_detail,
                     instrument_id=inst_id,
                     link_path=link_path,
                     link_label=link_label,

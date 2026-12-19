@@ -896,7 +896,10 @@ export interface paths {
         put?: never;
         /**
          * Preview Corporate Action
-         * @description Units and average cost per account before and after, by the same replay that saving uses.
+         * @description Units and average cost before and after, by the same replay that saving uses.
+         *
+         *     The save runs inside a transaction that is always rolled back, so every refusal and every
+         *     figure come from the real save/replay path (issue #26, B4).
          */
         post: operations["preview_corporate_action_api_corporate_actions_preview_post"];
         delete?: never;

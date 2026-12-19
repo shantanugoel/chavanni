@@ -7,19 +7,17 @@ accident. All names, PANs and figures are made up.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
 from ca_world import PAN_A, World, bump_far_ids
 from chavanni.core import clock
 from chavanni.core.analytics.data_health import build_data_health
-from chavanni.core.analytics.returns import portfolio_totals, returns_left_out
+from chavanni.core.analytics.returns import returns_left_out
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.corporate_actions import (
@@ -34,7 +32,6 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
-from chavanni.core.ledger.isin_history import resolve_isin_id
 from chavanni.core.ledger.mutations import remove_instrument_events
 from chavanni.core.ledger.quality import (
     SALE_PRICE_UNKNOWN,
@@ -307,6 +304,48 @@ def test_a1_demerger_credit_is_explained_by_broker_shares(
         _import(world, raw_cdsl, "cdsl.csv")
         _, _, again = _holdings(world, as_of=date(2026, 1, 1))
         assert (again[child].units, again[child].cost_basis) == (D(100), D(2000))
+
+
+def test_a1_demerger_broker_and_cdsl_in_every_import_and_action_order(tmp_path: Path) -> None:
+    from itertools import permutations
+
+    for idx, order in enumerate(permutations(("t", "c", "a"))):
+        if order[0] == "a":
+            continue  # saving an action with no transactions is refused
+        w = bump_far_ids(World(tmp_path / f"a1-order-{idx}"))
+        try:
+            _demat(w)
+            parent = w.instrument(name="PARENT Ltd", isin="INE000A01011")
+            child = w.instrument(name="CHILD Ltd", isin="INE000A01029")
+            trade = zerodha(("PARENT", "INE000A01011", "2024-01-10", "buy", "100", "100.00", "T1"))
+            raw_cdsl = _cdsl_file(
+                [
+                    ("12-01-2024", "INE000A01011", "CR", "100.000", "Market Purchase"),
+                    ("25-06-2024", "INE000A01029", "CR", "100.000", "Corporate Action Demerger"),
+                ],
+                [("INE000A01029", "CHILD Ltd", "100.000")],
+            )
+            draft = parse_draft(
+                instrument_id=parent,
+                action_kind="DEMERGER",
+                ex_date="2024-06-03",
+                ratio_num="1",
+                ratio_den="1",
+                new_instrument_id=child,
+                new_cost_pct="20",
+            )
+            for step in order:
+                if step == "t":
+                    _import(w, trade, "tradebook.csv")
+                elif step == "c":
+                    _import(w, raw_cdsl, "cdsl.csv")
+                else:
+                    create_action(w.conn, draft)
+            _, _, held = _holdings(w, as_of=date(2026, 1, 1))
+            assert (held[child].units, held[child].cost_basis) == (D(100), D(2000)), order
+            assert (held[parent].units, held[parent].cost_basis) == (D(100), D(8000)), order
+        finally:
+            w.conn.close()
 
 
 def test_b2_half_share_demerger_credit_from_broker_shares(world: World) -> None:
@@ -700,6 +739,9 @@ def test_b3_link_after_31_jan_2018_keeps_old_isins_value(world: World) -> None:
     assert row_after.fmv_2018_total == D("100595.00")
     (lot,) = [x for x in replay_lots(led).open_lots if x.remaining_units > 0]
     assert lot.fmv_2018_source_instrument_id == old
+    with world.client() as client:
+        fmv = client.get(f"/api/instruments/{new}/fmv-2018").json()
+        assert fmv["fmv"] == "2011.90", fmv
 
 
 def test_b3_link_before_31_jan_2018_uses_new_isins_value(world: World) -> None:
@@ -1120,6 +1162,26 @@ def test_data_health_feed_hints_need_exact_name_or_ticker_and_current_holding(wo
     }
     assert "INE000A01029" not in codes
     assert "INE000A01037" in codes
+    # Once linked, the held share needs no hint for another ISIN.
+    new = world.conn.execute(
+        "SELECT id FROM instruments WHERE isin = 'INE000A01037'"
+    ).fetchone()["id"]
+    create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=old,
+            action_kind="ISIN_CHANGE",
+            ex_date="2025-01-01",
+            new_isin="INE000A01037",
+            new_instrument_id=new,
+        ),
+    )
+    _upsert_latest(
+        world.conn,
+        [BhavcopyRow(date(2026, 12, 2), "ALPHA", "EQ", "INE000A01052", D(120), D(110))],
+    )
+    codes = {r["isin"] for r in world.conn.execute("SELECT isin FROM price_feed_candidates")}
+    assert "INE000A01052" not in codes
     # After selling out, no new hint is stored for the old share.
     world.sell(world.acc_a, old, "2024-01-10", "10", "2000")
     _upsert_latest(
@@ -1732,7 +1794,7 @@ def test_extended_random_corporate_actions_and_previews(tmp_path: Path) -> None:
             acc2 = w.account(PAN_A, "A2")
             amounts = []
             quantities = []
-            for idx, (qty, unit) in enumerate(((10, 100), (20, 200), (30, 300))):
+            for qty, unit in ((10, 100), (20, 200), (30, 300)):
                 amount = qty * unit
                 world_buy = w.buy(w.acc_a, old, "2020-01-10", str(qty), str(amount))
                 assert world_buy > 0
@@ -1831,3 +1893,38 @@ def test_extended_random_corporate_actions_and_previews(tmp_path: Path) -> None:
             )
         finally:
             w.conn.close()
+
+
+def test_a1_split_with_new_isin_credit_from_broker_shares_is_not_counted_twice(world: World) -> None:
+    _demat(world)
+    old = world.instrument(name="Split Ltd", isin="INE000A01011")
+    new = world.instrument(name="Split Ltd", isin="INE000A01029")
+    trade = zerodha(("SPLIT", "INE000A01011", "2020-01-10", "buy", "100", "100.00", "T1"))
+    _import(world, trade, "tradebook.csv")
+    raw_cdsl = _cdsl_file(
+        [("15-01-2025", "INE000A01029", "CR", "200.000", "Corporate Action Split")],
+        [("INE000A01029", "Split Ltd", "200.000")],
+    )
+    _import(world, raw_cdsl, "cdsl.csv")
+    create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=old,
+            action_kind="SPLIT",
+            ex_date="2025-01-01",
+            ratio_num="2",
+            ratio_den="1",
+        ),
+    )
+    create_action(
+        world.conn,
+        parse_draft(
+            instrument_id=old,
+            action_kind="ISIN_CHANGE",
+            ex_date="2025-01-01",
+            new_isin="INE000A01029",
+            new_instrument_id=new,
+        ),
+    )
+    _, _, held = _holdings(world, as_of=date(2026, 1, 1))
+    assert (held[new].units, held[new].cost_basis) == (D(200), D(10000))

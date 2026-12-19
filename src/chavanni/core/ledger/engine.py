@@ -2375,6 +2375,116 @@ def _run_action_step(
                 )
 
 
+def _run_action_step_guarded(
+    step: _ActionStep,
+    account_ids: Sequence[int],
+    lots_by_acc: dict[int, deque[OpenLot]],
+    *,
+    produced_lots: dict[tuple[int, int], list[tuple[date, OpenLot, int, int]]] | None,
+    closed_matches: list[ClosedLotMatch] | None,
+    **kwargs,
+) -> None:
+    """Run one action step and keep a last-guard check on total cost.
+
+    If known cost disappears (more than a paise, after allowing for the action's closed
+    disposals and produced target lots), the affected lots are marked cost-unknown with a reason
+    instead of silently losing the cost (issue #26, B6).
+    """
+    before_known = True
+    before_cost = ZERO
+    for aid in account_ids:
+        for lot in lots_by_acc[aid]:
+            if lot.remaining_units <= ZERO:
+                continue
+            if not lot.cost_known:
+                before_known = False
+            else:
+                before_cost += lot.remaining_cost + lot.remaining_fees
+    produced_counts = {
+        key: len(entries) for key, entries in (produced_lots or {}).items()
+    }
+    closed_before = len(closed_matches or ())
+    _run_action_step(
+        step,
+        account_ids,
+        lots_by_acc,
+        produced_lots=produced_lots,
+        closed_matches=closed_matches,
+        **kwargs,
+    )
+    ca = step.action
+    if (
+        ca.action_kind not in ("SPLIT", "BONUS", "MERGER", "DEMERGER")
+        or not before_known
+        or (ca.action_kind == "DEMERGER" and ca.new_instrument_id is None)
+    ):
+        return
+    after_known = True
+    after_cost = ZERO
+    touched_lots: list[OpenLot] = []
+    for aid in account_ids:
+        for lot in lots_by_acc[aid]:
+            if lot.remaining_units <= ZERO:
+                continue
+            touched_lots.append(lot)
+            if not lot.cost_known:
+                after_known = False
+            else:
+                after_cost += lot.remaining_cost + lot.remaining_fees
+    new_produced: list[tuple[date, OpenLot, int, int]] = []
+    for key, entries in (produced_lots or {}).items():
+        start = produced_counts.get(key, 0)
+        for entry in entries[start:]:
+            lot = entry[1]
+            new_produced.append(entry)
+            if lot.remaining_units <= ZERO:
+                continue
+            if not lot.cost_known:
+                after_known = False
+            else:
+                after_cost += lot.remaining_cost + lot.remaining_fees
+    new_closed = list((closed_matches or [])[closed_before:])
+    for match in new_closed:
+        if not match.cost_known:
+            after_known = False
+        else:
+            after_cost += match.cost_amount + match.allocated_acq_fees
+    if after_known and after_cost + Decimal("0.01") < before_cost:
+        note = (
+            "The action's total cost check did not add up, so this cost is shown as unknown "
+            "instead of losing it."
+        )
+        for lot in touched_lots:
+            lot.cost_known = False
+            lot.quality_note = f"{lot.quality_note} {note}".strip() if lot.quality_note else note
+        for _idx, (day, lot, aid, sid) in enumerate(new_produced):
+            if lot in touched_lots:
+                continue
+            repl = replace(
+                lot,
+                cost_known=False,
+                quality_note=f"{lot.quality_note} {note}".strip()
+                if lot.quality_note
+                else note,
+            )
+            for key, entries in (produced_lots or {}).items():
+                for eidx in range(produced_counts.get(key, 0), len(entries)):
+                    if entries[eidx][1] is lot:
+                        entries[eidx] = (day, repl, aid, sid)
+                        break
+        for idx, match in enumerate(closed_matches or []):
+            if idx >= closed_before:
+                closed_matches[idx] = replace(
+                    match,
+                    cost_known=False,
+                    quality_note=(
+                        f"{match.quality_note} {note}".strip()
+                        if match.quality_note
+                        else note
+                    ),
+                )
+
+
 def _apply_corporate_action(
     lots: deque[OpenLot], ca: CorporateAction, owner_pan: str | None, account_id: int
 ) -> None:
@@ -3739,8 +3849,18 @@ def _insert_lots(
 ) -> None:
     """Add newly acquired lots in queue-date order, keeping main's tie rules for single lots."""
     lots = lots_by_acc[aid]
+    new_has_key = any(lot.fifo_key for lot in new_lots)
     if not lots:
         lots.extend(new_lots)
+    elif not new_has_key and not (lots[0].fifo_key or lots[-1].fifo_key):
+        # Ordinary rows keep main's tie rules exactly (and stay O(1) on the append path).
+        if len(new_lots) == 1 and lot_queue_date(new_lots[0]) >= lot_queue_date(lots[-1]):
+            lots.append(new_lots[0])
+        else:
+            key = lot_queue_date if len(new_lots) > 1 or pooled_flag or has_dep else (
+                lambda lot: (lot_queue_date(lot), lot.lot_id)
+            )
+            lots_by_acc[aid] = deque(sorted([*lots, *new_lots], key=key))
     elif (
         len(new_lots) == 1
         and _lot_order_key(new_lots[0]) >= _lot_order_key(lots[-1])
@@ -4159,7 +4279,6 @@ def _corporate_action_cycle_ids(ledger: Ledger) -> tuple[set[int], set[int]]:
             if (
                 ca.action_kind in SHARE_CORPORATE_ACTION_KINDS
                 and ca.new_instrument_id is not None
-                and int(ca.new_instrument_id) != int(src_iid)
             ):
                 edges[int(src_iid)].append((int(ca.new_instrument_id), ca.id))
     cycle_actions: set[int] = set()
@@ -4880,14 +4999,14 @@ def _replay_core(
             # shares arriving from a merger/demerger), then the arriving shares of a merger or
             # demerger (an event on the target's own timeline), then that day's other rows.
             while ca_idx < len(action_steps) and action_steps[ca_idx].on <= day:
-                _run_action_step(
+                _run_action_step_guarded(
                     action_steps[ca_idx],
                     all_account_ids,
                     lots_by_acc,
-                    group_owner_pan,
-                    instrument_kind,
-                    awaiting_credit,
-                    corporate_action_effects,
+                    owner_pan=group_owner_pan,
+                    instrument_kind=instrument_kind,
+                    awaiting_credit=awaiting_credit,
+                    effects=corporate_action_effects,
                     ledger=ledger,
                     source_instrument_id=instrument_id,
                     produced_lots=produced_lots,
@@ -5174,29 +5293,37 @@ def _replay_core(
                                 queue_by_credit=carry_moves,
                             )
                         ]
-                    lot_source_stored = (
-                        int(ev.stored_instrument_id)
-                        if ev.stored_instrument_id is not None
-                        else int(instrument_id)
-                    )
-                    lot_fmv_source = _isin_instrument_on_reference(
-                        ledger, lot_source_stored
-                    )
-                    new_lots = [
-                        lot
-                        if lot.fmv_2018_source_instrument_id is not None
-                        else replace(lot, fmv_2018_source_instrument_id=lot_fmv_source)
-                        for lot in new_lots
-                    ]
-                    if ev.event_type in (
-                        "BUY",
-                        "TRANSFER_IN",
-                        "SWITCH_IN_MERGER",
-                        "OPENING_LOT",
-                        "BONUS",
-                        "SEGREGATION",
-                        "SGB_ISSUE",
-                    ) and ledger.corporate_actions.get(instrument_id):
+                    if ledger.memo.get("_instrument_links") or any(
+                        lot.fmv_2018_source_instrument_id is not None for lot in new_lots
+                    ):
+                        lot_source_stored = (
+                            int(ev.stored_instrument_id)
+                            if ev.stored_instrument_id is not None
+                            else int(instrument_id)
+                        )
+                        lot_fmv_source = _isin_instrument_on_reference(
+                            ledger, lot_source_stored
+                        )
+                        new_lots = [
+                            lot
+                            if lot.fmv_2018_source_instrument_id is not None
+                            else replace(lot, fmv_2018_source_instrument_id=lot_fmv_source)
+                            for lot in new_lots
+                        ]
+                    if (
+                        ev.event_type
+                        in (
+                            "BUY",
+                            "TRANSFER_IN",
+                            "SWITCH_IN_MERGER",
+                            "OPENING_LOT",
+                            "BONUS",
+                            "SEGREGATION",
+                            "SGB_ISSUE",
+                        )
+                        and ledger.corporate_actions.get(instrument_id)
+                        and not (carry_moves and ev.id in matched_in_ids)
+                    ):
                         new_lots = _apply_in_transit_actions(
                             ledger,
                             new_lots,
@@ -5558,19 +5685,20 @@ def _replay_core(
                     )
 
         while ca_idx < len(action_steps):
-            _run_action_step(
+            _run_action_step_guarded(
                 action_steps[ca_idx],
                 all_account_ids,
                 lots_by_acc,
-                group_owner_pan,
-                instrument_kind,
-                awaiting_credit,
-                corporate_action_effects,
+                owner_pan=group_owner_pan,
+                instrument_kind=instrument_kind,
+                awaiting_credit=awaiting_credit,
+                effects=corporate_action_effects,
                 ledger=ledger,
                 source_instrument_id=instrument_id,
                 produced_lots=produced_lots,
                 share_effects=share_action_effects,
                 next_corporate_lot_id=next_corporate_lot_id,
+                closed_matches=closed_matches,
             )
             ca_idx += 1
         # Entitled at an ex-date on or before the cutoff, allotted after it: not in any lot yet.

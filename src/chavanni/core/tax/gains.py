@@ -1146,9 +1146,7 @@ def realized_gains(
                         m.bonus_stripping_note,
                     ),
                     sale_price_note=(
-                        MERGER_FRACTION_NOTE
-                        if m.sell_event_type == "MERGER"
-                        else SALE_PRICE_NOTE
+                        MERGER_FRACTION_NOTE if m.sell_event_type == "MERGER" else None
                     ),
                     bonus_stripping_note=m.bonus_stripping_note,
                     bonus_stripping_pending=m.bonus_stripping_pending,

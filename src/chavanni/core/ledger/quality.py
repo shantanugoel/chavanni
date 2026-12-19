@@ -1765,6 +1765,18 @@ def event_reason_breakdowns(
             "cash received for the fraction (if any) to work out the gain; until then the cost "
             "and gain stay unknown and are not lost."
         )
+    for eff in getattr(rep, "share_action_effects", ()) or ():
+        if (
+            eff.action_kind == "MERGER"
+            and eff.units_after <= _ZERO
+            and eff.dropped_units > _ZERO
+            and eff.new_instrument_id not in merger_fraction_notes
+        ):
+            merger_fraction_notes[eff.new_instrument_id] = (
+                "The merger gave less than one new share, so no new share was credited. Enter "
+                "the cash received for the fraction (if any) to work out the gain; until then "
+                "the cost and gain stay unknown and are not lost."
+            )
     unmatched_ids: dict[int, set[int]] = {}
     for ud in rep.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
@@ -2193,15 +2205,14 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     # first reason, because a left-out sale has no figure for the rule to change.
     bonus_note = getattr(row, "bonus_stripping_note", None)
     sale_price_note = getattr(row, "sale_price_note", None)
+    first_detail = " ".join(
+        part for part in (sale_price_note, bonus_note) if part
+    ) or None
     reasons = [
         make_reason(
             code,
             value=row.sale_consideration,
-            detail=(
-                sale_price_note
-                if i == 0 and sale_price_note
-                else (None if i else bonus_note)
-            ),
+            detail=first_detail if i == 0 else None,
         )
         for i, code in enumerate(row.reasons)
     ]
