@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -54,6 +55,16 @@ def detect(raw_bytes: bytes, filename: str, source_kind: str | None = None) -> D
     return best
 
 
+def _accepts_context(fn: Callable[..., object]) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "context" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def parse(
     detection: Detection,
     raw_bytes: bytes,
@@ -61,10 +72,13 @@ def parse(
     *,
     password: str | None = None,
     source_kind: str | None = None,
+    context: object | None = None,
 ) -> ParsedStatement:
-    """Parse with the parser named by a detection."""
+    """Parse with the parser named by a detection; context is only passed to parsers that accept it."""
     for parser in PARSERS:
         if parser.name == detection.parser:
+            if context is not None and _accepts_context(parser.parse):
+                return parser.parse(raw_bytes, filename, password, source_kind, context=context)
             return parser.parse(raw_bytes, filename, password, source_kind)
     raise IngestionError(f"Unknown parser '{detection.parser}'.")
 

@@ -416,3 +416,123 @@ test("sample strip takes one line on a phone and pages still fit", async ({ page
   await expect(page.getByRole("status", { name: "Sample data" })).toHaveCount(0);
   expect(failures, failures.join("\n")).toEqual([]);
 });
+
+
+test("column matching panel with open questions, errors and sample rows fits and passes axe", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await signInWithCreateSession(defaultServer, page.context());
+  const failures: string[] = [];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(defaultServer.url);
+  await waitLoaded(page, "/overview");
+  await navigateTo(page, "inbox");
+  await waitLoaded(page, "/inbox");
+
+  const csv = [
+    "Date,Ticker,Type,Qty,Price,Order Status",
+    "2026-04-10,CHVNE2E,Buy,1,100,Completed",
+    "2026-04-11,CHVNE2E,Buy,1,abc,Completed",
+    "2026-04-12,CHVNE2E,Buy,1,100,Pending",
+    "",
+  ].join("\n");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "phone-mapping-errors.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.getByRole("button", { name: "Preview diff" }).click();
+  await page.getByRole("button", { name: "Match the columns yourself" }).click();
+  const panel = page.getByRole("region", { name: "Match the columns yourself" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText("Still needed")).toBeVisible();
+  await expect(panel.getByText(/Fix these before importing/)).toBeVisible();
+  await expect(panel.getByText("First rows as Chavanni reads them")).toBeVisible();
+  const scrollRegion = page.getByRole("region", {
+    name: "First rows as Chavanni reads them (scrollable table)",
+  });
+  await expect(scrollRegion).toBeVisible();
+  await scrollRegion.focus();
+  await expect(scrollRegion).toBeFocused();
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1280, height: 800 },
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const theme of ["light", "dark"] as const) {
+      await ensureTheme(page, theme);
+      await addOverflowFailures(page, `matching panel @${viewport.width} ${theme}`, failures);
+      await addAxeFailures(page, `matching panel @${viewport.width} ${theme}`, failures);
+    }
+  }
+  expect(failures, failures.join("\n")).toEqual([]);
+});
+
+test("saved column mappings card fits and passes axe in phone and desktop widths", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await signInWithCreateSession(defaultServer, page.context());
+  const failures: string[] = [];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(defaultServer.url);
+  await waitLoaded(page, "/overview");
+  await navigateTo(page, "inbox");
+  await waitLoaded(page, "/inbox");
+
+  const name = "phone-mapping-saved.csv";
+  const csv = [
+    "Date,Ticker,Type,Qty,Price",
+    "2026-04-10,CHVNE2E,Buy,1,100",
+    "",
+  ].join("\n");
+  await page.locator('input[type="file"]').setInputFiles({
+    name,
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.getByRole("button", { name: "Preview diff" }).click();
+  await page.getByRole("button", { name: "Match the columns yourself" }).click();
+  const panel = page.getByRole("region", { name: "Match the columns yourself" });
+  await expect(panel).toBeVisible();
+  await page.getByLabel("Account name").fill("Phone Mapping Broker");
+  await page.getByLabel("What kind of holdings are in this file?").selectOption("shares_etf");
+  await expect(page.getByRole("button", { name: "Continue to preview" })).toBeEnabled();
+  await page.getByRole("button", { name: "Continue to preview" }).click();
+  await expect(page.getByRole("heading", { name: `Diff preview: ${name}` })).toBeVisible();
+  const panSelect = page.getByLabel(/PAN for Phone Mapping Broker/);
+  const panValue = await panSelect
+    .locator("option")
+    .evaluateAll((opts) => {
+      const opt = opts.find((o) => (o as HTMLOptionElement).value !== "");
+      return opt ? (opt as HTMLOptionElement).value : "";
+    });
+  expect(panValue).not.toBe("");
+  await panSelect.selectOption(panValue);
+  const commit = page.getByRole("button", { name: /^Commit / });
+  await expect(commit).toBeEnabled();
+  await commit.click();
+  await expect(page.getByText(/Committed 1 file/)).toBeVisible();
+
+  await navigateTo(page, "settings");
+  await waitLoaded(page, "/settings");
+  await clickFast(page.getByRole("button", { name: /^Sync & Backups/ }).first());
+  await expect(page.getByRole("heading", { name: "Saved Column Mappings" })).toBeVisible();
+  const card = page.getByRole("heading", { name: "Saved Column Mappings" }).locator("..").locator("..");
+  await expect(card).toContainText("Date, Ticker, Type, Qty, Price");
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1280, height: 800 },
+  ]) {
+    await page.setViewportSize(viewport);
+    for (const theme of ["light", "dark"] as const) {
+      await ensureTheme(page, theme);
+      await addOverflowFailures(page, `saved mappings card @${viewport.width} ${theme}`, failures);
+      await addAxeFailures(page, `saved mappings card @${viewport.width} ${theme}`, failures);
+    }
+  }
+  expect(failures, failures.join("\n")).toEqual([]);
+});

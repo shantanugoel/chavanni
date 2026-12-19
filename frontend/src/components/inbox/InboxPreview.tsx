@@ -29,7 +29,12 @@ export const InboxPreview: React.FC<{
             <div className="cv-card p-4 sm:p-5 space-y-4 border-[var(--cv-rule-strong)]">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--cv-rule)]">
                 <div>
-                  <h2 ref={previewHeadingRef} tabIndex={-1} className="text-[16px] font-semibold outline-none">
+                  <h2
+                    id="inbox-preview-heading"
+                    ref={previewHeadingRef}
+                    tabIndex={-1}
+                    className="text-[16px] font-semibold focus:outline-none"
+                  >
                     {batchItems.length === 1
                       ? `Diff preview: ${batchItems[0].fileName ?? batchItems[0].file.name}`
                       : `Batch diff preview: ${batchItems.length} files`}
@@ -399,6 +404,7 @@ export const InboxPreview: React.FC<{
                           setAnswers={setAnswers}
                           setDiffFilter={setDiffFilter}
                           diffFilter={diffFilter}
+                          previewWithMapping={s.previewWithMapping}
                         />
                       )}
                     </div>

@@ -232,6 +232,7 @@ class _StoredCommit:
     ignored: list[dict[str, Any]]
     force_reparse: bool
     account_overrides: dict[str, int] = dataclasses.field(default_factory=dict)
+    mapping: dict[str, Any] | None = None
     joint_copies: frozenset[str] = frozenset()  # accounts whose rows another holder's file gives
 
 
@@ -343,6 +344,11 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
             account_overrides={
                 str(k): int(v) for k, v in (content.get("account_overrides") or {}).items()
             },
+            mapping=(
+                dict(content["mapping"])
+                if isinstance(content.get("mapping"), dict)
+                else None
+            ),
             joint_copies=frozenset(str(k) for k in content["joint_copies"]),
         )
     except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
@@ -1413,6 +1419,7 @@ def reverse_import_in_transaction(
         replay.db.close()
     conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
     conn.execute("DELETE FROM skipped_conflicts WHERE import_file_id = ?", (import_file_id,))
+    conn.execute("DELETE FROM column_mappings WHERE import_file_id = ?", (import_file_id,))
     forget_saved(conn, commits_scope(import_file_id))
     conn.execute("UPDATE import_files SET status = 'reversed' WHERE id = ?", (import_file_id,))
     return ReverseImportResult(

@@ -151,6 +151,8 @@ class ParsedStatement:
     events: list[ParsedEvent]
     snapshots: list[ParsedSnapshot]
     warnings: list[str] = field(default_factory=list)
+    # The column mapping used for a mapped CSV/XLSX file (issue #40), never row contents.
+    column_mapping: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +286,9 @@ class ImportPreview:
     export_archive: Any | None = None
     # The account links this preview used (so commit can refuse links made only at commit time).
     account_overrides: dict[str, int] = field(default_factory=dict)
+    # The column mapping used for this file, saved with the import (issue #40).
+    column_mapping: dict[str, Any] | None = None
+    used_saved_mapping: bool = False
     # Re-read: the account ids saved with the commit, pinned while no new choice is made.
     account_pins: dict[str, int] = field(default_factory=dict)
 

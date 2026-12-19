@@ -1,11 +1,12 @@
 import { AlertTriangle } from "lucide-react";
-import React from "react";
+import React, { useState } from "react";
 import { maskPan } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
 import { Money } from "../money/Money";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
 import { UnknownFileGuidance } from "./UnknownFileGuidance";
+import { ColumnMappingPanel } from "./ColumnMappingPanel";
 
 export const InboxPreviewItem: React.FC<{
   item: BatchItem;
@@ -13,7 +14,9 @@ export const InboxPreviewItem: React.FC<{
   setAnswers: InboxImportState["setAnswers"];
   setDiffFilter: React.Dispatch<React.SetStateAction<Record<string, DiffFilter>>>;
   diffFilter: Record<string, DiffFilter>;
-}> = ({ item, privacy, setAnswers, setDiffFilter, diffFilter }) => {
+  previewWithMapping?: InboxImportState["previewWithMapping"];
+}> = ({ item, privacy, setAnswers, setDiffFilter, diffFilter, previewWithMapping }) => {
+  const [mappingOpen, setMappingOpen] = useState(false);
   const prev = item.preview;
                   const activeDiffFilter = diffFilter[item.id] || "all";
                   const visibleDiffs = prev
@@ -33,13 +36,56 @@ export const InboxPreviewItem: React.FC<{
   return (
                         <div className="p-3.5 pt-3 border-t border-[var(--cv-rule)] space-y-3 bg-[var(--cv-surface-raised)]">
                           {item.unknownFile ? (
-                            <UnknownFileGuidance info={item.unknownFile} />
+                            <UnknownFileGuidance
+                              info={item.unknownFile}
+                              onMatchColumns={
+                                previewWithMapping
+                                  ? () => setMappingOpen((v) => !v)
+                                  : undefined
+                              }
+                            />
                           ) : (
                             item.error && (
                               <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
                                 {item.error}
                               </div>
                             )
+                          )}
+                          {prev?.source_kind === "column_mapping" &&
+                            previewWithMapping &&
+                            !mappingOpen && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => setMappingOpen(true)}
+                                  className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                                >
+                                  Change the column matching
+                                </button>
+                              </div>
+                            )}
+                          {mappingOpen && previewWithMapping && (
+                            <ColumnMappingPanel
+                              file={item.file}
+                              fileName={item.fileName ?? item.file.name}
+                              initialMapping={
+                                item.mapping ??
+                                (prev?.column_mapping as Record<string, unknown> | null | undefined) ??
+                                null
+                              }
+                              onClose={() => setMappingOpen(false)}
+                              onContinue={async (mapping) => {
+                                await previewWithMapping(item.id, mapping);
+                                setMappingOpen(false);
+                                window.requestAnimationFrame(() => {
+                                  window.requestAnimationFrame(() => {
+                                    document
+                                      .getElementById("inbox-preview-heading")
+                                      ?.focus();
+                                  });
+                                });
+                              }}
+                            />
                           )}
                           {item.commitError && (
                             <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
