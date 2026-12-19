@@ -278,6 +278,49 @@ def test_mcp_gains_and_harvest_report_pan_wide_headroom(tmp_path: Path) -> None:
     assert _payload(harvest)["ltcg_112a_headroom"] == "75000.00"
 
 
+def test_mcp_sends_no_zero_tax_when_the_only_sale_has_no_purchase(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    conn, acc = _db(cfg.db_path)
+    with write_tx(conn):
+        inst = _instrument(conn, name="Lone Ltd", kind="equity")
+        _event(conn, acc, inst, "SELL", date(2025, 6, 2), "1000")
+    conn.close()
+    mcp = create_mcp_server(cfg)
+    for args in ({"pan": PAN, "fy": FY}, {"fy": FY}):
+        gains = _payload(asyncio.run(mcp.call_tool("get_realized_gains", args)))
+        assert gains["tax_quality"]["state"] == "unknown"
+        for key in ("estimated_total_tax", "ltcg_112a_exemption_left", "ltcg_112a_gain"):
+            assert gains[key] is None, key
+            assert key in gains["unknown_figures"]
+
+
+def test_mcp_family_exemption_left_is_unknown_when_one_persons_is(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    conn, acc = _db(cfg.db_path)
+    _issue_example(conn, acc)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, created_at) "
+            "VALUES ('QQQQQ1111Q', 'Second Person', '2025-01-01')"
+        )
+        other = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('broker', 'Broker', 'B-2', 'QQQQQ1111Q', '2025-01-01')"
+        ).lastrowid
+        inst = _instrument(conn, name="Lone Ltd", kind="equity")
+        _event(conn, other, inst, "SELL", date(2025, 6, 2), "1000")
+    conn.close()
+    gains = _payload(
+        asyncio.run(create_mcp_server(cfg).call_tool("get_realized_gains", {"fy": FY}))
+    )
+    assert gains["ltcg_112a_exemption_left"] is None
+    assert gains["ltcg_112a_gain"] is not None
+    assert gains["estimated_total_tax"] is not None
+    assert gains["unknown_figures"] == ["ltcg_112a_headroom", "ltcg_112a_exemption_left"]
+
+
 def _payload(res: object) -> dict:
     sc = getattr(res, "structured_content", None)
     assert isinstance(sc, dict)

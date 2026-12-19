@@ -62,6 +62,8 @@ export interface TaxPageProps {
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
   /** Opens the holding panel (with the tax-class chooser) for a fund on a sale row. */
   onOpenTaxClass: (instrumentId: number) => void;
+  /** Shows an error in the app's normal banner; falls back to an inline alert. */
+  onError?: (message: string) => void;
 }
 
 export const TaxPage: React.FC<TaxPageProps> = ({
@@ -80,6 +82,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   themeKey,
   onEditEvent,
   onOpenTaxClass,
+  onError,
 }) => {
   // Labels still loading for a newly picked year must not show the previous year's rates.
   const taxLabels = loadedTaxLabels?.fy === selectedFy ? loadedTaxLabels : null;
@@ -89,6 +92,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   const [expandedSaleKey, setExpandedSaleKey] = useState<string | null>(null);
   const [expandedIncomeKey, setExpandedIncomeKey] = useState<number | null>(null);
   const [expandedSpecKey, setExpandedSpecKey] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   // With exactly one person, a person is required here and there is nothing to choose.
   // The Family scope option and picker stay wherever multiple people exist.
   useEffect(() => {
@@ -98,9 +102,16 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   }, [pans, selectedPan, onSelectPan]);
   const scopedPan = panById(pans, selectedPan);
   const scopeName = scopedPan ? maskPanText(scopedPan.label) : "this PAN";
+  const packComplete = gains ? gains.tax_pack_complete ?? gains.totals_complete : true;
+  const packMissingCount = gains
+    ? gains.tax_pack_missing_count ?? gains.incomplete_rows?.length ?? 0
+    : 0;
+  const packStatusText = packComplete
+    ? "Complete"
+    : `Incomplete: ${packMissingCount} ${packMissingCount === 1 ? "thing" : "things"} missing`;
 
-  const taxUnknown = gains?.tax_quality.state === "unknown";
-  const gainsUnknown = gains?.gains_quality.state === "unknown";
+  const unknownFigures = new Set(gains?.unknown_figures ?? []);
+  const figureUnknown = (key: string) => unknownFigures.has(key);
   const limitNum = Number(gains?.ltcg_112a_exemption_limit || 0);
   const usedNum = Number(gains?.ltcg_112a_exemption_used || 0);
   const pctUsed = limitNum > 0 ? Math.min(100, (usedNum / limitNum) * 100) : 0;
@@ -120,6 +131,46 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       : pctUsed >= 80
       ? "bg-[var(--cv-warning)]"
       : "bg-[var(--cv-accent)]";
+
+  const handleDownloadPack = async (event: React.MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault();
+    setDownloadError(null);
+    const href = `/api/tax-pack.zip?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`;
+    try {
+      const response = await fetch(href, { credentials: "same-origin" });
+      if (!response.ok) {
+        let message = `Could not download the tax pack (HTTP ${response.status}).`;
+        try {
+          const body = await response.json();
+          if (typeof body?.detail === "string" && body.detail.trim()) {
+            message = `Could not download the tax pack: ${body.detail}`;
+          }
+        } catch {
+          // keep the status message for non-JSON errors
+        }
+        throw new Error(message);
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = /filename="([^"]+)"/.exec(disposition);
+      const filename = match?.[1] || `chavanni-tax-pack-${selectedFy}.zip`;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not download the tax pack.";
+      if (onError) onError(message);
+      else setDownloadError(message);
+    }
+  };
 
   return (
     <SaleExpandContext.Provider
@@ -161,30 +212,67 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           </select>
         </div>
 
-        {tab === "income" ? (
-          <a
-            href={`/api/income.csv?fy=${encodeURIComponent(selectedFy)}${
-              selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : ""
-            }`}
-            download={`chavanni_${sampleMode ? "sample_" : ""}income_${selectedFy}.csv`}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export Income CSV</span>
-          </a>
-        ) : (
-          selectedPan && (
+        <div className="flex flex-wrap items-start gap-2">
+          {selectedPan && (
+            <div className="flex flex-col items-start gap-0.5">
+              <a
+                href={`/api/tax-pack.zip?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
+                onClick={handleDownloadPack}
+                aria-describedby="tax-pack-status"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download tax pack</span>
+              </a>
+              <span
+                id="tax-pack-status"
+                data-testid="tax-pack-status"
+                className={`text-[11px] leading-tight ${
+                  gains
+                    ? packComplete
+                      ? "text-[var(--cv-gain)]"
+                      : "text-[var(--cv-warning)]"
+                    : "text-[var(--cv-ink-muted)]"
+                }`}
+              >
+                {gains ? packStatusText : ""}
+              </span>
+            </div>
+          )}
+          {tab === "income" ? (
             <a
-              href={`/api/gains/schedule-112a.csv?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
-              download={`chavanni_${sampleMode ? "sample_" : ""}schedule_112a_${selectedFy}.csv`}
+              href={`/api/income.csv?fy=${encodeURIComponent(selectedFy)}${
+                selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : ""
+              }`}
+              download={`chavanni_${sampleMode ? "sample_" : ""}income_${selectedFy}.csv`}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export Schedule 112A CSV</span>
+              <span>Export Income CSV</span>
             </a>
-          )
-        )}
+          ) : (
+            selectedPan && (
+              <a
+                href={`/api/gains/schedule-112a.csv?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
+                download={`chavanni_${sampleMode ? "sample_" : ""}schedule_112a_${selectedFy}.csv`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Schedule 112A CSV</span>
+              </a>
+            )
+          )}
+        </div>
       </div>
+
+      {downloadError && (
+        <div
+          role="alert"
+          className="p-3 rounded-[8px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[13px]"
+        >
+          {downloadError}
+        </div>
+      )}
 
       {taxLabels && taxLabels.status === "not_verified" && (
         <div
@@ -252,7 +340,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
-                value={gainsUnknown || taxUnknown ? null : gains.ltcg_112a_gain}
+                value={figureUnknown("ltcg_112a_gain") ? null : gains.ltcg_112a_gain}
                 privacy={privacy}
                 signed
                 showArrow
@@ -266,13 +354,24 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="h-2 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
               <div
                 className={`h-full transition-all ${barTone}`}
-                style={{ width: `${gainsUnknown || taxUnknown ? 0 : pctUsed}%` }}
+                style={{ width: `${figureUnknown("ltcg_112a_gain") || figureUnknown("ltcg_112a_exemption_used") ? 0 : pctUsed}%` }}
               />
             </div>
-            {taxUnknown || gains.ltcg_112a_headroom == null ? (
+            {figureUnknown("ltcg_112a_headroom") ? (
               <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1">
                 <span>
                   Tax-free room left: <Money value={null} privacy={privacy} />
+                </span>
+                <span className="ml-2">
+                  Exemption left:{" "}
+                  <Money
+                    value={
+                      figureUnknown("ltcg_112a_exemption_left")
+                        ? null
+                        : gains.ltcg_112a_exemption_left
+                    }
+                    privacy={privacy}
+                  />
                 </span>
                 <QualityBadge
                   quality={gains.tax_quality}
@@ -300,6 +399,17 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     ? "New 112A gains would add to the estimated tax"
                     : `Yearly exemption: ${limitLabel}`}
                 </div>
+                <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                  Exemption left:{" "}
+                  <Money
+                    value={
+                      gains.ltcg_112a_exemption_left ??
+                      Number(gains.ltcg_112a_exemption_limit) -
+                        Number(gains.ltcg_112a_exemption_used)
+                    }
+                    privacy={privacy}
+                  />
+                </div>
               </>
             )}
             <ExemptionOrderStatus
@@ -316,7 +426,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
-                value={gainsUnknown || taxUnknown ? null : gains.stcg_111a_gain}
+                value={figureUnknown("stcg_111a_gain") ? null : gains.stcg_111a_gain}
                 privacy={privacy}
                 signed
                 showArrow
@@ -330,7 +440,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               Est. tax:{" "}
               <Money
-                value={taxUnknown ? null : gains.estimated_stcg_111a_tax}
+                value={figureUnknown("estimated_stcg_111a_tax") ? null : gains.estimated_stcg_111a_tax}
                 privacy={privacy}
               />
             </div>
@@ -343,7 +453,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
-                value={gainsUnknown || taxUnknown ? null : gains.stcg_slab_gain}
+                value={figureUnknown("stcg_slab_gain") ? null : gains.stcg_slab_gain}
                 privacy={privacy}
                 signed
                 showArrow
@@ -356,7 +466,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               {taxLabels?.ltcg_112_label ?? "Other LTCG"}:{" "}
-              <Money value={taxUnknown ? null : gains.ltcg_112_gain} privacy={privacy} />
+              <Money value={figureUnknown("ltcg_112_gain") ? null : gains.ltcg_112_gain} privacy={privacy} />
             </div>
           </div>
 
@@ -367,11 +477,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
                 value={
-                  taxUnknown
+                  figureUnknown("estimated_total_tax")
                     ? null
-                    : Number(gains.estimated_ltcg_112a_tax) +
-                      Number(gains.estimated_stcg_111a_tax) +
-                      Number(gains.estimated_ltcg_112_tax)
+                    : Number(
+                        gains.estimated_total_tax ??
+                          Number(gains.estimated_ltcg_112a_tax) +
+                            Number(gains.estimated_stcg_111a_tax) +
+                            Number(gains.estimated_ltcg_112_tax)
+                      )
                 }
                 privacy={privacy}
               />
@@ -383,7 +496,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               Taxable 112A:{" "}
-              <Money value={taxUnknown ? null : gains.ltcg_112a_taxable} privacy={privacy} />
+              <Money value={figureUnknown("ltcg_112a_taxable") ? null : gains.ltcg_112a_taxable} privacy={privacy} />
             </div>
             <ExemptionOrderStatus
               gains={gains}

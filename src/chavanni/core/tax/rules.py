@@ -41,6 +41,57 @@ LTCG_112_RATE_FROM_BUDGET_2024 = Decimal("12.5")
 EQUITY_LTCG_EXEMPTION_OLD = Decimal("100000")
 EQUITY_LTCG_EXEMPTION_NEW = Decimal("125000")
 
+# Form ITR-2, Schedule OS item 10: the five periods in which dividends (and other income) are
+# reported. Dates come from the notified forms for AY 2023-24 and AY 2026-27, not from memory.
+# (month, day) values are resolved against the financial year's start year in income.py.
+@dataclass(frozen=True, slots=True)
+class DividendPeriodSpec:
+    key: str
+    label: str
+    start_month: int
+    start_day: int
+    start_year_offset: int
+    end_month: int
+    end_day: int
+    end_year_offset: int
+
+
+DIVIDEND_PERIODS: tuple[DividendPeriodSpec, ...] = (
+    DividendPeriodSpec("P1", "Up to 15 June", 4, 1, 0, 6, 15, 0),
+    DividendPeriodSpec("P2", "16 June to 15 September", 6, 16, 0, 9, 15, 0),
+    DividendPeriodSpec("P3", "16 September to 15 December", 9, 16, 0, 12, 15, 0),
+    DividendPeriodSpec("P4", "16 December to 15 March", 12, 16, 0, 3, 15, 1),
+    DividendPeriodSpec("P5", "16 March to 31 March", 3, 16, 1, 3, 31, 1),
+)
+
+_DIVIDEND_PERIOD_RULE_BY_FY = {
+    "2022-23": "dividend_periods_itr2_ay2023_24",
+    "2025-26": "dividend_periods_itr2_ay2026_27",
+}
+DIVIDEND_PERIOD_UNCHECKED_RULE_ID = "dividend_periods_itr2_unchecked"
+
+
+def dividend_period_rule_ids(fy: str) -> tuple[str, ...]:
+    """The dated rule id for this FY: checked AY 2023-24 and AY 2026-27 forms, or not checked."""
+    return (_DIVIDEND_PERIOD_RULE_BY_FY.get(fy.strip(), DIVIDEND_PERIOD_UNCHECKED_RULE_ID),)
+
+
+def dividend_period_basis(fy: str) -> str:
+    """Plain-language basis shown in API, MCP, page and pack for the five dividend periods."""
+    clean = fy.strip()
+    base = (
+        "Form ITR-2, Schedule OS item 10 periods: up to 15 June, 16 June to 15 September, "
+        "16 September to 15 December, 16 December to 15 March, 16 March to 31 March."
+    )
+    if clean in _DIVIDEND_PERIOD_RULE_BY_FY:
+        ay = "2023-24" if clean == "2022-23" else "2026-27"
+        return f"{base} Checked against the notified Form ITR-2 for AY {ay}."
+    return (
+        f"{base} The notified Form ITR-2 for FY {clean} was not checked; the periods follow the "
+        "checked AY 2023-24 and AY 2026-27 forms and are not verified for this year."
+    )
+
+
 _FY_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
 # ----------------------------------------------------------------------------------------------
@@ -58,7 +109,7 @@ _EVIDENCE_ORDER = {"verified": 0, "supported": 1, "unverified": 2}
 
 # The latest date on which docs/tax-rules.md was checked (see its "Checked." lines).
 # The footer date is taken from here and nowhere else, including the frontend.
-RULES_CHECKED_ON = date(2026, 12, 18)
+RULES_CHECKED_ON = date(2026, 12, 19)
 TAX_FOOTER = (
     "Estimate, not tax advice. Rules checked against published sources on "
     f"{RULES_CHECKED_ON.isoformat()}. Not reviewed by a tax professional."
@@ -510,6 +561,26 @@ _RULES: tuple[TaxRule, ...] = (
         "epf_interest_year_split", "10(12), Rule 9D", "Rule 277", date(2021, 4, 1), None, "credit-date fund year",
         "unverified", "epf-taxable-interest",
         "Interest credited in a later financial year is split using the credit date's fund year and account composition.",
+        (),
+    ),
+    TaxRule(
+        "dividend_periods_itr2_ay2023_24", "Schedule OS item 10", None,
+        date(2022, 4, 1), date(2023, 3, 31), "five period columns",
+        "verified", "dividend-periods",
+        "Form ITR-2 for AY 2023-24, Schedule OS item 10, asks for dividends in five periods: up to 15 June, 16 June to 15 September, 16 September to 15 December, 16 December to 15 March, and 16 March to 31 March.",
+        ("Form ITR-2, Schedule OS item 10 columns (i) to (v).",),
+    ),
+    TaxRule(
+        "dividend_periods_itr2_ay2026_27", "Schedule OS item 10", None,
+        date(2025, 4, 1), date(2026, 3, 31), "five period columns",
+        "verified", "dividend-periods",
+        "Form ITR-2 for AY 2026-27, Schedule OS item 10, asks for dividends in five periods: up to 15 June, 16 June to 15 September, 16 September to 15 December, 16 December to 15 March, and 16 March to 31 March.",
+        ("Form ITR-2, Schedule OS item 10 columns (i) to (v).",),
+    ),
+    TaxRule(
+        "dividend_periods_itr2_unchecked", "Schedule OS item 10", None, None, None, "not verified",
+        "unverified", "dividend-periods",
+        "The notified Form ITR-2 for this financial year was not checked; the five dividend periods follow the checked AY 2023-24 and AY 2026-27 forms and are not verified for this year.",
         (),
     ),
 )

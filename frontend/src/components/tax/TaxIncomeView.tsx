@@ -191,6 +191,98 @@ export const TaxIncomeView: React.FC<{
           </div>
         </div>
 
+        <section className="cv-card p-3.5 space-y-2" aria-label="Income breakdown">
+          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+            Income breakdown
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px]">
+            <div>
+              <div className="text-[var(--cv-ink-muted)]">Total dividends</div>
+              <div className="font-semibold">
+                <Money value={income.total_dividend} privacy={privacy} decimals={2} />
+              </div>
+            </div>
+            <div>
+              <div className="text-[var(--cv-ink-muted)]">Gross interest</div>
+              <div className="font-semibold">
+                <Money value={income.gross_interest} privacy={privacy} decimals={2} />
+              </div>
+            </div>
+            <div>
+              <div className="text-[var(--cv-ink-muted)]">EPF taxable interest</div>
+              <div className="font-semibold">
+                <Money value={income.epf_taxable_interest} privacy={privacy} decimals={2} />
+              </div>
+            </div>
+            <div>
+              <div className="text-[var(--cv-ink-muted)]">EPF exempt interest</div>
+              <div className="font-semibold">
+                <Money value={income.epf_exempt_interest} privacy={privacy} decimals={2} />
+              </div>
+            </div>
+            <div>
+              <div className="text-[var(--cv-ink-muted)]">EPF interest with unknown split</div>
+              <div className="font-semibold">
+                <Money value={income.epf_unknown_interest} privacy={privacy} decimals={2} />
+              </div>
+            </div>
+            <div>
+              <div className="text-[var(--cv-ink-muted)]">SGB coupons</div>
+              <div className="font-semibold">
+                <Money value={income.sgb_interest} privacy={privacy} decimals={2} />
+              </div>
+            </div>
+            <div>
+              <div className="text-[var(--cv-ink-muted)]">PPF interest (exempt)</div>
+              <div className="font-semibold">
+                <Money value={income.ppf_interest} privacy={privacy} decimals={2} />
+              </div>
+            </div>
+            <div>
+              <div className="text-[var(--cv-ink-muted)]">Other taxable interest</div>
+              <div className="font-semibold">
+                <Money value={income.other_interest} privacy={privacy} decimals={2} />
+              </div>
+            </div>
+          </div>
+          <div className="pt-2 border-t border-[var(--cv-rule)] space-y-1">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+              Dividends by period (Form ITR-2, Schedule OS item 10)
+            </div>
+            <div className="overflow-x-auto">
+              <table className="cv-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Period</th>
+                    <th className="num">Taxable</th>
+                    <th className="num">Exempt</th>
+                    <th className="num">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(income.dividend_quarters ?? []).map((q) => (
+                    <tr key={`${q.quarter}-${q.label}`}>
+                      <td>{q.label}</td>
+                      <td className="num">
+                        <Money value={q.taxable_dividend} privacy={privacy} decimals={2} />
+                      </td>
+                      <td className="num">
+                        <Money value={q.exempt_dividend} privacy={privacy} decimals={2} />
+                      </td>
+                      <td className="num">
+                        <Money value={q.total_dividend} privacy={privacy} decimals={2} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-[11px] text-[var(--cv-ink-muted)]">
+              {income.dividend_quarter_basis}
+            </p>
+          </div>
+        </section>
+
         {income.quality.state !== "exact" && (
           <div
             role="status"
@@ -414,6 +506,7 @@ export const TaxIncomeView: React.FC<{
                                   <RuleDetails
                                     rules={e.rules}
                                     assumptions={e.assumptions}
+                                    ruleVersion={e.rule_version}
                                     ruleNote={null}
                                     quality={e.quality}
                                     privacy={privacy}
