@@ -505,9 +505,11 @@ def run_scheduler_loop(
     stop_event: threading.Event | None = None,
 ) -> None:
     """Poll DB schedules in IST and execute due jobs until stopped."""
+    from chavanni.core.config import Config
     from chavanni.core.db.atomic_restore import recover_restore_journal
 
-    recover_restore_journal(config)
+    if recover_restore_journal(config):
+        config = Config.load(data_dir=config.data_dir, config_dir=config.config_dir)
     ev = stop_event or threading.Event()
     if stop_event is None:
         def _handle_sig(_signum: int, _frame: object) -> None:

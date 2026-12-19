@@ -8,6 +8,7 @@ never be written with one name and read with another.
 from __future__ import annotations
 
 import json
+import re
 
 EXPORT_FORMAT_VERSION = 1
 EXPORT_FORMAT_VERSION_TEXT = str(EXPORT_FORMAT_VERSION)
@@ -221,6 +222,18 @@ EXPORTED_TABLES = frozenset(
         "saved_records",
     }
 )
+# Columns of an exported table that are not written under the same name in the archive, each with
+# its reason. The schema guard test fails if a table gets a column that is neither in its archive
+# column list nor listed here.
+LEFT_OUT_COLUMNS: dict[str, dict[str, str]] = {
+    "ledger_events": {
+        "detail": (
+            "Written as detail_json; its named fields (employee_amount, employer_amount, "
+            "taxable_corpus, cost_known, acquired_known, original_acq_date and stt) are also "
+            "written as their own columns."
+        ),
+    },
+}
 # Feed rows are exported too, so a reloaded portfolio keeps identical figures without a sync.
 REBUILT_FROM_FEED_TABLES: frozenset[str] = frozenset()
 LEFT_OUT_TABLES: dict[str, str] = {
@@ -268,16 +281,46 @@ LEDGER_CSV_SPREADSHEET_MESSAGE = (
 )
 
 
+def _decode_csv_head(raw_bytes: bytes) -> str | None:
+    """Decode the start of a CSV file saved as UTF-8 (with or without BOM) or UTF-16."""
+    head = raw_bytes[:16384]
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return head.decode("utf-16", errors="strict")
+        except UnicodeDecodeError:
+            return None
+    try:
+        return head.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        pass
+    if b"\x00" in head[:200]:
+        for encoding in ("utf-16-le", "utf-16-be"):
+            try:
+                decoded = head[: len(head) - (len(head) % 2)].decode(encoding, errors="strict")
+            except UnicodeDecodeError:
+                continue
+            if "format_version" in decoded.lower():
+                return decoded
+    return None
+
+
 def looks_like_exported_ledger_csv(raw_bytes: bytes) -> bool:
-    """Recognise the exported events CSV by its format_version header, before other formats."""
+    """Recognise the exported events CSV by its format_version header, before other formats.
+
+    Spreadsheets can save the same file again with semicolons or tabs, or as UTF-16; the first
+    header row is checked for the marker and one of the event columns between those delimiters.
+    """
     if not raw_bytes:
         return False
-    try:
-        head = raw_bytes[:8192].decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError:
+    head = _decode_csv_head(raw_bytes)
+    if head is None:
         return False
     line = head.replace("\r\n", "\n").replace("\r", "\n").split("\n", 1)[0]
-    cells = [cell.strip().lower() for cell in line.split(",")]
+    cells = set()
+    for cell in re.split(r"[,;\t]", line):
+        cleaned = cell.strip().strip('"').strip("'").strip().lower()
+        if cleaned:
+            cells.add(cleaned)
     return "format_version" in cells and any(
         col in cells for col in ("event_type", "trade_date", "pan", "detail_json")
     )
@@ -313,6 +356,7 @@ __all__ = [
     "EXPORT_PARSER_VERSION",
     "EXPORT_SOURCE_KIND",
     "LEDGER_CSV_SPREADSHEET_MESSAGE",
+    "LEFT_OUT_COLUMNS",
     "LEFT_OUT_TABLES",
     "MANIFEST_COLUMNS",
     "MANIFEST_FILE",

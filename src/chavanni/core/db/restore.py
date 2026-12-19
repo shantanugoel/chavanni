@@ -117,7 +117,7 @@ def database_access_lock(
                 "then try again."
             ) from exc
         try:
-            if not recovering and (config.data_dir / RESTORE_JOURNAL_FILENAME).exists():
+            if not recovering and os.path.lexists(config.data_dir / RESTORE_JOURNAL_FILENAME):
                 raise DatabaseInUseError(
                     "A restore was interrupted just now and has to be finished or undone first. "
                     "Run the command again; that happens automatically at the start."

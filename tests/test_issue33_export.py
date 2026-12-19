@@ -17,6 +17,7 @@ from chavanni.core.db.migrate import migrate
 from chavanni.core.export_format import (
     EVENT_COLUMNS,
     EXPORTED_TABLES,
+    LEFT_OUT_COLUMNS,
     LEFT_OUT_TABLES,
     REBUILT_FROM_FEED_TABLES,
     TABLE_COLUMNS,
@@ -451,6 +452,28 @@ def test_bad_archives_are_refused_with_clear_messages_and_change_nothing(
     assert "refused" in msg.lower() or "large" in msg.lower() or "MB" in msg
 
 
+def assert_exported_columns_are_classified(conn: sqlite3.Connection) -> None:
+    """Every column of an exported table is in its archive CSV list or left out with a reason."""
+    assert set(LEFT_OUT_COLUMNS) <= set(EXPORTED_TABLES)
+    for table, columns in LEFT_OUT_COLUMNS.items():
+        for column, reason in columns.items():
+            assert reason.strip(), (table, column)
+    for table in sorted(EXPORTED_TABLES):
+        actual = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
+        archive = set(
+            EVENT_COLUMNS if table == "ledger_events" else TABLE_COLUMNS[f"{table}.csv"]
+        )
+        left_out = LEFT_OUT_COLUMNS.get(table, {})
+        assert set(left_out) <= actual, table
+        assert not (set(left_out) & archive), table
+        missing = sorted(actual - archive - set(left_out))
+        assert not missing, (
+            f"Exported table {table} has column(s) the archive does not export or list as "
+            f"left out: {', '.join(missing)}. Add them to TABLE_COLUMNS/EVENT_COLUMNS, or to "
+            "LEFT_OUT_COLUMNS with the reason."
+        )
+
+
 def test_every_schema_table_is_classified(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path, "schema")
     conn = connect_rw(cfg.db_path)
@@ -461,6 +484,7 @@ def test_every_schema_table_is_classified(tmp_path: Path) -> None:
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             )
         }
+        assert_exported_columns_are_classified(conn)
     finally:
         conn.close()
     exported = set(EXPORTED_TABLES)
