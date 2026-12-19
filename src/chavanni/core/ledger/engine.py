@@ -2641,7 +2641,8 @@ def _replay_core(
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
-        if inst.kind == "epf":
+        if inst.kind in ("epf", "ppf"):
+            # Interest credited on the day of a withdrawal was in the balance that was withdrawn.
             evs.sort(key=lambda ev: _epf_local_order_key(ledger, ev))
         else:
             evs.sort(key=_event_sort_key)
@@ -2663,7 +2664,7 @@ def _replay_core(
         for ev in evs:
             while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
                 bal = state.balance
-                net_in = state.invested if state.invested_known else ZERO
+                net_in = state.net_invested
                 cash_cps.append((bal, net_in, bal, net_in, ZERO))
             if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
                 state.manual_valuation = None
@@ -2706,16 +2707,18 @@ def _replay_core(
                             state.fy_employee_contrib.get(fy, ZERO) + emp_ex + emp_tax
                         )
             elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
-                balance_before = state.balance
+                stated_balance = state.manual_valuation
                 state.manual_valuation = None
+                balance_before = state.balance
                 state.total_withdrawals += ev.amount
-                if state.invested_known and ev.amount > ZERO:
-                    if balance_before <= ZERO:
-                        # There is no known composition to take the withdrawal from; never guess.
+                if ev.amount > ZERO:
+                    if (stated_balance is not None and stated_balance != balance_before) or (
+                        ev.amount > balance_before
+                    ):
+                        # The rows don't add up to the balance of that day (some interest was never
+                        # entered), so what part was paid in isn't known; never guess.
                         state.invested_known = False
-                    elif ev.amount >= balance_before:
-                        state.invested = ZERO
-                    else:
+                    elif state.invested_known:
                         taken = state.invested * ev.amount / balance_before
                         state.invested = max(ZERO, state.invested - taken)
                 if inst.kind == "epf":
@@ -2780,7 +2783,7 @@ def _replay_core(
                 state.manual_valuation_date = ev.trade_date
         while len(cash_cps) < n_cps:
             bal = state.balance
-            net_in = state.invested if state.invested_known else ZERO
+            net_in = state.net_invested
             cash_cps.append((bal, net_in, bal, net_in, ZERO))
         if n_cps:
             cp_out[key] = cash_cps

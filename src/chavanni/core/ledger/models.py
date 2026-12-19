@@ -647,6 +647,13 @@ class CashBalanceState:
     epf_missing_employee_events: set[int] = field(default_factory=set)
 
     @property
+    def net_invested(self) -> Decimal:
+        """What the chart draws as invested: money in less money out when `invested` is unknown."""
+        if self.invested_known:
+            return self.invested
+        return max(ZERO, self.total_contributions - self.total_withdrawals)
+
+    @property
     def balance(self) -> Decimal:
         if self.manual_valuation is not None:
             return self.manual_valuation

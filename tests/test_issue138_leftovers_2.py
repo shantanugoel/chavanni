@@ -543,6 +543,62 @@ def test_epf_withdrawal_proportional_invested_and_gain_percentage(tmp_path: Path
     conn.close()
 
 
+@pytest.mark.parametrize("kind", ["ppf", "epf"])
+@pytest.mark.parametrize(
+    ("rows", "worth", "invested"),
+    [
+        # More out than on record: the balance that day wasn't known, so neither is the split.
+        ([("CONTRIBUTION", "2024-04-10", 100), ("WITHDRAWAL", "2025-06-01", 120),
+          ("CONTRIBUTION", "2025-07-01", 100)], 80, None),
+        # A stated balance the rows don't explain.
+        ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-31", 200),
+          ("WITHDRAWAL", "2025-06-01", 60)], 40, None),
+        # A stated balance that the rows do explain changes nothing.
+        ([("CONTRIBUTION", "2024-04-10", 100), ("INTEREST", "2025-03-31", 50),
+          ("VALUATION", "2025-04-01", 150), ("WITHDRAWAL", "2025-06-01", 120)], 30, 20),
+        # All of it out, then used again.
+        ([("CONTRIBUTION", "2024-04-10", 100), ("INTEREST", "2025-03-31", 50),
+          ("WITHDRAWAL", "2025-06-01", 150), ("CONTRIBUTION", "2025-07-01", 70)], 70, 70),
+        # Interest on the day of the withdrawal comes first, whichever was entered first.
+        ([("CONTRIBUTION", "2024-04-10", 100), ("WITHDRAWAL", "2025-03-31", 75),
+          ("INTEREST", "2025-03-31", 50)], 75, 50),
+    ],
+)
+def test_invested_is_known_only_when_the_rows_explain_the_balance(
+    tmp_path: Path, kind: str, rows: list[tuple[str, str, int]], worth: int, invested: int | None
+) -> None:
+    cfg, conn = ig.setup(tmp_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Me', 1, '2026-01-01')",
+            (PAN,),
+        )
+        acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES (?, 'Made up', 'P1', ?, '2026-01-01')",
+            (kind, PAN),
+        ).lastrowid
+        inst = conn.execute(
+            "INSERT INTO instruments (kind, name, metadata) VALUES (?, 'Fund', '{}')", (kind,)
+        ).lastrowid
+        for n, (event_type, day, amount) in enumerate(rows):
+            conn.execute(
+                "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, "
+                "quantity, price, amount, fees, source_kind, dedup_key, detail, created_at) "
+                "VALUES (?, ?, ?, ?, '1', ?, ?, '0', 'manual', ?, '{}', '2026-01-01')",
+                (event_type, acc, inst, day, str(amount), str(amount), f"k{n}"),
+            )
+    with ig.client_for(cfg, conn) as client:
+        (h,) = client.get("/api/holdings").json()
+        assert D(h["market_value"]) == worth, h
+        if invested is None:
+            assert h["cost_basis"] is None and h["unrealized_gain"] is None, h
+        else:
+            assert D(h["cost_basis"]) == invested, h
+            assert D(h["unrealized_gain"]) == worth - invested, h
+    conn.close()
+
+
 def test_epf_unknown_invested_and_overview_known_gain_with_zero_cost(tmp_path: Path) -> None:
     cfg, conn = ig.setup(tmp_path)
     with write_tx(conn):
