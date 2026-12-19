@@ -2,7 +2,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../api/schema";
-import { ApiError, type Shortfall } from "../lib/api";
+import type { Shortfall } from "../lib/api";
 import { eventFormValues, eventEditHint, type EventFormValues } from "../lib/eventEdit";
 import { eventTypePillClass } from "../lib/overview";
 import { QualityBadge } from "../components/common/QualityBadge";
@@ -70,6 +70,11 @@ export function useHoldingsEvents({
     setConfirmBulkDelete(false);
   }, [subTab]);
 
+  const selectedHasSchemeChange = useMemo(
+    () => events.some((e) => selectedEventIds.has(e.id) && e.nps_scheme_change),
+    [events, selectedEventIds]
+  );
+
   const filteredEvents = useMemo(() => {
     if (evFilter === "all") return events;
     return events.filter((e) => {
@@ -134,12 +139,22 @@ export function useHoldingsEvents({
             );
           }
           return (
-            <span
-              className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap ${eventTypePillClass(
-                ev.event_type
-              )}`}
-            >
-              {ev.event_type}
+            <span className="inline-flex flex-wrap items-center gap-1">
+              <span
+                className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap ${eventTypePillClass(
+                  ev.event_type
+                )}`}
+              >
+                {ev.event_type}
+              </span>
+              {ev.nps_scheme_change && (
+                <span
+                  title={`Part of NPS scheme change${ev.nps_change_id ? ` ${ev.nps_change_id}` : ""}`}
+                  className="px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
+                >
+                  NPS scheme change
+                </span>
+              )}
             </span>
           );
         },
@@ -209,63 +224,6 @@ export function useHoldingsEvents({
         enableSorting: false,
         cell: ({ row }) => {
           const ev = row.original;
-          if (confirmDeleteEvId === ev.id) {
-            return (
-              <span
-                className="inline-flex items-center gap-1 text-[11px]"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={async () => {
-                    setActionBusy(true);
-                    setActionErr(null);
-                    setDeleteShortfall(null);
-                    try {
-                      await onDeleteEvent(ev.id);
-                      setConfirmDeleteEvId(null);
-                      setSelectedEventIds((prev) => {
-                        const next = new Set(prev);
-                        next.delete(ev.id);
-                        return next;
-                      });
-                      setActionMsg(`Deleted transaction #${ev.id}.`);
-                    } catch (err) {
-                      if (
-                        err instanceof ApiError &&
-                        err.status === 409 &&
-                        err.shortfalls.length > 0
-                      ) {
-                        setConfirmDeleteEvId(null);
-                        setDeleteShortfall({
-                          shortfalls: err.shortfalls,
-                          message: err.message,
-                          eventId: ev.id,
-                        });
-                      } else {
-                        setActionErr(
-                          err instanceof Error ? err.message : "Failed to delete transaction"
-                        );
-                      }
-                    } finally {
-                      setActionBusy(false);
-                    }
-                  }}
-                  className="px-1.5 py-0.5 rounded-[4px] bg-[var(--cv-error)] text-white font-semibold"
-                >
-                  Confirm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteEvId(null)}
-                  className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)]"
-                >
-                  Cancel
-                </button>
-              </span>
-            );
-          }
           return (
             <span
               className="inline-flex items-center gap-1.5"
@@ -274,8 +232,14 @@ export function useHoldingsEvents({
               <button
                 type="button"
                 aria-label={`Edit event ${ev.id}`}
-                title="Edit transaction"
+                title={
+                  ev.nps_scheme_change
+                    ? "Scheme change rows can't be edited; delete the change and enter it again"
+                    : "Edit transaction"
+                }
+                disabled={ev.nps_scheme_change}
                 onClick={() => {
+                  if (ev.nps_scheme_change) return;
                   setConfirmDeleteEvId(null);
                   setActionErr(null);
                   setActionMsg(null);
@@ -284,7 +248,7 @@ export function useHoldingsEvents({
                   setEditingEv(ev);
                   setEditDraft(eventFormValues(ev));
                 }}
-                className="p-1 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] hover:border-[var(--cv-accent)]"
+                className="p-1 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] hover:border-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Pencil className="w-3 h-3" />
               </button>
@@ -340,6 +304,8 @@ export function useHoldingsEvents({
     filteredEvents,
     eventColumns,
     editHint,
+    selectedHasSchemeChange,
+    onDeleteEvent,
   };
 }
 

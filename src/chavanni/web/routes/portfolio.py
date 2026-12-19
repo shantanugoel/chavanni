@@ -16,6 +16,7 @@ from fastapi import (
     Request,
 )
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.overview import compute_overview
 from chavanni.core.analytics.returns import (
@@ -47,7 +48,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.mutations import (
     ShortfallRequiredError,
     check_new_shortfalls,
-    delete_events,
+    delete_events_info,
     edit_event,
     format_event_decimal,
     insert_manual_event,
@@ -71,7 +72,8 @@ from chavanni.core.ledger.quality import (
     reasons_except,
     statement_display_amount,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
+from chavanni.core.secrets import mask_pran
 from chavanni.core.sgb import (
     clean_sgb_exchange_prices,
     tranche_for_isin,
@@ -154,7 +156,7 @@ notes_router = APIRouter()
 search_router = APIRouter()
 
 _PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
-_ALLOWED_MANUAL_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom"})
+_ALLOWED_MANUAL_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom", "nps"})
 _ALLOWED_MANUAL_EVENTS = frozenset(
     {
         "OPENING_LOT",
@@ -199,21 +201,31 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
         PanDto(
             pan=r["pan"],
             pan_id=r["pan_id"],
-            label=redact_pans(str(r["label"])),
+            label=redact_text(str(r["label"])),
             is_primary=bool(r["is_primary"]),
         )
         for r in conn.execute("SELECT * FROM pans ORDER BY is_primary DESC, label ASC")
     ]
+    from chavanni.core.log_redaction import register_known_pran
+
+    account_rows = conn.execute(
+        "SELECT * FROM accounts WHERE status = 'active' ORDER BY institution, external_id"
+    ).fetchall()
+    for r in account_rows:
+        if r["kind"] == "nps":
+            register_known_pran(r["external_id"])
     accounts = [
         AccountDto(
             id=r["id"],
             kind=r["kind"],
             institution=r["institution"],
-            external_id=r["external_id"],
+            external_id=(
+                mask_pran(r["external_id"]) if r["kind"] == "nps" else r["external_id"]
+            ),
             owner_pan=r["owner_pan"],
             status=r["status"],
         )
-        for r in conn.execute("SELECT * FROM accounts WHERE status = 'active' ORDER BY institution, external_id")
+        for r in account_rows
     ]
     today = today_ist()
     cur_fy = indian_fy(today)
@@ -485,7 +497,7 @@ def get_holding_detail(
             LotDto(
                 lot_id=lot.lot_id,
                 account_id=lot.account_id,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 owner_pan=lot.owner_pan,
                 instrument_id=instrument_id,
                 instrument_name=h.name,
@@ -522,7 +534,7 @@ def get_holding_detail(
                 event_type=ev.event_type,
                 instrument_id=instrument_id,
                 instrument_name=h.name,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 owner_pan=acc.owner_pan,
                 quantity=format_event_decimal(ev.quantity, 4),
                 price=format_event_decimal(ev.price, 2),
@@ -561,7 +573,7 @@ def get_holding_detail(
             continue
         pending.append(
             PendingBonusDto(
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 action_id=due.action_id,
                 units=_units_text(due.credited_units),
                 due_on=due.credited_on.isoformat(),
@@ -587,7 +599,7 @@ def get_holding_detail(
                 ratio_den=prefill.ratio_den,
                 units=_units_text(prefill.units),
                 account_labels=[
-                    f"{ledger.accounts[aid].institution} · {ledger.accounts[aid].external_id}"
+                    format_account_label(ledger.accounts[aid].institution, ledger.accounts[aid].external_id, ledger.accounts[aid].kind)
                     for aid in prefill.account_ids
                     if aid in ledger.accounts
                 ],
@@ -741,7 +753,7 @@ def get_lots(
             LotDto(
                 lot_id=lot.lot_id,
                 account_id=lot.account_id,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 owner_pan=lot.owner_pan,
                 instrument_id=lot.instrument_id,
                 instrument_name=h.name,
@@ -796,7 +808,7 @@ def get_events(
                 event_type=ev.event_type,
                 instrument_id=inst.id,
                 instrument_name=inst.name,
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 owner_pan=acc.owner_pan,
                 quantity=format_event_decimal(ev.quantity, 4),
                 price=format_event_decimal(ev.price, 2),
@@ -878,6 +890,7 @@ def patch_event(
             display_units=display_units,
             employee_amount=body.employee_amount,
             employer_amount=body.employer_amount,
+            voluntary_amount=body.voluntary_amount,
             taxable_corpus=body.taxable_corpus,
             confirm_shortfall=body.confirm_shortfall,
         )
@@ -921,12 +934,17 @@ def remove_single_event(
         (body.confirm_shortfall if body is not None else False) or confirm_shortfall
     )
     try:
-        cnt = delete_events(conn, [event_id], confirm_shortfall=confirm)
+        cnt, change_ids = delete_events_info(conn, [event_id], confirm_shortfall=confirm)
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if cnt == 0:
         raise HTTPException(status_code=404, detail=f"Active event #{event_id} not found.")
-    return BulkDeleteEventsResponse(reversed_events=cnt)
+    message = (
+        f"Deleted the whole NPS scheme change ({cnt} rows)." if change_ids else None
+    )
+    return BulkDeleteEventsResponse(reversed_events=cnt, message=message)
 
 
 @router.post("/api/events/bulk-delete", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
@@ -938,7 +956,7 @@ def bulk_remove_events(
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     try:
-        cnt = delete_events(
+        cnt, change_ids = delete_events_info(
             conn,
             body.event_ids,
             reason=body.reason,
@@ -946,7 +964,12 @@ def bulk_remove_events(
         )
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
-    return BulkDeleteEventsResponse(reversed_events=cnt)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    message = (
+        f"Deleted the whole NPS scheme change(s) ({cnt} rows)." if change_ids else None
+    )
+    return BulkDeleteEventsResponse(reversed_events=cnt, message=message)
 
 
 @router.post(
@@ -972,6 +995,8 @@ def remove_instrument(
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return RemoveInstrumentResponse(**res)
 
 
@@ -990,36 +1015,90 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     if ev_type not in _ALLOWED_MANUAL_EVENTS:
         raise HTTPException(status_code=400, detail=f"Unsupported event_type '{body.event_type}'.")
     inst_name = body.name.strip()
-    if not inst_name:
+    if not inst_name and kind != "nps":
         raise HTTPException(status_code=400, detail="Instrument name is required.")
     try:
         trade_d = parse_event_date(body.trade_date)
+        if kind == "nps" and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"):
+            raise ValueError(
+                f"{ev_type} is not supported for NPS; NPS tax isn't supported yet."
+            )
+        if kind == "nps" and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
+            raise ValueError(
+                "NPS TRANSFER_IN/TRANSFER_OUT is a scheme change with two legs. "
+                "Enter it as a scheme change in Holdings -> NPS (or POST /api/nps/scheme-changes)."
+            )
         qty_d = parse_event_decimal("quantity", body.quantity)
-        px_d = parse_event_decimal("price", body.price)
+        if kind == "nps" and ev_type == "BUY":
+            from chavanni.core.nps import parse_nps_nav
+
+            px_d = parse_nps_nav(body.price)
+        else:
+            px_d = parse_event_decimal("price", body.price)
         amt_d = parse_event_decimal("amount", body.amount)
         fees_d = parse_event_decimal("fees", body.fees.strip() or "0")
         validate_event_values(ev_type, qty_d, px_d, amt_d)
-        epf_detail = validate_epf_amounts(
-            event_type=ev_type,
-            instrument_kind=kind,
-            total=amt_d,
-            employee_amount=body.employee_amount,
-            employer_amount=body.employer_amount,
-        )
-        epf_detail.update(
-            validate_epf_opening_balance(
+        if kind == "nps":
+            from chavanni.core.nps import (
+                normalize_scheme_name,
+                parse_nps_metadata,
+                validate_nps_contribution_amounts,
+            )
+
+            normalize_scheme_name(inst_name)
+            nps_meta = parse_nps_metadata(
+                scheme_code=body.scheme_code or body.ticker or "",
+                pension_fund_manager=body.pension_fund_manager or "",
+                asset_class=body.asset_class,
+                tier=body.nps_tier or "",
+            )
+            detail = validate_nps_contribution_amounts(
+                event_type=ev_type,
+                total=amt_d,
+                employee_amount=body.employee_amount,
+                employer_amount=body.employer_amount,
+                voluntary_amount=body.voluntary_amount,
+            )
+            if ev_type == "BUY":
+                detail["nps_contribution"] = True
+            epf_detail = detail
+        else:
+            nps_meta = None
+            epf_detail = validate_epf_amounts(
                 event_type=ev_type,
                 instrument_kind=kind,
                 total=amt_d,
-                trade_date=trade_d,
-                taxable_corpus=body.taxable_corpus,
+                employee_amount=body.employee_amount,
+                employer_amount=body.employer_amount,
             )
-        )
+            epf_detail.update(
+                validate_epf_opening_balance(
+                    event_type=ev_type,
+                    instrument_kind=kind,
+                    total=amt_d,
+                    trade_date=trade_d,
+                    taxable_corpus=body.taxable_corpus,
+                )
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    ext_id = body.account_external_id or f"MANUAL-{pan[-4:]}"
-    acc_kind = "fixed_income" if kind in ("epf", "ppf", "custom") else "demat"
+    if kind == "nps":
+        if not body.pran:
+            raise HTTPException(status_code=400, detail="PRAN is required for an NPS entry.")
+        ext_id = body.pran.strip().upper()
+        acc_kind = "nps"
+        from chavanni.core.nps import (
+            find_or_create_nps_account,
+            find_or_create_nps_instrument,
+            nps_account_institution,
+        )
+
+        acc_institution = nps_account_institution(nps_meta.tier)
+    else:
+        ext_id = body.account_external_id or f"MANUAL-{pan[-4:]}"
+        acc_kind = "fixed_income" if kind in ("epf", "ppf", "custom") else "demat"
+        acc_institution = body.account_institution
 
     try:
         with write_tx(conn):
@@ -1029,61 +1108,71 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, ?, ?)",
                     (pan, f"Member {pan[-4:]}", 1 if is_first else 0, now),
                 )
-            acc = conn.execute(
-                "SELECT id FROM accounts WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'",
-                (acc_kind, body.account_institution, ext_id),
-            ).fetchone()
-            if acc is None:
-                acc_id = int(
-                    conn.execute(
-                        """
-                        INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at)
-                        VALUES (?, ?, ?, ?, 'single', ?, 'active', ?)
-                        """,
-                        (acc_kind, body.account_institution, ext_id, pan, now, now),
-                    ).lastrowid
+            if kind == "nps":
+                acc_id = find_or_create_nps_account(
+                    conn, pan=pan, pran=ext_id, tier=nps_meta.tier, now=now
+                )
+                inst_id = find_or_create_nps_instrument(
+                    conn, nps_meta, name=inst_name or None
                 )
             else:
-                acc_id = int(acc["id"])
+                acc = conn.execute(
+                    "SELECT id FROM accounts WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'",
+                    (acc_kind, acc_institution, ext_id),
+                ).fetchone()
+                if acc is None:
+                    acc_id = int(
+                        conn.execute(
+                            """
+                            INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at)
+                            VALUES (?, ?, ?, ?, 'single', ?, 'active', ?)
+                            """,
+                            (acc_kind, acc_institution, ext_id, pan, now, now),
+                        ).lastrowid
+                    )
+                else:
+                    acc_id = int(acc["id"])
 
-            inst = None
-            if body.isin:
-                inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (body.isin.upper(),)).fetchone()
-            if inst is None and body.ticker:
-                inst = conn.execute(
-                    "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
-                    (body.ticker.upper(), kind),
-                ).fetchone()
-            if inst is None and not body.isin and not body.ticker:
-                # Manual EPF/PPF/custom entries have no ISIN or ticker; reuse the same
-                # unnamed-identifier instrument by kind and name so later contributions and
-                # interest land on the same fund.
-                inst = conn.execute(
-                    "SELECT id FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
-                    "AND isin IS NULL AND ticker IS NULL",
-                    (kind, inst_name),
-                ).fetchone()
-            if inst is None:
-                inst_id = int(
-                    conn.execute(
-                        """
-                        INSERT INTO instruments (kind, isin, ticker, exchange, name, currency)
-                        VALUES (?, ?, ?, ?, ?, 'INR')
-                        """,
-                        (
-                            kind,
-                            body.isin.upper() if body.isin else None,
-                            body.ticker.upper() if body.ticker else None,
-                            "NSE" if kind in ("equity", "etf", "sgb") else None,
-                            inst_name,
-                        ),
-                    ).lastrowid
-                )
-            else:
-                inst_id = int(inst["id"])
+                inst = None
+                if body.isin:
+                    inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (body.isin.upper(),)).fetchone()
+                if inst is None and body.ticker:
+                    inst = conn.execute(
+                        "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
+                        (body.ticker.upper(), kind),
+                    ).fetchone()
+                if inst is None and not body.isin and not body.ticker:
+                    # Manual EPF/PPF/custom entries have no ISIN or ticker; reuse the same
+                    # unnamed-identifier instrument by kind and name so later contributions and
+                    # interest land on the same fund.
+                    inst = conn.execute(
+                        "SELECT id FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
+                        "AND isin IS NULL AND ticker IS NULL",
+                        (kind, inst_name),
+                    ).fetchone()
+                if inst is None:
+                    inst_id = int(
+                        conn.execute(
+                            """
+                            INSERT INTO instruments (kind, isin, ticker, exchange, name, currency)
+                            VALUES (?, ?, ?, ?, ?, 'INR')
+                            """,
+                            (
+                                kind,
+                                body.isin.upper() if body.isin else None,
+                                body.ticker.upper() if body.ticker else None,
+                                "NSE" if kind in ("equity", "etf", "sgb") else None,
+                                inst_name,
+                            ),
+                        ).lastrowid
+                    )
+                else:
+                    inst_id = int(inst["id"])
 
             before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
-                None if body.confirm_shortfall else unmatched_units_by_key(conn, [inst_id])
+                None
+                if body.confirm_shortfall and kind != "nps"
+                else unmatched_units_by_key(conn, [inst_id])
             )
             ev_id = insert_manual_event(
                 conn,
@@ -1102,6 +1191,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 check_new_shortfalls(conn, [inst_id], before_unmatched)
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     schedule_price_refresh_if_needed(cfg, conn)
     return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
 

@@ -781,3 +781,55 @@ def test_random_imports_and_undos_add_up_per_person(tmp_path: Path) -> None:
                 expected = sum((files[i][4] for i in active if files[i][2] == pan), Decimal("0"))
                 assert units(conn, HDFC, pan) == expected
         conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# NPS PRAN is a real number: another PAN is refused and the PRAN stays masked
+# --------------------------------------------------------------------------------------
+
+
+def test_nps_pran_held_by_another_pan_is_refused_and_stays_masked(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    pran = "110000000041"
+    header = (
+        "account,pran,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,"
+        "fees,scheme_code,pension_fund_manager,asset_class,nps_tier,employee_amount,"
+        "employer_amount,voluntary_amount\n"
+    )
+
+    def nps_csv(pan: str, qty: str, day: str) -> bytes:
+        row = (
+            f"{pran},,{pan},nps,,,SBI NPS Scheme E Tier I,BUY,{day},{qty},20,{Decimal(qty) * 20},0,"
+            "SM001003,SBI Pension Funds,E,I,1000,800,200\n"
+        )
+        return (header + row).encode()
+
+    first = nps_csv(PAN, "100", "2025-04-10")
+    import_file(conn, cfg, first, "asha-nps.csv", pan=PAN)
+    assert active_accounts(conn)[0][1] == "nps"
+    assert active_accounts(conn)[0][4] == PAN
+    before = counts(conn)
+
+    second = nps_csv(OTHER_PAN, "50", "2025-05-10")
+    with pytest.raises(IngestionError) as exc:
+        preview_import(conn, second, "ravi-nps.csv")
+    msg = str(exc.value)
+    assert (
+        "Account NPS Tier I · ******0041 belongs to PAN ******234F, "
+        "but the file names PAN ******111Q."
+    ) in msg
+    assert pran not in msg
+    assert PAN not in msg and OTHER_PAN not in msg
+    with client_for(cfg, conn) as client:
+        r = client.post(
+            "/api/imports/preview",
+            files={"file": ("ravi-nps.csv", second, "text/csv")},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 400, r.text
+        assert pran not in r.text
+        assert "NPS Tier I · ******0041" in r.text
+    assert counts(conn) == before
+    assert len(active_accounts(conn)) == 1
+    assert active_accounts(conn)[0][4] == PAN
+    conn.close()

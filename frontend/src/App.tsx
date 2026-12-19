@@ -886,6 +886,7 @@ export const App: React.FC = () => {
               onBulkDeleteEvents={handleBulkDeleteEvents}
               onRemoveInstrument={handleRemoveInstrument}
               summary={holdingsSummary}
+              onDataChanged={refreshData}
             />
           )}
 

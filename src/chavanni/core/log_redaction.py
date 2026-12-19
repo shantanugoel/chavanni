@@ -31,9 +31,55 @@ _PAN_SHAPED = re.compile(
 )
 
 
+# PRANs are 12 alphanumeric characters. A number shape alone is never enough: 12-digit fund
+# folios and timestamps look the same. Mask a token only after the word PRAN, or when it is one
+# of the PRANs the app knows from the database (`register_known_pran`).
+_CONTEXT_PRAN = re.compile(
+    r"(?i)\bpran\b(?:\s+(?:is|number|no\.?|id))?[\s:=#\-]*"
+    r"((?:[A-Za-z0-9][ .\-]?){11}[A-Za-z0-9])(?![A-Za-z0-9])"
+)
 # An MCP Bearer token: `chv_` plus URL-safe base64 characters.
 _MCP_TOKEN = re.compile(r"chv_[A-Za-z0-9_-]+")
 TOKEN_MASK = "chv_***"
+_PRAN_CHARS = frozenset(string.ascii_letters + string.digits + " .-")
+_KNOWN_PRANS: set[str] = set()
+
+
+def register_known_pran(value: object) -> None:
+    """Remember a PRAN from the database so logs mask it even without the word PRAN."""
+    text = "".join(str(value or "").split()).upper()
+    if len(text) == 12 and text.isascii() and text.isalnum():
+        _KNOWN_PRANS.add(text)
+
+
+def register_known_prans(values: object) -> None:
+    for value in values or ():  # type: ignore[union-attr]
+        register_known_pran(value)
+
+
+def _compact_pran(text: str) -> str:
+    return re.sub(r"[ .-]", "", text).upper()
+
+
+def _mask_pran_match(match: re.Match[str]) -> str:
+    return "******" + _compact_pran(match.group(0))[-4:]
+
+
+def _mask_context_pran_match(match: re.Match[str]) -> str:
+    token = match.group(1)
+    prefix = match.group(0)[: match.start(1) - match.start(0)]
+    return prefix + "******" + _compact_pran(token)[-4:]
+
+
+def _known_pran_pattern() -> re.Pattern[str] | None:
+    if not _KNOWN_PRANS:
+        return None
+    pieces = []
+    for pran in sorted(_KNOWN_PRANS):
+        pieces.append(r"[ .\-]?".join(re.escape(ch) for ch in pran))
+    return re.compile(
+        r"(?i)(?<![A-Za-z0-9])(?:" + "|".join(pieces) + r")(?![A-Za-z0-9])"
+    )
 
 
 def _mask(match: re.Match[str]) -> str:
@@ -298,11 +344,11 @@ _PAN_EXAMPLE = re.compile(
 )
 
 
-def redact_pans_keep_example(text: str) -> str:
-    """Mask PAN-shaped text but keep the make-up example PAN in validation messages."""
+def redact_text_keep_example(text: str) -> str:
+    """`redact_text`, but keep the made-up example PAN in validation messages."""
     marker = "\x00CHAVANNI_PAN_EXAMPLE\x00"
     protected = _PAN_EXAMPLE.sub(lambda m: m.group(1) + marker, text)
-    return redact_pans(protected).replace(marker, "ABCDE1234F")
+    return redact_text(protected).replace(marker, "ABCDE1234F")
 
 
 def redact_secrets(text: str) -> str:
@@ -323,9 +369,63 @@ def redact_secrets(text: str) -> str:
     )
 
 
+def redact_prans(text: str, *, known_prans: object | None = None) -> str:
+    """Mask PRANs named after the word PRAN or registered from the database.
+
+    A bare 12-digit token that is neither after "PRAN" nor a known PRAN is left alone (fund
+    folios, timestamps and reference numbers are not PRANs).
+    """
+    if known_prans is not None:
+        saved = set(_KNOWN_PRANS)
+        _KNOWN_PRANS.clear()
+        register_known_prans(known_prans)
+        try:
+            out = redact_prans(text)
+        finally:
+            _KNOWN_PRANS.clear()
+            _KNOWN_PRANS.update(saved)
+        return out
+    known_pattern = _known_pran_pattern()
+    lower = text.lower()
+    if known_pattern is None and "pran" not in lower:
+        return text
+    if "%" in text and ("pran" in lower or known_pattern is not None):
+        out = _mask_spans(
+            text,
+            _CONTEXT_PRAN,
+            _mask_context_pran_match,
+            need_decode=True,
+            allowed_decode_chars=_PRAN_CHARS,
+        )
+        if known_pattern is not None:
+            out = _mask_spans(
+                out,
+                known_pattern,
+                _mask_pran_match,
+                need_decode=True,
+                allowed_decode_chars=_PRAN_CHARS,
+            )
+        return out
+    if "pran" in lower:
+        text = _mask_spans(
+            text,
+            _CONTEXT_PRAN,
+            _mask_context_pran_match,
+            need_decode=False,
+        )
+    if known_pattern is not None:
+        text = _mask_spans(
+            text,
+            known_pattern,
+            _mask_pran_match,
+            need_decode=False,
+        )
+    return text
+
+
 def redact_text(text: str) -> str:
-    """Everything the log filter hides: MCP tokens first, then PAN-shaped text."""
-    return redact_pans(redact_secrets(text))
+    """Everything the log filter hides: MCP tokens, PAN-shaped text and PRAN-shaped text."""
+    return redact_prans(redact_pans(redact_secrets(text)))
 
 
 def _redact_value(value: Any) -> Any:
@@ -358,7 +458,25 @@ class PanRedactingFilter(logging.Filter):
         args = record.args
         if isinstance(args, tuple):
             # Keep the tuple shape: uvicorn's access formatter unpacks exactly five arguments.
-            record.args = tuple(_redact_value(a) for a in args)
+            redacted_args = [_redact_value(a) for a in args]
+            if isinstance(record.msg, str):
+                # The context word and the value can arrive as separate logging arguments
+                # ("PRAN is %s"): mask a 12-character token that sits right after that context.
+                arg_idx = 0
+                for match in re.finditer(r"%(?:\([^)]+\))?[sdr]", record.msg):
+                    if arg_idx >= len(redacted_args):
+                        break
+                    if re.search(
+                        r"(?i)\bpran\b(?:\s+(?:is|number|no\.?|id))?[\s:=#\-]*$",
+                        record.msg[: match.start()],
+                    ):
+                        val = redacted_args[arg_idx]
+                        if isinstance(val, str):
+                            token = val.strip()
+                            if len(token) == 12 and token.isascii() and token.isalnum():
+                                redacted_args[arg_idx] = "******" + token[-4:].upper()
+                    arg_idx += 1
+            record.args = tuple(redacted_args)
         elif isinstance(args, dict):
             record.args = {k: _redact_value(v) for k, v in args.items()}
         if record.exc_info and not record.exc_text:

@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
@@ -86,7 +87,7 @@ from chavanni.core.ledger.user_actions import (
 from chavanni.core.ledger_export import (
     commit_ledger_export,
 )
-from chavanni.core.log_redaction import redact_pans_keep_example
+from chavanni.core.log_redaction import redact_text_keep_example
 from chavanni.core.secrets import mask_pan
 
 
@@ -152,13 +153,44 @@ def _upsert_account(
 def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
     row = _find_existing_instrument(conn, inst)
     if row is not None:
+        if inst.kind == "nps":
+            from chavanni.core.nps import nps_details_from_metadata
+
+            wanted = nps_details_from_metadata(inst.metadata, ticker=inst.ticker, amc=inst.amc)
+            try:
+                existing_meta = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                existing_meta = {}
+            existing = nps_details_from_metadata(
+                existing_meta if isinstance(existing_meta, dict) else {},
+                ticker=row["ticker"],
+                amc=row["amc"],
+            )
+            if (
+                wanted is not None
+                and existing is not None
+                and (
+                    existing.pension_fund_manager.strip().casefold()
+                    != wanted.pension_fund_manager.strip().casefold()
+                    or (
+                        existing.asset_class
+                        and wanted.asset_class
+                        and existing.asset_class != wanted.asset_class
+                    )
+                )
+            ):
+                raise IngestionError(
+                    f"Scheme {wanted.scheme_code} is already recorded with pension fund manager "
+                    f"'{existing.pension_fund_manager}' and asset class "
+                    f"'{existing.asset_class or 'unknown'}'; the import's manager/class does not match."
+                )
         return int(row["id"])
     cur = conn.execute(
         """
         INSERT INTO instruments (
             kind, isin, amfi_code, ticker, exchange, name, amc,
-            category, sub_category, plan_type, option_type, currency
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            category, sub_category, plan_type, option_type, currency, metadata
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             inst.kind,
@@ -173,6 +205,7 @@ def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
             inst.plan_type,
             inst.option_type,
             inst.currency,
+            json.dumps(inst.metadata or {}, sort_keys=True),
         ),
     )
     return int(cur.lastrowid)
@@ -362,7 +395,7 @@ def prepare_commit(
         conflict_resolutions=resolutions,
     )
     if blockers:
-        raise CommitBlockedError([redact_pans_keep_example(m) for m in blockers])
+        raise CommitBlockedError([redact_text_keep_example(m) for m in blockers])
     for acc_k, pan_val in confirmations.items():
         if not PAN_RE.match(pan_val):
             raise IngestionError(
@@ -548,7 +581,8 @@ def _import_transaction(
     for acc in preview.accounts:
         pan = confirmations.get(acc.account_key) or acc.detected_pan
         if pan and not PAN_RE.match(pan):
-            raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {acc.external_id}.")
+            label = format_account_label(acc.institution, acc.external_id, acc.kind)
+            raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {label}.")
         if pan:
             _upsert_pan(conn, pan, now)
         if acc.account_key in overrides:
@@ -561,6 +595,10 @@ def _import_transaction(
                 )
         else:
             acc_id = _upsert_account(conn, acc, pan, now, preview.source_kind)
+        if acc.kind == "nps":
+            from chavanni.core.log_redaction import register_known_pran
+
+            register_known_pran(acc.external_id)
         acc_row = conn.execute(
             "SELECT owner_pan, kind, institution, external_id FROM accounts WHERE id = ?",
             (acc_id,),
@@ -703,7 +741,7 @@ def _import_transaction(
         # account map because this transaction may have just upserted new accounts.
         fresh_accounts = load_accounts(conn)
         labels = {
-            aid: f"{acc.institution} · {acc.external_id}"
+            aid: format_account_label(acc.institution, acc.external_id, acc.kind)
             for aid, acc in fresh_accounts.items()
         }
         pre_live = LiveState(
@@ -1039,6 +1077,9 @@ def _import_transaction(
         if match is not None and match.settled > Decimal("0"):
             settled_events += 1
 
+    if not dry_run:
+        _validate_committed_nps(conn, inserted_event_ids, replaced_ids)
+
     if record and not dry_run:
         _store_skipped_conflict_decisions(
             conn,
@@ -1086,6 +1127,112 @@ def _import_transaction(
         inserted_event_ids=inserted_event_ids,
         stored_settlements=stored_settlements,
     )
+
+def _validate_committed_nps(
+    conn: sqlite3.Connection,
+    inserted_event_ids: Mapping[int, int],
+    replaced_ids: frozenset[int] = frozenset(),
+) -> None:
+    """Refuse an import that leaves an NPS scheme change it touches half-present.
+
+    Checks only the rows this import inserts and the existing rows of the same scheme changes
+    (plus changes whose rows this import replaces). An odd NPS row already in the ledger that the
+    file does not touch never blocks it.
+    """
+    from chavanni.core.nps import validate_nps_scheme_change_events
+
+    inserted = {int(eid) for eid in inserted_event_ids.values()}
+    if not inserted and not replaced_ids:
+        return
+    rows = conn.execute(
+        """
+        SELECT le.id, le.event_type, le.quantity, le.price, le.amount, le.fees,
+               le.trade_date, le.detail, le.account_id, le.instrument_id,
+               i.kind AS instrument_kind, i.metadata AS instrument_metadata,
+               a.kind AS account_kind, a.owner_pan
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        JOIN instruments i ON i.id = le.instrument_id
+        WHERE le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+          AND (
+              i.kind = 'nps' OR a.kind = 'nps'
+              OR le.detail LIKE '%nps_scheme_change%' OR le.detail LIKE '%nps_charge%'
+          )
+        ORDER BY le.id ASC
+        """
+    ).fetchall()
+
+    def _detail(raw: object) -> dict[str, object]:
+        try:
+            parsed = json.loads(str(raw or "{}"))
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    touched_changes: set[str] = set()
+    for r in rows:
+        if int(r["id"]) not in inserted:
+            continue
+        detail = _detail(r["detail"])
+        if detail.get("nps_scheme_change"):
+            cid = str(detail.get("change_id") or "").strip()
+            if cid:
+                touched_changes.add(cid)
+    if replaced_ids:
+        marks = ",".join("?" for _ in replaced_ids)
+        for r in conn.execute(
+            f"SELECT detail FROM ledger_events WHERE id IN ({marks})",
+            tuple(sorted(replaced_ids)),
+        ):
+            detail = _detail(r["detail"])
+            if detail.get("nps_scheme_change"):
+                cid = str(detail.get("change_id") or "").strip()
+                if cid:
+                    touched_changes.add(cid)
+    if not touched_changes and not inserted:
+        return
+
+    mapped = []
+    for r in rows:
+        detail = _detail(r["detail"])
+        cid = str(detail.get("change_id") or "").strip()
+        if int(r["id"]) not in inserted and cid not in touched_changes:
+            continue
+        tier = None
+        try:
+            meta = json.loads(r["instrument_metadata"] or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        if isinstance(meta, dict) and meta.get("tier"):
+            tier = str(meta["tier"]).upper()
+        mapped.append(
+            {
+                "id": r["id"],
+                "event_type": r["event_type"],
+                "quantity": r["quantity"],
+                "price": r["price"],
+                "amount": r["amount"],
+                "fees": r["fees"],
+                "trade_date": r["trade_date"],
+                "detail": r["detail"],
+                "account_id": r["account_id"],
+                "instrument_id": r["instrument_id"],
+                "owner_pan": r["owner_pan"],
+                "tier": tier,
+                "kind": "nps"
+                if (r["instrument_kind"] == "nps" or r["account_kind"] == "nps")
+                else None,
+            }
+        )
+    try:
+        validate_nps_scheme_change_events(mapped)
+    except ValueError as exc:
+        raise IngestionError(f"Import refused: {exc} Nothing was saved.") from exc
+
 
 def _store_skipped_conflict_decisions(
     conn: sqlite3.Connection,

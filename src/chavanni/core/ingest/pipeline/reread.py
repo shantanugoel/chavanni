@@ -18,9 +18,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 
+from chavanni.core.account_labels import account_label
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
-from chavanni.core.ingest.conflicts import active_ledger_row, incoming_fingerprint
+from chavanni.core.ingest.conflicts import (
+    GENERATED_DETAIL_KEYS,
+    active_ledger_row,
+    incoming_fingerprint,
+)
 from chavanni.core.ingest.models import (
     ImportPreview,
     ImportResult,
@@ -39,6 +44,7 @@ from chavanni.core.ingest.pipeline.undo import (
 )
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.quality import plain_units
+from chavanni.core.nps import nps_change_id
 from chavanni.core.secrets import mask_pan
 
 _FINGERPRINT_TABLES = (
@@ -98,6 +104,8 @@ class RereadContext:
 class _LedgerView:
     units: dict[tuple[int, int], Decimal]
     events: dict[tuple[int, int], tuple[tuple[object, ...], ...]]
+    # What the rows add up to: purchases still held, then purchases sold.
+    lots: dict[tuple[int, int], tuple[tuple[object, ...], ...]]
     snapshots: tuple[tuple[object, ...], ...]
     account_lists: tuple[tuple[object, ...], ...]
     accounts: dict[int, tuple[str | None, str, str, str]]
@@ -107,6 +115,7 @@ class _LedgerView:
     def semantic(self) -> tuple[object, ...]:
         return (
             tuple(sorted((k, v) for k, v in self.events.items())),
+            tuple(sorted((k, v) for k, v in self.lots.items())),
             self.snapshots,
             self.account_lists,
             tuple(sorted(self.units.items())),
@@ -137,7 +146,8 @@ def _event_sig(row: sqlite3.Row) -> tuple[object, ...]:
     except (json.JSONDecodeError, TypeError):
         detail = {}
     if isinstance(detail, dict):
-        detail = {k: v for k, v in detail.items() if k not in ("edited_from_event_id",)}
+        ignored = GENERATED_DETAIL_KEYS | {"edited_from_event_id"}
+        detail = {k: v for k, v in detail.items() if k not in ignored}
     return (
         str(row["event_type"]),
         str(row["trade_date"]),
@@ -151,11 +161,18 @@ def _event_sig(row: sqlite3.Row) -> tuple[object, ...]:
     )
 
 
+def _change_id(row: sqlite3.Row) -> str:
+    try:
+        return nps_change_id(json.loads(str(row["detail"] or "{}")))
+    except (json.JSONDecodeError, TypeError):
+        return ""
+
+
 def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
     ledger = load_ledger(conn)
     rep = replay_lots(ledger)
     events: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
-    for row in conn.execute(
+    rows = conn.execute(
         """
         SELECT * FROM ledger_events le
         WHERE le.event_type != 'REVERSAL'
@@ -164,8 +181,17 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
         """
-    ):
-        events[(int(row["account_id"]), int(row["instrument_id"]))].append(_event_sig(row))
+    ).fetchall()
+    signed = [((int(row["account_id"]), int(row["instrument_id"])), _event_sig(row)) for row in rows]
+    # The id of a scheme change may be new after a re-read, but which rows it pairs decides where
+    # cost and dates go: compare the paired rows instead of the id.
+    paired: dict[str, list[int]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        if cid := _change_id(row):
+            paired[cid].append(i)
+    for i, (key, sig) in enumerate(signed):
+        partners = tuple(sorted(signed[j] for j in paired.get(_change_id(rows[i]), []) if j != i))
+        events[key].append((*sig, partners))
     snapshots = tuple(
         sorted(
             (
@@ -206,8 +232,38 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
     pan_labels = {
         str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
     }
+    # Two equal rows can be paired with different partners, which no comparison of rows shows, so
+    # compare the cost and dates of the replay too.
+    lots: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
+    for lot in rep.open_lots:
+        lots[(lot.account_id, lot.instrument_id)].append(
+            (
+                "held",
+                str(lot.acq_date),
+                "",
+                plain_units(lot.remaining_units),
+                plain_units(lot.remaining_cost),
+                plain_units(lot.remaining_fees),
+                lot.cost_known,
+                lot.acquired_known,
+            )
+        )
+    for sold in rep.closed_matches:
+        lots[(sold.account_id, sold.instrument_id)].append(
+            (
+                "sold",
+                str(sold.acq_date),
+                str(sold.sell_date),
+                plain_units(sold.units),
+                plain_units(sold.cost_amount),
+                plain_units(sold.allocated_acq_fees),
+                sold.cost_known,
+                sold.acquired_known,
+            )
+        )
     return _LedgerView(
         units=dict(rep.units_by_acc_inst),
+        lots={k: tuple(sorted(v)) for k, v in lots.items()},
         # Sorted: the ids of the rows, and so their order, change with every re-read.
         events={k: tuple(sorted(v)) for k, v in events.items()},
         snapshots=snapshots,
@@ -222,10 +278,10 @@ def _account_instrument_text(
     conn: sqlite3.Connection, account_id: int, instrument_id: int
 ) -> tuple[str, str]:
     acc = conn.execute(
-        "SELECT institution, external_id FROM accounts WHERE id = ?", (account_id,)
+        "SELECT institution, external_id, kind FROM accounts WHERE id = ?", (account_id,)
     ).fetchone()
     inst = conn.execute("SELECT name FROM instruments WHERE id = ?", (instrument_id,)).fetchone()
-    account = f"{acc['institution']} · {acc['external_id']}" if acc else f"account #{account_id}"
+    account = account_label(acc["institution"], acc["external_id"], acc["kind"]) if acc else f"account #{account_id}"
     instrument = str(inst["name"]) if inst else f"instrument #{instrument_id}"
     return instrument, account
 
@@ -305,11 +361,13 @@ def _deletions_at_risk(
 
 def _rows(view: _LedgerView) -> Counter[tuple[object, ...]]:
     """The active rows without their details, which a newer parser can add to."""
-    return Counter((*key, *row[:-1]) for key, rows in view.events.items() for row in rows)
+    return Counter((*key, *row[:-2]) for key, rows in view.events.items() for row in rows)
 
 
 def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingChange, ...]:
-    keys = set(before.units) | set(after.units) | set(before.events) | set(after.events)
+    keys: set[tuple[int, int]] = set()
+    for view in (before, after):
+        keys |= view.units.keys() | view.events.keys() | view.lots.keys()
     changes: list[HoldingChange] = []
     for account_id, instrument_id in keys:
         units_before = before.units.get((account_id, instrument_id), Decimal("0"))
@@ -318,12 +376,14 @@ def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingCh
             units_before == units_after
             and before.events.get((account_id, instrument_id), ())
             == after.events.get((account_id, instrument_id), ())
+            and before.lots.get((account_id, instrument_id), ())
+            == after.lots.get((account_id, instrument_id), ())
         ):
             continue
         meta = after.accounts.get(account_id) or before.accounts.get(account_id)
         pan = meta[0] if meta else None
         if meta:
-            account = f"{meta[2]} · {meta[3]}"
+            account = account_label(meta[2], meta[3], meta[1])
         else:
             account = f"account #{account_id}"
         name = after.instruments.get(instrument_id) or before.instruments.get(

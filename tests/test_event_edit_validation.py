@@ -739,7 +739,7 @@ def test_all_seed_buy_sell_events_accept_own_values_as_noop(demo) -> None:
         ORDER BY le.id
         """
     ).fetchall()
-    assert len(rows) == 99
+    assert len(rows) == 104
     api_events = {e["id"]: e for e in client.get("/api/events?limit=5000").json()}
     before = _rows(conn)
     for row in rows:

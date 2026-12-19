@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.export_format import (
@@ -80,7 +81,7 @@ from chavanni.core.ledger_export import (
     is_export_zip,
     parse_ledger_export,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text
 from chavanni.core.secrets import get_secret, list_secret_names
 from chavanni.core.tax.bonus_stripping import statement_bonus_preview_messages
 
@@ -354,7 +355,7 @@ def preview_statement(
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
         inst = parsed.instruments[ev.instrument_key]
-        acc_label = f"{acc.institution} · {acc.external_id}"
+        acc_label = format_account_label(acc.institution, acc.external_id, acc.kind)
 
         if ev.account_key in secondary_joint_keys:
             diff_events.append(
@@ -469,7 +470,7 @@ def preview_statement(
                 status = "duplicate"
                 held_id = int(crow["id"])
                 covering_duplicate = True
-                reason = (
+                reason = redact_text(
                     f"Same transaction in covering folio {crow['institution']} · "
                     f"{crow['external_id']} (#{crow['id']})"
                 )
@@ -507,7 +508,7 @@ def preview_statement(
                 crow = crows[0]
                 status = "conflict"
                 conflicting_id = int(crow["id"])
-                other_lbl = f"{crow['institution']} · {crow['external_id']}"
+                other_lbl = redact_text(f"{crow['institution']} · {crow['external_id']}")
                 reason = (
                     f"Cross-source match in {other_lbl} (#{crow['id']} on {crow['trade_date']}: "
                     f"{crow['quantity']} units, ₹{crow['amount']})"
@@ -628,25 +629,25 @@ def preview_statement(
     safe_diff_events = [
         dataclasses.replace(
             d,
-            reason=redact_pans(d.reason),
-            instrument_name=redact_pans(d.instrument_name),
-            account_label=redact_pans(d.account_label),
+            reason=redact_text(d.reason),
+            instrument_name=redact_text(d.instrument_name),
+            account_label=redact_text(d.account_label),
         )
         for d in diff_events
     ]
     safe_groups = [
         dataclasses.replace(
             g,
-            instrument_name=redact_pans(g.instrument_name),
-            reason=redact_pans(g.reason),
+            instrument_name=redact_text(g.instrument_name),
+            reason=redact_text(g.reason),
         )
         for g in depository_groups
     ]
     safe_settled = [
         dataclasses.replace(
             st,
-            reason=redact_pans(st.reason),
-            account_label=redact_pans(st.account_label),
+            reason=redact_text(st.reason),
+            account_label=redact_text(st.account_label),
         )
         for st in settled_depository
     ]
@@ -662,7 +663,7 @@ def preview_statement(
         unconfirmed_accounts=unconfirmed,
         diff_events=safe_diff_events,
         snapshots=filtered_snapshots,
-        warnings=[redact_pans(w) for w in warnings],
+        warnings=[redact_text(w) for w in warnings],
         settled_depository=safe_settled,
         depository_groups=safe_groups,
         account_overrides=dict(overrides),
@@ -1065,7 +1066,7 @@ def _preview_depository_groups(
                 for eid, ev in after_open.items():
                     acc = ledger_obj.accounts.get(ev.account_id)
                     inst_obj = ledger_obj.instruments.get(ev.instrument_id)
-                    label = f"{acc.institution} · {acc.external_id}" if acc else "account"
+                    label = format_account_label(acc.institution, acc.external_id, acc.kind) if acc else "account"
                     name = inst_obj.name if inst_obj else "holding"
                     q = ev.statement_units or ZERO_DEC
                     explained = ev.statement_explained or ZERO_DEC

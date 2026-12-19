@@ -38,6 +38,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.ledger.models import ZERO, Account, Ledger, LedgerEvent
 from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, COST_KNOWN_KEY
 
@@ -570,4 +571,4 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
 
 def _label(ledger: Ledger, account_id: int) -> str:
     acc = ledger.accounts[account_id]
-    return f"{acc.institution} · {acc.external_id}"
+    return format_account_label(acc.institution, acc.external_id, acc.kind)
