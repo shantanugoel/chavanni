@@ -87,6 +87,123 @@ def manual_account_identity(
     return acc_kind, inst, ext_acc
 
 
+def manual_entry_account(
+    *,
+    pan: str,
+    inst_kind: str,
+    institution: str,
+    external_id: str | None,
+    nps_tier: str | None = None,
+) -> ParsedAccount:
+    """The parsed account identity of a manual entry, built like a Chavanni CSV row."""
+    clean_pan = str(pan or "").strip().upper()
+    acc_kind, inst, ext = manual_account_identity(
+        pan=clean_pan or None,
+        account=external_id or "",
+        inst_kind=inst_kind,
+        institution=institution,
+        nps_tier=nps_tier,
+    )
+    return ParsedAccount(
+        account_key=f"{account_key(acc_kind, inst, ext)}@{clean_pan}",
+        kind=acc_kind,
+        institution=inst,
+        external_id=ext,
+        detected_pan=clean_pan or None,
+    )
+
+
+def resolve_manual_account(
+    conn: sqlite3.Connection,
+    *,
+    pan: str,
+    inst_kind: str,
+    institution: str,
+    external_id: str | None,
+    nps_tier: str | None = None,
+    file_isins: object = None,
+    now: str,
+    create: bool = True,
+) -> tuple[ParsedAccount, object | None]:
+    """Resolve (and by default create) the account of a manual entry by the file rule.
+
+    Built on `manual_account_identity()` and `resolve_account()`, so every manual writer (trades,
+    EPF, PPF, NPS, SGB, bonds, etc.) follows the same made-up-name, real-number, joint-holder and
+    owner-changed rules as files. A real mutual-fund folio account already on record is matched
+    for kind `mutual_fund` even though manual fund rows otherwise use a demat account like a
+    Chavanni CSV row.
+    """
+    clean_pan = str(pan or "").strip().upper()
+    if not clean_pan:
+        raise IngestionError("A PAN is required for a manual entry.")
+    acc = manual_entry_account(
+        pan=clean_pan,
+        inst_kind=inst_kind,
+        institution=institution,
+        external_id=external_id,
+        nps_tier=nps_tier,
+    )
+    if acc.kind == "nps":
+        from chavanni.core.log_redaction import register_known_pran
+
+        register_known_pran(acc.external_id)
+    if (
+        acc.kind == "demat"
+        and inst_kind.strip().lower() == "mutual_fund"
+        and external_id
+    ):
+        folio_ext = normalize_folio(external_id)
+        folio = ParsedAccount(
+            account_key=f"{account_key('mf_folio', acc.institution, folio_ext)}@{clean_pan}",
+            kind="mf_folio",
+            institution=acc.institution,
+            external_id=folio_ext,
+            detected_pan=clean_pan,
+        )
+        if (
+            find_existing_account(
+                conn, folio, person_pan=clean_pan, file_isins=file_isins
+            )
+            is not None
+        ):
+            acc = folio
+    resolved, row = resolve_account(
+        conn, acc, clean_pan, source_kind="manual", file_isins=file_isins
+    )
+    if row is None:
+        if not create:
+            return resolved, None
+        cur = conn.execute(
+            """
+            INSERT INTO accounts (
+                kind, institution, external_id, owner_pan, holding_pattern,
+                owner_confirmed_at, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
+            """,
+            (
+                resolved.kind,
+                resolved.institution,
+                resolved.external_id,
+                clean_pan,
+                resolved.holding_pattern or "single",
+                now,
+                now,
+            ),
+        )
+        row = conn.execute(
+            "SELECT * FROM accounts WHERE id = ?", (int(cur.lastrowid),)
+        ).fetchone()
+    elif row["owner_pan"] is None and create:
+        conn.execute(
+            "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
+            (clean_pan, now, int(row["id"])),
+        )
+        row = conn.execute(
+            "SELECT * FROM accounts WHERE id = ?", (int(row["id"]),)
+        ).fetchone()
+    return resolved, row
+
+
 def merge_folio_account(
     prev: ParsedAccount,
     *,
@@ -268,7 +385,7 @@ def _find_folio_account(
 ) -> object | None:
     parts = folio_parts(acc.external_id)
     amc_tok = amc_first_token(acc.institution)
-    generic_amcs = {"mutual fund", "unknown", ""}
+    generic_amcs = {"mutual fund", "unknown", "", "manual"}
     is_acc_generic = acc.institution.strip().lower() in generic_amcs
     file_prefixes = _fund_prefixes(file_isins)
     wanted_pan = (person_pan or acc.detected_pan or "").upper() or None

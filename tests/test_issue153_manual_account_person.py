@@ -1,0 +1,819 @@
+"""Issue #153: manual entries follow the same account rule as files.
+
+All names, PANs, PRANs and statements here are made up.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import random
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from casparser.enums import CASFileType, FileType
+from casparser.types import (
+    CASData,
+    DematAccount,
+    DematOwner,
+    Equity,
+    Folio,
+    InvestorInfo,
+    NSDLCASData,
+    Scheme,
+    SchemeValuation,
+    StatementPeriod,
+)
+from fastapi.testclient import TestClient
+
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.ingest.pipeline import (
+    commit_import,
+    preview_import,
+    reverse_import,
+)
+from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
+from chavanni.core.ledger_export import export_ledger_archive
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
+
+PAN = "ABCDE1234F"
+OTHER_PAN = "QQQQQ1111Q"
+SAME_LAST_PAN = "QQQQQ1234F"  # privacy-scan: allow
+SAME_LAST_PAN_2 = "ZZZZZ1234F"  # privacy-scan: allow
+PRAN = "110000000041"
+OTHER_PRAN = "220000000087"
+HDFC = "INE040A01034"
+FUND_ISIN = "INF879O01027"
+HDFC_FUND_ISIN = "INF179K01XQ0"
+ORIGIN = {"Origin": "https://localhost"}
+CHAVANNI_HEADER = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+
+
+def setup(path: Path) -> tuple[Config, object]:
+    cfg = Config.load(data_dir=path / "data", config_dir=path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    return cfg, connect_rw(cfg.db_path)
+
+
+def client_for(cfg: Config, conn) -> TestClient:
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    return client
+
+
+def chavanni(*rows: tuple[str, ...], header: str = CHAVANNI_HEADER) -> bytes:
+    return header.encode() + b"".join(
+        (",".join(str(x) for x in row) + "\n").encode() for row in rows
+    )
+
+
+def equity_row(
+    account: str,
+    pan: str,
+    quantity: str,
+    day: str,
+    *,
+    institution: str | None = None,
+    kind: str = "equity",
+    isin: str = HDFC,
+    ticker: str = "HDFCBANK",
+    name: str = "HDFC Bank Ltd",
+    event_type: str = "BUY",
+) -> tuple[str, ...]:
+    amount = str(Decimal(quantity) * Decimal("100"))
+    row = [account, pan, kind, isin, ticker, name, event_type, day, quantity, "100", amount, "0"]
+    if institution is not None:
+        row.append(institution)
+    return tuple(row)
+
+
+def csv_header(institution: bool = False) -> str:
+    return CHAVANNI_HEADER.strip() + (",institution\n" if institution else "\n")
+
+
+def import_file(conn, cfg, raw: bytes, name: str, *, pan: str | None = None, cas_model=None):
+    ctx = (
+        patch(
+            "chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf",
+            return_value=cas_model,
+        )
+        if cas_model is not None
+        else contextlib.nullcontext()
+    )
+    with ctx:
+        prev = preview_import(conn, raw, name)
+        confirmations: dict[str, str] = {}
+        for u in prev.unconfirmed_accounts:
+            if pan:
+                confirmations[u.account_key] = pan
+        answers = {g.group_key: "add" for g in prev.depository_groups if g.needs_answer}
+        result = commit_import(
+            conn,
+            cfg,
+            prev,
+            raw,
+            pan_confirmations=confirmations,
+            depository_answers=answers or None,
+        )
+    return prev, result
+
+
+def units(conn, isin: str = HDFC, pan: str | None = None) -> Decimal:
+    ledger = load_ledger(conn)
+    rep = replay_lots(ledger)
+    return sum(
+        (h.units for h in compute_holdings(ledger, rep, pan=pan) if h.isin == isin),
+        Decimal("0"),
+    )
+
+
+def active_accounts(conn) -> list[tuple[int, str, str, str, str | None]]:
+    return [
+        (int(r["id"]), r["kind"], r["institution"], r["external_id"], r["owner_pan"])
+        for r in conn.execute(
+            "SELECT id, kind, institution, external_id, owner_pan FROM accounts "
+            "WHERE status = 'active' ORDER BY id"
+        )
+    ]
+
+
+def counts(conn) -> tuple[int, int, int]:
+    return (
+        conn.execute("SELECT count(*) FROM accounts").fetchone()[0],
+        conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0],
+        conn.execute("SELECT count(*) FROM import_files").fetchone()[0],
+    )
+
+
+def manual(client: TestClient, **overrides: object):
+    body: dict[str, object] = {
+        "pan": PAN,
+        "account_institution": "Manual",
+        "account_external_id": "HOME-1",
+        "kind": "equity",
+        "isin": HDFC,
+        "ticker": "HDFCBANK",
+        "name": "HDFC Bank Ltd",
+        "event_type": "BUY",
+        "trade_date": "2026-04-10",
+        "quantity": "10",
+        "price": "100",
+        "amount": "1000.00",
+        "fees": "0",
+    }
+    body.update(overrides)
+    for key in list(body):
+        if body[key] is None:
+            body.pop(key)
+    return client.post("/api/manual-events", json=body, headers=ORIGIN)
+
+
+def _summary_cas(day: str, folio: str, units_qty: int, *, pan: str, isin: str = FUND_ISIN) -> CASData:
+    close = Decimal(units_qty)
+    scheme = Scheme(
+        scheme="Made Up Fund - Direct Plan - Growth",
+        rta_code="PP001",
+        rta="CAMS",
+        isin=isin,
+        amfi="122639",
+        open=Decimal("0"),
+        close=close,
+        close_calculated=close,
+        valuation=SchemeValuation(
+            date=day,
+            nav=Decimal("88"),
+            cost=Decimal(units_qty * 80),
+            value=close * Decimal("88"),
+        ),
+        transactions=[],
+    )
+    return CASData(
+        statement_period=StatementPeriod(**{"from": "2025-01-01", "to": day}),
+        investor_info=InvestorInfo(
+            name="Aarav Sharma", email="a@example.com", address="Bengaluru", mobile="9999999999"
+        ),
+        cas_type=CASFileType.SUMMARY,
+        file_type=FileType.CAMS,
+        folios=[
+            Folio(
+                folio=folio,
+                amc="PPFAS Mutual Fund",
+                name="Aarav Sharma",
+                PAN=pan,
+                schemes=[scheme],
+            )
+        ],
+    )
+
+
+def _demat_cas(day: str, *, bo_id: str, owners: list[DematOwner], shares: int) -> NSDLCASData:
+    return NSDLCASData(
+        statement_period=StatementPeriod(**{"from": "2025-01-01", "to": day}),
+        investor_info=InvestorInfo(
+            name="Aarav Sharma", email="a@example.com", address="Bengaluru", mobile="9999999999"
+        ),
+        file_type=FileType.CDSL,
+        accounts=[
+            DematAccount(
+                name="Zerodha Broking",
+                type="CDSL Demat Account",
+                dp_id=bo_id[:8],
+                client_id=bo_id[8:],
+                folios=1,
+                balance=Decimal(shares) * Decimal("1780"),
+                owners=owners,
+                equities=[
+                    Equity(
+                        name="HDFC Bank Ltd",
+                        isin=HDFC,
+                        num_shares=Decimal(shares),
+                        price=Decimal("1780"),
+                        value=Decimal(shares) * Decimal("1780"),
+                        symbol="HDFCBANK",
+                        exchange="NSE",
+                    )
+                ],
+                mutual_funds=[],
+                bonds=[],
+            )
+        ],
+    )
+
+
+# --------------------------------------------------------------------------------------
+# The issue example and the same last four characters
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_manual_entry_same_account_name_gives_each_person_their_own(
+    tmp_path: Path, order: tuple[int, int]
+) -> None:
+    cfg, conn = setup(tmp_path)
+    entries = [
+        ("pan-1", {"pan": PAN, "quantity": "10", "amount": "1000"}),
+        ("pan-2", {"pan": OTHER_PAN, "quantity": "4", "amount": "400"}),
+    ]
+    with client_for(cfg, conn) as client:
+        answers = []
+        for idx in order:
+            _, body = entries[idx]
+            r = manual(client, **body)
+            assert r.status_code == 200, r.text
+            answers.append((idx, r.json()))
+    assert units(conn, HDFC, PAN) == Decimal("10")
+    assert units(conn, HDFC, OTHER_PAN) == Decimal("4")
+    accs = active_accounts(conn)
+    assert len(accs) == 2
+    first_pan = entries[order[0]][1]["pan"]
+    second_pan = entries[order[1]][1]["pan"]
+    assert any(a[3] == "HOME-1" and a[4] == first_pan for a in accs)
+    assert any(a[3] == f"HOME-1-{second_pan[-4:]}" and a[4] == second_pan for a in accs)
+    # The answer says which account was used, including the second person's own account.
+    second = next(body for idx, body in answers if idx == order[1])
+    assert second["account_external_id"] == f"HOME-1-{second_pan[-4:]}"
+    assert "HTTP" not in str(second.get("account_label", ""))
+    assert str(second["account_label"]).endswith(f"HOME-1-{second_pan[-4:]}")
+    conn.close()
+
+
+def test_manual_entry_same_last_four_chars_gets_two_accounts(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with client_for(cfg, conn) as client:
+        r1 = manual(client, pan=PAN, quantity="10", amount="1000")
+        r2 = manual(client, pan=SAME_LAST_PAN, quantity="4", amount="400")
+        assert r1.status_code == 200, r1.text
+        assert r2.status_code == 200, r2.text
+        b1, b2 = r1.json(), r2.json()
+    assert b1["account_id"] != b2["account_id"]
+    assert b1["account_external_id"] != b2["account_external_id"]
+    assert b2["account_external_id"] == "HOME-1-234F"
+    assert units(conn, HDFC, PAN) == Decimal("10")
+    assert units(conn, HDFC, SAME_LAST_PAN) == Decimal("4")
+    assert len(active_accounts(conn)) == 2
+    owners = {a[4] for a in active_accounts(conn)}
+    assert owners == {PAN, SAME_LAST_PAN}
+    conn.close()
+
+
+def test_manual_entry_without_account_name_default_is_per_person(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with client_for(cfg, conn) as client:
+        r1 = manual(client, pan=PAN, account_external_id=None, quantity="10", amount="1000")
+        r2 = manual(
+            client, pan=SAME_LAST_PAN, account_external_id=None, quantity="4", amount="400"
+        )
+        assert r1.status_code == 200, r1.text
+        assert r2.status_code == 200, r2.text
+        b1, b2 = r1.json(), r2.json()
+    assert b1["account_id"] != b2["account_id"]
+    assert b1["account_external_id"] == "MANUAL-234F"
+    assert b2["account_external_id"] != b1["account_external_id"]
+    assert units(conn, HDFC, PAN) == Decimal("10")
+    assert units(conn, HDFC, SAME_LAST_PAN) == Decimal("4")
+    assert len(active_accounts(conn)) == 2
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Every kind of manual entry
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "extra"),
+    [
+        ("equity", {"event_type": "BUY", "quantity": "10", "amount": "1000"}),
+        ("etf", {"event_type": "BUY", "isin": "INF204KB17I5", "ticker": "GOLDBEES", "name": "Gold ETF", "quantity": "10", "amount": "1000"}),
+        ("mutual_fund", {"event_type": "BUY", "isin": FUND_ISIN, "ticker": "PPFAS", "name": "Made Up Fund", "quantity": "10", "amount": "1000"}),
+        ("sgb", {"event_type": "SGB_ISSUE", "isin": "IN0020200195", "ticker": "SGBSEP28VI", "name": "Sovereign Gold Bond", "quantity": "10", "price": "5000", "amount": "50000"}),
+        ("epf", {"event_type": "CONTRIBUTION", "ticker": "", "isin": None, "name": "Employees Provident Fund", "quantity": "1", "price": "1", "amount": "1000"}),
+        ("ppf", {"event_type": "CONTRIBUTION", "ticker": "", "isin": None, "name": "Public Provident Fund", "quantity": "1", "price": "1", "amount": "1000"}),
+        ("custom", {"event_type": "BUY", "ticker": "", "isin": None, "name": "Made Up Bond", "quantity": "10", "amount": "1000"}),
+    ],
+)
+def test_each_manual_kind_uses_resolve_account(tmp_path: Path, kind: str, extra: dict) -> None:
+    cfg, conn = setup(tmp_path)
+    with client_for(cfg, conn) as client:
+        base = {"kind": kind, **extra}
+        if kind in ("epf", "ppf", "custom"):
+            base["account_institution"] = "Manual"
+        r1 = manual(client, **{**base, "pan": PAN, "quantity": extra["quantity"], "amount": extra["amount"]})
+        assert r1.status_code == 200, r1.text
+        r2 = manual(
+            client,
+            **{
+                **base,
+                "pan": OTHER_PAN,
+                "quantity": "4" if extra["quantity"] != "1" else "1",
+                "amount": str(Decimal(extra["amount"]) * Decimal("0.4")),
+            },
+        )
+        assert r2.status_code == 200, r2.text
+        b1, b2 = r1.json(), r2.json()
+    assert b1["account_id"] != b2["account_id"]
+    assert b2["account_external_id"] == f"HOME-1-{OTHER_PAN[-4:]}"
+    owners = {a[4] for a in active_accounts(conn)}
+    assert owners == {PAN, OTHER_PAN}
+    # Each person's rows sit on their own account.
+    for pan, account_id in ((PAN, b1["account_id"]), (OTHER_PAN, b2["account_id"])):
+        rows = conn.execute(
+            "SELECT le.account_id FROM ledger_events le JOIN accounts a ON a.id = le.account_id "
+            "WHERE le.event_type != 'REVERSAL' AND a.owner_pan = ?",
+            (pan,),
+        ).fetchall()
+        assert rows and {int(r[0]) for r in rows} == {int(account_id)}
+    conn.close()
+
+
+def test_manual_nps_entries_follow_pran_owner_rule(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    nps_body = {
+        "kind": "nps",
+        "name": "SBI NPS Scheme E Tier I",
+        "event_type": "BUY",
+        "isin": None,
+        "ticker": None,
+        "scheme_code": "SM001003",
+        "pension_fund_manager": "SBI Pension Funds",
+        "asset_class": "E",
+        "nps_tier": "I",
+        "quantity": "10",
+        "price": "20",
+        "amount": "200",
+    }
+    with client_for(cfg, conn) as client:
+        r1 = manual(client, pan=PAN, pran=PRAN, **nps_body)
+        assert r1.status_code == 200, r1.text
+        before = counts(conn)
+        # Another PAN cannot post to the same PRAN, and gets a masked refusal.
+        r2 = manual(client, pan=OTHER_PAN, pran=PRAN, **nps_body)
+        assert r2.status_code == 400, r2.text
+        detail = r2.json()["detail"]
+        assert "******0041" in detail and "******111Q" in detail
+        assert PRAN not in detail and OTHER_PAN not in detail and PAN not in detail
+        assert counts(conn) == before
+        # A second PRAN for the other person gets their own account.
+        r3 = manual(client, pan=OTHER_PAN, pran=OTHER_PRAN, **nps_body)
+        assert r3.status_code == 200, r3.text
+        assert r3.json()["account_id"] != r1.json()["account_id"]
+        # The NPS endpoints use the same owner check and masked refusal.
+        r4 = client.post(
+            "/api/nps/accounts",
+            json={"pan": OTHER_PAN, "pran": PRAN, "tier": "II"},
+            headers=ORIGIN,
+        )
+        assert r4.status_code == 400, r4.text
+        assert "******0041" in r4.json()["detail"]
+        assert PRAN not in r4.text
+        # Account id from a list: another PAN is refused with a plain message.
+        acc_id = r1.json()["account_id"]
+        r5 = client.post(
+            "/api/nps/contributions",
+            json={
+                "pan": OTHER_PAN,
+                "account_id": acc_id,
+                "scheme_code": "SM001003",
+                "pension_fund_manager": "SBI Pension Funds",
+                "asset_class": "E",
+                "trade_date": "2025-04-10",
+                "quantity": "1",
+                "price": "20",
+                "amount": "20",
+            },
+            headers=ORIGIN,
+        )
+        assert r5.status_code == 400, r5.text
+        assert "belongs to another PAN" in r5.json()["detail"]
+        # Owner was never changed as a side effect.
+        owner = conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (acc_id,)).fetchone()[0]
+        assert owner == PAN
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Joint account and real numbers of another person
+# --------------------------------------------------------------------------------------
+
+
+def test_manual_entry_of_joint_holder_goes_into_joint_account(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    joint = _demat_cas(
+        "2026-04-30",
+        bo_id="1208160012345678",
+        owners=[
+            DematOwner(name="Aarav Sharma", PAN=PAN),
+            DematOwner(name="Meera Sharma", PAN=OTHER_PAN),
+        ],
+        shares=10,
+    )
+    raw = b"%PDF-1.4 joint-manual"
+    import_file(conn, cfg, raw, "joint.pdf", pan=PAN, cas_model=joint)
+    before = active_accounts(conn)
+    assert len(before) == 1
+    with client_for(cfg, conn) as client:
+        r = manual(
+            client,
+            pan=OTHER_PAN,
+            account_institution="CDSL",
+            account_external_id="1208160012345678",
+            quantity="4",
+            amount="400",
+            trade_date="2026-05-10",
+        )
+        assert r.status_code == 200, r.text
+    assert active_accounts(conn) == before
+    assert active_accounts(conn)[0][4] == PAN
+    assert units(conn, HDFC, PAN) == Decimal("14")
+    assert units(conn, HDFC, OTHER_PAN) == Decimal("0")
+    conn.close()
+
+
+@pytest.mark.parametrize("kind", ["demat", "folio", "pran"])
+def test_manual_entry_real_number_of_another_single_holder_is_refused(
+    tmp_path: Path, kind: str
+) -> None:
+    cfg, conn = setup(tmp_path)
+    if kind == "demat":
+        with write_tx(conn):
+            conn.execute(
+                "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Primary', 1, '2026-01-01')",
+                (PAN,),
+            )
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at) "
+                "VALUES ('demat', 'CDSL', '1208160012345678', ?, 'single', '2026-01-01', 'active', '2026-01-01')",
+                (PAN,),
+            )
+        body = {
+            "kind": "equity",
+            "account_institution": "CDSL",
+            "account_external_id": "1208160012345678",
+        }
+        expected_label = "CDSL · 1208160012345678"
+    elif kind == "folio":
+        raw = b"%PDF-1.4 folio-manual"
+        model = _summary_cas("2026-04-30", "12345678/90", 10, pan=PAN)
+        import_file(conn, cfg, raw, "folio.pdf", pan=PAN, cas_model=model)
+        body = {
+            "kind": "mutual_fund",
+            "isin": FUND_ISIN,
+            "ticker": "PPFAS",
+            "name": "Made Up Fund",
+            "account_institution": "PPFAS Mutual Fund",
+            "account_external_id": "12345678/90",
+        }
+        expected_label = "PPFAS Mutual Fund · 12345678/90"
+    else:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Primary', 1, '2026-01-01')",
+                (PAN,),
+            )
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at) "
+                "VALUES ('nps', 'NPS Tier I', ?, ?, 'single', '2026-01-01', 'active', '2026-01-01')",
+                (PRAN, PAN),
+            )
+        body = {
+            "kind": "nps",
+            "pran": PRAN,
+            "name": "SBI NPS Scheme E Tier I",
+            "event_type": "BUY",
+            "isin": None,
+            "ticker": None,
+            "scheme_code": "SM001003",
+            "pension_fund_manager": "SBI Pension Funds",
+            "asset_class": "E",
+            "nps_tier": "I",
+            "quantity": "4",
+            "price": "20",
+            "amount": "80",
+        }
+        expected_label = "NPS Tier I · ******0041"
+    before = counts(conn)
+    with client_for(cfg, conn) as client:
+        payload: dict[str, object] = {
+            "pan": OTHER_PAN,
+            "quantity": "4",
+            "price": "100",
+            "amount": "400",
+            **body,
+        }
+        r = manual(client, **payload)
+        assert r.status_code == 400, r.text
+        detail = r.json()["detail"]
+        assert f"Account {expected_label} belongs to PAN ******234F" in detail
+        assert "******111Q" in detail
+        assert PAN not in detail and OTHER_PAN not in detail
+        assert PRAN not in detail
+    assert counts(conn) == before
+    accounts = active_accounts(conn)
+    assert len(accounts) == 1 and accounts[0][4] == PAN
+    conn.close()
+
+
+def test_manual_folio_with_default_institution_still_refuses_other_pan(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    raw = b"%PDF-1.4 folio-manual-default"
+    model = _summary_cas("2026-04-30", "12345678/90", 10, pan=PAN)
+    import_file(conn, cfg, raw, "folio.pdf", pan=PAN, cas_model=model)
+    before = counts(conn)
+    with client_for(cfg, conn) as client:
+        r = manual(
+            client,
+            pan=OTHER_PAN,
+            kind="mutual_fund",
+            isin=FUND_ISIN,
+            ticker="PPFAS",
+            name="Made Up Fund",
+            account_institution="Manual",
+            account_external_id="12345678/90",
+            quantity="4",
+            amount="400",
+        )
+        assert r.status_code == 400, r.text
+        assert "belongs to PAN ******234F" in r.json()["detail"]
+        assert "******111Q" in r.json()["detail"]
+    assert counts(conn) == before
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# File after manual entry and the other way round, undo, edit/delete
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("file_first", [False, True])
+def test_file_and_manual_entry_same_account_for_same_person(
+    tmp_path: Path, file_first: bool
+) -> None:
+    cfg, conn = setup(tmp_path)
+    raw = chavanni(
+        equity_row("HOME-1", PAN, "10", "2026-04-10", institution="Manual"),
+        header=csv_header(institution=True),
+    )
+    with client_for(cfg, conn) as client:
+        if file_first:
+            import_file(conn, cfg, raw, "asha.csv", pan=PAN)
+            r = manual(client, pan=PAN, account_institution="Manual", quantity="4", amount="400", trade_date="2026-05-10")
+            assert r.status_code == 200, r.text
+        else:
+            r = manual(client, pan=PAN, account_institution="Manual", quantity="4", amount="400", trade_date="2026-05-10")
+            assert r.status_code == 200, r.text
+            import_file(conn, cfg, raw, "asha.csv", pan=PAN)
+    assert len(active_accounts(conn)) == 1
+    assert units(conn, HDFC, PAN) == Decimal("14")
+    assert r.json()["account_id"] == active_accounts(conn)[0][0]
+    conn.close()
+
+
+@pytest.mark.parametrize("file_first", [False, True])
+def test_epf_file_and_manual_entry_same_account_for_same_person(
+    tmp_path: Path, file_first: bool
+) -> None:
+    cfg, conn = setup(tmp_path)
+    raw = chavanni(
+        ("EPF-1", PAN, "epf", "", "", "EPF", "CONTRIBUTION", "2026-04-06", "1", "1", "1000", "0"),
+    )
+    with client_for(cfg, conn) as client:
+        if file_first:
+            import_file(conn, cfg, raw, "epf.csv", pan=PAN)
+            r = manual(
+                client, pan=PAN, kind="epf", account_institution="Manual", account_external_id="EPF-1",
+                ticker="", isin=None, name="EPF", event_type="CONTRIBUTION",
+                quantity="1", price="1", amount="400",
+            )
+            assert r.status_code == 200, r.text
+        else:
+            r = manual(
+                client, pan=PAN, kind="epf", account_institution="Manual", account_external_id="EPF-1",
+                ticker="", isin=None, name="EPF", event_type="CONTRIBUTION",
+                quantity="1", price="1", amount="400",
+            )
+            assert r.status_code == 200, r.text
+            import_file(conn, cfg, raw, "epf.csv", pan=PAN)
+    assert len(active_accounts(conn)) == 1
+    total = conn.execute(
+        "SELECT SUM(CAST(le.amount AS REAL)) FROM ledger_events le JOIN accounts a ON a.id = le.account_id "
+        "WHERE le.event_type != 'REVERSAL' AND a.owner_pan = ?",
+        (PAN,),
+    ).fetchone()[0]
+    assert total == 1400.0
+    conn.close()
+
+
+def test_undo_of_file_after_manual_entry_keeps_manual_in_same_account(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with client_for(cfg, conn) as client:
+        r = manual(client, pan=PAN, account_institution="Manual", quantity="4", amount="400", trade_date="2026-05-10")
+        assert r.status_code == 200, r.text
+        raw = chavanni(
+            equity_row("HOME-1", PAN, "10", "2026-04-10", institution="Manual"),
+            header=csv_header(institution=True),
+        )
+        _, res = import_file(conn, cfg, raw, "asha.csv", pan=PAN)
+        assert units(conn, HDFC, PAN) == Decimal("14")
+        reverse_import(conn, res.import_file_id)
+    assert units(conn, HDFC, PAN) == Decimal("4")
+    assert len(active_accounts(conn)) == 1
+    assert r.json()["account_id"] == active_accounts(conn)[0][0]
+    conn.close()
+
+
+def test_edit_and_delete_never_move_an_entry_to_another_account(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    with client_for(cfg, conn) as client:
+        r1 = manual(client, pan=PAN, quantity="10", amount="1000")
+        r2 = manual(client, pan=OTHER_PAN, quantity="4", amount="400")
+        assert r1.status_code == 200 and r2.status_code == 200
+        ev_id = int(r1.json()["event_id"])
+        acc_id = int(r1.json()["account_id"])
+        other_acc_id = int(r2.json()["account_id"])
+        # Edit A's row while B's same-named account exists.
+        r = client.patch(
+            f"/api/events/{ev_id}",
+            json={"quantity": "12", "amount": "1200", "price": "100"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        new_id = int(r.json()["id"])
+        assert int(
+            conn.execute("SELECT account_id FROM ledger_events WHERE id = ?", (new_id,)).fetchone()[0]
+        ) == acc_id
+        # Even if the account's owner is changed, editing and deleting stay on that account.
+        with write_tx(conn):
+            conn.execute("UPDATE accounts SET owner_pan = ? WHERE id = ?", (OTHER_PAN, acc_id))
+        r = client.patch(
+            f"/api/events/{new_id}",
+            json={"quantity": "13", "amount": "1300", "price": "100"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        newest_id = int(r.json()["id"])
+        assert int(
+            conn.execute("SELECT account_id FROM ledger_events WHERE id = ?", (newest_id,)).fetchone()[0]
+        ) == acc_id
+        r = client.delete(f"/api/events/{newest_id}", headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        assert int(
+            conn.execute(
+                "SELECT account_id FROM ledger_events WHERE event_type = 'REVERSAL' AND related_event_id = ?",
+                (newest_id,),
+            ).fetchone()[0]
+        ) == acc_id
+    acc_ids = {a[0] for a in active_accounts(conn)}
+    assert acc_ids == {acc_id, other_acc_id}
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Archive round trip
+# --------------------------------------------------------------------------------------
+
+
+def test_archive_round_trip_keeps_same_named_manual_accounts(tmp_path: Path) -> None:
+    src, src_conn = setup(tmp_path / "src")
+    with client_for(src, src_conn) as client:
+        r1 = manual(client, pan=PAN, quantity="10", amount="1000")
+        r2 = manual(client, pan=OTHER_PAN, quantity="4", amount="400")
+        assert r1.status_code == 200 and r2.status_code == 200
+    src_accounts = active_accounts(src_conn)
+    archive = export_ledger_archive(src_conn)
+    src_conn.close()
+
+    dst, dst_conn = setup(tmp_path / "dst")
+    try:
+        prev = preview_import(dst_conn, archive, "chavanni_ledger.zip")
+        commit_import(dst_conn, dst, prev, archive)
+        assert active_accounts(dst_conn) == src_accounts
+        assert units(dst_conn, HDFC, PAN) == Decimal("10")
+        assert units(dst_conn, HDFC, OTHER_PAN) == Decimal("4")
+    finally:
+        dst_conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Random: manual entries mixed with files, units per person against a plain sum
+# --------------------------------------------------------------------------------------
+
+
+def test_random_manual_entries_mixed_with_files_add_up_per_person(tmp_path: Path) -> None:
+    rng = random.Random(153)
+    pans = [PAN, OTHER_PAN, SAME_LAST_PAN]
+    names = ["HOME-1", "HOME-2", ""]
+    for seq in range(2):
+        cfg, conn = setup(tmp_path / f"rand{seq}")
+        expected = {pan: Decimal("0") for pan in pans}
+        active_files: list[tuple[int, dict[str, Decimal]]] = []
+        with client_for(cfg, conn) as client:
+            for step in range(24):
+                choice = rng.choice(["manual", "file", "family", "undo"])
+                if choice == "manual":
+                    pan = rng.choice(pans)
+                    name = rng.choice(names)
+                    qty = Decimal(rng.randint(1, 5))
+                    r = manual(
+                        client,
+                        pan=pan,
+                        account_institution="Manual",
+                        account_external_id=name or None,
+                        quantity=str(qty),
+                        amount=str(qty * 100),
+                        trade_date=f"2026-{4 + (step % 8):02d}-{(step % 27) + 1:02d}",
+                    )
+                    assert r.status_code == 200, (seq, step, r.text)
+                    expected[pan] += qty
+                elif choice == "file":
+                    pan = rng.choice(pans)
+                    name = rng.choice([n for n in names if n])
+                    qty = Decimal(rng.randint(1, 5))
+                    raw = chavanni(
+                        equity_row(name, pan, str(qty), f"2026-{4 + (step % 8):02d}-{(step % 27) + 1:02d}", institution="Manual"),
+                        header=csv_header(institution=True),
+                    )
+                    _, res = import_file(conn, cfg, raw, f"f{seq}-{step}.csv", pan=pan)
+                    active_files.append((res.import_file_id, {pan: qty}))
+                    expected[pan] += qty
+                elif choice == "family":
+                    name = rng.choice([n for n in names if n])
+                    p1, p2 = rng.sample(pans, 2)
+                    q1, q2 = Decimal(rng.randint(1, 5)), Decimal(rng.randint(1, 5))
+                    day = f"2026-{4 + (step % 8):02d}-{(step % 27) + 1:02d}"
+                    raw = chavanni(
+                        equity_row(name, p1, str(q1), day, institution="Manual"),
+                        equity_row(name, p2, str(q2), day, institution="Manual"),
+                        header=csv_header(institution=True),
+                    )
+                    _, res = import_file(conn, cfg, raw, f"fam{seq}-{step}.csv")
+                    active_files.append((res.import_file_id, {p1: q1, p2: q2}))
+                    expected[p1] += q1
+                    expected[p2] += q2
+                elif active_files:
+                    idx = rng.randrange(len(active_files))
+                    import_id, added = active_files.pop(idx)
+                    reverse_import(conn, import_id)
+                    for pan, qty in added.items():
+                        expected[pan] -= qty
+                for pan in pans:
+                    assert units(conn, HDFC, pan) == expected[pan], (
+                        seq,
+                        step,
+                        choice,
+                        pan,
+                        expected,
+                    )
+        # No account of one person holds another person's rows.
+        bad = conn.execute(
+            "SELECT count(*) FROM ledger_events le JOIN accounts a ON a.id = le.account_id "
+            "WHERE le.event_type != 'REVERSAL' AND a.owner_pan IS NOT NULL "
+            "AND le.account_id NOT IN (SELECT id FROM accounts WHERE owner_pan = a.owner_pan)"
+        ).fetchone()[0]
+        assert bad == 0
+        conn.close()
