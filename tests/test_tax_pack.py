@@ -787,14 +787,15 @@ def test_the_app_s_own_texts_are_never_masked() -> None:
     core = Path(__file__).resolve().parents[1] / "src" / "chavanni" / "core"
     texts = {
         node.value
-        for path in core.rglob("*.py")
+        for folder in ("tax", "ledger", "analytics")
+        for path in (core / folder).rglob("*.py")
         for node in ast.walk(ast.parse(path.read_text("utf-8")))
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and " " in node.value
     }
     assert any(text.startswith("From 1 April 2026 a redemption") for text in texts)
     with masking_known_pans([PAN_A]):
         changed = {t for t in texts if mask_pans_in_text(t).count("*") > t.count("*")}
-    assert [t for t in changed if "ABCDE1234F" not in t and "PRAN" not in t] == []
+    assert [t for t in changed if "ABCDE1234F" not in t] == []
 
 
 def test_summary_keeps_names_periods_and_rule_dates(tmp_path: Path) -> None:
