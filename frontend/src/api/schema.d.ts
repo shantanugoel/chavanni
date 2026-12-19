@@ -1690,6 +1690,26 @@ export interface components {
             /** Fraction Note */
             fraction_note: string | null;
         };
+        /** CorporateActionPreviewCompanyDto */
+        CorporateActionPreviewCompanyDto: {
+            /**
+             * Role
+             * @description old or new company
+             */
+            role: string;
+            /** Name */
+            name: string;
+            /** Isin */
+            isin?: string | null;
+            /** Units Before */
+            units_before: string;
+            /** Units After */
+            units_after: string;
+            /** Avg Cost Before */
+            avg_cost_before?: string | null;
+            /** Avg Cost After */
+            avg_cost_after?: string | null;
+        };
         /** CorporateActionPreviewRequest */
         CorporateActionPreviewRequest: {
             /** Instrument Id */
@@ -1797,6 +1817,8 @@ export interface components {
             record_date?: string | null;
             /** Record Date Note */
             record_date_note?: string | null;
+            /** Companies */
+            companies?: components["schemas"]["CorporateActionPreviewCompanyDto"][];
         };
         /** CorporateActionRequest */
         CorporateActionRequest: {

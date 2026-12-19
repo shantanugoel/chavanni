@@ -243,7 +243,7 @@ def sync_amfi_nav(
     existing_by_amfi: dict[str, list[int]] = defaultdict(list)
     for r in conn.execute(
         "SELECT id, amfi_code FROM instruments "
-        "WHERE amfi_code IS NOT NULL AND merged_into_instrument_id IS NULL"
+        "WHERE amfi_code IS NOT NULL"
     ):
         if r["amfi_code"]:
             existing_by_amfi[r["amfi_code"]].append(int(r["id"]))

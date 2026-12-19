@@ -1,17 +1,15 @@
--- Schema v7: former ISINs, linked instruments and corporate action target companies (issue #26).
+-- Schema v7: ISIN links, corporate action target companies and price-file candidates (issue #26).
 --
--- `instrument_former_isins` maps each old ISIN to the instrument it now belongs to, with the
--- date the ISIN changed and where that fact came from. Every lookup by ISIN resolves through it.
---
--- `instrument_links` records one ISIN-change or link operation (the action that did it, the old
--- and new instrument and ISIN, and the rows moved besides ledger events) so deleting the action
--- can undo the link as one step.
---
--- `instruments.merged_into_instrument_id` marks an instrument whose ISIN was linked to another
--- instrument that already existed: its active ledger rows, snapshots, prices and actions move to
--- the successor and the old instrument row stays only as history for reversed rows.
+-- A link is one row: the old instrument, its successor instrument, the date, where it came from,
+-- the corporate action that made it and when it was undone. It moves nothing. The ledger rows,
+-- snapshots, prices, classifications, notes and actions stay with the instrument they were stored
+-- under; `load_ledger()` resolves linked instruments when reading.
 --
 -- `corporate_actions.new_instrument_id` names the resulting company of a merger or demerger.
+--
+-- `price_feed_candidates` keeps only the hints a price feed needs for a Data Health suggestion:
+-- an ISIN not in use yet whose ticker or name fits a held share that stopped getting prices.
+-- It never stores a price for a share nobody holds.
 
 CREATE TABLE instrument_links (
     id INTEGER PRIMARY KEY,
@@ -24,25 +22,33 @@ CREATE TABLE instrument_links (
     source TEXT NOT NULL,
     created_at TEXT NOT NULL,
     undone_at TEXT,
-    moved_rows TEXT NOT NULL DEFAULT '{}'
+    moved_rows TEXT NOT NULL DEFAULT '{}',
+    CHECK (old_instrument_id <> new_instrument_id)
 ) STRICT;
 
 CREATE INDEX idx_instrument_links_old ON instrument_links(old_instrument_id);
 CREATE INDEX idx_instrument_links_new ON instrument_links(new_instrument_id);
 CREATE INDEX idx_instrument_links_action ON instrument_links(action_id);
+CREATE UNIQUE INDEX uq_instrument_links_active_old
+    ON instrument_links(old_instrument_id)
+    WHERE undone_at IS NULL;
 
-CREATE TABLE instrument_former_isins (
-    id INTEGER PRIMARY KEY,
-    instrument_id INTEGER NOT NULL REFERENCES instruments(id),
+ALTER TABLE corporate_actions ADD COLUMN new_instrument_id INTEGER REFERENCES instruments(id);
+
+-- Two demergers of one share on a day may name two different new companies.
+DROP INDEX uq_corporate_actions_live;
+CREATE UNIQUE INDEX uq_corporate_actions_live
+    ON corporate_actions(instrument_id, action_kind, ex_date, COALESCE(new_instrument_id, 0))
+    WHERE retired_at IS NULL;
+
+CREATE TABLE price_feed_candidates (
     isin TEXT NOT NULL,
-    changed_on TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    name TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    kind TEXT NOT NULL,
     source TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    link_id INTEGER REFERENCES instrument_links(id),
-    UNIQUE (isin)
+    PRIMARY KEY (isin, trade_date, source)
 ) STRICT;
 
-CREATE INDEX idx_instrument_former_isins_inst ON instrument_former_isins(instrument_id);
-
-ALTER TABLE instruments ADD COLUMN merged_into_instrument_id INTEGER REFERENCES instruments(id);
-ALTER TABLE corporate_actions ADD COLUMN new_instrument_id INTEGER REFERENCES instruments(id);
+CREATE INDEX idx_price_feed_candidates_ticker ON price_feed_candidates(ticker);

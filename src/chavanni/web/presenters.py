@@ -57,6 +57,7 @@ from chavanni.web.schemas import (
     CorporateActionDto,
     CorporateActionEffectDto,
     CorporateActionPreviewAccountDto,
+    CorporateActionPreviewCompanyDto,
     CorporateActionPreviewResponse,
     FreshnessChipDto,
     HoldingDto,
@@ -118,12 +119,17 @@ def _corporate_action_dtos(
         is_bonus = draft.action_kind == "BONUS"
         retired = row["retired_at"] is not None
         link = conn.execute(
-            "SELECT old_isin, new_isin FROM instrument_links WHERE action_id = ? "
-            "ORDER BY id DESC LIMIT 1",
+            "SELECT oi.isin AS old_isin, ni.isin AS new_isin "
+            "FROM instrument_links l "
+            "JOIN instruments oi ON oi.id = l.old_instrument_id "
+            "JOIN instruments ni ON ni.id = l.new_instrument_id "
+            "WHERE l.action_id = ? ORDER BY l.id DESC LIMIT 1",
             (row["id"],),
         ).fetchone()
-        old_isin = str(link["old_isin"]) if link is not None else None
-        new_isin = draft.new_isin or (str(link["new_isin"]) if link is not None else None)
+        old_isin = str(link["old_isin"]) if link is not None and link["old_isin"] else None
+        new_isin = draft.new_isin or (
+            str(link["new_isin"]) if link is not None and link["new_isin"] else None
+        )
         new_company = (
             ledger.instruments.get(draft.new_instrument_id)
             if draft.new_instrument_id is not None
@@ -200,20 +206,46 @@ def _preview_dto(preview: corp_actions.ActionPreview) -> CorporateActionPreviewR
                 units_after=_units_text(acc.after.units),
                 avg_cost_before=_s(acc.before.avg_cost),
                 avg_cost_after=_s(acc.after.avg_cost),
-                bonus_credited=_units_text(bonus.credited_units) if bonus else None,
+                bonus_credited=(
+                    _units_text(bonus.credited_units)
+                    if bonus
+                    else (
+                        _units_text(acc.share_credited)
+                        if acc.share_credited is not None
+                        else None
+                    )
+                ),
                 fraction_dropped=(
                     corp_actions.fraction_text(bonus.dropped_units)
                     if bonus and bonus.dropped_units > ZERO
-                    else None
+                    else (
+                        corp_actions.fraction_text(acc.share_fraction_dropped)
+                        if acc.share_fraction_dropped is not None
+                        else None
+                    )
                 ),
                 fraction_note=(
-                    corp_actions.bonus_effect_note(bonus, whole_units=True) if bonus and bonus.dropped_units > ZERO else None
+                    corp_actions.bonus_effect_note(bonus, whole_units=True)
+                    if bonus and bonus.dropped_units > ZERO
+                    else acc.share_fraction_note
                 ),
             )
         )
     multiple = (
         f"{preview.units_after / preview.units_before:.2f}" if preview.units_before > ZERO else None
     )
+    companies = [
+        CorporateActionPreviewCompanyDto(
+            role=c.role,
+            name=c.name,
+            isin=c.isin,
+            units_before=_units_text(c.units_before),
+            units_after=_units_text(c.units_after),
+            avg_cost_before=_s(c.avg_cost_before),
+            avg_cost_after=_s(c.avg_cost_after),
+        )
+        for c in preview.companies
+    ]
     return CorporateActionPreviewResponse(
         description=preview.description,
         units_before=_units_text(preview.units_before),
@@ -225,6 +257,7 @@ def _preview_dto(preview: corp_actions.ActionPreview) -> CorporateActionPreviewR
         date_used_note=preview.date_used_note,
         record_date=preview.record_date.isoformat() if preview.record_date else None,
         record_date_note=preview.record_date_note,
+        companies=companies,
     )
 
 

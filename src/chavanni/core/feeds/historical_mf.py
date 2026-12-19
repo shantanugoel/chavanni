@@ -44,7 +44,7 @@ def seed_2018_fmvs_offline(
         r
         for r in conn.execute(
             "SELECT id, isin FROM instruments "
-            "WHERE kind = 'mutual_fund' AND isin IS NOT NULL AND merged_into_instrument_id IS NULL"
+            "WHERE kind = 'mutual_fund' AND isin IS NOT NULL"
         )
         if int(r["id"]) in matter and (allowed is None or int(r["id"]) in allowed)
     ]

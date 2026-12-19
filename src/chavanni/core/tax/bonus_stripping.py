@@ -859,6 +859,7 @@ def apply_bonus_stripping_day(
     owner_pan: str | None,
     day: date,
     actions: list[CorporateAction],
+    extra_bonus_actions: Sequence[CorporateAction] = (),
     closed_matches: list[ClosedLotMatch],
     day_match_indices: list[int],
     lots_by_acc: dict[int, object],
@@ -922,7 +923,14 @@ def apply_bonus_stripping_day(
     if inst is None or not bonus_stripping_applies(inst.effective_kind, day):
         return []
     bonus_actions = sorted(
-        [ca for ca in actions if ca.action_kind == "BONUS" and ca.ex_date <= day],
+        [
+            ca
+            for ca in (
+                *[ca for ca in actions if ca.action_kind == "BONUS"],
+                *[ca for ca in extra_bonus_actions if ca.action_kind == "BONUS"],
+            )
+            if ca.ex_date <= day
+        ],
         key=_effective_sort_key,
     )
     remaining_by_event = statement_credit_remaining or {}
@@ -1055,7 +1063,9 @@ def apply_bonus_stripping_day(
         if unknown_note:
             slot["unknown_notes"].append(unknown_note)
 
-    actions_for_note = list(ledger.corporate_actions.get(instrument_id, []))
+    actions_for_note = list(ledger.corporate_actions.get(instrument_id, [])) + [
+        ca for ca in extra_bonus_actions if ca not in ledger.corporate_actions.get(instrument_id, [])
+    ]
     seen_transfer_gone: set[tuple[int, int]] = set()
 
     for idx in day_match_indices:

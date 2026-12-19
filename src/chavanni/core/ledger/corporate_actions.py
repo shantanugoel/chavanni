@@ -14,13 +14,13 @@ See migration 003.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
 import sqlite3
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from typing import Any
@@ -31,18 +31,19 @@ from chavanni.core.ledger.action_notes import share_action_statement_notes
 from chavanni.core.ledger.engine import (
     BONUS_WHOLE_UNIT_KINDS,
     SHARE_CORPORATE_ACTION_KINDS,
+    ledger_instrument_id,
     load_ledger,
     pending_bonus_units,
-    replay_checkpoints,
     replay_with_actions,
 )
 from chavanni.core.ledger.isin_history import (
-    canonical_instrument_id,
     clean_isin,
-    former_isins_of,
-    record_former_isin,
+    instrument_group_ids,
     resolve_isin_row,
+    statement_blocks_link,
+    stored_instrument_row_by_isin,
     valid_isin_format,
+    would_close_link_circle,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,
@@ -548,8 +549,6 @@ def _resolve_target_company(
     ).fetchone()
     if source is None:
         raise CorporateActionNotFound("Instrument not found.")
-    if source["merged_into_instrument_id"] is not None:
-        raise CorporateActionError("This instrument was already linked to another instrument.")
     source_kind = _effective_kind_of_row(source)
     if source_kind not in ("equity", "etf"):
         raise CorporateActionError(
@@ -565,26 +564,16 @@ def _resolve_target_company(
         ).fetchone()
         if target_row is None:
             raise CorporateActionNotFound("New company instrument not found.")
-        canon = canonical_instrument_id(conn, int(target_row["id"]))
-        if canon != int(target_row["id"]):
-            target_row = conn.execute(
-                "SELECT * FROM instruments WHERE id = ?", (canon,)
-            ).fetchone()
-        if target_row is not None and target_row["merged_into_instrument_id"] is not None:
-            raise CorporateActionError("The new company instrument was itself linked elsewhere.")
-        if target_row is not None:
-            current = clean_isin(target_row["isin"])
-            if target_isin is not None and current != target_isin:
-                raise CorporateActionError(
-                    "The new company instrument does not have that ISIN. Check the instrument or ISIN."
-                )
-            target_isin = current
+        if target_isin is None:
+            target_isin = clean_isin(target_row["isin"])
+        elif clean_isin(target_row["isin"]) != target_isin:
+            raise CorporateActionError(
+                "The new company instrument does not have that ISIN. Check the instrument or ISIN."
+            )
     elif target_isin is not None:
+        # A merger/demerger target is the surviving instrument of any ISIN link.
         target_row = resolve_isin_row(conn, target_isin)
-        if target_row is None and target_isin in {
-            clean_isin(source["isin"]),
-            *(clean_isin(r["isin"]) for r in former_isins_of(conn, draft.instrument_id)),
-        }:
+        if target_row is not None and int(target_row["id"]) == int(source["id"]):
             raise CorporateActionError(
                 "The new company cannot be the same instrument as the old one."
             )
@@ -598,7 +587,11 @@ def _resolve_target_company(
                 "different kinds."
             )
         if _live_clash_for_action(
-            conn, int(target_row["id"]), draft.action_kind, draft.ex_date
+            conn,
+            int(target_row["id"]),
+            draft.action_kind,
+            draft.ex_date,
+            source_id=int(draft.instrument_id),
         ):
             raise CorporateActionConflict(
                 f"A {KIND_WORDS[draft.action_kind]} with the ex-date {draft.ex_date.isoformat()} "
@@ -633,104 +626,51 @@ def _resolve_target_company(
 
 
 def _live_clash_for_action(
-    conn: sqlite3.Connection, instrument_id: int, action_kind: str, ex_date: date
+    conn: sqlite3.Connection,
+    instrument_id: int,
+    action_kind: str,
+    ex_date: date,
+    *,
+    source_id: int | None = None,
 ) -> bool:
+    # A demerger (or any action that names a new company) may repeat on the same day for another
+    # new company; the unique key includes the target company.
     return (
         conn.execute(
             "SELECT 1 FROM corporate_actions WHERE instrument_id = ? AND action_kind = ? "
-            "AND ex_date = ? AND retired_at IS NULL",
-            (instrument_id, action_kind, ex_date.isoformat()),
+            "AND ex_date = ? AND retired_at IS NULL AND (? IS NULL OR instrument_id = ? "
+            "OR new_instrument_id IS NULL OR new_instrument_id = ?)",
+            (
+                instrument_id,
+                action_kind,
+                ex_date.isoformat(),
+                source_id,
+                source_id,
+                source_id,
+            ),
         ).fetchone()
         is not None
     )
 
 
-def _statement_snapshots_overlap(
-    conn: sqlite3.Connection, old_id: int, new_id: int, before_date: date
-) -> str | None:
-    rows = conn.execute(
-        """
-        SELECT s.instrument_id, s.account_id, s.as_of, s.reported_units, a.owner_pan
-        FROM statement_snapshots s
-        JOIN accounts a ON a.id = s.account_id
-        WHERE s.instrument_id IN (?, ?) AND s.as_of < ? AND CAST(s.reported_units AS REAL) > 0
-        ORDER BY s.as_of, s.account_id
-        """,
-        (old_id, new_id, before_date.isoformat()),
-    ).fetchall()
-    old_rows = [r for r in rows if int(r["instrument_id"]) == old_id]
-    new_rows = [r for r in rows if int(r["instrument_id"]) == new_id]
-    for o in old_rows:
-        for n in new_rows:
-            if o["as_of"] != n["as_of"]:
-                continue
-            same_account = int(o["account_id"]) == int(n["account_id"])
-            same_pan = (
-                o["owner_pan"] is not None
-                and n["owner_pan"] is not None
-                and o["owner_pan"] == n["owner_pan"]
-            )
-            if same_account or same_pan:
-                return f"both appear in statements on {o['as_of']}"
-    return None
-
-
-def _overlap_before_link(
-    conn: sqlite3.Connection, old_id: int, new_id: int, change_date: date
-) -> str | None:
-    snap = _statement_snapshots_overlap(conn, old_id, new_id, change_date)
-    if snap is not None:
-        return snap
-    # Actual holdings of both instruments before the change date: if both were held at the same
-    # time they are two different shares, not one share with a new ISIN.
-    ledger = load_ledger(conn, as_of=change_date, instrument_ids=[old_id, new_id])
-    dates = sorted(
-        {
-            d
-            for inst_id in (old_id, new_id)
-            for ev in ledger.events
-            if ev.instrument_id == inst_id and ev.trade_date < change_date
-            for d in (ev.trade_date,)
-        }
-        | {
-            snap.as_of
-            for snap in ledger.snapshots
-            if snap.instrument_id in (old_id, new_id) and snap.as_of < change_date
-        }
-    )
-    if not dates:
-        return None
-    cps = replay_checkpoints(ledger, dates)
-    for day_idx, day in enumerate(dates):
-        old_by_pan: dict[str, Decimal] = defaultdict(lambda: ZERO)
-        new_by_pan: dict[str, Decimal] = defaultdict(lambda: ZERO)
-        for (aid, iid), series in cps.items():
-            if day_idx >= len(series):
-                continue
-            units = series[day_idx][0]
-            if units <= ZERO:
-                continue
-            acc = ledger.accounts.get(aid)
-            pan = acc.owner_pan if acc is not None and acc.owner_pan else f"account:{aid}"
-            if iid == old_id:
-                old_by_pan[pan] += units
-            elif iid == new_id:
-                new_by_pan[pan] += units
-        for pan in set(old_by_pan) & set(new_by_pan):
-            if old_by_pan[pan] > ZERO and new_by_pan[pan] > ZERO:
-                return f"both were held on {day.isoformat()}"
-    return None
-
-
-def _check_isin_link(conn: sqlite3.Connection, draft: ActionDraft) -> tuple[sqlite3.Row, sqlite3.Row | None, str, str]:
+def _check_isin_link(
+    conn: sqlite3.Connection, draft: ActionDraft
+) -> tuple[sqlite3.Row, sqlite3.Row | None, str, str]:
     """Validate an ISIN change/link and return (source row, target row or None, old isin, new isin)."""
     source = conn.execute(
         "SELECT * FROM instruments WHERE id = ?", (draft.instrument_id,)
     ).fetchone()
     if source is None:
         raise CorporateActionNotFound("Instrument not found.")
-    if source["merged_into_instrument_id"] is not None:
-        raise CorporateActionError("This instrument was already linked to another instrument.")
+    # A source that is already the old side of an active link cannot branch to another target.
+    if conn.execute(
+        "SELECT 1 FROM instrument_links WHERE old_instrument_id = ? AND undone_at IS NULL",
+        (int(source["id"]),),
+    ).fetchone() is not None:
+        raise CorporateActionError(
+            "This ISIN was already linked to another instrument. Delete that link first if you "
+            "want to change it."
+        )
     old_isin = clean_isin(source["isin"])
     if not old_isin:
         raise CorporateActionError("This instrument has no ISIN to change.")
@@ -738,19 +678,16 @@ def _check_isin_link(conn: sqlite3.Connection, draft: ActionDraft) -> tuple[sqli
     target_by_id: sqlite3.Row | None = None
     if draft.new_instrument_id is not None:
         if draft.new_instrument_id == draft.instrument_id:
-            target_by_id = source
-        else:
-            target_by_id = conn.execute(
-                "SELECT * FROM instruments WHERE id = ?", (draft.new_instrument_id,)
-            ).fetchone()
-            if target_by_id is None:
-                raise CorporateActionNotFound("New company instrument not found.")
-            canon = canonical_instrument_id(conn, int(target_by_id["id"]))
-            if canon != int(target_by_id["id"]):
-                target_by_id = conn.execute(
-                    "SELECT * FROM instruments WHERE id = ?", (canon,)
-                ).fetchone()
-        if new_isin is None and target_by_id is not None and target_by_id["merged_into_instrument_id"] is None:
+            raise CorporateActionError(
+                "The new instrument must be different from the old one. Enter the new ISIN to "
+                "change this instrument's ISIN."
+            )
+        target_by_id = conn.execute(
+            "SELECT * FROM instruments WHERE id = ?", (draft.new_instrument_id,)
+        ).fetchone()
+        if target_by_id is None:
+            raise CorporateActionNotFound("New company instrument not found.")
+        if new_isin is None:
             new_isin = clean_isin(target_by_id["isin"])
     if new_isin is None:
         raise CorporateActionError("An ISIN change must give the new ISIN.")
@@ -760,42 +697,46 @@ def _check_isin_link(conn: sqlite3.Connection, draft: ActionDraft) -> tuple[sqli
         )
     if new_isin == old_isin:
         raise CorporateActionError("The new ISIN is the same as the current one.")
-    if (
-        target_by_id is not None
-        and int(target_by_id["id"]) != int(source["id"])
-        and target_by_id["merged_into_instrument_id"] is None
-    ):
+    if target_by_id is not None:
         current = clean_isin(target_by_id["isin"])
         if current != new_isin:
             raise CorporateActionError(
                 "That instrument does not have the ISIN given. Check the instrument or ISIN."
             )
-    if new_isin in {
-        clean_isin(r["isin"]) for r in former_isins_of(conn, int(source["id"]))
-    }:
-        raise CorporateActionError(
-            f"Cannot link {old_isin} to {new_isin}: {new_isin} was already used by this "
-            "instrument, so the link would close a circle."
-        )
-    resolved = resolve_isin_row(conn, new_isin)
-    if resolved is not None:
-        target = resolved
+        if int(target_by_id["id"]) == int(source["id"]):
+            raise CorporateActionError(
+                f"Cannot link {old_isin} to {new_isin}: it belongs to the same instrument."
+            )
+        if would_close_link_circle(conn, int(source["id"]), int(target_by_id["id"])):
+            raise CorporateActionError(
+                f"Cannot link {old_isin} to {new_isin}: the links would close a circle."
+            )
+        src_kind = _effective_kind_of_row(source)
+        tgt_kind = _effective_kind_of_row(target_by_id)
+        if src_kind != tgt_kind:
+            raise CorporateActionError(
+                f"Cannot link {old_isin} to {new_isin}: they are different kinds of instrument "
+                f"({src_kind} and {tgt_kind})."
+            )
+        block = statement_blocks_link(conn, int(source["id"]), int(target_by_id["id"]))
+        if block is not None:
+            raise CorporateActionError(
+                f"Cannot link {old_isin} to {new_isin}: {block}. These look like two different "
+                "shares, not one ISIN change."
+            )
+        return source, target_by_id, old_isin, new_isin
+    # New ISIN: find any stored row with it exactly (current or already-used old ISIN).
+    target = stored_instrument_row_by_isin(conn, new_isin)
+    if target is not None:
         if int(target["id"]) == int(source["id"]):
             raise CorporateActionError(
                 f"Cannot link {old_isin} to {new_isin}: it belongs to the same instrument and "
                 "would close a circle."
             )
-        if clean_isin(target["isin"]) != new_isin:
+        if would_close_link_circle(conn, int(source["id"]), int(target["id"])):
             raise CorporateActionError(
-                f"Cannot link {old_isin} to {new_isin}: that ISIN is a former ISIN of another "
-                "instrument, so the link would close a circle."
+                f"Cannot link {old_isin} to {new_isin}: the links would close a circle."
             )
-        for row in former_isins_of(conn, int(target["id"])):
-            if clean_isin(row["isin"]) == old_isin:
-                raise CorporateActionError(
-                    f"Cannot link {old_isin} to {new_isin}: {old_isin} is already linked to "
-                    "that instrument, so the link would close a circle."
-                )
         src_kind = _effective_kind_of_row(source)
         tgt_kind = _effective_kind_of_row(target)
         if src_kind != tgt_kind:
@@ -803,490 +744,72 @@ def _check_isin_link(conn: sqlite3.Connection, draft: ActionDraft) -> tuple[sqli
                 f"Cannot link {old_isin} to {new_isin}: they are different kinds of instrument "
                 f"({src_kind} and {tgt_kind})."
             )
-        overlap = _overlap_before_link(conn, int(source["id"]), int(target["id"]), draft.ex_date)
-        if overlap is not None:
+        block = statement_blocks_link(conn, int(source["id"]), int(target["id"]))
+        if block is not None:
             raise CorporateActionError(
-                f"Cannot link {old_isin} to {new_isin}: these look like two different shares, "
-                f"because {overlap}. Enter the date the old ISIN stopped being used if they are "
-                "one share."
+                f"Cannot link {old_isin} to {new_isin}: {block}. These look like two different "
+                "shares, not one ISIN change."
             )
         return source, target, old_isin, new_isin
-    # No instrument has this ISIN yet: rename the source instrument's ISIN in place.
-    if target_by_id is not None and int(target_by_id["id"]) != int(source["id"]):
-        raise CorporateActionError("The new company instrument does not have that ISIN.")
+    # A brand-new ISIN gets its own instrument row; nothing is renamed or moved.
     return source, None, old_isin, new_isin
 
 
-def _append_reversal_row(
-    conn: sqlite3.Connection, row: sqlite3.Row, *, now: str, reason: str, link_id: int
-) -> int:
-    ev_id = int(row["id"])
-    dkey = hashlib.sha256(f"REVERSAL|{ev_id}|ISIN_LINK|{link_id}".encode()).hexdigest()[:32]
-    cur = conn.execute(
-        """
-        INSERT INTO ledger_events (
-            event_type, account_id, instrument_id, trade_date, settle_date,
-            quantity, price, amount, fees, currency, related_event_id,
-            source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at
-        ) VALUES ('REVERSAL', ?, ?, ?, ?, ?, ?, ?, '0', ?, ?, 'reversal', ?, ?, 0, ?, ?)
-        """,
-        (
-            row["account_id"],
-            row["instrument_id"],
-            row["trade_date"],
-            row["settle_date"],
-            row["quantity"],
-            row["price"],
-            row["amount"],
-            row["currency"],
-            ev_id,
-            row["import_file_id"],
-            dkey,
-            json.dumps(
-                {
-                    "reversed_event_id": ev_id,
-                    "reason": reason,
-                    "isin_link_id": link_id,
-                }
-            ),
-            now,
-        ),
-    )
-    return int(cur.lastrowid)
-
-
-def _copy_event_row(
-    conn: sqlite3.Connection,
-    row: sqlite3.Row,
-    *,
-    instrument_id: int,
-    now: str,
-    link_id: int,
-    unlink: bool = False,
-    target_source: str = "manual_link",
-) -> int:
-    detail = json.loads(row["detail"] or "{}")
-    if not isinstance(detail, dict):
-        detail = {}
-    detail = {
-        **detail,
-        "linked_from_event_id": int(row["id"]),
-        "linked_from_instrument_id": int(row["instrument_id"]),
-        "isin_link_id": link_id,
-    }
-    if unlink:
-        detail["link_undone"] = True
-    dkey = hashlib.sha256(
-        f"{'UNLINK' if unlink else 'LINK'}|{link_id}|{row['id']}|{now}".encode()
-    ).hexdigest()[:32]
-    origin = f"{'u' if unlink else 'l'}{link_id}:{int(row['id'])}"
-    cur = conn.execute(
-        """
-        INSERT INTO ledger_events (
-            event_type, account_id, instrument_id, trade_date, settle_date,
-            quantity, price, amount, fees, currency, related_event_id,
-            source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at, origin
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-        """,
-        (
-            row["event_type"],
-            row["account_id"],
-            instrument_id,
-            row["trade_date"],
-            row["settle_date"],
-            row["quantity"],
-            row["price"],
-            row["amount"],
-            row["fees"],
-            row["currency"],
-            row["related_event_id"],
-            target_source,
-            row["import_file_id"],
-            dkey,
-            json.dumps(detail),
-            now,
-            origin,
-        ),
-    )
-    return int(cur.lastrowid)
-
-
-def _move_instrument_rows_for_link(
-    conn: sqlite3.Connection,
-    *,
-    old_id: int,
-    new_id: int,
-    link_id: int,
-    now: str,
-) -> dict[str, object]:
-    """Move the old instrument's active ledger rows and reference rows to the successor."""
-    moved: dict[str, object] = {}
-    active = conn.execute(
-        """
-        SELECT * FROM ledger_events le
-        WHERE le.instrument_id = ? AND le.event_type != 'REVERSAL'
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events r
-              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
-          )
-        ORDER BY le.id
-        """,
-        (old_id,),
-    ).fetchall()
-    moved_events = []
-    for row in active:
-        _append_reversal_row(conn, row, now=now, reason="ISIN linked to successor", link_id=link_id)
-        new_ev = _copy_event_row(
-            conn, row, instrument_id=new_id, now=now, link_id=link_id
-        )
-        moved_events.append([int(row["id"]), new_ev])
-    moved["events"] = moved_events
-
-    snaps = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM statement_snapshots WHERE instrument_id = ? ORDER BY id", (old_id,)
-        )
-    ]
-    moved["snapshots"] = snaps
-    inserted_snaps = []
-    for r in snaps:
-        cur = conn.execute(
-            """
-            INSERT INTO statement_snapshots (
-                import_file_id, account_id, instrument_id, as_of, reported_units, reported_value,
-                source_kind
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                r["import_file_id"],
-                r["account_id"],
-                new_id,
-                r["as_of"],
-                r["reported_units"],
-                r["reported_value"],
-                r["source_kind"],
-            ),
-        )
-        inserted_snaps.append(int(cur.lastrowid))
-    conn.execute("DELETE FROM statement_snapshots WHERE instrument_id = ?", (old_id,))
-    moved["snapshots_inserted"] = inserted_snaps
-
-    prices = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM prices WHERE instrument_id = ? ORDER BY as_of, source", (old_id,)
-        )
-    ]
-    moved["prices"] = prices
-    inserted_prices = []
-    for r in prices:
-        exists = conn.execute(
-            "SELECT 1 FROM prices WHERE instrument_id = ? AND as_of = ? AND source = ?",
-            (new_id, r["as_of"], r["source"]),
-        ).fetchone()
-        if exists is not None:
-            continue
-        conn.execute(
-            """
-            INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                new_id,
-                r["as_of"],
-                r["source"],
-                r["price"],
-                r["prev_close"],
-                r["currency"],
-            ),
-        )
-        inserted_prices.append([r["as_of"], r["source"]])
-    conn.execute("DELETE FROM prices WHERE instrument_id = ?", (old_id,))
-    moved["prices_inserted"] = inserted_prices
-
-    schemes = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM scheme_classification WHERE instrument_id = ? ORDER BY effective_from",
-            (old_id,),
-        )
-    ]
-    moved["scheme"] = schemes
-    inserted_schemes = []
-    for r in schemes:
-        exists = conn.execute(
-            "SELECT 1 FROM scheme_classification WHERE instrument_id = ? AND effective_from = ?",
-            (new_id, r["effective_from"]),
-        ).fetchone()
-        if exists is not None:
-            continue
-        conn.execute(
-            """
-            INSERT INTO scheme_classification (
-                instrument_id, effective_from, effective_to, basis, source
-            ) VALUES (?, ?, ?, ?, ?)
-            """,
-            (new_id, r["effective_from"], r["effective_to"], r["basis"], r["source"]),
-        )
-        inserted_schemes.append(r["effective_from"])
-    conn.execute("DELETE FROM scheme_classification WHERE instrument_id = ?", (old_id,))
-    moved["scheme_inserted"] = inserted_schemes
-
-    navs = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM nav_2018_01_31 WHERE instrument_id = ? ORDER BY source", (old_id,)
-        )
-    ]
-    moved["nav"] = navs
-    inserted_nav = []
-    for r in navs:
-        exists = conn.execute(
-            "SELECT 1 FROM nav_2018_01_31 WHERE instrument_id = ? AND source = ?",
-            (new_id, r["source"]),
-        ).fetchone()
-        if exists is not None:
-            continue
-        conn.execute(
-            "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, ?, ?)",
-            (new_id, r["fmv"], r["source"]),
-        )
-        inserted_nav.append(r["source"])
-    conn.execute("DELETE FROM nav_2018_01_31 WHERE instrument_id = ?", (old_id,))
-    moved["nav_inserted"] = inserted_nav
-
-    mf_rows = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM mf_portfolio_holdings WHERE scheme_id = ? ORDER BY id", (old_id,)
-        )
-    ]
-    moved["mf_holdings"] = mf_rows
-    inserted_mf = []
-    for r in mf_rows:
-        cur = conn.execute(
-            """
-            INSERT INTO mf_portfolio_holdings (
-                scheme_id, month, holding_isin, holding_name, weight, asset_type, sector,
-                market_cap, is_hedged, source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                new_id,
-                r["month"],
-                r["holding_isin"],
-                r["holding_name"],
-                r["weight"],
-                r["asset_type"],
-                r["sector"],
-                r["market_cap"],
-                r["is_hedged"],
-                r["source"],
-            ),
-        )
-        inserted_mf.append(int(cur.lastrowid))
-    conn.execute("DELETE FROM mf_portfolio_holdings WHERE scheme_id = ?", (old_id,))
-    moved["mf_inserted"] = inserted_mf
-
-    actions = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM corporate_actions WHERE instrument_id = ? ORDER BY id", (old_id,)
-        )
-    ]
-    moved["actions"] = [int(r["id"]) for r in actions]
-    conn.execute("UPDATE corporate_actions SET instrument_id = ? WHERE instrument_id = ?", (new_id, old_id))
-
-    alias_ids = [
-        int(r["id"])
-        for r in conn.execute(
-            "SELECT id FROM instrument_former_isins WHERE instrument_id = ?", (old_id,)
-        )
-    ]
-    moved["former_aliases"] = alias_ids
-    conn.execute(
-        "UPDATE instrument_former_isins SET instrument_id = ? WHERE instrument_id = ?",
-        (new_id, old_id),
-    )
-    return moved
-
-
 def _undo_link(conn: sqlite3.Connection, link: sqlite3.Row, now: str) -> None:
-    link_id = int(link["id"])
-    old_id = int(link["old_instrument_id"])
-    new_id = int(link["new_instrument_id"])
-    old_isin = str(link["old_isin"])
-    new_isin = str(link["new_isin"])
-    moved = json.loads(link["moved_rows"] or "{}")
-    if old_id == new_id:
-        row = conn.execute("SELECT isin FROM instruments WHERE id = ?", (old_id,)).fetchone()
-        if row is not None and clean_isin(row["isin"]) not in (new_isin, None):
-            raise CorporateActionError(
-                "This ISIN was changed again afterwards; undo the later change first."
-            )
-        conn.execute("UPDATE instruments SET isin = ? WHERE id = ?", (old_isin, old_id))
-        conn.execute("DELETE FROM instrument_former_isins WHERE link_id = ?", (link_id,))
-        conn.execute(
-            "UPDATE instrument_links SET undone_at = ?, moved_rows = ? WHERE id = ?",
-            (now, json.dumps(moved), link_id),
-        )
-        return
-    # Move linked ledger rows back to the old instrument by reversal and new rows.
-    copied = conn.execute(
-        """
-        SELECT * FROM ledger_events le
-        WHERE le.instrument_id = ? AND le.event_type != 'REVERSAL'
-          AND json_extract(le.detail, '$.isin_link_id') = ?
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events r
-              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
-          )
-        ORDER BY le.id
-        """,
-        (new_id, link_id),
-    ).fetchall()
-    for row in copied:
-        _append_reversal_row(conn, row, now=now, reason="ISIN link undone", link_id=link_id)
-        _copy_event_row(
-            conn, row, instrument_id=old_id, now=now, link_id=link_id, unlink=True
-        )
+    """Undo a link. Nothing was moved, so marking it undone restores the exact earlier state."""
     conn.execute(
-        "UPDATE instruments SET isin = ?, merged_into_instrument_id = NULL WHERE id = ?",
-        (old_isin, old_id),
-    )
-    conn.execute("DELETE FROM instrument_former_isins WHERE link_id = ?", (link_id,))
-    # Restore the old instrument's former aliases.
-    for aid in moved.get("former_aliases", []):
-        conn.execute(
-            "UPDATE instrument_former_isins SET instrument_id = ? WHERE id = ?",
-            (old_id, int(aid)),
-        )
-    # Restore the reference rows that were moved.
-    for sid in moved.get("snapshots_inserted", []):
-        conn.execute(
-            "DELETE FROM statement_snapshots WHERE id = ? AND instrument_id = ?",
-            (int(sid), new_id),
-        )
-    for r in moved.get("snapshots", []):
-        conn.execute(
-            """
-            INSERT INTO statement_snapshots (
-                import_file_id, account_id, instrument_id, as_of, reported_units, reported_value,
-                source_kind
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                r["import_file_id"],
-                r["account_id"],
-                old_id,
-                r["as_of"],
-                r["reported_units"],
-                r["reported_value"],
-                r["source_kind"],
-            ),
-        )
-    for key in moved.get("prices_inserted", []):
-        conn.execute(
-            "DELETE FROM prices WHERE instrument_id = ? AND as_of = ? AND source = ?",
-            (new_id, key[0], key[1]),
-        )
-    for r in moved.get("prices", []):
-        conn.execute(
-            "INSERT OR IGNORE INTO prices (instrument_id, as_of, source, price, prev_close, currency) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                old_id,
-                r["as_of"],
-                r["source"],
-                r["price"],
-                r["prev_close"],
-                r["currency"],
-            ),
-        )
-    for key in moved.get("scheme_inserted", []):
-        conn.execute(
-            "DELETE FROM scheme_classification WHERE instrument_id = ? AND effective_from = ?",
-            (new_id, key),
-        )
-    for r in moved.get("scheme", []):
-        conn.execute(
-            "INSERT OR IGNORE INTO scheme_classification "
-            "(instrument_id, effective_from, effective_to, basis, source) VALUES (?, ?, ?, ?, ?)",
-            (
-                old_id,
-                r["effective_from"],
-                r["effective_to"],
-                r["basis"],
-                r["source"],
-            ),
-        )
-    for key in moved.get("nav_inserted", []):
-        conn.execute(
-            "DELETE FROM nav_2018_01_31 WHERE instrument_id = ? AND source = ?",
-            (new_id, key),
-        )
-    for r in moved.get("nav", []):
-        conn.execute(
-            "INSERT OR IGNORE INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, ?, ?)",
-            (old_id, r["fmv"], r["source"]),
-        )
-    for mid in moved.get("mf_inserted", []):
-        conn.execute(
-            "DELETE FROM mf_portfolio_holdings WHERE id = ? AND scheme_id = ?",
-            (int(mid), new_id),
-        )
-    for r in moved.get("mf_holdings", []):
-        conn.execute(
-            """
-            INSERT INTO mf_portfolio_holdings (
-                scheme_id, month, holding_isin, holding_name, weight, asset_type, sector,
-                market_cap, is_hedged, source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                old_id,
-                r["month"],
-                r["holding_isin"],
-                r["holding_name"],
-                r["weight"],
-                r["asset_type"],
-                r["sector"],
-                r["market_cap"],
-                r["is_hedged"],
-                r["source"],
-            ),
-        )
-    for aid in moved.get("actions", []):
-        conn.execute(
-            "UPDATE corporate_actions SET instrument_id = ? WHERE id = ?",
-            (old_id, int(aid)),
-        )
-    conn.execute(
-        "UPDATE instrument_links SET undone_at = ?, moved_rows = ? WHERE id = ?",
-        (now, json.dumps(moved), link_id),
+        "UPDATE instrument_links SET undone_at = ? WHERE id = ? AND undone_at IS NULL",
+        (now, int(link["id"])),
     )
 
 
 def require_events(conn: sqlite3.Connection, instrument_id: int) -> None:
     if conn.execute("SELECT 1 FROM instruments WHERE id = ?", (instrument_id,)).fetchone() is None:
         raise CorporateActionNotFound("Instrument not found.")
+    group = instrument_group_ids(conn, int(instrument_id))
+    marks = ",".join("?" for _ in group)
     live = conn.execute(
-        """
+        f"""
         SELECT 1 FROM ledger_events e
-        WHERE e.instrument_id = ? AND e.event_type <> 'REVERSAL'
+        WHERE e.instrument_id IN ({marks}) AND e.event_type <> 'REVERSAL'
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = e.id
           )
         LIMIT 1
         """,
-        (instrument_id,),
+        group,
     ).fetchone()
-    if live is None:
-        raise CorporateActionError(
-            "This instrument has no transactions, so there is nothing for the action to apply to. "
-            "Add or import the purchase first."
-        )
+    if live is not None:
+        return
+    # A company that exists only through a merger or demerger can have its own later actions.
+    target = conn.execute(
+        """
+        SELECT 1 FROM corporate_actions ca
+        WHERE ca.retired_at IS NULL
+          AND ca.action_kind IN ('MERGER', 'DEMERGER')
+          AND ca.new_instrument_id IN (
+              SELECT id FROM instruments WHERE id = ?
+              UNION
+              SELECT new_instrument_id FROM instrument_links
+              WHERE undone_at IS NULL AND old_instrument_id = ?
+          )
+        LIMIT 1
+        """,
+        (int(instrument_id), int(instrument_id)),
+    ).fetchone()
+    if target is not None:
+        return
+    if conn.execute(
+        "SELECT 1 FROM statement_snapshots WHERE instrument_id IN ("
+        + marks
+        + ") LIMIT 1",
+        group,
+    ).fetchone() is not None:
+        return
+    raise CorporateActionError(
+        "This instrument has no transactions, so there is nothing for the action to apply to. "
+        "Add or import the purchase first."
+    )
 
 
 def _detail_json(draft: ActionDraft) -> str:
@@ -1333,9 +856,16 @@ def _live_clash(conn: sqlite3.Connection, draft: ActionDraft, *, ignoring_id: in
     row = conn.execute(
         """
         SELECT id FROM corporate_actions
-        WHERE instrument_id = ? AND action_kind = ? AND ex_date = ? AND retired_at IS NULL
+        WHERE instrument_id = ? AND action_kind = ? AND ex_date = ?
+          AND COALESCE(new_instrument_id, 0) = COALESCE(?, 0)
+          AND retired_at IS NULL
         """,
-        (draft.instrument_id, draft.action_kind, draft.ex_date.isoformat()),
+        (
+            draft.instrument_id,
+            draft.action_kind,
+            draft.ex_date.isoformat(),
+            draft.new_instrument_id,
+        ),
     ).fetchone()
     return row is not None and row["id"] != ignoring_id
 
@@ -1405,9 +935,16 @@ def _replay_actions(
     actions: list[CorporateAction],
     *,
     as_of: date | None = None,
+    extra_instrument_ids: Sequence[int] = (),
 ) -> ReplayResult:
     """The engine's own replay of one instrument with `actions`, including statement balances again."""
-    return replay_with_actions(ledger, instrument_id, actions, as_of=as_of)
+    return replay_with_actions(
+        ledger,
+        instrument_id,
+        actions,
+        as_of=as_of,
+        extra_instrument_ids=extra_instrument_ids,
+    )
 
 
 def _lots_by_account(rep: ReplayResult, instrument_id: int) -> dict[int, list[OpenLot]]:
@@ -1454,72 +991,115 @@ def _validate_draft_units(
     if draft.new_instrument_id is not None and draft.new_instrument_id not in ids:
         ids.append(draft.new_instrument_id)
     ledger = load_ledger(conn, instrument_ids=ids)
-    if draft.instrument_id not in ledger.instruments:
+    source_iid = ledger_instrument_id(ledger, draft.instrument_id)
+    if source_iid not in ledger.instruments:
         raise CorporateActionNotFound("Instrument not found.")
+    target_iid = (
+        ledger_instrument_id(ledger, draft.new_instrument_id)
+        if draft.new_instrument_id is not None
+        else None
+    )
     if (
         draft.action_kind in SHARE_CORPORATE_ACTION_KINDS
-        and draft.new_instrument_id is not None
-        and draft.new_instrument_id not in ledger.instruments
+        and target_iid is not None
+        and target_iid not in ledger.instruments
     ):
         raise CorporateActionNotFound("New company instrument not found.")
-    saved = list(ledger.corporate_actions.get(draft.instrument_id, []))
+    saved = list(ledger.corporate_actions.get(source_iid, []))
     kept = [ca for ca in saved if ca.id != replacing_id]
     new_id = max((ca.id for ca in saved), default=0) + 1
     rep = _replay_actions(
-        ledger, draft.instrument_id, kept + [_action_from_draft(draft, new_id)]
+        ledger,
+        source_iid,
+        kept + [_action_from_draft(draft, new_id, source_iid)],
     )
-    _check_units_limit(_replay_actions(ledger, draft.instrument_id, saved), rep)
+    _check_units_limit(_replay_actions(ledger, source_iid, saved), rep)
 
 
 def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
     source, target, old_isin, new_isin = _check_isin_link(conn, draft)
     source_id = int(source["id"])
-    target_row = target
     now = clock.now_utc().isoformat()
-    if target_row is not None:
-        final = replace(
-            draft,
-            instrument_id=int(target_row["id"]),
-            new_instrument_id=int(target_row["id"]),
-            new_isin=new_isin,
-            new_name=str(target_row["name"]).strip() or new_isin,
-        )
+    target_id: int
+    if target is not None:
+        target_id = int(target["id"])
     else:
-        final = replace(
-            draft,
-            instrument_id=source_id,
-            new_instrument_id=source_id,
-            new_isin=new_isin,
-            new_name=None,
+        name = draft.new_name or str(source["name"]).strip() or new_isin
+        cur = conn.execute(
+            """
+            INSERT INTO instruments (
+                kind, isin, ticker, exchange, name, amc, category, sub_category,
+                plan_type, option_type, sector, market_cap, currency, metadata
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(source["kind"]),
+                new_isin,
+                source["ticker"],
+                str(source["exchange"] or "NSE"),
+                name,
+                source["amc"],
+                source["category"],
+                source["sub_category"],
+                source["plan_type"],
+                source["option_type"],
+                source["sector"],
+                source["market_cap"],
+                str(source["currency"] or "INR"),
+                str(source["metadata"] or "{}"),
+            ),
         )
+        target_id = int(cur.lastrowid)
+        target = conn.execute(
+            "SELECT * FROM instruments WHERE id = ?", (target_id,)
+        ).fetchone()
+    final = replace(
+        draft,
+        instrument_id=source_id,
+        new_instrument_id=target_id,
+        new_isin=new_isin,
+        new_name=str(target["name"]).strip() if target is not None else None,
+    )
     if _live_clash(conn, final, ignoring_id=None):
         raise _clash_error(final)
-    # Moving the old instrument's existing actions must not create two live actions of one kind
-    # on one date.
-    if target_row is not None:
-        old_rows = conn.execute(
-            "SELECT action_kind, ex_date FROM corporate_actions "
-            "WHERE instrument_id = ? AND retired_at IS NULL",
-            (source_id,),
-        ).fetchall()
-        for r in old_rows:
-            if _live_clash_for_action(
-                conn, int(target_row["id"]), str(r["action_kind"]), date.fromisoformat(str(r["ex_date"]))
-            ):
-                raise CorporateActionConflict(
-                    f"Both instruments have a {KIND_WORDS.get(str(r['action_kind']), str(r['action_kind']))} "
-                    f"on {r['ex_date']}; remove one before linking them."
-                )
-    link_cur = conn.execute(
+    # Two live actions of the same kind on one date on the linked shares would both apply.
+    group = list(dict.fromkeys(
+        (*instrument_group_ids(conn, source_id), *instrument_group_ids(conn, target_id))
+    ))
+    old_rows = conn.execute(
+        f"SELECT action_kind, ex_date, new_instrument_id FROM corporate_actions "
+        f"WHERE instrument_id IN ({','.join('?' for _ in group)}) AND retired_at IS NULL",
+        group,
+    ).fetchall()
+    target_rows = conn.execute(
+        "SELECT action_kind, ex_date, new_instrument_id FROM corporate_actions "
+        "WHERE new_instrument_id IN (" + ",".join("?" for _ in group) + ") AND retired_at IS NULL",
+        group,
+    ).fetchall()
+    other_counts: dict[tuple[str, str], int] = defaultdict(int)
+    for r in [*old_rows, *target_rows]:
+        key = (str(r["action_kind"]), str(r["ex_date"]))
+        if key == ("ISIN_CHANGE", draft.ex_date.isoformat()):
+            continue
+        other_counts[key] += 1
+    for (kind_text, ex_text), count in other_counts.items():
+        if count > 1 and kind_text != "ISIN_CHANGE":
+            raise CorporateActionConflict(
+                f"Both shares have a {KIND_WORDS.get(kind_text, kind_text)} on {ex_text}; "
+                "remove one before linking them."
+            )
+    action_id = _insert(conn, final, replaces_id=None, source=MANUAL_SOURCE)
+    conn.execute(
         """
         INSERT INTO instrument_links (
             old_instrument_id, new_instrument_id, action_id, old_isin, new_isin,
-            changed_on, source, created_at, moved_rows
-        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, '{}')
+            changed_on, source, created_at, undone_at, moved_rows
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, '{}')
         """,
         (
             source_id,
-            int(target_row["id"]) if target_row is not None else source_id,
+            target_id,
+            action_id,
             old_isin,
             new_isin,
             draft.ex_date.isoformat(),
@@ -1527,46 +1107,57 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
             now,
         ),
     )
-    link_id = int(link_cur.lastrowid)
-    moved: dict[str, object] = {}
-    if target_row is not None:
-        moved = _move_instrument_rows_for_link(
-            conn,
-            old_id=source_id,
-            new_id=int(target_row["id"]),
-            link_id=link_id,
-            now=now,
-        )
-        conn.execute(
-            "UPDATE instruments SET isin = NULL, merged_into_instrument_id = ? WHERE id = ?",
-            (int(target_row["id"]), source_id),
-        )
-        record_former_isin(
-            conn,
-            instrument_id=int(target_row["id"]),
-            isin=old_isin,
-            changed_on=draft.ex_date,
-            source=MANUAL_SOURCE,
-            link_id=link_id,
-        )
-    else:
-        conn.execute(
-            "UPDATE instruments SET isin = ? WHERE id = ?", (new_isin, source_id)
-        )
-        record_former_isin(
-            conn,
-            instrument_id=source_id,
-            isin=old_isin,
-            changed_on=draft.ex_date,
-            source=MANUAL_SOURCE,
-            link_id=link_id,
-        )
-    action_id = _insert(conn, final, replaces_id=None, source=MANUAL_SOURCE)
-    conn.execute(
-        "UPDATE instrument_links SET action_id = ?, moved_rows = ? WHERE id = ?",
-        (action_id, json.dumps(moved), link_id),
-    )
     return action_id
+
+
+def _share_action_edges(
+    conn: sqlite3.Connection, *, ignoring_id: int | None = None
+) -> dict[int, set[int]]:
+    edges: dict[int, set[int]] = defaultdict(set)
+    for r in conn.execute(
+        """
+        SELECT id, instrument_id, new_instrument_id FROM corporate_actions
+        WHERE action_kind IN ('MERGER', 'DEMERGER')
+          AND new_instrument_id IS NOT NULL AND retired_at IS NULL
+        """
+    ):
+        if ignoring_id is not None and int(r["id"]) == int(ignoring_id):
+            continue
+        src = int(r["instrument_id"])
+        dst = int(r["new_instrument_id"])
+        if src != dst:
+            edges[src].add(dst)
+    return edges
+
+
+def _edge_closes_circle(edges: Mapping[int, set[int]], src: int, dst: int) -> bool:
+    if src == dst:
+        return True
+    seen: set[int] = set()
+    stack = [dst]
+    while stack:
+        current = stack.pop()
+        if current == src:
+            return True
+        if current in seen:
+            continue
+        seen.add(current)
+        stack.extend(edges.get(current, ()))
+    return False
+
+
+def check_no_share_cycle(
+    conn: sqlite3.Connection, draft: ActionDraft, *, ignoring_id: int | None = None
+) -> None:
+    """Refuse a merger/demerger that would make a circle between companies."""
+    if draft.action_kind not in ("MERGER", "DEMERGER") or draft.new_instrument_id is None:
+        return
+    edges = _share_action_edges(conn, ignoring_id=ignoring_id)
+    if _edge_closes_circle(edges, int(draft.instrument_id), int(draft.new_instrument_id)):
+        raise CorporateActionError(
+            "This merger or demerger would make a circle between companies, and the app can't "
+            "work this out yet. Nothing was changed."
+        )
 
 
 def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
@@ -1582,6 +1173,7 @@ def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
         if draft.action_kind == "ISIN_CHANGE":
             return _create_isin_action(conn, draft)
         resolved = _resolve_target_company(conn, draft)
+        check_no_share_cycle(conn, resolved, ignoring_id=None)
         if _live_clash(conn, resolved, ignoring_id=None):
             raise _clash_error(resolved)
         _validate_draft_units(conn, resolved, None)
@@ -1610,6 +1202,7 @@ def edit_action(conn: sqlite3.Connection, action_id: int, draft: ActionDraft) ->
                 "Delete this ISIN change and add it again to change its date or ISIN."
             )
         resolved = _resolve_target_company(conn, draft)
+        check_no_share_cycle(conn, resolved, ignoring_id=action_id)
         if _live_clash(conn, resolved, ignoring_id=action_id):
             raise _clash_error(resolved)
         _validate_draft_units(conn, resolved, action_id)
@@ -1669,9 +1262,14 @@ def stored_actions(
 ) -> list[sqlite3.Row]:
     """The instrument's saved actions: live ones, newest ex-date last; with history, retired ones too."""
     where = "" if include_history else " AND retired_at IS NULL"
+    group = instrument_group_ids(conn, int(instrument_id))
+    if not group:
+        group = (int(instrument_id),)
+    marks = ",".join("?" for _ in group)
     rows = conn.execute(
-        f"SELECT * FROM corporate_actions WHERE instrument_id = ?{where} ORDER BY id",  # noqa: S608
-        (instrument_id,),
+        f"SELECT * FROM corporate_actions WHERE (instrument_id IN ({marks}) "
+        f"OR new_instrument_id IN ({marks})){where} ORDER BY id",  # noqa: S608
+        (*group, *group),
     ).fetchall()
     return sorted(rows, key=lambda r: (r["retired_at"] is not None, r["ex_date"], r["id"]))
 
@@ -1725,6 +1323,20 @@ class AccountPreview:
     before: AccountState
     after: AccountState
     bonus: BonusEffect | None
+    share_credited: Decimal | None = None
+    share_fraction_dropped: Decimal | None = None
+    share_fraction_note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CompanyPreview:
+    role: str  # old | new
+    name: str
+    isin: str | None
+    units_before: Decimal
+    units_after: Decimal
+    avg_cost_before: Decimal | None
+    avg_cost_after: Decimal | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1740,6 +1352,7 @@ class ActionPreview:
     record_date: date | None
     record_date_note: str | None
     warnings: list[str]
+    companies: list[CompanyPreview] = field(default_factory=list)
 
 
 def _state(lots: list[OpenLot]) -> AccountState:
@@ -1769,6 +1382,48 @@ def effects_for_instrument(ledger: Ledger, instrument_id: int) -> list[BonusEffe
     return effects
 
 
+def _company_stats(
+    ledger: Ledger,
+    rep: ReplayResult,
+    instrument_id: int | None,
+    *,
+    pan: str | None,
+) -> tuple[Decimal, Decimal, Decimal | None]:
+    if instrument_id is None:
+        return ZERO, ZERO, None
+    lots = [
+        lot
+        for lot in rep.open_lots
+        if lot.instrument_id == instrument_id
+        and lot.remaining_units > ZERO
+        and (
+            pan is None
+            or (
+                (acc := ledger.accounts.get(lot.account_id)) is not None
+                and acc.owner_pan == pan
+            )
+        )
+    ]
+    units = sum((lot.remaining_units for lot in lots), ZERO)
+    if units <= ZERO:
+        return ZERO, ZERO, None
+    if not all(lot.cost_known for lot in lots):
+        return units, ZERO, None
+    cost = sum((lot.cost_with_fees for lot in lots), ZERO)
+    return units, cost, (cost / units)
+
+
+def _identity_from_draft(
+    ledger: Ledger, iid: int, draft: ActionDraft
+) -> tuple[str, str | None]:
+    inst = ledger.instruments.get(iid)
+    if inst is not None:
+        return inst.name, inst.isin
+    if iid < 0:
+        return (draft.new_name or draft.new_isin or "New company"), draft.new_isin
+    return (draft.new_name or draft.new_isin or "New company"), draft.new_isin
+
+
 def preview_action(
     ledger: Ledger,
     *,
@@ -1782,29 +1437,83 @@ def preview_action(
     `draft` with no `replacing_id` is a new action; with one, an edit of that action; `draft=None`
     with `replacing_id` is a delete. With `pan`, only that PAN's accounts are listed.
     """
-    saved = list(ledger.corporate_actions.get(instrument_id, []))
+    # Actions are replayed on the surviving instrument when the source is linked.
+    if ledger.memo.get("_link_resolution") is not None:
+        instrument_id = ledger_instrument_id(ledger, instrument_id)
+    # A new company named by an ISIN not in the catalogue has no row yet (preview is read-only):
+    # give the replay a synthetic row so the very same code shows its lots too.
+    working_ledger = ledger
+    synthetic_target: int | None = None
+    if (
+        draft is not None
+        and draft.new_instrument_id is not None
+        and int(draft.new_instrument_id) not in ledger.instruments
+    ):
+        synthetic_target = int(draft.new_instrument_id)
+        source_inst = ledger.instruments.get(instrument_id)
+        from chavanni.core.ledger.models import Instrument
+
+        synth = Instrument(
+            id=synthetic_target,
+            kind=source_inst.kind if source_inst is not None else "equity",
+            isin=draft.new_isin,
+            amfi_code=None,
+            ticker=source_inst.ticker if source_inst is not None else None,
+            exchange=source_inst.exchange if source_inst is not None else None,
+            name=draft.new_name or draft.new_isin or "New company",
+            amc=None,
+            category=None,
+            sub_category=None,
+            plan_type=None,
+            option_type=None,
+            sector=None,
+            market_cap=None,
+            ter=None,
+            currency=source_inst.currency if source_inst is not None else "INR",
+            metadata={},
+        )
+        working_ledger = replace(
+            ledger,
+            instruments={**ledger.instruments, synthetic_target: synth},
+        )
+    saved = list(working_ledger.corporate_actions.get(instrument_id, []))
     if replacing_id is not None and all(ca.id != replacing_id for ca in saved):
         raise CorporateActionNotFound(f"Corporate action #{replacing_id} not found.")
     kept = [ca for ca in saved if ca.id != replacing_id]
     changed = list(kept)
     draft_id: int | None = None
+    preview_targets: list[int] = []
+    if draft is not None and draft.new_instrument_id is not None:
+        preview_targets.append(int(draft.new_instrument_id))
     if draft is not None:
         # A saved edit gets the next id, so it sorts after the rows that exist now.
         draft_id = max((ca.id for ca in saved), default=0) + 1
         changed.append(_action_from_draft(draft, draft_id, instrument_id))
-    before_rep = _replay_actions(ledger, instrument_id, saved)
-    after_rep = _replay_actions(ledger, instrument_id, changed)
+    before_rep = _replay_actions(
+        working_ledger, instrument_id, saved, extra_instrument_ids=preview_targets
+    )
+    after_rep = _replay_actions(
+        working_ledger, instrument_id, changed, extra_instrument_ids=preview_targets
+    )
     if draft is not None:
         _check_units_limit(before_rep, after_rep)
+
+    target_id = draft.new_instrument_id if draft is not None else None
     after_instrument_id = instrument_id
-    if (
-        draft is not None
-        and draft.action_kind == "MERGER"
-        and draft.new_instrument_id is not None
-    ):
-        after_instrument_id = draft.new_instrument_id
+    if draft is not None and draft.action_kind == "MERGER" and target_id is not None:
+        after_instrument_id = target_id
     before_lots = _lots_by_account(before_rep, instrument_id)
     after_lots = _lots_by_account(after_rep, after_instrument_id)
+    if draft is not None and draft.action_kind == "ISIN_CHANGE":
+        # After saving the link, the old and new holdings read as one surviving instrument.
+        combined_after: dict[int, list[OpenLot]] = defaultdict(list)
+        for lot in before_rep.open_lots:
+            if (
+                lot.instrument_id in {instrument_id, target_id}
+                and lot.remaining_units > ZERO
+            ):
+                combined_after[lot.account_id].append(lot)
+        after_lots = dict(combined_after)
     before_effect_list = [
         e for e in before_rep.corporate_action_effects if e.instrument_id == instrument_id
     ]
@@ -1822,33 +1531,110 @@ def preview_action(
     pre_ex_lots: dict[int, list[OpenLot]] = {}
     if draft is not None and draft.ex_date > date.min:
         pre_ex_rep = _replay_actions(
-            ledger, instrument_id, kept, as_of=draft.ex_date - timedelta(days=1)
+            working_ledger,
+            instrument_id,
+            kept,
+            as_of=draft.ex_date - timedelta(days=1),
+            extra_instrument_ids=preview_targets,
         )
         pre_ex_lots = _lots_by_account(pre_ex_rep, instrument_id)
         account_ids |= set(pre_ex_lots)
 
+    share_effects_by_account = {
+        e.account_id: e
+        for e in after_rep.share_action_effects
+        if draft_id is not None and e.action_id == draft_id
+    }
     accounts: list[AccountPreview] = []
     for account_id in sorted(account_ids):
-        account = ledger.accounts.get(account_id)
+        account = working_ledger.accounts.get(account_id)
         if account is None or (pan is not None and account.owner_pan != pan):
             continue
+        before_lots_for_account = before_lots.get(account_id, [])
+        if draft is not None and draft.action_kind == "ISIN_CHANGE":
+            before_lots_for_account = [
+                lot
+                for lot in before_rep.open_lots
+                if lot.account_id == account_id
+                and lot.instrument_id == instrument_id
+                and lot.remaining_units > ZERO
+            ]
+        share_eff = share_effects_by_account.get(account_id)
+        share_fraction_note = None
+        if share_eff is not None and share_eff.dropped_units > ZERO:
+            with localcontext() as ctx:
+                ctx.prec = 40
+                dropped_text = format(share_eff.dropped_units.normalize(), "f")
+            if "." in dropped_text:
+                dropped_text = dropped_text.rstrip("0").rstrip(".")
+            share_fraction_note = (
+                f"{dropped_text} of a share was left out of the "
+                f"{'merger' if share_eff.action_kind == 'MERGER' else 'demerger'}; the company "
+                "normally pays cash for it. Chavanni does not know the amount and has not counted it."
+            )
         accounts.append(
             AccountPreview(
                 account_id=account_id,
                 account_label=f"{account.institution} · {account.external_id}",
-                before=_state(before_lots.get(account_id, [])),
+                before=_state(before_lots_for_account),
                 after=_state(after_lots.get(account_id, [])),
                 bonus=after_effects.get(account_id),
+                share_credited=share_eff.units_after if share_eff is not None else None,
+                share_fraction_dropped=(
+                    share_eff.dropped_units
+                    if share_eff is not None and share_eff.dropped_units > ZERO
+                    else None
+                ),
+                share_fraction_note=share_fraction_note,
             )
         )
     total_before = sum((a.before.units for a in accounts), ZERO)
     total_after = sum((a.after.units for a in accounts), ZERO)
-    whole = is_whole_unit_kind(ledger.instruments[instrument_id].effective_kind)
+    if draft is not None and draft.action_kind == "ISIN_CHANGE":
+        # The old instrument's own units before the link; the surviving company's units after.
+        old_total_before = sum(
+            (
+                lot.remaining_units
+                for lot in before_rep.open_lots
+                if lot.instrument_id == instrument_id
+                and lot.remaining_units > ZERO
+                and (
+                    pan is None
+                    or (
+                        (acc := working_ledger.accounts.get(lot.account_id)) is not None
+                        and acc.owner_pan == pan
+                    )
+                )
+            ),
+            ZERO,
+        )
+        new_total_before = sum(
+            (
+                lot.remaining_units
+                for lot in before_rep.open_lots
+                if target_id is not None
+                and lot.instrument_id == target_id
+                and lot.remaining_units > ZERO
+                and (
+                    pan is None
+                    or (
+                        (acc := working_ledger.accounts.get(lot.account_id)) is not None
+                        and acc.owner_pan == pan
+                    )
+                )
+            ),
+            ZERO,
+        )
+        total_before = old_total_before + new_total_before
+        total_after = total_before
+    whole = is_whole_unit_kind(
+        working_ledger.instruments[instrument_id].effective_kind
+    )
 
     def _visible_account_ids() -> set[int]:
         out: set[int] = set()
         for aid in account_ids:
-            acc = ledger.accounts.get(aid)
+            acc = working_ledger.accounts.get(aid)
             if acc is not None and (pan is None or acc.owner_pan == pan):
                 out.add(aid)
         return out
@@ -1861,12 +1647,13 @@ def preview_action(
     if draft is None:
         description = "Delete the action"
         # A delete can leave a later sale with no matching purchase: say so before confirming.
+
         def _unmatched_by_key(rep: ReplayResult) -> dict[tuple[int, date, int], Decimal]:
             out: dict[tuple[int, date, int], Decimal] = defaultdict(lambda: ZERO)
             for ud in rep.unmatched_disposals:
                 if ud.instrument_id != instrument_id:
                     continue
-                acc = ledger.accounts.get(ud.account_id)
+                acc = working_ledger.accounts.get(ud.account_id)
                 if acc is None or (pan is not None and acc.owner_pan != pan):
                     continue
                 out[(ud.account_id, ud.date, ud.event_id)] += ud.units
@@ -1890,10 +1677,10 @@ def preview_action(
                 f"{first_date.isoformat()} with no matching purchase (an unmatched sale)."
             )
     else:
-        source_inst = ledger.instruments.get(instrument_id)
+        source_inst = working_ledger.instruments.get(instrument_id)
         target_inst = (
-            ledger.instruments.get(draft.new_instrument_id)
-            if draft.new_instrument_id is not None
+            working_ledger.instruments.get(target_id)
+            if target_id is not None
             else None
         )
         old_isin_text = clean_isin(source_inst.isin) if source_inst is not None else None
@@ -1911,15 +1698,19 @@ def preview_action(
             old_isin=old_isin_text,
             new_isin=draft.new_isin,
         )
-        if draft.action_kind == "DEMERGER" and draft.new_instrument_id is None:
+        if (
+            draft.action_kind == "DEMERGER"
+            and draft.new_instrument_id is None
+            and not draft.new_isin
+        ):
             warnings.append(
                 "The new company is not named, so only the old shares' cost changes; the new "
                 "holding is missing. Add the new company to create its lots."
             )
         if draft.action_kind == "ISIN_CHANGE":
             warnings.append(
-                "This links the old ISIN to the new one. Lots and prices stay in one instrument; "
-                "old statements find these rows as duplicates."
+                "This links the old ISIN to the new one. Lots and prices stay where they were "
+                "stored and read as one instrument; old statements find these rows as duplicates."
             )
         if draft.action_kind == "BONUS":
             date_used = "allotment_date" if draft.allotment_date else "ex_date"
@@ -1940,11 +1731,12 @@ def preview_action(
                 )
             warnings.extend(
                 statement_bonus_difference_notes(
-                    ledger, after_rep, action_id=draft_id, pan=pan
+                    working_ledger, after_rep, action_id=draft_id, pan=pan
                 )
             )
-            warnings.extend(share_action_statement_notes(ledger, after_rep))
-        elif draft.action_kind == "SPLIT" and draft.ratio_num < draft.ratio_den:
+        if draft.action_kind in ("BONUS", "SPLIT", "MERGER", "DEMERGER"):
+            warnings.extend(share_action_statement_notes(working_ledger, after_rep))
+        if draft.action_kind == "SPLIT" and draft.ratio_num < draft.ratio_den:
             warnings.append(
                 "Fewer new shares than old ones: this is a consolidation (a reverse split), "
                 "so the number of shares goes down."
@@ -1961,7 +1753,7 @@ def preview_action(
             a
             for a in accounts
             if a.bonus is not None
-            and a.bonus.credited_on > ledger.as_of
+            and a.bonus.credited_on > working_ledger.as_of
             and a.bonus.credited_units > ZERO
         ]
         for a in waiting:
@@ -1999,6 +1791,105 @@ def preview_action(
             warnings.append(
                 "No account in this view holds this instrument, so there is nothing to show yet."
             )
+
+    companies: list[CompanyPreview] = []
+    if draft is not None and draft.action_kind in ("MERGER", "DEMERGER", "ISIN_CHANGE"):
+        src_name, src_isin = _identity_from_draft(working_ledger, instrument_id, draft)
+        src_before_units, _src_before_cost, src_before_avg = _company_stats(
+            working_ledger, before_rep, instrument_id, pan=pan
+        )
+        src_after_units, _src_after_cost, src_after_avg = _company_stats(
+            working_ledger, after_rep, instrument_id, pan=pan
+        )
+        if draft.action_kind == "ISIN_CHANGE":
+            # The old instrument is hidden after the link; the surviving company holds both.
+            new_before_units, _nbc, new_before_avg = _company_stats(
+                working_ledger, before_rep, target_id, pan=pan
+            )
+            combined_units = src_before_units + new_before_units
+            combined_cost = ZERO
+            combined_known = True
+            for lot in before_rep.open_lots:
+                if (
+                    lot.instrument_id not in {instrument_id, target_id}
+                    or lot.remaining_units <= ZERO
+                    or (
+                        pan is not None
+                        and (
+                            (acc := working_ledger.accounts.get(lot.account_id)) is None
+                            or acc.owner_pan != pan
+                        )
+                    )
+                ):
+                    continue
+                if not lot.cost_known:
+                    combined_known = False
+                else:
+                    combined_cost += lot.cost_with_fees
+            combined_avg = (
+                combined_cost / combined_units
+                if combined_known and combined_units > ZERO
+                else None
+            )
+            companies.append(
+                CompanyPreview(
+                    role="old",
+                    name=src_name,
+                    isin=src_isin,
+                    units_before=src_before_units,
+                    units_after=ZERO,
+                    avg_cost_before=src_before_avg,
+                    avg_cost_after=None,
+                )
+            )
+            if target_id is not None:
+                tgt_name, tgt_isin = _identity_from_draft(
+                    working_ledger, target_id, draft
+                )
+                companies.append(
+                    CompanyPreview(
+                        role="new",
+                        name=tgt_name,
+                        isin=tgt_isin,
+                        units_before=new_before_units,
+                        units_after=combined_units,
+                        avg_cost_before=new_before_avg,
+                        avg_cost_after=combined_avg,
+                    )
+                )
+        else:
+            companies.append(
+                CompanyPreview(
+                    role="old",
+                    name=src_name,
+                    isin=src_isin,
+                    units_before=src_before_units,
+                    units_after=src_after_units,
+                    avg_cost_before=src_before_avg,
+                    avg_cost_after=src_after_avg,
+                )
+            )
+            if target_id is not None:
+                tgt_name, tgt_isin = _identity_from_draft(
+                    working_ledger, target_id, draft
+                )
+                new_before_units, _nbc, new_before_avg = _company_stats(
+                    working_ledger, before_rep, target_id, pan=pan
+                )
+                new_after_units, _nac, new_after_avg = _company_stats(
+                    working_ledger, after_rep, target_id, pan=pan
+                )
+                companies.append(
+                    CompanyPreview(
+                        role="new",
+                        name=tgt_name,
+                        isin=tgt_isin,
+                        units_before=new_before_units,
+                        units_after=new_after_units,
+                        avg_cost_before=new_before_avg,
+                        avg_cost_after=new_after_avg,
+                    )
+                )
     return ActionPreview(
         description=description,
         accounts=accounts,
@@ -2009,49 +1900,100 @@ def preview_action(
         record_date=preview_record_date,
         record_date_note=preview_record_date_note,
         warnings=warnings,
+        companies=companies,
     )
 
 
-def resolve_draft(conn: sqlite3.Connection, draft: ActionDraft) -> ActionDraft:
+def resolve_draft(
+    conn: sqlite3.Connection, draft: ActionDraft, *, replacing_id: int | None = None
+) -> ActionDraft:
     """Resolve the new company or ISIN of a draft before previewing it (no writes)."""
     if draft.action_kind in ("MERGER", "DEMERGER"):
         resolved = _resolve_preview_target(conn, draft)
+        check_no_share_cycle(conn, resolved, ignoring_id=replacing_id)
         return resolved
     if draft.action_kind == "ISIN_CHANGE":
         source, target, old_isin, new_isin = _check_isin_link(conn, draft)
+        # A link leaves the source id as the stored instrument and names the target row (or no
+        # target yet, for a brand-new ISIN that preview does not create).
         return replace(
             draft,
-            instrument_id=int(target["id"]) if target is not None else int(source["id"]),
-            new_instrument_id=int(target["id"]) if target is not None else int(source["id"]),
+            instrument_id=int(source["id"]),
+            new_instrument_id=int(target["id"]) if target is not None else -1,
             new_isin=new_isin,
-            new_name=(str(target["name"]).strip() if target is not None else None),
+            new_name=(
+                str(target["name"]).strip()
+                if target is not None
+                else (draft.new_name or new_isin)
+            ),
         )
     return draft
 
 
 def _resolve_preview_target(conn: sqlite3.Connection, draft: ActionDraft) -> ActionDraft:
     """Like `_resolve_target_company` but never creates an instrument (preview is read-only)."""
+    if draft.action_kind not in ("MERGER", "DEMERGER"):
+        return draft
+    if (
+        draft.action_kind == "DEMERGER"
+        and draft.new_instrument_id is None
+        and draft.new_isin is None
+    ):
+        return draft
+    source = conn.execute(
+        "SELECT * FROM instruments WHERE id = ?", (draft.instrument_id,)
+    ).fetchone()
+    if source is None:
+        raise CorporateActionNotFound("Instrument not found.")
+    source_kind = _effective_kind_of_row(source)
+    if source_kind not in ("equity", "etf"):
+        raise CorporateActionError(
+            "A merger or demerger corporate action is supported for shares and ETFs only."
+        )
+    target_row: sqlite3.Row | None = None
+    target_isin = clean_isin(draft.new_isin)
     if draft.new_instrument_id is not None:
-        row = conn.execute(
+        if int(draft.new_instrument_id) < 0:
+            return draft
+        if draft.new_instrument_id == draft.instrument_id:
+            raise CorporateActionError("The new company must be a different instrument.")
+        target_row = conn.execute(
             "SELECT * FROM instruments WHERE id = ?", (draft.new_instrument_id,)
         ).fetchone()
-        if row is not None and int(row["id"]) != int(draft.instrument_id):
-            canon = canonical_instrument_id(conn, int(row["id"]))
-            target = conn.execute("SELECT * FROM instruments WHERE id = ?", (canon,)).fetchone()
-            if target is not None:
-                return replace(
-                    draft,
-                    new_instrument_id=canon,
-                    new_isin=clean_isin(target["isin"]),
-                    new_name=str(target["name"]).strip() or None,
-                )
-    if draft.new_isin:
-        row = resolve_isin_row(conn, draft.new_isin)
-        if row is not None and int(row["id"]) != int(draft.instrument_id):
-            return replace(
-                draft,
-                new_instrument_id=int(row["id"]),
-                new_isin=clean_isin(row["isin"]),
-                new_name=str(row["name"]).strip() or draft.new_name,
+        if target_row is None:
+            raise CorporateActionNotFound("New company instrument not found.")
+        if target_isin is None:
+            target_isin = clean_isin(target_row["isin"])
+        elif clean_isin(target_row["isin"]) != target_isin:
+            raise CorporateActionError(
+                "The new company instrument does not have that ISIN. Check the instrument or ISIN."
             )
-    return draft
+    elif target_isin is not None:
+        target_row = resolve_isin_row(conn, target_isin)
+        if target_row is not None and int(target_row["id"]) == int(source["id"]):
+            raise CorporateActionError(
+                "The new company cannot be the same instrument as the old one."
+            )
+    if target_row is not None:
+        target_kind = _effective_kind_of_row(target_row)
+        if target_kind != source_kind:
+            raise CorporateActionError(
+                f"Cannot merge a {source_kind} into a {target_kind}: the two instruments are "
+                "different kinds."
+            )
+        resolved = replace(
+            draft,
+            new_instrument_id=int(target_row["id"]),
+            new_isin=target_isin or clean_isin(target_row["isin"]),
+            new_name=(str(target_row["name"]).strip() or target_isin),
+        )
+        return resolved
+    if target_isin is None:
+        raise CorporateActionError("Name the new company: give its instrument id or ISIN.")
+    # A brand-new ISIN: the preview shows a synthetic new company (saving creates the row).
+    return replace(
+        draft,
+        new_instrument_id=-1,
+        new_isin=target_isin,
+        new_name=draft.new_name or target_isin,
+    )

@@ -120,6 +120,31 @@ export const PreviewTable: React.FC<{
         <span>{w}</span>
       </div>
     ))}
+    {(preview.companies ?? []).length > 0 && (
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]">
+        {(preview.companies ?? []).map((c) => (
+          <div
+            key={`${c.role}-${c.name}`}
+            className="p-2 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] space-y-1"
+          >
+            <div className="font-semibold">
+              {c.role === "old" ? "Old company" : "New company"}
+            </div>
+            <div className="text-[var(--cv-ink-muted)] break-words">
+              {c.name}
+              {c.isin && <> (<span className="font-mono-code">{c.isin}</span>)</>}
+            </div>
+            <div>
+              Units: <UnitsChange before={c.units_before} after={c.units_after} />
+            </div>
+            <div>
+              Average cost:{" "}
+              <CostChange before={c.avg_cost_before ?? null} after={c.avg_cost_after ?? null} privacy={privacy} />
+            </div>
+          </div>
+        ))}
+      </div>
+    )}
     {preview.accounts.length > 0 && (
       <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
         <table className="cv-ledger-table cv-ledger-table-compact">
@@ -361,9 +386,9 @@ const ActionForm: React.FC<FormProps> = ({
             />
           </label>
           <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
-            One instrument keeps its history under the new ISIN. If the new ISIN already exists as
-            its own instrument, the two are joined: ledger rows move by reversal and new rows, and
-            deleting this action undoes the link.
+            The old and new ISIN read as one holding, with the same history, prices and lots. If the
+            new ISIN already exists as its own instrument, the two are joined; existing rows stay
+            where they were recorded, and deleting this action separates them again.
           </p>
         </fieldset>
       ) : (
@@ -444,6 +469,10 @@ const ActionForm: React.FC<FormProps> = ({
                   placeholder="25"
                   className={TEXT_FIELD}
                 />
+                <span className="block text-[11px] text-[var(--cv-ink-muted)] leading-snug">
+                  Where to find it: the share of cost stated in the company&apos;s notice to
+                  shareholders about the demerger.
+                </span>
               </label>
             )}
           </div>

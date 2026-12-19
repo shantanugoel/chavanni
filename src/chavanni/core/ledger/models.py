@@ -290,6 +290,8 @@ class LedgerEvent:
     # and `statement_explained` the units already in the records at that date.
     statement_units: Decimal | None = None
     statement_explained: Decimal | None = None
+    # Stored instrument id before any ISIN link was resolved for reading (issue #26).
+    stored_instrument_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +309,9 @@ class CorporateAction:
     allotment_date: date | None = None
     # Resulting company of a merger or demerger (issue #26).
     new_instrument_id: int | None = None
+    # Stored source/target ids before ISIN links were resolved for reading (issue #26).
+    stored_instrument_id: int | None = None
+    stored_new_instrument_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,6 +356,7 @@ class ShareActionEffect:
     cost_before: Decimal
     cost_after: Decimal
     new_cost_total: Decimal = ZERO
+    dropped_units: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,6 +462,8 @@ class OpenLot:
     split_date: date | None = None
     # The bonus action that created this lot, when it is a bonus lot (#62).
     bonus_action_id: int | None = None
+    # Fraction left out of a merger/demerger credit and the "cash not counted" note (issue #26).
+    fraction_note: str | None = None
     # The statement bonus credit event that created this lot, when it came from a statement (#125).
     statement_bonus_credit_id: int | None = None
     # Bonus-stripping loss added to this lot's cost, and the "not verified" note (#62).
@@ -746,6 +754,11 @@ class ReplayResult:
     statement_share_credit_totals_by_action: dict[tuple[int, int], Decimal] = field(
         default_factory=dict
     )
+    # Statement depository rows that are the record of a merger/demerger/split with a new ISIN
+    # (old debit + new credit matching the action), not a sale or a second holding (issue #26).
+    statement_action_event_ids: tuple[int, ...] = ()
+    # (instrument id, action word, statement units, expected units): statement credit did not fit.
+    statement_action_mismatches: tuple[tuple[int, str, Decimal, Decimal], ...] = ()
     # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
     pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
     # Matched own-account transfers and fund mergers (issue #24).

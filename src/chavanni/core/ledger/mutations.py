@@ -23,6 +23,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
+from chavanni.core.ledger.isin_history import instrument_group_ids
 from chavanni.core.ledger.models import ZERO
 from chavanni.core.ledger.quality import (
     ACQUIRED_KNOWN_KEY,
@@ -1482,13 +1483,16 @@ def remove_instrument_events(
     reversed_count = 0
     cleared_snapshots = 0
 
+    group = instrument_group_ids(conn, int(inst_row["id"]))
+    group_marks = ",".join("?" for _ in group)
+
     with write_tx(conn):
         if clean_pan:
             rows = conn.execute(
-                """
+                f"""
                 SELECT le.* FROM ledger_events le
                 JOIN accounts a ON a.id = le.account_id
-                WHERE le.instrument_id = ? AND a.owner_pan = ?
+                WHERE le.instrument_id IN ({group_marks}) AND a.owner_pan = ?
                   AND le.event_type != 'REVERSAL'
                   AND NOT EXISTS (
                       SELECT 1 FROM ledger_events rev
@@ -1496,13 +1500,13 @@ def remove_instrument_events(
                   )
                 ORDER BY le.id ASC
                 """,
-                (instrument_id, clean_pan),
+                (*group, clean_pan),
             ).fetchall()
         else:
             rows = conn.execute(
-                """
+                f"""
                 SELECT le.* FROM ledger_events le
-                WHERE le.instrument_id = ?
+                WHERE le.instrument_id IN ({group_marks})
                   AND le.event_type != 'REVERSAL'
                   AND NOT EXISTS (
                       SELECT 1 FROM ledger_events rev
@@ -1510,7 +1514,7 @@ def remove_instrument_events(
                   )
                 ORDER BY le.id ASC
                 """,
-                (instrument_id,),
+                group,
             ).fetchall()
 
         # An undo does the removal again at this point of the history, whichever rows exist then.
@@ -1528,22 +1532,27 @@ def remove_instrument_events(
         if clear_snapshots:
             if clean_pan:
                 cur_snap = conn.execute(
-                    """
+                    f"""
                     DELETE FROM statement_snapshots
-                    WHERE instrument_id = ?
+                    WHERE instrument_id IN ({group_marks})
                       AND account_id IN (SELECT id FROM accounts WHERE owner_pan = ?)
                     """,
-                    (instrument_id, clean_pan),
+                    (*group, clean_pan),
                 )
             else:
                 cur_snap = conn.execute(
-                    "DELETE FROM statement_snapshots WHERE instrument_id = ?",
-                    (instrument_id,),
+                    f"DELETE FROM statement_snapshots WHERE instrument_id IN ({group_marks})",
+                    group,
                 )
             cleared_snapshots = cur_snap.rowcount
 
         if ignore_future_imports:
-            add_ignored_instrument_in_tx(conn, inst_row, now=now)
+            for gid in group:
+                row = conn.execute(
+                    "SELECT * FROM instruments WHERE id = ?", (gid,)
+                ).fetchone()
+                if row is not None:
+                    add_ignored_instrument_in_tx(conn, row, now=now)
 
     return {
         "instrument_id": int(inst_row["id"]),

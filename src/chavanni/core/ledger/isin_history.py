@@ -1,26 +1,20 @@
-"""Former ISINs and links between instruments (issue #26).
+"""Links between instruments for an ISIN change (issue #26).
 
-An instrument keeps its current ISIN in `instruments.isin`; every old ISIN points at it from
-`instrument_former_isins`. `resolve_isin` is the one lookup every importer, feed, catalogue and
-archive uses, so an old ISIN reaches the same instrument as the new one.
+A link is one row, `old_instrument_id -> new_instrument_id`. It moves nothing: ledger rows,
+snapshots, prices, classifications and actions stay with the instrument they were stored under.
+`load_ledger()` resolves linked instruments when reading, so the survivor is the one instrument
+every holder, feed, importer and screen sees. This module is the one place that knows how links
+work; other code calls these helpers instead of reading the table itself.
 """
 
 from __future__ import annotations
 
 import re
 import sqlite3
-from datetime import date
-
-from chavanni.core.clock import now_utc
+from collections import defaultdict
+from dataclasses import dataclass
 
 ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[A-Z0-9]$", re.ASCII)
-FORMER_ISIN_SOURCE_LABELS = {
-    "manual": "Entered by hand",
-    "nse_bhavcopy": "From the NSE price file",
-    "amfi_nav": "From the AMFI NAV file",
-    "import": "From an import",
-    "link": "Linked from an old ISIN",
-}
 
 
 def clean_isin(value: object) -> str | None:
@@ -34,50 +28,137 @@ def valid_isin_format(value: str) -> bool:
     return bool(ISIN_RE.match(value))
 
 
+@dataclass(frozen=True, slots=True)
+class LinkResolution:
+    """Active links resolved once for a read: each stored id -> its surviving id and group."""
+
+    canonical: dict[int, int]
+    groups: dict[int, tuple[int, ...]]
+    edges: dict[int, int]
+
+    def survivor(self, instrument_id: int) -> int:
+        return self.canonical.get(int(instrument_id), int(instrument_id))
+
+    def group_of(self, instrument_id: int) -> tuple[int, ...]:
+        return self.groups.get(self.survivor(instrument_id), (int(instrument_id),))
+
+
+def active_link_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT id, old_instrument_id, new_instrument_id, action_id, changed_on, source,
+               created_at, undone_at
+        FROM instrument_links
+        WHERE undone_at IS NULL
+        ORDER BY id
+        """
+    ).fetchall()
+
+
+def link_resolution(conn: sqlite3.Connection) -> LinkResolution:
+    """Resolve all active links in one query: old/new chains end at their surviving instrument."""
+    edges: dict[int, int] = {}
+    for r in active_link_rows(conn):
+        old_id = int(r["old_instrument_id"])
+        new_id = int(r["new_instrument_id"])
+        if old_id != new_id and old_id not in edges:
+            edges[old_id] = new_id
+    nodes: set[int] = set(edges) | set(edges.values())
+    # Include isolated nodes that appear in instrument rows only when needed; canonical() adds self.
+    canonical: dict[int, int] = {}
+    groups_members: dict[int, list[int]] = defaultdict(list)
+    for node in sorted(nodes):
+        current = node
+        seen: set[int] = set()
+        while current in edges and current not in seen:
+            seen.add(current)
+            current = edges[current]
+        if current in seen:
+            # A damaged database with a circle: keep the smallest id as the reading survivor and
+            # let the replay refuse the circle with a message (never crash a read).
+            current = min(seen)
+        canonical[node] = current
+        groups_members[current].append(node)
+    # A cycle member whose walk landed on min(seen) must all map to that same node.
+    for node in list(canonical):
+        target = canonical[node]
+        canonical[node] = canonical.get(target, target)
+    nodes2 = set(edges) | set(edges.values())
+    groups: dict[int, tuple[int, ...]] = {}
+    for survivor in set(canonical.values()):
+        members = sorted(i for i in nodes2 if canonical.get(i, i) == survivor)
+        if survivor not in members:
+            members.append(survivor)
+            members.sort()
+        groups[survivor] = tuple(members)
+    for node in nodes2:
+        canonical.setdefault(node, node)
+        groups.setdefault(node, (node,))
+    return LinkResolution(canonical=canonical, groups=groups, edges=edges)
+
+
 def canonical_instrument_id(conn: sqlite3.Connection, instrument_id: int) -> int:
-    """Follow `merged_into_instrument_id` to the surviving instrument."""
-    seen: set[int] = set()
+    """Follow active ISIN links from `instrument_id` to the surviving instrument."""
     current = int(instrument_id)
+    seen: set[int] = set()
     while current not in seen:
         seen.add(current)
         row = conn.execute(
-            "SELECT merged_into_instrument_id FROM instruments WHERE id = ?", (current,)
+            "SELECT new_instrument_id FROM instrument_links "
+            "WHERE old_instrument_id = ? AND undone_at IS NULL ORDER BY id DESC LIMIT 1",
+            (current,),
         ).fetchone()
-        if row is None or row["merged_into_instrument_id"] is None:
+        if row is None:
             return current
-        current = int(row["merged_into_instrument_id"])
-    return current
+        nxt = int(row["new_instrument_id"])
+        if nxt == current:
+            return current
+        current = nxt
+    # Damaged circle: choose the smallest id seen so the read is deterministic.
+    return min(seen)
 
 
-def resolve_isin_row(conn: sqlite3.Connection, isin: str | None) -> sqlite3.Row | None:
-    """The instrument row an ISIN belongs to: its current ISIN, else a former ISIN."""
+def instrument_group_ids(conn: sqlite3.Connection, instrument_id: int) -> tuple[int, ...]:
+    """Every stored instrument id that is read as the same instrument as `instrument_id`."""
+    survivor = canonical_instrument_id(conn, int(instrument_id))
+    rows = conn.execute(
+        """
+        SELECT id FROM instruments
+        WHERE id = ?
+        UNION
+        SELECT id FROM instrument_links WHERE undone_at IS NULL
+        """,
+        (survivor,),
+    ).fetchall()
+    # Resolve each candidate through the same helper (small local table, one query).
+    ids = {int(r[0]) for r in rows}
+    members = {
+        iid for iid in ids | {survivor}
+        if canonical_instrument_id(conn, iid) == survivor
+    }
+    members.add(survivor)
+    return tuple(sorted(members))
+
+
+def stored_instrument_row_by_isin(
+    conn: sqlite3.Connection, isin: str | None
+) -> sqlite3.Row | None:
+    """The instrument row a file's ISIN was stored under (exact ISIN, indexed lookup)."""
     code = clean_isin(isin)
     if not code:
         return None
-    row = conn.execute(
-        "SELECT * FROM instruments WHERE upper(isin) = ? AND merged_into_instrument_id IS NULL",
-        (code,),
-    ).fetchone()
-    if row is not None:
+    return conn.execute("SELECT * FROM instruments WHERE isin = ?", (code,)).fetchone()
+
+
+def resolve_isin_row(conn: sqlite3.Connection, isin: str | None) -> sqlite3.Row | None:
+    """The surviving instrument row an ISIN belongs to (current or old ISIN of a link)."""
+    row = stored_instrument_row_by_isin(conn, isin)
+    if row is None:
+        return None
+    survivor = canonical_instrument_id(conn, int(row["id"]))
+    if survivor == int(row["id"]):
         return row
-    # An old instrument row keeps its ISIN in history only; follow any stale direct row too.
-    row = conn.execute(
-        "SELECT * FROM instruments WHERE upper(isin) = ? ORDER BY merged_into_instrument_id IS NOT NULL, id LIMIT 1",
-        (code,),
-    ).fetchone()
-    if row is not None and row["merged_into_instrument_id"] is None:
-        return row
-    former = conn.execute(
-        "SELECT instrument_id FROM instrument_former_isins WHERE upper(isin) = ? LIMIT 1",
-        (code,),
-    ).fetchone()
-    if former is not None:
-        canon = canonical_instrument_id(conn, int(former["instrument_id"]))
-        return conn.execute("SELECT * FROM instruments WHERE id = ?", (canon,)).fetchone()
-    if row is not None:
-        canon = canonical_instrument_id(conn, int(row["id"]))
-        return conn.execute("SELECT * FROM instruments WHERE id = ?", (canon,)).fetchone()
-    return None
+    return conn.execute("SELECT * FROM instruments WHERE id = ?", (survivor,)).fetchone()
 
 
 def resolve_isin_id(conn: sqlite3.Connection, isin: str | None) -> int | None:
@@ -86,65 +167,108 @@ def resolve_isin_id(conn: sqlite3.Connection, isin: str | None) -> int | None:
 
 
 def isin_map(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
-    """Every current and former ISIN -> its surviving instrument row."""
-    out: dict[str, sqlite3.Row] = {}
+    """Every ISIN in the catalogue -> its surviving instrument row (old ISINs included)."""
+    resolution = link_resolution(conn)
     rows = conn.execute(
-        "SELECT * FROM instruments WHERE isin IS NOT NULL AND trim(isin) != ''"
+        "SELECT * FROM instruments WHERE isin IS NOT NULL AND trim(isin) != '' ORDER BY id"
     ).fetchall()
     by_id = {int(r["id"]): r for r in rows}
+    out: dict[str, sqlite3.Row] = {}
     for r in rows:
         code = clean_isin(r["isin"])
         if not code:
             continue
-        if r["merged_into_instrument_id"] is None:
-            out[code] = r
-    for r in conn.execute(
-        "SELECT instrument_id, isin FROM instrument_former_isins ORDER BY id"
-    ):
-        canon = canonical_instrument_id(conn, int(r["instrument_id"]))
-        inst = by_id.get(canon)
+        survivor = resolution.survivor(int(r["id"]))
+        inst = by_id.get(survivor)
         if inst is None:
-            inst = conn.execute("SELECT * FROM instruments WHERE id = ?", (canon,)).fetchone()
-        code = clean_isin(r["isin"])
-        if inst is not None and code:
+            inst = conn.execute("SELECT * FROM instruments WHERE id = ?", (survivor,)).fetchone()
+        if inst is not None:
             out[code] = inst
     return out
 
 
-def former_isins_of(conn: sqlite3.Connection, instrument_id: int) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT * FROM instrument_former_isins WHERE instrument_id = ? ORDER BY changed_on, id",
-        (canonical_instrument_id(conn, instrument_id),),
-    ).fetchall()
-
-
 def instruments_with_isin(conn: sqlite3.Connection, isin: str) -> list[int]:
     row = resolve_isin_row(conn, isin)
-    return [int(row["id"])] if row is not None else []
+    if row is None:
+        return []
+    return list(instrument_group_ids(conn, int(row["id"])))
 
 
-def record_former_isin(
-    conn: sqlite3.Connection,
-    *,
-    instrument_id: int,
-    isin: str,
-    changed_on: date,
-    source: str,
-    link_id: int | None = None,
-) -> int:
-    cur = conn.execute(
-        """
-        INSERT INTO instrument_former_isins (
-            instrument_id, isin, changed_on, source, created_at, link_id
-        ) VALUES (?, ?, ?, ?, ?, ?)
+def would_close_link_circle(conn: sqlite3.Connection, old_id: int, new_id: int) -> bool:
+    """Whether adding old -> new would join instruments already linked, or close a circle."""
+    old_id, new_id = int(old_id), int(new_id)
+    if old_id == new_id:
+        return True
+    reach: dict[int, int] = {}
+    for r in active_link_rows(conn):
+        o, n = int(r["old_instrument_id"]), int(r["new_instrument_id"])
+        if o != n and o not in reach:
+            reach[o] = n
+    # Existing outgoing link from the old instrument would branch; refuse as already linked.
+    if old_id in reach:
+        return True
+    seen: set[int] = set()
+    current = new_id
+    while current not in seen:
+        seen.add(current)
+        if current == old_id:
+            return True
+        if current not in reach:
+            return False
+        current = reach[current]
+    return False
+
+
+def statement_blocks_link(
+    conn: sqlite3.Connection, old_id: int, new_id: int
+) -> str | None:
+    """Refuse a link when any statement lists both shares with units, on one date or in one file.
+
+    Returns a sentence naming the statement, or None.
+    """
+    old_group = set(instrument_group_ids(conn, int(old_id)))
+    new_group = set(instrument_group_ids(conn, int(new_id)))
+    all_ids = sorted(old_group | new_group)
+    raw = conn.execute(
+        f"""
+        SELECT s.import_file_id, s.instrument_id, s.as_of, s.reported_units,
+               f.filename, a.owner_pan, a.id AS account_id, a.institution, a.external_id
+        FROM statement_snapshots s
+        JOIN import_files f ON f.id = s.import_file_id
+        LEFT JOIN accounts a ON a.id = s.account_id
+        WHERE s.instrument_id IN ({','.join('?' for _ in all_ids)})
+          AND f.status = 'committed'
+          AND CAST(s.reported_units AS REAL) > 0
+        ORDER BY s.as_of, s.id
         """,
-        (
-            instrument_id,
-            clean_isin(isin),
-            changed_on.isoformat(),
-            source,
-            now_utc().isoformat(),
-            link_id,
-        ),
-    )
-    return int(cur.lastrowid)
+        tuple(all_ids),
+    ).fetchall()
+    files_seen: dict[int, set[int]] = defaultdict(set)
+    names: dict[int, str] = {}
+    for r in raw:
+        iid = int(r["instrument_id"])
+        side = old_id if iid in old_group else new_id
+        files_seen[int(r["import_file_id"])].add(int(side))
+        names[int(r["import_file_id"])] = str(r["filename"] or f"import #{r['import_file_id']}")
+    for fid, seen in files_seen.items():
+        if int(old_id) in seen and int(new_id) in seen:
+            return f"statement {names[fid]} lists both shares with units"
+    # Same date for the same person/account, even from separate statement files.
+    old_rows = [r for r in raw if int(r["instrument_id"]) in old_group]
+    new_rows = [r for r in raw if int(r["instrument_id"]) in new_group]
+    for o in old_rows:
+        for n in new_rows:
+            if o["as_of"] != n["as_of"]:
+                continue
+            same_account = int(o["account_id"]) == int(n["account_id"])
+            same_pan = (
+                o["owner_pan"] is not None
+                and n["owner_pan"] is not None
+                and o["owner_pan"] == n["owner_pan"]
+            )
+            if same_account or same_pan:
+                label = str(o["filename"] or names.get(int(o["import_file_id"]), "a statement"))
+                other = str(n["filename"] or names.get(int(n["import_file_id"]), "a statement"))
+                where = label if label == other else f"{label} and {other}"
+                return f"statements {where} list both shares with units on {o['as_of']}"
+    return None

@@ -14,6 +14,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.ledger.engine import (
     fy_bounds,
     indian_fy,
+    isin_for_sale,
     latest_price,
     replay_lots,
     scheme_class_on,
@@ -1540,6 +1541,19 @@ def realized_gains(
         r for r in incomplete if ledger.instruments[r.instrument_id].matches_bucket(bucket)
     ]
 
+    def _with_sale_isin(rows_in):
+        return [
+            replace(
+                r,
+                isin=isin_for_sale(ledger, r.instrument_id, r.sell_event_id, r.sell_date)
+                or r.isin,
+            )
+            for r in rows_in
+        ]
+
+    listed = _with_sale_isin(listed)
+    listed_incomplete = _with_sale_isin(listed_incomplete)
+    listed_speculative = _with_sale_isin(listed_speculative)
     return GainsReport(
         fy=fy,
         pan=pan,

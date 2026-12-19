@@ -399,8 +399,93 @@ def sync_nse_bhavcopy(
     }
 
 
+_NAME_STOPWORDS = frozenset(
+    {"ltd", "limited", "the", "co", "company", "india", "inc", "plc", "corp", "corporation"}
+)
+
+
+def _name_tokens(value: str | None) -> set[str]:
+    text = (value or "").replace("-", " ").replace("_", " ")
+    return {
+        token
+        for token in "".join(ch.lower() if ch.isalnum() else " " for ch in text).split()
+        if token not in _NAME_STOPWORDS
+    }
+
+
+def _normalize_ticker(value: str | None) -> str:
+    text = (value or "").strip().upper()
+    for suffix in ("-EQ", "-BE", ".NS", ".BO"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)]
+    return text
+
+
 def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
     existing_by_isin: dict[str, sqlite3.Row] = isin_map(conn)
+
+    # Price-file hints for Data Health: only an ISIN not in use whose ticker or name fits a
+    # share that has ledger rows (a held share). No price is stored for a share nobody holds.
+    held_rows = conn.execute(
+        """
+        SELECT DISTINCT i.id, i.isin, i.ticker, i.name, i.kind
+        FROM instruments i
+        JOIN ledger_events le ON le.instrument_id = i.id
+        WHERE le.event_type <> 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events r
+              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+          )
+        """
+    ).fetchall()
+    in_use_ids = {int(r["id"]) for r in held_rows}
+    held_by_ticker: dict[str, list[sqlite3.Row]] = {}
+    held_tokens: list[tuple[set[str], sqlite3.Row]] = []
+    held_isins: set[str] = set()
+    for hr in held_rows:
+        if hr["kind"] not in ("equity", "etf"):
+            continue
+        if hr["isin"]:
+            held_isins.add(str(hr["isin"]).strip().upper())
+        ticker = _normalize_ticker(hr["ticker"])
+        if ticker:
+            held_by_ticker.setdefault(ticker, []).append(hr)
+        tokens = _name_tokens(hr["name"])
+        if tokens:
+            held_tokens.append((tokens, hr))
+
+    def feed_name_fits(symbol: str) -> bool:
+        key = _normalize_ticker(symbol)
+        if key and key in held_by_ticker:
+            return True
+        tokens = _name_tokens(symbol)
+        if not tokens:
+            return False
+        for held_tokens_set, _hr in held_tokens:
+            if held_tokens_set & tokens:
+                return True
+        return False
+
+    def record_candidate(r: BhavcopyRow, inst_id: int | None) -> None:
+        if inst_id is not None and inst_id in in_use_ids:
+            return
+        code = r.isin.strip().upper()
+        if not code or code in held_isins:
+            return
+        if not feed_name_fits(r.symbol):
+            return
+        if inst_id is None:
+            return
+        conn.execute(
+            """
+            INSERT INTO price_feed_candidates (isin, ticker, name, trade_date, kind, source)
+            VALUES (?, ?, ?, ?, 'equity', 'nse_bhavcopy')
+            ON CONFLICT(isin, trade_date, source) DO UPDATE SET
+                ticker = excluded.ticker,
+                name = excluded.name
+            """,
+            (code, r.symbol, r.symbol, r.trade_date.isoformat()),
+        )
 
     prices_upserted = 0
     with write_tx(conn):
@@ -446,4 +531,5 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
             if inst_id in matter:
                 _upsert_price(conn, inst_id, r)
                 prices_upserted += 1
+            record_candidate(r, inst_id)
     return prices_upserted

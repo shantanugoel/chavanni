@@ -59,6 +59,7 @@ from chavanni.core.ingest.pipeline.common import (
     _user_suppressed_count_for_dedup,
 )
 from chavanni.core.ledger.action_notes import share_action_statement_notes
+from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
@@ -234,6 +235,13 @@ def preview_statement(
     ignored_list = list_ignored_instruments(conn)
     ignored_ev_counts: dict[str, int] = {}
     ignored_inst_keys: set[str] = set()
+    link_groups = link_resolution(conn)
+    group_cache: dict[int, tuple[int, ...]] = {}
+
+    def _group_for(iid: int) -> tuple[int, ...]:
+        if iid not in group_cache:
+            group_cache[iid] = link_groups.group_of(iid)
+        return group_cache[iid]
 
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
@@ -272,6 +280,7 @@ def preview_statement(
         conflicting_id: int | None = None
         held_id: int | None = None
         inst_row = _find_existing_instrument(conn, inst)
+        inst_group = _group_for(int(inst_row["id"])) if inst_row is not None else None
 
         ignored_hit = match_ignored_instrument(
             ignored_list,
@@ -345,6 +354,7 @@ def preview_statement(
                 acc,
                 ev,
                 existing_acc_ids.get(ev.account_key),
+                group_ids=inst_group,
             )
             if cover_rows:
                 crow = cover_rows[0]
@@ -363,7 +373,9 @@ def preview_statement(
             and not is_opening_only
             and not ev.detail.get("cdsl_depository_txn")
         ):
-            srows = _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev)
+            srows = _same_day_conflicts(
+                conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group
+            )
             if srows:
                 srow = srows[0]
                 status = "conflict"
@@ -383,7 +395,9 @@ def preview_statement(
             and not is_opening_only
             and not ev.detail.get("cdsl_depository_txn")
         ):
-            crows = _cross_source_conflicts(conn, eff_pan, int(inst_row["id"]), acc_id, ev)
+            crows = _cross_source_conflicts(
+                conn, eff_pan, int(inst_row["id"]), acc_id, ev, group_ids=inst_group
+            )
             clashing += [int(r["id"]) for r in crows]
             if crows and status == "new":
                 crow = crows[0]

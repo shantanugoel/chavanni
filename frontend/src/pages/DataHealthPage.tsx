@@ -211,7 +211,10 @@ const ItemRow: React.FC<{
               <p className="text-[var(--cv-ink-muted)] leading-snug">
                 Link <span className="font-mono-code">{suggestion.old_isin}</span> to{" "}
                 <span className="font-mono-code">{suggestion.new_isin}</span> ({suggestion.new_name})?
-                The lots and prices move to one instrument. Nothing is linked unless you confirm.
+                The old and new ISIN will read as one holding; existing rows and prices stay where
+                they are. The date that will be saved is{" "}
+                <span className="font-mono-code">{suggestion.changed_on}</span>. Nothing is linked
+                unless you confirm.
               </p>
               {linkError && <div role="alert" className="text-[var(--cv-error)]">{linkError}</div>}
               <div className="flex items-center gap-2">

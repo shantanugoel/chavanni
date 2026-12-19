@@ -232,10 +232,10 @@ _RULES: tuple[TaxRule, ...] = (
     ),
     TaxRule(
         "fmv_2018_merger_demerger", "55(2)(ac)", "90(7)-(8)", date(2018, 4, 1), None,
-        "not verified: old 31-Jan-2018 value spread over the new shares",
+        "not verified: merger moves the 31-Jan-2018 total; demerger splits it by the cost share",
         "unverified", "corporate-actions-and-transfers",
-        "Not verified: how the 31-Jan-2018 value maps onto the new shares after a merger or demerger is not stated in the law, so the old value total is spread over the new shares.",
-        ("The 31-Jan-2018 value per share of the new company is not stated by any official source.",),
+        "Not verified: how the 31-Jan-2018 value maps after a merger or demerger is not stated in the law; the app moves the whole value total in a merger and splits it by the same share as the cost in a demerger, so the value exists once.",
+        ("No official source states how the 31-Jan-2018 value maps onto the resulting company's shares; a demerger never doubles the value.",),
     ),
     TaxRule(
         "own_account_transfer", None, None, date(2017, 4, 1), None,

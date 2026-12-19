@@ -100,7 +100,6 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "ter",
         "currency",
         "metadata",
-        "merged_into_instrument_id",
     ),
     "import_files.csv": (
         "id",
@@ -168,15 +167,6 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "undone_at",
         "moved_rows",
     ),
-    "instrument_former_isins.csv": (
-        "id",
-        "instrument_id",
-        "isin",
-        "changed_on",
-        "source",
-        "created_at",
-        "link_id",
-    ),
     "scheme_classification.csv": (
         "instrument_id",
         "effective_from",
@@ -237,7 +227,6 @@ EXPORTED_TABLES = frozenset(
         "prices",
         "corporate_actions",
         "instrument_links",
-        "instrument_former_isins",
         "scheme_classification",
         "nav_2018_01_31",
         "mf_portfolio_holdings",
@@ -276,6 +265,10 @@ LEFT_OUT_TABLES: dict[str, str] = {
     "recovery_keys": "Recovery keys are authentication state; the encrypted full backup includes them.",
     "bootstrap_tokens": "One-time bootstrap tokens are temporary authentication state.",
     "mcp_tokens": "MCP Bearer tokens are authentication state; the encrypted full backup includes them.",
+    "price_feed_candidates": (
+        "Price-file hints for Data Health suggestions; rebuilt from the next price sync and not "
+        "part of the user's ledger."
+    ),
 }
 
 # Cell values in CSV exports that a spreadsheet could run as a formula are prefixed with one

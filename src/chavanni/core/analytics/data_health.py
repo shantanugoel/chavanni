@@ -974,31 +974,44 @@ def _isin_link_suggestion_items(
     limits: Mapping[str, int],
     today: date,
 ) -> list[dict[str, Any]]:
-    """Held shares that stopped getting prices while a similarly named new ISIN has prices."""
+    """Held shares that stopped getting prices while a similarly named new ISIN has candidates.
+
+    The price feed keeps only small hints (ISIN, ticker, name, date) for an ISIN not in use; no
+    price is stored or fetched for a share nobody holds. Nothing is linked until the user confirms.
+    """
     out: list[dict[str, Any]] = []
     seen_pairs: set[tuple[int, int]] = set()
+    stale_holdings = []
     for h in holdings:
-        if not h.isin:
+        if not h.isin or h.kind not in ("equity", "etf"):
             continue
-        old_isin = str(h.isin).strip().upper()
-        if h.kind == "mutual_fund":
-            limit = int(limits.get("amfi_nav", 3))
-        else:
-            limit = int(limits.get("nse_bhavcopy", 4))
+        limit = int(limits.get("nse_bhavcopy", 4))
         old_date = h.price_date
         if old_date is not None and (today - old_date).days <= limit:
             continue
-        candidates = conn.execute(
+        stale_holdings.append((h, old_date, limit))
+    if not stale_holdings:
+        return out
+    candidate_rows = conn.execute(
+        """
+        SELECT c.isin, c.ticker, c.name, c.trade_date, c.kind, i.id AS instrument_id,
+               i.ticker AS inst_ticker, i.name AS inst_name, i.exchange, i.kind AS inst_kind
+        FROM price_feed_candidates c
+        JOIN instruments i ON i.isin = c.isin
+        ORDER BY c.isin, c.trade_date
+        """
+    ).fetchall()
+    fallback_rows = []
+    if not candidate_rows:
+        # Databases filled before price-file hints existed: use stored prices of instruments
+        # with no transactions of their own, the same way the suggestion used to work.
+        fallback_rows = conn.execute(
             """
-            SELECT i.id, i.kind, i.isin, i.ticker, i.name, i.exchange,
-                   MAX(p.as_of) AS latest_price_date,
-                   MIN(CASE WHEN ? <> '' AND p.as_of > ? THEN p.as_of END) AS first_new_date
+            SELECT i.id AS instrument_id, i.kind AS inst_kind, i.isin, i.ticker AS inst_ticker,
+                   i.name AS inst_name, i.exchange, p.as_of AS trade_date, p.source AS price_source
             FROM instruments i
             JOIN prices p ON p.instrument_id = i.id
-            WHERE i.id <> ?
-              AND i.merged_into_instrument_id IS NULL
-              AND i.isin IS NOT NULL AND trim(i.isin) <> ''
-              AND upper(i.isin) <> ?
+            WHERE i.isin IS NOT NULL AND trim(i.isin) <> ''
               AND NOT EXISTS (
                   SELECT 1 FROM ledger_events le
                   WHERE le.instrument_id = i.id AND le.event_type <> 'REVERSAL'
@@ -1007,50 +1020,104 @@ def _isin_link_suggestion_items(
                         WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
                     )
               )
-            GROUP BY i.id
-            ORDER BY i.id
-            """,
-            (old_date.isoformat() if old_date else "", old_date.isoformat() if old_date else "", int(h.instrument_id), old_isin),
+            ORDER BY i.id, p.as_of
+            """
         ).fetchall()
-        old_row = conn.execute(
-            "SELECT ticker, name FROM instruments WHERE id = ?", (int(h.instrument_id),)
-        ).fetchone()
-        old_ticker = str(old_row["ticker"]) if old_row is not None and old_row["ticker"] else None
-        old_name = str(old_row["name"]) if old_row is not None and old_row["name"] else h.name
-        for c in candidates:
-            if c["kind"] != h.kind:
+    candidates_by_isin: dict[str, dict[str, Any]] = {}
+    for r in candidate_rows:
+        code = str(r["isin"]).strip().upper()
+        item = candidates_by_isin.setdefault(
+            code,
+            {
+                "id": int(r["instrument_id"]),
+                "kind": str(r["inst_kind"] or r["kind"]),
+                "isin": code,
+                "ticker": str(r["inst_ticker"] or r["ticker"] or ""),
+                "name": str(r["inst_name"] or r["name"] or ""),
+                "exchange": r["exchange"],
+                "dates": [],
+            },
+        )
+        date_text = str(r["trade_date"] or "")
+        try:
+            parsed_date = date.fromisoformat(date_text)
+        except ValueError:
+            continue
+        if parsed_date not in item["dates"]:
+            item["dates"].append(parsed_date)
+    for r in fallback_rows:
+        code = str(r["isin"]).strip().upper()
+        item = candidates_by_isin.setdefault(
+            code,
+            {
+                "id": int(r["instrument_id"]),
+                "kind": str(r["inst_kind"] or "equity"),
+                "isin": code,
+                "ticker": str(r["inst_ticker"] or ""),
+                "name": str(r["inst_name"] or ""),
+                "exchange": r["exchange"],
+                "dates": [],
+            },
+        )
+        try:
+            parsed_date = date.fromisoformat(str(r["trade_date"] or ""))
+        except ValueError:
+            continue
+        if parsed_date not in item["dates"]:
+            item["dates"].append(parsed_date)
+    # An ISIN with its own transactions is in use, never a suggestion candidate.
+    in_use_ids = {
+        int(r[0])
+        for r in conn.execute(
+            """
+            SELECT DISTINCT le.instrument_id FROM ledger_events le
+            WHERE le.event_type <> 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events r
+                  WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+              )
+            """
+        )
+        if r[0] is not None
+    }
+    old_meta = {
+        int(r["id"]): (r["ticker"], r["name"])
+        for r in conn.execute("SELECT id, ticker, name FROM instruments")
+    }
+    for h, old_date, _limit in stale_holdings:
+        old_isin = str(h.isin).strip().upper()
+        old_ticker, old_name = old_meta.get(int(h.instrument_id), (None, h.name))
+        for code, c in candidates_by_isin.items():
+            if code == old_isin or c["kind"] != h.kind:
                 continue
-            cand_date_text = str(c["latest_price_date"] or "")
-            if not cand_date_text:
+            if int(c["id"]) == int(h.instrument_id) or int(c["id"]) in in_use_ids:
                 continue
-            try:
-                cand_date = date.fromisoformat(cand_date_text)
-            except ValueError:
+            if not c["dates"]:
                 continue
+            cand_date = max(c["dates"])
             if old_date is not None and cand_date <= old_date:
                 continue
-            if not _similar_names(old_name, old_ticker, str(c["name"]), c["ticker"]):
+            if not _similar_names(
+                old_name, old_ticker, str(c["name"]), str(c["ticker"])
+            ):
                 continue
+            after = [d for d in c["dates"] if old_date is None or d > old_date]
+            changed_on = (min(after) if after else cand_date).isoformat()
             pair = (int(h.instrument_id), int(c["id"]))
             if pair in seen_pairs:
                 continue
             seen_pairs.add(pair)
-            first_text = str(c["first_new_date"] or "") or cand_date_text
-            try:
-                changed_on = date.fromisoformat(first_text).isoformat()
-            except ValueError:
-                changed_on = cand_date.isoformat()
             old_price_label = old_date.isoformat() if old_date is not None else "no price at all"
             detail = (
                 f"{old_name} ({old_isin}) has price date {old_price_label}; "
-                f"{c['name']} ({c['isin']}) has a price file date {cand_date.isoformat()}."
+                f"{c['name']} ({code}) appears in the price file on {cand_date.isoformat()}."
             )
             person_key = _instrument_people_key(ledger, int(h.instrument_id), pan, pan_id)
             link_params = {
                 "instrument": int(h.instrument_id),
                 "isin_link_old": old_isin,
                 "isin_link_old_id": int(h.instrument_id),
-                "isin_link_new": str(c["isin"]).strip().upper(),
+                "isin_link_new": code,
                 "isin_link_new_id": int(c["id"]),
                 "isin_link_new_name": str(c["name"]),
                 "isin_link_on": changed_on,

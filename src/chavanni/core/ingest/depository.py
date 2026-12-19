@@ -448,12 +448,20 @@ def capture_state(
             fy_bounds(fy)
             gains_by_pan_fy[(pan, fy)] = realized_gains(ledger, fy, pan, replay=rep)
 
+    resolution = ledger.memo.get("_link_resolution")
     snapshots: dict[str, GroupSnapshot] = {}
     for group_key, (pan, instrument_id) in specs.items():
-        if instrument_id is None or instrument_id not in ledger.instruments:
+        if instrument_id is None:
             snapshots[group_key] = GroupSnapshot()
             continue
-        iid = int(instrument_id)
+        iid = (
+            resolution.survivor(int(instrument_id))
+            if resolution is not None
+            else int(instrument_id)
+        )
+        if iid not in ledger.instruments:
+            snapshots[group_key] = GroupSnapshot()
+            continue
         units = sum(
             (
                 val

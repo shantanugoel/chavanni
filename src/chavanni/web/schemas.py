@@ -1977,6 +1977,16 @@ class CorporateActionPreviewAccountDto(BaseModel):
     fraction_note: str | None
 
 
+class CorporateActionPreviewCompanyDto(BaseModel):
+    role: str = Field(description="old or new company")
+    name: str
+    isin: str | None = None
+    units_before: str
+    units_after: str
+    avg_cost_before: str | None = None
+    avg_cost_after: str | None = None
+
+
 class CorporateActionPreviewResponse(BaseModel):
     description: str
     units_before: str
@@ -1990,6 +2000,7 @@ class CorporateActionPreviewResponse(BaseModel):
     date_used_note: str | None
     record_date: str | None = Field(default=None)
     record_date_note: str | None = Field(default=None)
+    companies: list[CorporateActionPreviewCompanyDto] = Field(default_factory=list)
 
 
 class JobRunDto(BaseModel):

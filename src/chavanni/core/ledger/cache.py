@@ -13,7 +13,7 @@ reads is compared: the entries are cleared only when that content changed.
 Tables whose content can change a cached ledger result (all read by `load_ledger`):
 `pans`, `accounts`, `instruments`, `ledger_events`, `corporate_actions`, `prices`,
 `scheme_classification`, `nav_2018_01_31`, `statement_snapshots`, `import_files`,
-`mf_portfolio_holdings`, `statement_account_lists`.
+`mf_portfolio_holdings`, `statement_account_lists`, `instrument_links`.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ RESULT_TABLES: tuple[str, ...] = (
     "corporate_actions",
     "import_files",
     "instruments",
+    "instrument_links",
     "ledger_events",
     "mf_portfolio_holdings",
     "nav_2018_01_31",
@@ -88,6 +89,9 @@ def _fingerprint(conn: sqlite3.Connection) -> bytes:
         h, conn, "instruments",
         f'SELECT * FROM "instruments" WHERE id IN {loaded_in} ORDER BY rowid',
         loaded_p,
+    )
+    _hash_query(
+        h, conn, "instrument_links", 'SELECT * FROM "instrument_links" ORDER BY rowid', ()
     )
     _hash_query(h, conn, "ledger_events", 'SELECT * FROM "ledger_events" ORDER BY rowid', ())
     _hash_query(

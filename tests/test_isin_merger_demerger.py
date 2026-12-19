@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import zipfile
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -21,7 +20,6 @@ from ca_world import PAN_A, World
 from chavanni.core import clock
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.returns import (
-    portfolio_cashflows,
     portfolio_totals,
     returns_left_out,
     twr_and_series,
@@ -114,9 +112,9 @@ def _body(inst: int, **over: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------
 
 
-def test_isin_change_renames_in_place_and_old_statement_finds_duplicate(world: World) -> None:
-    inst = world.instrument(name="Alpha Ltd", isin="INE000A01011")
-    world.price(inst, "100", on="2020-01-10")
+def test_isin_change_keeps_old_isin_on_old_instrument_and_resolves_to_the_new_one(world: World) -> None:
+    old = world.instrument(name="Alpha Ltd", isin="INE000A01011")
+    world.price(old, "100", on="2020-01-10")
     old_csv = _csv(
         [("A1", "equity", "INE000A01011", "ALPHA", "Alpha Ltd", "BUY", "2020-01-10", "100", "100", "10000", "0")]
     )
@@ -125,7 +123,7 @@ def test_isin_change_renames_in_place_and_old_statement_finds_duplicate(world: W
         r = client.post(
             "/api/corporate-actions",
             json=_body(
-                inst,
+                old,
                 action_kind="ISIN_CHANGE",
                 ex_date="2025-01-01",
                 new_isin="INE000A01019",
@@ -133,28 +131,34 @@ def test_isin_change_renames_in_place_and_old_statement_finds_duplicate(world: W
             headers=ORIGIN,
         )
         assert r.status_code == 200, r.text
-        # Catalog search by the old ISIN and the new ISIN both find the same instrument.
+        new = r.json().get("instrument_id")
+        if new is None:
+            new = resolve_isin_id(world.conn, "INE000A01019")
+        # Catalog search by the old ISIN and the new ISIN both find one surviving instrument.
         old_hits = client.get("/api/instruments/search?q=INE000A01011").json()
         new_hits = client.get("/api/instruments/search?q=INE000A01019").json()
-        assert [h["id"] for h in old_hits] == [inst] == [h["id"] for h in new_hits]
+        assert [h["id"] for h in old_hits] == [new] == [h["id"] for h in new_hits]
         assert new_hits[0]["isin"] == "INE000A01019"
-    assert resolve_isin_id(world.conn, "INE000A01011") == inst
-    row = world.conn.execute("SELECT isin FROM instruments WHERE id = ?", (inst,)).fetchone()
-    assert row["isin"] == "INE000A01019"
-    (former,) = world.conn.execute("SELECT * FROM instrument_former_isins").fetchall()
-    assert (former["isin"], former["instrument_id"], former["changed_on"], former["source"]) == (
-        "INE000A01011",
-        inst,
+    assert resolve_isin_id(world.conn, "INE000A01011") == new
+    # The old instrument keeps its own ISIN; the link row joins it to the new instrument.
+    old_row = world.conn.execute("SELECT isin FROM instruments WHERE id = ?", (old,)).fetchone()
+    new_row = world.conn.execute("SELECT isin FROM instruments WHERE id = ?", (new,)).fetchone()
+    assert old_row["isin"] == "INE000A01011" and new_row["isin"] == "INE000A01019"
+    (link,) = world.conn.execute("SELECT * FROM instrument_links").fetchall()
+    assert (link["old_instrument_id"], link["new_instrument_id"], link["changed_on"], link["source"]) == (
+        old,
+        new,
         "2025-01-01",
         "manual",
     )
+    # No ledger row was moved or reversed: the import stayed on the old instrument.
+    assert world.conn.execute("SELECT count(*) FROM ledger_events WHERE event_type = 'REVERSAL'").fetchone()[0] == 0
+    assert {r["instrument_id"] for r in world.conn.execute("SELECT instrument_id FROM ledger_events")} == {old}
     # The old statement with the old ISIN is a duplicate, not a new holding.
     prev = preview_import(world.conn, old_csv, "old.csv")
     assert [d.status for d in prev.diff_events] == ["duplicate"]
     assert compute_holdings(load_ledger(world.conn))[0].units == D(100)
-    # A price file row under the old ISIN and under the new ISIN both update the same instrument.
-    with write_tx(world.conn):
-        pass
+    # A price file row under the old ISIN and under the new ISIN both update the surviving instrument.
     _upsert_latest(
         world.conn,
         [
@@ -166,8 +170,8 @@ def test_isin_change_renames_in_place_and_old_statement_finds_duplicate(world: W
         "SELECT instrument_id, price FROM prices WHERE as_of = ? AND source = 'nse_bhavcopy'",
         (TODAY.isoformat(),),
     ).fetchall()
-    assert [int(p["instrument_id"]) for p in prices] == [inst]
-    assert D(prices[0]["price"]) in (D("150"), D("151"))  # one price per instrument/date/source
+    assert [int(p["instrument_id"]) for p in prices] == [new]
+    assert D(prices[0]["price"]) in (D("150"), D("151"))
 
 
 def test_linking_old_isin_to_existing_instrument_joins_and_delete_undoes(world: World) -> None:
@@ -178,8 +182,12 @@ def test_linking_old_isin_to_existing_instrument_joins_and_delete_undoes(world: 
     old_csv = _csv(
         [("A1", "equity", "INE000A01011", "ALPHA", "Alpha Ltd", "BUY", "2020-01-10", "10", "100", "1000", "0")]
     )
-    res, _ = _import(world.conn, world.cfg, old_csv, "old.csv")
+    _import(world.conn, world.cfg, old_csv, "old.csv")
     original = world.conn.execute("SELECT * FROM ledger_events WHERE event_type = 'BUY'").fetchone()
+    prices_before = {
+        (int(r["instrument_id"]), r["as_of"], D(r["price"]))
+        for r in world.conn.execute("SELECT instrument_id, as_of, price FROM prices")
+    }
     with world.client() as client:
         r = client.post(
             "/api/corporate-actions",
@@ -194,51 +202,30 @@ def test_linking_old_isin_to_existing_instrument_joins_and_delete_undoes(world: 
         )
         assert r.status_code == 200, r.text
         action_id = r.json()["id"]
-    # The ledger stays append-only: the original row is still there, reversed, not changed.
-    still = world.conn.execute("SELECT * FROM ledger_events WHERE id = ?", (int(original["id"]),)).fetchone()
-    assert tuple(still) == tuple(original)
-    rev = world.conn.execute(
-        "SELECT * FROM ledger_events WHERE event_type = 'REVERSAL' AND related_event_id = ?",
-        (int(original["id"]),),
-    ).fetchone()
-    assert rev is not None and json.loads(rev["detail"])["isin_link_id"] is not None
-    active = [
-        e
-        for e in load_ledger(world.conn).events
-        if e.event_type != "REVERSAL"
-    ]
+    # The link moves nothing: no reversal, no copied row, prices stay where they were stored.
+    assert world.conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == 1
+    assert tuple(world.conn.execute("SELECT * FROM ledger_events WHERE id = ?", (int(original["id"]),)).fetchone()) == tuple(original)
+    prices_after = {
+        (int(r["instrument_id"]), r["as_of"], D(r["price"]))
+        for r in world.conn.execute("SELECT instrument_id, as_of, price FROM prices")
+    }
+    assert prices_after == prices_before
+    active = load_ledger(world.conn).events
+    # Reading resolves the old row to the surviving instrument, with both stored prices.
     assert [(e.instrument_id, e.quantity, e.amount) for e in active] == [(new, D(10), D(1000))]
     (holding,) = compute_holdings(load_ledger(world.conn))
     assert (holding.instrument_id, holding.units, holding.cost_basis) == (new, D(10), D(1000))
     assert holding.latest_price == D(120)
-    old_row = world.conn.execute(
-        "SELECT isin, merged_into_instrument_id FROM instruments WHERE id = ?", (old,)
-    ).fetchone()
-    assert old_row["isin"] is None and old_row["merged_into_instrument_id"] == new
-    moved_prices = world.conn.execute(
-        "SELECT instrument_id, as_of, price FROM prices ORDER BY as_of"
-    ).fetchall()
-    assert {(int(r["instrument_id"]), r["as_of"], D(r["price"])) for r in moved_prices} == {
-        (new, "2025-01-05", D(100)),
-        (new, "2026-12-09", D(120)),
-    }
     # Re-importing the old statement under the old ISIN finds the duplicate after the link.
     assert [d.status for d in preview_import(world.conn, old_csv, "old.csv").diff_events] == ["duplicate"]
-    # XIRR and TWR are neutral: one purchase and the same live price after the link.
-    before_ledger = load_ledger(world.conn)
-    # Delete the ISIN change: the link is undone as one step, with rows moved back.
+    # Delete the ISIN change: the link is undone as one step, exact because nothing moved.
     with world.client() as client:
         assert client.delete(f"/api/corporate-actions/{action_id}", headers=ORIGIN).status_code == 200
     restored = compute_holdings(load_ledger(world.conn))
     assert [(h.instrument_id, h.units, h.cost_basis) for h in restored] == [(old, D(10), D(1000))]
-    row = world.conn.execute(
-        "SELECT isin, merged_into_instrument_id FROM instruments WHERE id = ?", (old,)
-    ).fetchone()
-    assert row["isin"] == "INE000A01011" and row["merged_into_instrument_id"] is None
-    assert world.conn.execute("SELECT count(*) FROM instrument_former_isins").fetchone()[0] == 0
+    assert world.conn.execute("SELECT isin FROM instruments WHERE id = ?", (old,)).fetchone()["isin"] == "INE000A01011"
     link = world.conn.execute("SELECT undone_at FROM instrument_links").fetchone()
     assert link["undone_at"] is not None
-    assert before_ledger.instruments.get(new) is not None
 
 
 def test_isin_link_refusals_circle_kind_and_two_held_shares(world: World) -> None:
@@ -250,35 +237,54 @@ def test_isin_link_refusals_circle_kind_and_two_held_shares(world: World) -> Non
     _snapshot(world.conn, world.acc_a, a, "2021-01-01", "10")
     _snapshot(world.conn, world.acc_a, b, "2021-01-01", "5")
     with world.client() as client:
-        # Circle after a rename.
+        # A free new ISIN gets its own linked instrument.
         r = client.post(
             "/api/corporate-actions",
             json=_body(a, action_kind="ISIN_CHANGE", ex_date="2024-01-01", new_isin="INE000A01019"),
             headers=ORIGIN,
         )
         assert r.status_code == 200, r.text
+        a_new = resolve_isin_id(world.conn, "INE000A01019")
+        # Linking the new instrument back to the old ISIN closes a circle.
         circle = client.post(
             "/api/corporate-actions",
-            json=_body(a, action_kind="ISIN_CHANGE", ex_date="2024-02-01", new_isin="INE000A01011"),
+            json=_body(
+                int(a_new),
+                action_kind="ISIN_CHANGE",
+                ex_date="2024-02-01",
+                new_isin="INE000A01011",
+                new_instrument_id=a,
+            ),
             headers=ORIGIN,
         )
         assert circle.status_code == 400 and "circle" in circle.json()["detail"]
         # Two different kinds.
         diff_kind = client.post(
             "/api/corporate-actions",
-            json=_body(a, action_kind="ISIN_CHANGE", ex_date="2024-02-01", new_isin="INF000B01013"),
+            json=_body(
+                int(a_new),
+                action_kind="ISIN_CHANGE",
+                ex_date="2024-02-01",
+                new_isin="INF000B01013",
+            ),
             headers=ORIGIN,
         )
         assert diff_kind.status_code == 400 and "different kinds" in diff_kind.json()["detail"]
-        # Two shares held at the same time, with statements showing both on one date.
+        # Statements showing both shares with units on one date are refused, whatever the link date.
         overlap = client.post(
             "/api/corporate-actions",
-            json=_body(b, action_kind="ISIN_CHANGE", ex_date="2024-02-01", new_isin="INE000A01019"),
+            json=_body(
+                b,
+                action_kind="ISIN_CHANGE",
+                ex_date="2024-02-01",
+                new_isin="INE000A01019",
+                new_instrument_id=int(a_new),
+            ),
             headers=ORIGIN,
         )
         assert overlap.status_code == 400
         detail = overlap.json()["detail"]
-        assert "two different shares" in detail or "merge" in detail or "same instrument" in detail
+        assert "statement" in detail.lower() or "different shares" in detail.lower()
 
 
 # ---------------------------------------------------------------------------------------
@@ -464,16 +470,15 @@ def test_demerger_splits_cost_to_the_paisa_and_keeps_dates(world: World) -> None
         (D(3), D("67.00"), date(2020, 1, 10)),
         (D(2), D("44.67"), date(2021, 1, 10)),
     ]
-    assert child == [
-        (D("0.6"), D("33.00"), date(2020, 1, 10)),
-        (D("0.4"), D("22.00"), date(2021, 1, 10)),
-    ]
+    # 5 old at 1 for 5 gives 1 whole new share (rounded down); the fraction's cost stays on it.
+    assert child == [(D(1), D("55.00"), date(2020, 1, 10))]
     assert sum(c for _u, c, _d in parent) + sum(c for _u, c, _d in child) == D("166.67")
     effects = [e for e in rep.share_action_effects if e.action_kind == "DEMERGER"]
     assert len(effects) == 1
     assert effects[0].cost_before == D("166.67")
     assert effects[0].new_cost_total == D("55.00")
-    assert effects[0].units_after == D("1.0")
+    assert effects[0].units_after == D(1)
+    assert effects[0].dropped_units == D(0)
 
 
 def test_demerger_without_new_company_stays_parent_only_and_says_new_holding_missing(
@@ -537,7 +542,7 @@ def test_demerger_statement_balance_and_credit_do_not_double_count_in_any_order_
         new_instrument_id=new,
         new_cost_pct="25",
     )
-    # 10 old -> 2.5 new shares; cost 250 to new, 750 stays parent.
+    # 10 old -> 2.5 new shares, credited as 2 whole shares; the fraction's cost stays on them.
     credit_csv = _csv(
         [
             (
@@ -561,16 +566,15 @@ def test_demerger_statement_balance_and_credit_do_not_double_count_in_any_order_
     create_action(world.conn, d)
     rep = replay_lots(load_ledger(world.conn))
     child = [lot for lot in rep.open_lots if lot.instrument_id == new]
-    assert sum((lot.remaining_units for lot in child), D(0)) == D("2.5")
+    assert sum((lot.remaining_units for lot in child), D(0)) == D(2)
     assert sum((lot.cost_with_fees for lot in child), D(0)) == D("250")
-    # Undo the import and import it again: still 2.5, never 4.5 or 5.0.
+    (holding,) = [h for h in compute_holdings(load_ledger(world.conn), rep) if h.instrument_id == new]
+    assert "0.5" in (holding.quality_note or "") and "cash" in (holding.quality_note or "")
+    # Undo the import and import it again: still 2, never 4 or 5.
     reverse_import(world.conn, res.import_file_id)
-    assert sum((lot.remaining_units for lot in replay_lots(load_ledger(world.conn)).open_lots if lot.instrument_id == new), D(0)) == D("2.5")
-    # Previewing the statement before importing it again says what whole shares did not cover.
-    prev = preview_import(world.conn, credit_csv, "credit.csv")
-    assert any("fractional" in w and "cash" in w for w in prev.warnings)
+    assert sum((lot.remaining_units for lot in replay_lots(load_ledger(world.conn)).open_lots if lot.instrument_id == new), D(0)) == D(2)
     res2, _ = _import(world.conn, world.cfg, credit_csv, "credit.csv")
-    assert sum((lot.remaining_units for lot in replay_lots(load_ledger(world.conn)).open_lots if lot.instrument_id == new), D(0)) == D("2.5")
+    assert sum((lot.remaining_units for lot in replay_lots(load_ledger(world.conn)).open_lots if lot.instrument_id == new), D(0)) == D(2)
 
     # Order B: a fresh database, action first and the credit metadata stored directly.
     w2 = World(world.cfg.data_dir.parent / "b")
@@ -600,13 +604,12 @@ def test_demerger_statement_balance_and_credit_do_not_double_count_in_any_order_
             detail={"narration": "Demerger Credit", "description": "Demerger Credit"},
         )
         rep2 = replay_lots(load_ledger(w2.conn))
-        assert sum((lot.remaining_units for lot in rep2.open_lots if lot.instrument_id == new2), D(0)) == D("2.5")
-        # A demat statement showing 2 whole shares cannot be compared with the 2.5 the action gives.
+        assert sum((lot.remaining_units for lot in rep2.open_lots if lot.instrument_id == new2), D(0)) == D(2)
+        # The statement balance of 2 whole shares matches the action's 2 whole shares.
         _snapshot(w2.conn, w2.acc_a, new2, "2024-01-06", "2")
         ledger2 = load_ledger(w2.conn)
         rows = [r for r in compute_reconcile(ledger2) if r.instrument_id == new2]
-        assert rows and rows[0].status == "can't compare"
-        assert "fraction" in rows[0].note and "cash" in rows[0].note
+        assert rows and rows[0].status == "match"
     finally:
         w2.conn.close()
 
@@ -734,7 +737,8 @@ def test_merger_is_return_neutral_when_both_sides_are_counted_and_unknown_when_o
 def test_switch_in_merger_with_entered_cost_counts_money_in_once(world: World) -> None:
     old = world.instrument("mutual_fund", "Old Fund", "INF000A01011")
     new = world.instrument("mutual_fund", "New Fund", "INF000A01012")
-    # The old fund's purchase is in the ledger, but its outgoing row is not linked.
+    # Another fund's purchase means the old fund is not known by date: the merged holding is
+    # left out of XIRR with a reason and no other holding is left out.
     world.event(world.acc_a, old, "BUY", "2019-05-01", "100", "800")
     world.event(world.acc_a, new, "BUY", "2024-01-01", "100", "1000")
     world.event(
@@ -755,17 +759,10 @@ def test_switch_in_merger_with_entered_cost_counts_money_in_once(world: World) -
     ledger = load_ledger(world.conn, as_of=date(2026, 12, 19))
     holdings = compute_holdings(ledger, pan=PAN_A)
     totals = portfolio_totals(ledger, holdings, pan=PAN_A)
-    # Hand: money out 800 on 2019-05-01 and 1,000 on 2024-01-01; 2,700 returned on 2026-12-19.
-    cfs = sorted(portfolio_cashflows(ledger, pan=PAN_A, current_value=D(0)))
-    assert cfs == [
-        (date(2019, 5, 1), D("-800")),
-        (date(2024, 1, 1), D("-1000")),
-        (date(2026, 12, 19), D("2700")),
-    ]
-    assert totals.xirr.rate_pct == D("8.0")
-    # The old fund is left out rather than counted twice.
     left = returns_left_out(ledger, pan=PAN_A)
-    assert old in left.reasons
+    assert "corporate_action_side" in left.reasons.get(new, ())
+    assert "corporate_action_side" not in left.reasons.get(old, ())
+    assert totals.xirr.rate_pct is None
 
 
 def test_switch_in_merger_flow_is_not_free_growth_in_twr(world: World) -> None:
@@ -812,12 +809,20 @@ def test_data_health_suggests_and_confirms_an_isin_link_without_linking_automati
     world: World,
 ) -> None:
     old = world.instrument(name="Alpha Ltd", isin="INE000A01011")
-    new = world.instrument(name="Alpha Ltd", isin="INE000A01012")
     world.buy(world.acc_a, old, "2020-01-10", "10", "1000")
-    world.price(old, "100", on="2025-01-01")
-    world.price(new, "50", on="2026-12-09")
+    world.price(old, "100", on="2026-11-30")
     with write_tx(world.conn):
-        world.conn.execute("UPDATE instruments SET ticker = 'ALPHA' WHERE id IN (?, ?)", (old, new))
+        world.conn.execute("UPDATE instruments SET ticker = 'ALPHA' WHERE id = ?", (old,))
+    for day in ("2026-12-01", "2026-12-02"):
+        _upsert_latest(
+            world.conn,
+            [BhavcopyRow(date.fromisoformat(day), "ALPHA", "EQ", "INE000A01012", D("110"), D("100"))],
+        )
+    new = world.conn.execute("SELECT id FROM instruments WHERE isin = 'INE000A01012'").fetchone()["id"]
+    # No price was stored for a share nobody held.
+    assert world.conn.execute(
+        "SELECT count(*) FROM prices WHERE instrument_id = ?", (new,)
+    ).fetchone()[0] == 0
     ledger = load_ledger(world.conn, as_of=TODAY)
     health = build_data_health(ledger, world.conn, world.cfg, today=TODAY)
     items = [it for it in health["items"] if it["code"] == "isin_link_suggestion"]
@@ -835,8 +840,9 @@ def test_data_health_suggests_and_confirms_an_isin_link_without_linking_automati
     assert suggestion["old_instrument_id"] == old
     assert suggestion["new_instrument_id"] == new
     assert suggestion["old_isin"] == "INE000A01011" and suggestion["new_isin"] == "INE000A01012"
+    assert suggestion["changed_on"] == "2026-12-01"
     # Nothing was linked by the suggestion.
-    assert world.conn.execute("SELECT count(*) FROM instrument_former_isins").fetchone()[0] == 0
+    assert world.conn.execute("SELECT count(*) FROM instrument_links").fetchone()[0] == 0
     assert compute_holdings(load_ledger(world.conn))[0].instrument_id == old
     # Confirming the link uses the ordinary corporate action API.
     with world.client() as client:
@@ -898,7 +904,7 @@ def test_archive_keeps_former_isins_links_and_new_company_of_actions(world: Worl
     archive = export_ledger_archive(world.conn)
     with zipfile.ZipFile(io.BytesIO(archive)) as zf:
         assert "instrument_links.csv" in zf.namelist()
-        assert "instrument_former_isins.csv" in zf.namelist()
+        assert "instrument_former_isins.csv" not in zf.namelist()
         rows = list(csv.DictReader(io.StringIO(zf.read("corporate_actions.csv").decode())))
         assert any(r["action_kind"] == "ISIN_CHANGE" and r["new_instrument_id"] == str(new) for r in rows)
         assert any(r["action_kind"] == "DEMERGER" and r["new_instrument_id"] == str(new2) for r in rows)

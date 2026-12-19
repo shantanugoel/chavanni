@@ -41,6 +41,7 @@ from chavanni.core.ledger.fmv_2018 import (
     format_fmv_value,
 )
 from chavanni.core.ledger.isin_history import (
+    isin_map,
     resolve_isin_row,
 )
 from chavanni.core.ledger.models import (
@@ -1263,7 +1264,7 @@ def preview_corporate_action(
     try:
         if draft.action_kind != "ISIN_CHANGE":
             corp_actions.require_events(conn, draft.instrument_id)
-        draft = corp_actions.resolve_draft(conn, draft)
+        draft = corp_actions.resolve_draft(conn, draft, replacing_id=body.replaces_id)
         corp_actions.check_no_clash(conn, draft, ignoring_id=body.replaces_id)
         if draft.new_instrument_id is not None:
             ledger_for_preview = load_ledger(
@@ -1380,8 +1381,23 @@ def search_instruments(
         return str(price)
 
     like = f"%{q.strip()}%"
+    qn = q.strip().upper()
+    # An old ISIN search finds the linked surviving instrument, one row only.
+    aliases = isin_map(conn)
+    alias_ids = sorted(
+        {
+            int(row["id"])
+            for code, row in aliases.items()
+            if qn and qn in code
+        }
+    )
+    alias_sql = ""
+    params: list[object] = [like, like, like, like]
+    if alias_ids:
+        alias_sql = " OR i.id IN (" + ",".join("?" for _ in alias_ids) + ")"
+        params.extend(alias_ids)
     rows = conn.execute(
-        """
+        f"""
         SELECT i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name, i.plan_type,
                i.category, i.sub_category, i.metadata,
                p.price AS latest_price, p.as_of AS price_as_of, p.source AS price_source
@@ -1392,18 +1408,18 @@ def search_instruments(
             ORDER BY q.as_of DESC LIMIT 1
         )
         WHERE i.kind != 'benchmark'
-          AND i.merged_into_instrument_id IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM instrument_links l
+              WHERE l.old_instrument_id = i.id AND l.undone_at IS NULL
+          )
           AND (
               ? = '%%' OR i.name LIKE ? OR i.isin LIKE ? OR i.ticker LIKE ? OR i.amfi_code LIKE ?
-              OR EXISTS (
-                  SELECT 1 FROM instrument_former_isins f
-                  WHERE f.instrument_id = i.id AND f.isin LIKE ?
-              )
+              {alias_sql}
           )
         ORDER BY (CASE WHEN latest_price IS NOT NULL THEN 0 ELSE 1 END), i.name ASC
         LIMIT 25
         """,
-        (like, like, like, like, like, like),
+        (like, *params),
     ).fetchall()
     return [
         InstrumentSearchDto(

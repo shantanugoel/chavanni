@@ -76,7 +76,6 @@ _TABLE_ORDER: dict[str, str] = {
     "prices": "instrument_id, as_of, source",
     "corporate_actions": "id",
     "instrument_links": "id",
-    "instrument_former_isins": "id",
     "scheme_classification": "instrument_id, effective_from",
     "nav_2018_01_31": "instrument_id",
     "mf_portfolio_holdings": "id",
@@ -109,10 +108,6 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     "prices": ("prices.csv", TABLE_COLUMNS["prices.csv"]),
     "corporate_actions": ("corporate_actions.csv", TABLE_COLUMNS["corporate_actions.csv"]),
     "instrument_links": ("instrument_links.csv", TABLE_COLUMNS["instrument_links.csv"]),
-    "instrument_former_isins": (
-        "instrument_former_isins.csv",
-        TABLE_COLUMNS["instrument_former_isins.csv"],
-    ),
     "scheme_classification": (
         "scheme_classification.csv",
         TABLE_COLUMNS["scheme_classification.csv"],
@@ -683,7 +678,6 @@ def _convert_table(
                 "ter": dec("ter", nullable=True),
                 "currency": row["currency"],
                 "metadata": _need_json(file, index, "metadata", row["metadata"], kind=dict),
-                "merged_into_instrument_id": i("merged_into_instrument_id", nullable=True),
             }
         elif table == "import_files":
             rec = {
@@ -795,29 +789,29 @@ def _convert_table(
                 "new_instrument_id": new_instrument_id,
             }
         elif table == "instrument_links":
-            moved = _need_json(file, index, "moved_rows", row["moved_rows"], kind=dict)
+            moved = _need_json(file, index, "moved_rows", row["moved_rows"] or "{}", kind=dict)
+            if json.loads(moved or "{}"):
+                raise IngestionError(
+                    f"{file} line {index}: a link must not move rows; moved_rows must be empty."
+                )
+            old_isin = row["old_isin"].strip().upper()
+            new_isin = row["new_isin"].strip().upper()
+            if not old_isin or not new_isin or old_isin == new_isin:
+                raise IngestionError(
+                    f"{file} line {index}: a link must name two different old and new ISINs."
+                )
             rec = {
                 "id": i("id"),
                 "old_instrument_id": i("old_instrument_id"),
                 "new_instrument_id": i("new_instrument_id"),
                 "action_id": i("action_id", nullable=True),
-                "old_isin": row["old_isin"],
-                "new_isin": row["new_isin"],
+                "old_isin": old_isin,
+                "new_isin": new_isin,
                 "changed_on": d("changed_on"),
                 "source": row["source"],
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
                 "undone_at": _need_timestamp(file, index, "undone_at", row["undone_at"], nullable=True),
                 "moved_rows": moved,
-            }
-        elif table == "instrument_former_isins":
-            rec = {
-                "id": i("id"),
-                "instrument_id": i("instrument_id"),
-                "isin": row["isin"],
-                "changed_on": d("changed_on"),
-                "source": row["source"],
-                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
-                "link_id": i("link_id", nullable=True),
             }
         elif table == "scheme_classification":
             rec = {
@@ -1058,49 +1052,144 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: a statement's account list names a missing row."
             )
-    for inst in tables["instruments"]:
-        if (
-            inst["merged_into_instrument_id"] is not None
-            and inst["merged_into_instrument_id"] not in instruments
-        ):
-            raise IngestionError(
-                "The ledger archive is damaged: an instrument names an unknown merged_into_instrument_id."
-            )
     action_ids = {r["id"] for r in tables["corporate_actions"]}
+    instrument_by_id = {r["id"]: r for r in tables["instruments"]}
     for row in tables["corporate_actions"]:
         if row["instrument_id"] not in instruments:
             raise IngestionError(
                 "The ledger archive is damaged: a corporate action names an unknown instrument."
             )
-        if (
-            row["new_instrument_id"] is not None
-            and row["new_instrument_id"] not in instruments
-        ):
+        a_kind = row["action_kind"]
+        new_id = row["new_instrument_id"]
+        if a_kind in ("MERGER", "DEMERGER") and new_id is not None:
+            if new_id not in instruments or new_id == row["instrument_id"]:
+                raise IngestionError(
+                    "The ledger archive is damaged: a merger/demerger names the same or an unknown new company."
+                )
+        if a_kind == "MERGER" and new_id is None:
             raise IngestionError(
-                "The ledger archive is damaged: a corporate action names an unknown new_instrument_id."
+                "The ledger archive is damaged: a merger must name the resulting company."
             )
-    link_ids = {r["id"] for r in tables["instrument_links"]}
+        if a_kind == "ISIN_CHANGE" and (new_id is None or new_id not in instruments):
+            raise IngestionError(
+                "The ledger archive is damaged: an ISIN change must name the resulting instrument."
+            )
+        if a_kind == "ISIN_CHANGE" and new_id == row["instrument_id"]:
+            raise IngestionError(
+                "The ledger archive is damaged: an ISIN change cannot link an instrument to itself."
+            )
+        detail_obj = json.loads(row["detail"] or "{}")
+        if a_kind == "DEMERGER" and detail_obj.get("new_instrument_id") not in (None, "") and new_id is None:
+            raise IngestionError(
+                "The ledger archive is damaged: a demerger names a new company in its detail only."
+            )
+        if a_kind == "MERGER" and new_id is None:
+            raise IngestionError(
+                "The ledger archive is damaged: a merger names a new company in its detail only."
+            )
+        if a_kind == "DEMERGER" and new_id is not None:
+            retained = detail_obj.get("retained_cost_pct")
+            if retained in (None, ""):
+                raise IngestionError(
+                    "The ledger archive is damaged: a demerger with a new company must give "
+                    "detail.retained_cost_pct."
+                )
+        if a_kind == "ISIN_CHANGE":
+            target_row = instrument_by_id.get(new_id)
+            detail_isin = str(detail_obj.get("new_isin") or "").strip().upper()
+            if target_row is not None:
+                row_isin = str(target_row["isin"] or "").strip().upper()
+                if detail_isin and detail_isin != row_isin:
+                    raise IngestionError(
+                        "The ledger archive is damaged: an ISIN change names a different target ISIN."
+                    )
+        if a_kind in ("MERGER", "DEMERGER", "ISIN_CHANGE"):
+            src_row = instrument_by_id.get(row["instrument_id"])
+            tgt_row = instrument_by_id.get(new_id) if new_id is not None else None
+            if src_row is not None and tgt_row is not None:
+                if src_row["kind"] != tgt_row["kind"]:
+                    raise IngestionError(
+                        "The ledger archive is damaged: a corporate action joins different kinds of instrument."
+                    )
+    # Links must match the forms: known different instruments of the same kind, no circles, no
+    # branching from one old instrument and no link whose action is not an ISIN change.
+    active_edges: dict[int, int] = {}
     for row in tables["instrument_links"]:
+        old_id = row["old_instrument_id"]
+        new_id = row["new_instrument_id"]
+        if old_id not in instruments or new_id not in instruments or old_id == new_id:
+            raise IngestionError(
+                "The ledger archive is damaged: an instrument link names an unknown or the same instrument."
+            )
+        if instrument_by_id[old_id]["kind"] != instrument_by_id[new_id]["kind"]:
+            raise IngestionError(
+                "The ledger archive is damaged: an instrument link joins different kinds of instrument."
+            )
+        if row["action_id"] is not None:
+            if row["action_id"] not in action_ids:
+                raise IngestionError(
+                    "The ledger archive is damaged: an instrument link names an unknown action."
+                )
+            action_row = next(
+                r for r in tables["corporate_actions"] if r["id"] == row["action_id"]
+            )
+            if action_row["action_kind"] != "ISIN_CHANGE":
+                raise IngestionError(
+                    "The ledger archive is damaged: an instrument link names a non-ISIN action."
+                )
+            if (
+                action_row["instrument_id"] != old_id
+                or action_row["new_instrument_id"] != new_id
+            ):
+                raise IngestionError(
+                    "The ledger archive is damaged: an instrument link does not match its action."
+                )
+        old_row = instrument_by_id[old_id]
+        new_row = instrument_by_id[new_id]
         if (
-            row["old_instrument_id"] not in instruments
-            or row["new_instrument_id"] not in instruments
+            str(old_row["isin"] or "").strip().upper() != row["old_isin"]
+            or str(new_row["isin"] or "").strip().upper() != row["new_isin"]
         ):
             raise IngestionError(
-                "The ledger archive is damaged: an instrument link names an unknown instrument."
+                "The ledger archive is damaged: an instrument link names a different ISIN from "
+                "its instruments."
             )
-        if row["action_id"] is not None and row["action_id"] not in action_ids:
-            raise IngestionError(
-                "The ledger archive is damaged: an instrument link names an unknown action."
-            )
-    for row in tables["instrument_former_isins"]:
-        if row["instrument_id"] not in instruments:
-            raise IngestionError(
-                "The ledger archive is damaged: a former ISIN names an unknown instrument."
-            )
-        if row["link_id"] is not None and row["link_id"] not in link_ids:
-            raise IngestionError(
-                "The ledger archive is damaged: a former ISIN names an unknown link."
-            )
+        if row["undone_at"] is None:
+            if old_id in active_edges:
+                raise IngestionError(
+                    "The ledger archive is damaged: one instrument has two live links."
+                )
+            active_edges[old_id] = new_id
+    for start in active_edges:
+        seen: set[int] = set()
+        cur = start
+        while cur in active_edges:
+            if cur in seen:
+                raise IngestionError(
+                    "The ledger archive is damaged: the ISIN links form a circle."
+                )
+            seen.add(cur)
+            cur = active_edges[cur]
+    # The forms also refuse a merger/demerger circle between companies.
+    action_edges: dict[int, set[int]] = {}
+    for row in tables["corporate_actions"]:
+        if row["retired_at"] is not None:
+            continue
+        if row["action_kind"] in ("MERGER", "DEMERGER") and row["new_instrument_id"] is not None:
+            action_edges.setdefault(row["instrument_id"], set()).add(row["new_instrument_id"])
+    for start in action_edges:
+        stack = list(action_edges[start])
+        seen2: set[int] = set()
+        while stack:
+            cur = stack.pop()
+            if cur == start:
+                raise IngestionError(
+                    "The ledger archive is damaged: the merger/demerger actions form a circle, and the app can't work this out yet. Nothing was saved."
+                )
+            if cur in seen2:
+                continue
+            seen2.add(cur)
+            stack.extend(action_edges.get(cur, ()))
     for row in tables["scheme_classification"]:
         if row["instrument_id"] not in instruments:
             raise IngestionError(
@@ -1278,7 +1367,6 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
         ("statement_account_lists", ""),
         ("corporate_actions", ""),
         ("instrument_links", ""),
-        ("instrument_former_isins", ""),
         ("scheme_classification", "WHERE source = 'user'"),
         ("import_files", ""),
         ("import_file_coverage", ""),
@@ -1350,6 +1438,7 @@ def commit_ledger_export(
             conn.execute("DELETE FROM prices")
             conn.execute("DELETE FROM nav_2018_01_31")
             conn.execute("DELETE FROM mf_portfolio_holdings")
+            conn.execute("DELETE FROM price_feed_candidates")
             conn.execute("DELETE FROM scheme_classification")
             conn.execute("DELETE FROM instruments")
             conn.execute("DELETE FROM app_settings")
@@ -1365,15 +1454,7 @@ def commit_ledger_export(
                         (row["superseded_by"], row["id"]),
                     )
             instruments_rows = [dict(r) for r in tables["instruments"]]
-            for row in instruments_rows:
-                row["merged_into_instrument_id"] = None
             _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], instruments_rows)
-            for row in tables["instruments"]:
-                if row["merged_into_instrument_id"] is not None:
-                    conn.execute(
-                        "UPDATE instruments SET merged_into_instrument_id = ? WHERE id = ?",
-                        (row["merged_into_instrument_id"], row["id"]),
-                    )
             _insert_rows(conn, "import_files", TABLE_COLUMNS["import_files.csv"], tables["import_files"])
             _insert_rows(
                 conn,
@@ -1406,12 +1487,6 @@ def commit_ledger_export(
                 "instrument_links",
                 TABLE_COLUMNS["instrument_links.csv"],
                 tables["instrument_links"],
-            )
-            _insert_rows(
-                conn,
-                "instrument_former_isins",
-                TABLE_COLUMNS["instrument_former_isins.csv"],
-                tables["instrument_former_isins"],
             )
             _insert_rows(
                 conn,

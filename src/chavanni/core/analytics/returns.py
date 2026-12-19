@@ -118,18 +118,19 @@ def _merger_out_event(ev: LedgerEvent) -> bool:
     return bool(text and _MERGER_TEXT_RE.search(text))
 
 
-def _unlinked_merger_old_funds(
+def _uncertain_merged_holdings(
     ledger: Ledger,
     cutoff: date,
     moves,
     *,
     pan: str | None = None,
 ) -> set[int]:
-    """Old funds whose purchase is already represented by a known-cost merger credit row.
+    """Merged holdings whose own cost cannot safely count as money in.
 
-    When a SWITCH_IN_MERGER row carries cost the user entered but is not linked to its old fund,
-    counting that row as money in and also counting the old fund's purchase would count the same
-    money twice. The old fund with a merger-out row in the same account/PAN is left out of returns.
+    A known-cost `SWITCH_IN_MERGER` row entered by the user counts as money in only when no
+    other merged-out fund without a matched partner exists for that person. If one exists, the
+    old fund could be that one, so only the merged holding is left out of XIRR (with a reason);
+    no other holding is ever left out and no old fund is guessed by date or amount.
     """
     matched_in = {
         mv.in_event_id for mv in moves if mv.kind == "fund_merger" and mv.cost_known
@@ -148,54 +149,39 @@ def _unlinked_merger_old_funds(
     if not incoming:
         return set()
     accounts = ledger.accounts
-    out_funds: set[int] = set()
+    out: set[int] = set()
     for in_ev in incoming:
         in_acc = accounts.get(in_ev.account_id)
         if in_acc is None or (pan and in_acc.owner_pan != pan):
             continue
-        candidates: set[int] = set()
+        in_inst = ledger.instruments.get(in_ev.instrument_id)
+        if in_inst is None or in_inst.kind != "mutual_fund":
+            continue
+        candidate = False
         for ev in ledger.events:
-            if (
-                ev.trade_date > in_ev.trade_date
-                or ev.instrument_id == in_ev.instrument_id
-                or ev.id in matched_out
-                or not _merger_out_event(ev)
-            ):
+            if ev.trade_date > in_ev.trade_date:
+                continue
+            if ev.instrument_id == in_ev.instrument_id:
+                continue
+            if ev.id in matched_in or ev.id in matched_out:
+                continue
+            inst = ledger.instruments.get(ev.instrument_id)
+            if inst is None or inst.kind != "mutual_fund":
                 continue
             acc = accounts.get(ev.account_id)
-            if acc is None:
+            if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
                 continue
             if pan and acc.owner_pan != pan:
                 continue
             if acc.owner_pan and in_acc.owner_pan and acc.owner_pan != in_acc.owner_pan:
                 continue
-            candidates.add(int(ev.instrument_id))
-        if not candidates:
-            # The old fund may be in the ledger without its outgoing row (for example only its
-            # purchase was imported). A single other instrument in the same account/PAN with an
-            # acquisition of the same amount or on the entered original date is that old fund.
-            in_acq_date = acquisition_date(in_ev)
-            for ev in ledger.events:
-                if (
-                    ev.trade_date > in_ev.trade_date
-                    or ev.instrument_id == in_ev.instrument_id
-                    or ev.event_type not in ACQUISITION_EVENTS
-                    or statement_balance_adds_nothing(ev)
-                ):
-                    continue
-                acc = accounts.get(ev.account_id)
-                if acc is None:
-                    continue
-                if pan and acc.owner_pan != pan:
-                    continue
-                if acc.owner_pan and in_acc.owner_pan and acc.owner_pan != in_acc.owner_pan:
-                    continue
-                if abs(ev.amount - in_ev.amount) <= Decimal("0.01") or ev.trade_date == in_acq_date:
-                    candidates.add(int(ev.instrument_id))
-            if len(candidates) > 1:
-                candidates = set()
-        out_funds.update(candidates)
-    return out_funds
+            if ev.event_type not in ACQUISITION_EVENTS or statement_balance_adds_nothing(ev):
+                continue
+            candidate = True
+            break
+        if candidate:
+            out.add(int(in_ev.instrument_id))
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,19 +460,26 @@ def _scope_return_reasons(
             pair_event_ids.update((mv.out_event_id, mv.in_event_id))
 
     suppressed_share_credits = _suppressed_share_credit_ids(ledger, replay)
-    old_funds = _unlinked_merger_old_funds(ledger, cutoff, moves, pan=pan)
+    action_record_ids = set(getattr(replay, "statement_action_event_ids", ()) or ())
+    uncertain_merged = _uncertain_merged_holdings(ledger, cutoff, moves, pan=pan)
     base: dict[int, set[str]] = defaultdict(set)
     for ev in ledger.events:
-        if ev.id in own_event_ids or ev.id in pair_event_ids or ev.id in suppressed_share_credits:
+        if (
+            ev.id in own_event_ids
+            or ev.id in pair_event_ids
+            or ev.id in suppressed_share_credits
+            or ev.id in action_record_ids
+        ):
             continue
         codes = _event_scope_reason_codes(
             ledger, ev, cutoff=cutoff, pan=pan, instrument_ok=instrument_ok, twr=twr
         )
         if codes:
             base[ev.instrument_id].update(codes)
-    for old_fund_id in old_funds:
-        if instrument_ok(old_fund_id):
-            base[old_fund_id].add(CORPORATE_ACTION_SIDE)
+    if not twr:
+        for merged_id in uncertain_merged:
+            if instrument_ok(merged_id):
+                base[merged_id].add(CORPORATE_ACTION_SIDE)
     for ud in replay.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
         if (
@@ -603,9 +596,6 @@ def _scope_return_reasons(
     for mv, _oev, _iev in merger_pairs:
         if mv.out_event_id in internal:
             internal_ids.update((mv.out_event_id, mv.in_event_id))
-    for ev in ledger.events:
-        if ev.instrument_id in old_funds:
-            internal_ids.add(ev.id)
     reasons = {
         iid: frozenset(codes)
         for iid, codes in total.items()
@@ -708,12 +698,11 @@ def portfolio_cashflows(
             twr=False,
         )
         internal_known = set(internal_set)
+    internal_known.update(getattr(rep_for_credits, "statement_action_event_ids", ()) or ())
     for ev in source:
-        if ev.trade_date > cutoff:
+        if ev.trade_date > cutoff or ev.id in internal_known:
             continue
         if start_date and ev.trade_date < start_date:
-            continue
-        if ev.id in internal_known:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":

@@ -55,6 +55,7 @@ from chavanni.core.ingest.pipeline.common import (
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
 )
+from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.models import Account
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
@@ -1096,6 +1097,7 @@ def _store_commit(
             if origin is not None:
                 partners[str(d.row_index)] = origin
     beside: dict[str, list[str]] = {}
+    link_groups = link_resolution(conn)
     for d in preview.diff_events:
         ev = d.event
         # A row that was answered replace or keep both is in the ledger, beside the rows it left.
@@ -1109,9 +1111,16 @@ def _store_commit(
             int(r[0])
             for r in conn.execute("SELECT id FROM accounts WHERE owner_pan = ? AND id != ?", (pan, acc_id))
         ] if pan else []
-        found = [r for a in (acc_id, *same_pan) for r in _same_day_conflicts(conn, a, inst_id, ev)]
+        group_ids = link_groups.group_of(int(inst_id))
+        found = [
+            r
+            for a in (acc_id, *same_pan)
+            for r in _same_day_conflicts(conn, a, inst_id, ev, group_ids=group_ids)
+        ]
         if pan and not _is_opening_only(ev.detail):
-            found += _cross_source_conflicts(conn, pan, inst_id, None, ev)
+            found += _cross_source_conflicts(
+                conn, pan, inst_id, None, ev, group_ids=group_ids
+            )
         if found:
             origins = {
                 o
