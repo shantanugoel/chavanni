@@ -438,7 +438,9 @@ def parse_zerodha_tradebook(
                 )
             # A note below the table, not a trade.
             malformed_rows += 1
-            warnings.append(f"Row {idx} ({raw_symbol[:40]}): skipped, it is not a trade.")
+            warnings.append(
+                f"Row {idx} ({raw_symbol[:40]}): skipped, {too_long} is too long for a trade."
+            )
             continue
         symbol = _normalize_symbol(raw_symbol)
 

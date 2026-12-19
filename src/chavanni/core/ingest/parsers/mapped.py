@@ -183,20 +183,17 @@ def _evaluate(
     account_col = col["account"]
 
     # Names and codes are repeated in questions, messages and entries, so cut very long ones before
-    # anything uses them. A cut cell blocks the import below if its row is one to import.
+    # anything uses them, also in columns without a meaning (an order status is read from those).
+    # A cut cell of a column with a meaning blocks the import below if its row is one to import.
     cut_cells: dict[int, int] = {}
-    used_cols = [idx for idx, name in enumerate(fields) if name != "ignore"]
     rows: list[RawRow] = []
     for row in table.rows:
-        long_cols = [
-            idx for idx in used_cols if idx < len(row.cells) and len(row.cells[idx]) > MAX_FIELD_CHARS
-        ]
+        long_cols = [idx for idx, text in enumerate(row.cells) if len(text) > MAX_FIELD_CHARS]
         if long_cols:
-            cut_cells[row.row_number] = long_cols[0]
-            cells = list(row.cells)
-            for idx in long_cols:
-                cells[idx] = cells[idx][:MAX_FIELD_CHARS]
-            row = replace(row, cells=cells)
+            used = [idx for idx in long_cols if idx < len(fields) and fields[idx] != "ignore"]
+            if used:
+                cut_cells[row.row_number] = used[0]
+            row = replace(row, cells=[text[:MAX_FIELD_CHARS] for text in row.cells])
         rows.append(row)
     table = replace(table, rows=rows)
 

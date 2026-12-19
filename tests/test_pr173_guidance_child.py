@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 
 import openpyxl
@@ -154,3 +155,14 @@ def test_long_names_in_matched_columns_are_reported_and_not_repeated():
     assert plan["errors"][0] == "Row 2, Name: the text has more than 300 characters."
     assert max(len(q["label"]) for q in plan["questions"]["instruments"]) <= 300
     assert _plan([["2026-04-10", "Q" * 300, "buy", 10, 100]])["errors"] == []
+
+
+def test_long_text_in_a_column_without_a_meaning_is_cut_but_does_not_block():
+    heads = ["Date", "Name", "Type", "Quantity", "Price", "Status", "Remarks"]
+    mapping = {"fields": ["date", "name", "type", "quantity", "price", "ignore", "ignore"],
+               "columns": heads, "kind": "shares_etf", "account_name": "Made up"}
+    rows = [["2026-04-10", "Made Up Ltd", "buy", 10, 100, "Complete", "R" * 900]]
+    rows += [["2026-04-10", "Made Up Ltd", "buy", 10, 100, f"Rejected {n} " + "-" * 5000, ""] for n in range(20)]
+    plan = analyze_mapping(None, _book([heads, *rows]), "a.xlsx", mapping=mapping)
+    assert plan["errors"] == []
+    assert len(json.dumps(plan)) < 60_000
