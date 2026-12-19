@@ -210,6 +210,10 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "verified",
             "mutual fund scheme merger",
         ),
+        "segregated_cost_not_split": (
+            "unverified",
+            "Splitting the main fund's cost by NAV is not done yet",
+        ),
         "bonus_stripping": ("unverified", "how to spread the ignored loss over several bonus lots"),
         "dividend_taxable_from_2020": ("verified", "dividends and mutual fund income taxable from 1 April 2020"),
         "dividend_foreign_taxable": ("verified", "the domestic-company limit of s.10(34) before then"),

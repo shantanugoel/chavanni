@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -17,6 +17,7 @@ from chavanni.core.ledger.engine import (
     acquisition_date,
     event_facts,
     latest_price,
+    price_after,
     price_on,
     replay_checkpoints,
     replay_lots,
@@ -55,6 +56,9 @@ INFLOW_TYPES = frozenset(
         "RSU_VEST",
     }
 )
+# Units that arrive without money moving on the row's day: a statement opening balance, a
+# transfer/gift credit or a fund-merger allotment. In TWR they enter at market value (#164).
+NO_MONEY_ARRIVAL_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER"})
 OUTFLOW_TYPES = frozenset(
     {
         "SELL",
@@ -415,7 +419,14 @@ def _event_scope_reason_codes(
     if ev.event_type in ACQUISITION_EVENTS:
         facts = event_facts(ledger, ev)
         if twr:
-            if not facts.cost_known and price_on(
+            if ev.event_type in NO_MONEY_ARRIVAL_TYPES and facts.cost_known:
+                # The balance of an EPF, PPF or custom asset is its value; it has no price.
+                if ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS and (
+                    price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
+                    and price_after(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
+                ):
+                    codes.add(PRICE_MISSING)
+            elif not facts.cost_known and price_on(
                 ledger, ev.instrument_id, ev.trade_date, pan=pan
             ) is None:
                 codes.add(COST_UNKNOWN)
@@ -753,6 +764,114 @@ def _events_for_instrument(ledger: Ledger, instrument_id: int) -> list[LedgerEve
     return idx.get(instrument_id, [])
 
 
+def internal_return_event_ids(
+    ledger: Ledger,
+    cutoff: date | None = None,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> frozenset[int]:
+    """Event ids XIRR treats as internal (matched own transfers, fund mergers, NPS moves)."""
+    cut = cutoff or ledger.as_of
+    rep = _replay_for(ledger, cut)
+    _reasons, internal = _scope_return_reasons(
+        ledger, rep, cut, pan=pan, bucket=bucket, only_instrument=None, twr=False
+    )
+    return internal
+
+
+def _units_with_counted_money(
+    ledger: Ledger, cutoff: date
+) -> tuple[dict[int, Decimal], dict[int, set[int]]]:
+    """For each row that takes units out: units whose money counts as put in, and their rows."""
+    units: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    sources: dict[int, set[int]] = defaultdict(set)
+    for match in _replay_for(ledger, cutoff).closed_matches:
+        if match.cost_known and match.acquired_known:
+            units[match.sell_event_id] += match.units
+            sources[match.sell_event_id].add(
+                match.lot_id if match.origin_event_id is None else match.origin_event_id
+            )
+    return units, sources
+
+
+def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
+    """Both rows of every gift from one person in the ledger to another.
+
+    The family paid for these units once, when the first person bought them. A pair is the same
+    share, equal units, out on the day of the credit or up to three days before, and no other row
+    that fits either side. Every unit given must come from purchases on record with their cost and
+    date: otherwise that money was never counted, so the gift stays as entered. A transfer between
+    one person's own accounts is never a gift.
+    """
+    own_moves = {
+        eid
+        for mv in _matched_moves_for(ledger, cutoff)
+        for eid in (mv.out_event_id, mv.in_event_id)
+    }
+    outs: list[LedgerEvent] = []
+    ins: dict[tuple[int, Decimal], list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        acc = ledger.accounts.get(ev.account_id)
+        if (
+            ev.trade_date > cutoff
+            or acc is None
+            or acc.status == "superseded"
+            or ev.id in own_moves
+        ):
+            continue
+        if ev.event_type == "TRANSFER_OUT":
+            outs.append(ev)
+        elif ev.event_type == "TRANSFER_IN":
+            ins[(ev.instrument_id, abs(ev.quantity))].append(ev)
+    fits: list[tuple[LedgerEvent, int]] = []
+    for out in outs:
+        owner = ledger.accounts[out.account_id].owner_pan
+        for credit in ins.get((out.instrument_id, abs(out.quantity)), ()):
+            if (
+                ledger.accounts[credit.account_id].owner_pan != owner
+                and 0 <= (credit.trade_date - out.trade_date).days <= 3
+            ):
+                fits.append((out, credit.id))
+    if not fits:
+        return frozenset()
+    units, sources = _units_with_counted_money(ledger, cutoff)
+    seen = Counter(eid for out, credit_id in fits for eid in (out.id, credit_id))
+    waiting = {
+        credit_id: out.id
+        for out, credit_id in fits
+        if seen[out.id] == 1 and seen[credit_id] == 1 and units[out.id] == abs(out.quantity)
+    }
+    # Units given on count only when the gift they came from does, so two gifts that go round in
+    # a circle never vouch for each other.
+    gifts: set[int] = set()
+    while ready := [
+        credit_id for credit_id, out_id in waiting.items() if not sources[out_id] & waiting.keys()
+    ]:
+        for credit_id in ready:
+            gifts.update((waiting.pop(credit_id), credit_id))
+    return frozenset(gifts)
+
+
+def own_moves_with_uncounted_money(ledger: Ledger, cutoff: date) -> frozenset[int]:
+    """Rows of own transfers and fund mergers whose first purchase doesn't count as money put in.
+
+    Units bought without a date are not money put in. When the person enters the cost and date on
+    the row that arrived, that row is the only one that shows the money.
+    """
+    moves = _matched_moves_for(ledger, cutoff)
+    if not moves:
+        return frozenset()
+    units, _sources = _units_with_counted_money(ledger, cutoff)
+    quantities = {ev.id: abs(ev.quantity) for ev in ledger.events}
+    return frozenset(
+        eid
+        for mv in moves
+        if units[mv.out_event_id] < quantities.get(mv.out_event_id, ZERO)
+        for eid in (mv.out_event_id, mv.in_event_id)
+    )
+
+
 def portfolio_cashflows(
     ledger: Ledger,
     *,
@@ -862,12 +981,23 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
 
     For units whose cost is unknown (a zero-cost transfer, an opening balance) the stored amount is
     not what they were worth, so use their market value on the day when a price exists (decision 7;
-    an arrival that cannot be valued is left out of TWR in returns_left_out).
+    an arrival that cannot be valued is left out of TWR in returns_left_out). A statement arrival
+    whose entered purchase date is earlier than the row's own date (an opening balance or transfer
+    credit) is also valued at market on the day it arrives, not at the old cost, which would
+    create a made-up gain when the cost is entered (#164).
     """
-    if not event_facts(ledger, ev).cost_known:
+    no_money_arrival = (
+        ev.event_type in NO_MONEY_ARRIVAL_TYPES
+        and ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS
+    )
+    if no_money_arrival or not event_facts(ledger, ev).cost_known:
         pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+        if pt is None:
+            pt = price_after(ledger, ev.instrument_id, ev.trade_date, pan=pan)
         if pt is not None:
             return abs(ev.quantity) * pt.price
+        if no_money_arrival:
+            return ZERO
     return ev.amount + ev.fees
 
 
@@ -938,6 +1068,8 @@ def _portfolio_values_on_dates(
             total_cost += known_cost
             if inst_id not in px_cache:
                 pt = price_on(ledger, inst_id, d, pan=pan)
+                if pt is None:
+                    pt = price_after(ledger, inst_id, d, pan=pan)
                 px_cache[inst_id] = pt.price if pt is not None else None
             px = px_cache[inst_id]
             total_val += valued_units * px if px is not None else cost

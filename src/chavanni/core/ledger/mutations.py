@@ -36,6 +36,7 @@ from chavanni.core.ledger.quality import (
     USER_ENTERED_COST_KEY,
     AcquisitionFacts,
     acquisition_facts,
+    is_bonus_credit,
     is_opening_balance,
 )
 from chavanni.core.ledger.settlement import is_market_sale
@@ -65,6 +66,7 @@ ALLOWED_EDIT_EVENT_TYPES = frozenset(
         "TRANSFER_OUT",
         "SGB_ISSUE",
         "RSU_VEST",
+        "SEGREGATION",
     }
 )
 
@@ -327,7 +329,7 @@ def delete_events(
 
 
 # Acquisitions whose purchase date can differ from the trade date the statement recorded.
-ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER"})
+ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER", "SEGREGATION"})
 # Acquisitions dated by their own trade date (a BUY, switch-in, reinvestment, etc.): no separate
 # purchase date is carried, so switching to one clears any unknown purchase date.
 TRADE_DATE_ACQUISITION_EVENT_TYPES = ACQUISITION_EVENT_TYPES - ACQUIRED_ON_EVENT_TYPES
@@ -1462,7 +1464,19 @@ def edit_event(
                 new_detail[ACQUIRED_KNOWN_KEY] = False
         else:
             new_detail[ACQUIRED_KNOWN_KEY] = old_facts.acquired_known
-        new_cost_known = cost_known if cost_known is not None else old_facts.cost_known
+        if cost_known is not None:
+            new_cost_known = cost_known
+        elif (
+            (amt_changed or fees_changed or type_changed)
+            and amt_d <= ZERO
+            and not is_bonus_credit(new_detail)
+        ):
+            # An edit that turns the amount/fees to zero means cost unknown unless the user
+            # explicitly says it is known (#165). Edits that leave an already-known zero cost
+            # untouched keep it.
+            new_cost_known = False
+        else:
+            new_cost_known = old_facts.cost_known
         new_detail[COST_KNOWN_KEY] = new_cost_known
         if new_cost_known is False:
             new_detail.pop(USER_ENTERED_COST_KEY, None)
