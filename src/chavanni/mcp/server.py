@@ -1817,6 +1817,7 @@ def create_mcp_server(
                 for q in rep.dividend_quarters
             ],
             "dividend_quarter_basis": rep.dividend_quarter_basis,
+            "dividend_period_rule_ids": list(rep.dividend_period_rule_ids),
             "not_verified": rep.not_verified,
             "dividend_115bbda_taxable": f"{to_paisa(rep.dividend_115bbda_taxable):.2f}",
             "rule_notes": [

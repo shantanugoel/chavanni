@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { components } from "../api/schema";
 import { TaxPage } from "./TaxPage";
@@ -45,6 +46,8 @@ function gainsWithExemptionOrder(shown: boolean): GainsResponse {
       : null,
     gains_quality: exact,
     tax_quality: exact,
+    unknown_figures: [],
+    section_totals: [],
     rules_disclaimer: "Estimate, not tax advice.",
   } as unknown as GainsResponse;
 }
@@ -114,5 +117,34 @@ describe("TaxPage tax pack download", () => {
     expect(screen.getByTestId("tax-pack-status").textContent).toBe(
       "Incomplete: 2 things missing"
     );
+  });
+});
+
+describe("TaxPage tax pack error and accessibility", () => {
+  it("ties the status line to the download link with aria-describedby", () => {
+    renderPage(false, { complete: true, count: 0 });
+    const link = screen.getByRole("link", { name: /Download tax pack/ });
+    expect(link.getAttribute("aria-describedby")).toBe("tax-pack-status");
+    expect(screen.getByTestId("tax-pack-status").id).toBe("tax-pack-status");
+  });
+
+  it("stays on the page and shows the app's normal error message when the download fails", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ detail: "Could not build the tax pack." }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    try {
+      const user = userEvent.setup();
+      renderPage(false, { complete: true, count: 0 });
+      const link = screen.getByRole("link", { name: /Download tax pack/ });
+      await user.click(link);
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not build the tax pack."));
+      expect(screen.getByRole("link", { name: /Download tax pack/ })).toBeTruthy();
+      expect(window.location.pathname).not.toContain("tax-pack");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

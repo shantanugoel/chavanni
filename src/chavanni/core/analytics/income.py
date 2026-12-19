@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import calendar
 import csv
 import io
 from collections import defaultdict
@@ -24,7 +23,10 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.tax.gains import _csv_safe
 from chavanni.core.tax.rules import (
+    DIVIDEND_PERIODS,
     RULE_VERSION,
+    dividend_period_basis,
+    dividend_period_rule_ids,
     rule_evidence_for,
     rule_sentence,
     rules_for,
@@ -40,13 +42,8 @@ DIVIDEND_115BBDA_FROM = date(2016, 4, 1)
 # s.115BBDA threshold: domestic-company dividends above ₹10 lakh per owner per year.
 DIVIDEND_115BBDA_THRESHOLD = Decimal("1000000")
 
-# docs/tax-rules.md has no sourced rule for the advance-tax periods of the return (15 June,
-# 15 September, 15 December and 15 March), so the pack and API use calendar quarters and say so.
-# Do not use advance-tax periods from memory.
-DIVIDEND_QUARTER_BASIS = (
-    "Calendar quarters (Apr-Jun, Jul-Sep, Oct-Dec, Jan-Mar). "
-    "docs/tax-rules.md has no sourced rule for advance-tax periods, so advance-tax quarters are not used."
-)
+# The five periods are Form ITR-2 Schedule OS item 10; their dates live in rules.py.
+DIVIDEND_QUARTER_BASIS = ""
 
 FY_MONTHS_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3]
 MONTH_LABELS = {
@@ -99,9 +96,9 @@ class IncomeEventRow:
 
 @dataclass(frozen=True, slots=True)
 class DividendQuarter:
-    """Dividends received in one calendar quarter of the financial year."""
+    """Dividends received in one of the five Form ITR-2 Schedule OS item 10 periods."""
 
-    quarter: str  # Q1 .. Q4
+    quarter: str  # P1 .. P5
     label: str
     start_date: date
     end_date: date
@@ -166,6 +163,7 @@ class IncomeReport:
     other_interest: Decimal = ZERO
     dividend_quarters: list[DividendQuarter] = field(default_factory=list)
     dividend_quarter_basis: str = DIVIDEND_QUARTER_BASIS
+    dividend_period_rule_ids: tuple[str, ...] = ()
 
 
 def _known_or_none(value: Decimal, unknown: Decimal) -> Decimal | None:
@@ -325,6 +323,7 @@ def _compute_income(
             "unknown_int_amt": ZERO,
         }
     )
+    daily_dividends: dict[date, list[Decimal]] = defaultdict(lambda: [ZERO, ZERO])
     report_reasons: list[QualityReason] = []
 
     tot_div = ZERO
@@ -433,6 +432,8 @@ def _compute_income(
                 saw_unknown_payer = saw_unknown_payer or payer == "unknown"
             tot_div += tax_amt
             tot_ex_div += ex_amt
+            daily_dividends[ev.trade_date][0] += tax_amt
+            daily_dividends[ev.trade_date][1] += ex_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["div"] += tax_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_div"] += ex_amt
         elif inst.kind == "ppf":
@@ -658,24 +659,40 @@ def _compute_income(
         )
 
     dividend_quarters: list[DividendQuarter] = []
-    for idx, (months, qlabel) in enumerate(
-        (
-            ((4, 5, 6), "Apr-Jun"),
-            ((7, 8, 9), "Jul-Sep"),
-            ((10, 11, 12), "Oct-Dec"),
-            ((1, 2, 3), "Jan-Mar"),
-        ),
-        start=1,
-    ):
-        q_year = start_yr if idx < 4 else start_yr + 1
-        q_start = date(q_year, months[0], 1)
-        q_end = date(q_year, months[-1], calendar.monthrange(q_year, months[-1])[1])
-        q_tax = _q2(sum((Decimal(month_buckets[(q_year, m)]["div"]) for m in months), ZERO))
-        q_ex = _q2(sum((Decimal(month_buckets[(q_year, m)]["ex_div"]) for m in months), ZERO))
+    for spec in DIVIDEND_PERIODS:
+        q_start = date(
+            start_yr + spec.start_year_offset, spec.start_month, spec.start_day
+        )
+        q_end = date(start_yr + spec.end_year_offset, spec.end_month, spec.end_day)
+        q_tax = _q2(
+            sum(
+                (
+                    pair[0]
+                    for day, pair in daily_dividends.items()
+                    if q_start <= day <= q_end
+                ),
+                ZERO,
+            )
+        )
+        q_ex = _q2(
+            sum(
+                (
+                    pair[1]
+                    for day, pair in daily_dividends.items()
+                    if q_start <= day <= q_end
+                ),
+                ZERO,
+            )
+        )
+        if q_start.year == q_end.year:
+            label = f"{spec.label} {q_start.year}"
+        else:
+            prefix, _, suffix = spec.label.partition(" to ")
+            label = f"{prefix} {q_start.year} to {suffix} {q_end.year}"
         dividend_quarters.append(
             DividendQuarter(
-                quarter=f"Q{idx}",
-                label=f"{qlabel} {q_year}",
+                quarter=spec.key,
+                label=label,
                 start_date=q_start,
                 end_date=q_end,
                 taxable_dividend=q_tax,
@@ -832,7 +849,8 @@ def _compute_income(
         ppf_interest=_q2(tot_ppf),
         other_interest=_q2(tot_other),
         dividend_quarters=dividend_quarters,
-        dividend_quarter_basis=DIVIDEND_QUARTER_BASIS,
+        dividend_quarter_basis=dividend_period_basis(fy),
+        dividend_period_rule_ids=dividend_period_rule_ids(fy),
     )
 
 

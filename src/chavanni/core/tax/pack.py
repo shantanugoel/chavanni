@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import html
 import io
+import json
 import re
 import unicodedata
 import zipfile
@@ -23,6 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.analytics.income import (
@@ -31,21 +33,37 @@ from chavanni.core.analytics.income import (
 )
 from chavanni.core.clock import IST, now_ist
 from chavanni.core.ledger.models import ZERO, Ledger
+from chavanni.core.ledger.quality import (
+    FMV_2018_MISSING,
+    gains_report_quality,
+    realized_row_quality,
+    reason_spec,
+)
+from chavanni.core.log_redaction import (
+    contains_pan_like,
+    mask_pans_in_text,
+)
 from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan
 from chavanni.core.tax.gains import (
+    MERGER_FRACTION_NOTE,
     SPECULATIVE_NOTE,
+    GainSectionTotal,
     GainsReport,
     RealizedGainRow,
     _csv_safe,
     _row_status,
     export_schedule_112a_csv,
+    gain_section_totals_display,
+    gains_display_values,
+    gains_unknown_figures,
     loss_set_off_note,
 )
 from chavanni.core.tax.rules import (
     RULE_VERSION,
     RULES_DISCLAIMER,
     fy_tax_labels,
+    grandfathering_applies,
     rule_evidence_for,
     rules_payload,
 )
@@ -110,10 +128,12 @@ _WHAT_TO_ENTER = {
     "needs_sgb_details_and_cost": (
         "Enter the Sovereign Gold Bond's issue date, maturity date, series and cost of acquisition."
     ),
+    "needs_fmv_2018": "Enter the 31-Jan-2018 value for this holding in Holdings.",
     "nps_tax_unsupported": "NPS tax is not supported by Chavanni; work this entry out by hand.",
 }
 
 _STATUS_LABELS = {
+    "needs_fmv_2018": "Needs 31-Jan-2018 value",
     "needs_earlier_purchase": "Needs earlier purchase",
     "needs_sale_price": "Needs sale price",
     "needs_cost": "Needs cost",
@@ -158,23 +178,67 @@ class TaxPackResult:
     missing: tuple[TaxPackMissing, ...]
     generated_at_ist: str
     files: tuple[str, ...]
+    unverified: tuple[str, ...] = ()
 
 
-def missing_items(gains: GainsReport, income: IncomeReport) -> tuple[TaxPackMissing, ...]:
-    """Everything missing from the reports, counted once each for the UI and the cover page."""
+def _what_to_enter_for_row(row: Any) -> str:
+    status = row.status
+    if status == "needs_sale_price" and getattr(row, "sale_price_note", None) == MERGER_FRACTION_NOTE:
+        return "Enter the cash received for the fraction (if any)."
+    return _WHAT_TO_ENTER.get(status, "Enter the missing details for this sale.")
+
+
+def _status_label_for_row(row: Any) -> str:
+    if row.status == "needs_sale_price" and getattr(row, "sale_price_note", None) == MERGER_FRACTION_NOTE:
+        return "Needs cash for fraction"
+    return _STATUS_LABELS.get(row.status, row.status)
+
+
+def missing_items(
+    ledger: Ledger,
+    gains: GainsReport,
+    income: IncomeReport,
+    *,
+    tax_quality: Any | None = None,
+    gains_quality: Any | None = None,
+) -> tuple[TaxPackMissing, ...]:
+    """Everything missing from the reports, the one list behind the API, page and pack cover."""
     out: list[TaxPackMissing] = []
     for row in gains.incomplete_rows:
-        status = row.status
         out.append(
             TaxPackMissing(
                 kind="sale",
-                instrument_name=row.instrument_name,
+                instrument_name=mask_pans_in_text(row.instrument_name),
                 sell_date=row.sell_date,
                 units=row.units,
                 amount=row.sale_consideration,
-                what_to_enter=_WHAT_TO_ENTER.get(status, "Enter the missing details for this sale."),
-                status=status,
-                detail=row.note,
+                what_to_enter=_what_to_enter_for_row(row),
+                status=row.status,
+                detail=mask_pans_in_text(row.note) if row.note else None,
+            )
+        )
+    # A complete row whose 31-Jan-2018 value is missing is still counted (without the step-up),
+    # so it is Incomplete on the Tax page and must be listed here with what to enter.
+    for row in gains.rows:
+        qrow = realized_row_quality(ledger, row)
+        if not any(reason.code == FMV_2018_MISSING for reason in qrow.reasons):
+            continue
+        out.append(
+            TaxPackMissing(
+                kind="sale",
+                instrument_name=mask_pans_in_text(row.instrument_name),
+                sell_date=row.sell_date,
+                units=row.units,
+                amount=row.sale_consideration,
+                what_to_enter=(
+                    "Enter the 31-Jan-2018 value for this holding in Holdings "
+                    "(the 31 Jan 2018 value form)."
+                ),
+                status="needs_fmv_2018",
+                detail=(
+                    "These units were bought on or before 31 January 2018, but no 31-Jan-2018 "
+                    "fair-market value is known; the grandfathering step-up is left out."
+                ),
             )
         )
     for ev in income.events:
@@ -184,7 +248,7 @@ def missing_items(gains: GainsReport, income: IncomeReport) -> tuple[TaxPackMiss
             out.append(
                 TaxPackMissing(
                     kind="epf_interest",
-                    instrument_name=ev.instrument_name,
+                    instrument_name=mask_pans_in_text(ev.instrument_name),
                     sell_date=ev.trade_date,
                     units=None,
                     amount=ev.amount,
@@ -193,7 +257,7 @@ def missing_items(gains: GainsReport, income: IncomeReport) -> tuple[TaxPackMiss
                         "so the taxable and exempt interest split can be worked out."
                     ),
                     status="epf_split_unknown",
-                    detail=ev.quality.note if ev.quality is not None else None,
+                    detail=mask_pans_in_text(ev.quality.note) if ev.quality is not None else None,
                 )
             )
     if income.unknown_interest > ZERO and not any(m.kind == "epf_interest" for m in out):
@@ -212,7 +276,66 @@ def missing_items(gains: GainsReport, income: IncomeReport) -> tuple[TaxPackMiss
                 detail=None,
             )
         )
+    if tax_quality is not None and tax_quality.state in ("incomplete", "unknown") and not out:
+        # Safety net: any page reason that says Incomplete/Unknown must never leave the cover
+        # saying Complete. It should be covered above; name it in words if not.
+        for qr in tax_quality.reasons:
+            spec = reason_spec(qr.code)
+            if spec.state not in ("incomplete", "unknown"):
+                continue
+            out.append(
+                TaxPackMissing(
+                    kind="figure",
+                    instrument_name=spec.label,
+                    sell_date=None,
+                    units=None,
+                    amount=qr.value,
+                    what_to_enter=spec.link_label or spec.explanation,
+                    status=f"needs_{qr.code}",
+                    detail=mask_pans_in_text(qr.detail) if qr.detail else None,
+                )
+            )
     return tuple(out)
+
+
+def _unverified_figures(ledger: Ledger, gains: GainsReport, income: IncomeReport) -> tuple[str, ...]:
+    """Figures whose tax is not verified (guessed class, split, gold bond etc.), named on cover."""
+    items: list[str] = []
+    for row in gains.rows:
+        qrow = realized_row_quality(ledger, row)
+        labels = [
+            reason_spec(reason.code).label
+            for reason in qrow.reasons
+            if reason_spec(reason.code).state == "estimated"
+        ]
+        if not labels and row.rule_evidence == "unverified":
+            labels.append("tax reading not verified")
+        if not labels and row.unsupported:
+            labels.append("tax rule not supported")
+        if labels:
+            items.append(
+                f"Sale of {mask_pans_in_text(row.instrument_name)} on {row.sell_date.isoformat()}: "
+                + "; ".join(dict.fromkeys(labels))
+            )
+    for row in gains.speculative_rows:
+        items.append(
+            f"Same-day trade of {mask_pans_in_text(row.instrument_name)} on "
+            f"{row.sell_date.isoformat()}: same-day matching is not verified"
+        )
+    for ev in income.events:
+        if ev.rule_status == "not_verified" or ev.rule_evidence == "unverified":
+            items.append(
+                f"{ev.event_type.replace('_', ' ').title()} from "
+                f"{mask_pans_in_text(ev.instrument_name)} on {ev.trade_date.isoformat()}: "
+                "not verified"
+            )
+        elif ev.quality.state == "estimated":
+            items.append(
+                f"{ev.event_type.replace('_', ' ').title()} from "
+                f"{mask_pans_in_text(ev.instrument_name)} on {ev.trade_date.isoformat()}: "
+                "estimated"
+            )
+    return tuple(dict.fromkeys(items))
 
 
 def _money(value: Decimal | None) -> str:
@@ -232,6 +355,10 @@ def _text(value: object) -> str:
     return _csv_safe("" if value is None else value)
 
 
+def _name_text(value: object) -> str:
+    return _csv_safe(mask_pans_in_text("" if value is None else value))
+
+
 def _rate(value: Decimal | None) -> str:
     if value is None:
         return "unknown"
@@ -241,28 +368,69 @@ def _rate(value: Decimal | None) -> str:
     return text
 
 
+def _rate_text(
+    value: Decimal | None, *, complete: bool, section: str | None = None
+) -> str:
+    if value is not None:
+        return _rate(value)
+    if complete:
+        return "not applicable"
+    if section in ("SLAB", "50AA"):
+        return "not applicable"
+    return "unknown"
+
+
+def _fmv_text(
+    value: Decimal | None,
+    acq_date: date | None,
+    split_date: date | None,
+    *,
+    complete: bool,
+) -> str:
+    if value is not None:
+        return _money(value)
+    if complete and acq_date is not None and not grandfathering_applies(acq_date, split_date):
+        return "not applicable"
+    if complete and acq_date is not None and grandfathering_applies(acq_date, split_date):
+        return "unknown"
+    return "unknown" if not complete else "not applicable"
+
+
 def _yes_no(value: bool) -> str:
     return "YES" if value else "NO"
 
 
 def _masked_label(label: str) -> str:
-    return PAN_SHAPED_RE.sub(lambda m: mask_pan(m.group(0)), label or "")
+    """NFKC-normalised then the app's PAN masker; empty when PAN-like text still remains."""
+    masked = mask_pans_in_text(label or "")
+    if contains_pan_like(masked):
+        return ""
+    return masked
 
 
 def _safe_label(label: str, pan: str) -> str:
     """A plain-ASCII file-name part for the person's label; never the full PAN."""
-    text = PAN_SHAPED_RE.sub(lambda m: pan[-4:], _masked_label(label))
-    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    masked = _masked_label(label)
+    text = masked.encode("ascii", "ignore").decode("ascii") if masked.isascii() else unicodedata.normalize(
+        "NFKC", masked
+    ).encode("ascii", "ignore").decode("ascii")
     clean = re.sub(r"[^A-Za-z0-9_-]+", "_", text).strip("_")
-    if not clean:
-        clean = "person"
-    return clean[:80]
+    if clean:
+        return clean[:80]
+    if contains_pan_like(masked):
+        return ""
+    return "person" if masked else ""
 
 
 def tax_pack_filename(fy: str, label: str, pan: str) -> str:
     """chavanni-tax-pack-<FY>-<safe label>-<last 4>.zip; never contains the full PAN."""
     last4 = re.sub(r"[^A-Za-z0-9]", "", pan.upper())[-4:] or "PAN"
-    return f"chavanni-tax-pack-{fy}-{_safe_label(label, pan)}-{last4}.zip"
+    safe = _safe_label(label, pan)
+    parts = ["chavanni-tax-pack", fy]
+    if safe:
+        parts.append(safe)
+    parts.append(last4)
+    return "-".join(parts) + ".zip"
 
 
 def _unique_ids(ids: Iterable[str]) -> list[str]:
@@ -304,6 +472,7 @@ def _rule_ids_income(
     if include_notes:
         for note in income.rule_notes:
             ids.extend(note.rule_ids)
+        ids.extend(income.dividend_period_rule_ids)
     return _unique_ids(ids)
 
 
@@ -318,6 +487,7 @@ def _all_used_rule_ids(gains: GainsReport, income: IncomeReport) -> list[str]:
                 include_tax_rules=True,
             ),
             *_rule_ids_income(income, include_notes=True),
+            *income.dividend_period_rule_ids,
         ]
     )
 
@@ -394,14 +564,17 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
         covs = [c for c in ledger.import_coverage if c.account_id == acc.id]
         snaps = [s for s in ledger.snapshots if s.account_id == acc.id]
         kinds = sorted({c.source_kind for c in covs} | {s.source_kind for s in snaps})
-        label = format_account_label(acc.institution, acc.external_id, acc.kind)
+        label = mask_pans_in_text(
+            format_account_label(acc.institution, acc.external_id, acc.kind)
+        )
+        institution = mask_pans_in_text(acc.institution)
         if not kinds:
             rows.append(
                 {
                     "account_id": acc.id,
                     "account_label": label,
                     "account_kind": acc.kind,
-                    "institution": acc.institution,
+                    "institution": institution,
                     "pan": pan,
                     "source_kind": "",
                     "source_label": "No statement dates recorded",
@@ -425,7 +598,7 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
                         "account_id": acc.id,
                         "account_label": label,
                         "account_kind": acc.kind,
-                        "institution": acc.institution,
+                        "institution": institution,
                         "pan": pan,
                         "source_kind": source_kind,
                         "source_label": _SOURCE_LABELS.get(
@@ -444,7 +617,7 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
                         "account_id": acc.id,
                         "account_label": label,
                         "account_kind": acc.kind,
-                        "institution": acc.institution,
+                        "institution": institution,
                         "pan": pan,
                         "source_kind": source_kind,
                         "source_label": _SOURCE_LABELS.get(
@@ -459,13 +632,25 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
     return rows
 
 
-def _build_capital_gains_totals_csv(gains: GainsReport, complete: bool, missing_count: int) -> str:
+def _build_capital_gains_totals_csv(
+    gains: GainsReport,
+    display: dict[str, Decimal | None],
+    section_totals: list[GainSectionTotal],
+    complete: bool,
+    missing_count: int,
+) -> str:
     header = [
         "PAN",
         "FY",
         "Row Type",
         "Section / Figure",
         "Basis",
+        "Rate",
+        "Rows",
+        "Sale Value",
+        "Cost",
+        "Expenses",
+        "Gain",
         "Amount",
         "Rule Version",
         "Rule IDs",
@@ -475,53 +660,53 @@ def _build_capital_gains_totals_csv(gains: GainsReport, complete: bool, missing_
         "Cost Source",
         "Note",
     ]
-    section_figure_rule_ids = _rule_ids_gains(
+    section_rule_ids = _rule_ids_gains(
         gains,
         rows=gains.rows,
         include_incomplete=True,
         include_speculative=True,
         include_tax_rules=True,
     )
-    sections = [
-        ("111A", "STCG on listed equity / equity-oriented funds", gains.stcg_111a_gain, "stcg_111a_gain"),
-        ("SLAB", "STCG at slab rates (including s.50AA / s.76 specified funds)", gains.stcg_slab_gain, "stcg_slab_gain"),
-        ("112A", "LTCG on listed equity / equity-oriented funds", gains.ltcg_112a_gain, "ltcg_112a_gain"),
-        ("112", "LTCG on other assets", gains.ltcg_112_gain, "ltcg_112_gain"),
-        ("EXEMPT", "Exempt LTCG", gains.exempt_gain, "exempt_gain"),
-    ]
     rows: list[list[object]] = []
-    for section, label, amount, key in sections:
+    for total in section_totals:
         rows.append(
             [
                 _text(gains.pan),
                 _text(gains.fy),
                 "section_total",
-                _text(label),
-                _text(section),
-                _money(amount),
+                _text(total.section_label),
+                _text(total.section),
+                _text(total.rate_label),
+                str(total.rows_count),
+                _money(total.sale_consideration),
+                _money(total.cost_of_acquisition),
+                _money(total.transfer_expenses),
+                _money(total.gain),
+                _money(total.gain),
                 _text(RULE_VERSION),
-                _text("; ".join(section_figure_rule_ids)),
-                _text(rule_evidence_for(section_figure_rule_ids) or ""),
-                _text("Sum of the complete rows in capital_gains.csv; left-out sales are not included."),
+                _text("; ".join(section_rule_ids)),
+                _text(rule_evidence_for(section_rule_ids) or ""),
+                _text(
+                    "Summed from the counted rows in capital_gains.csv; left-out sales are not "
+                    "included. Unknown if a counted figure is unknown."
+                ),
                 _text(""),
                 _text("see capital_gains.csv rows"),
-                _text(key),
+                _text(f"{total.rows_count} counted rows"),
             ]
         )
     figures = [
-        ("ltcg_112a_exemption_limit", "Section 112A annual exemption limit", gains.ltcg_112a_exemption_limit, "limit"),
-        ("ltcg_112a_exemption_used", "Section 112A annual exemption used", gains.ltcg_112a_exemption_used, "used"),
-        ("ltcg_112a_exemption_left", "Section 112A annual exemption left", gains.ltcg_112a_exemption_left, "left"),
-        ("ltcg_112a_taxable", "Section 112A taxable gain", gains.ltcg_112a_taxable, "taxable"),
-        ("ltcg_112a_headroom", "Section 112A headroom", gains.ltcg_112a_headroom if gains.totals_complete else None, "headroom"),
-        ("estimated_stcg_111a_tax", "Estimated tax on STCG 111A", gains.estimated_stcg_111a_tax, "tax"),
-        ("estimated_ltcg_112a_tax", "Estimated tax on LTCG 112A", gains.estimated_ltcg_112a_tax, "tax"),
-        ("estimated_ltcg_112_tax", "Estimated tax on LTCG 112", gains.estimated_ltcg_112_tax, "tax"),
-        ("estimated_total_tax", "Estimated total capital-gains tax", gains.estimated_total_tax, "tax"),
-        ("speculative_gain", "Net same-day speculative gain", gains.speculative_gain, "speculative"),
+        ("ltcg_112a_exemption_limit", "Section 112A annual exemption limit", "limit"),
+        ("ltcg_112a_exemption_used", "Section 112A annual exemption used", "used"),
+        ("ltcg_112a_exemption_left", "Section 112A annual exemption left", "left"),
+        ("ltcg_112a_taxable", "Section 112A taxable gain", "taxable"),
+        ("ltcg_112a_headroom", "Section 112A headroom", "headroom"),
+        ("estimated_stcg_111a_tax", "Estimated tax on STCG 111A", "tax"),
+        ("estimated_ltcg_112a_tax", "Estimated tax on LTCG 112A", "tax"),
+        ("estimated_ltcg_112_tax", "Estimated tax on LTCG 112", "tax"),
+        ("estimated_total_tax", "Estimated total capital-gains tax", "tax"),
     ]
-    for key, label, amount, kind in figures:
-        ids = list(section_figure_rule_ids)
+    for key, label, kind in figures:
         rows.append(
             [
                 _text(gains.pan),
@@ -529,10 +714,16 @@ def _build_capital_gains_totals_csv(gains: GainsReport, complete: bool, missing_
                 kind,
                 _text(label),
                 _text(key),
-                _money(amount),
+                _text(""),
+                _text(""),
+                _text(""),
+                _text(""),
+                _text(""),
+                _text(""),
+                _money(display.get(key)),
                 _text(RULE_VERSION),
-                _text("; ".join(ids)),
-                _text(rule_evidence_for(ids) or ""),
+                _text("; ".join(section_rule_ids)),
+                _text(rule_evidence_for(section_rule_ids) or ""),
                 _text(
                     "Computed by the Tax page reports from the same replay; see the row assumptions."
                 ),
@@ -548,6 +739,29 @@ def _build_capital_gains_totals_csv(gains: GainsReport, complete: bool, missing_
                 ),
             ]
         )
+    rows.append(
+        [
+            _text(gains.pan),
+            _text(gains.fy),
+            "total",
+            _text("Net same-day speculative gain"),
+            _text("speculative_gain"),
+            _text("not applicable"),
+            _text(""),
+            _text(""),
+            _text(""),
+            _text(""),
+            _text(""),
+            _money(gains.speculative_gain),
+            _text(RULE_VERSION),
+            _text("; ".join(section_rule_ids)),
+            _text(rule_evidence_for(section_rule_ids) or ""),
+            _text("Same-day matches are reported separately and taxed at slab rates."),
+            _text(""),
+            _text("see same_day_trades.csv"),
+            _text(f"{gains.speculative_rows_count} matches"),
+        ]
+    )
     for item in gains.estimate_leaves_out:
         rows.append(
             [
@@ -555,6 +769,12 @@ def _build_capital_gains_totals_csv(gains: GainsReport, complete: bool, missing_
                 _text(gains.fy),
                 "estimate_leaves_out",
                 _text("What the estimate leaves out"),
+                _text(""),
+                _text(""),
+                _text(""),
+                _text(""),
+                _text(""),
+                _text(""),
                 _text(""),
                 _text(""),
                 _text(RULE_VERSION),
@@ -566,23 +786,21 @@ def _build_capital_gains_totals_csv(gains: GainsReport, complete: bool, missing_
                 _text(""),
             ]
         )
+    comments = [
+        f"Speculative rows counted: {gains.speculative_rows_count}.",
+        f"Guessed tax classes: {gains.guessed_class_count}.",
+        f"Loss set-off order: {loss_set_off_note(gains.fy)}",
+    ]
+    if gains.exemption_order_note:
+        comments.append("Exemption-order reading: " + str(gains.exemption_order_note))
     return _csv_text(
         header,
         rows,
         fy=gains.fy,
         complete=complete,
         missing_count=missing_count,
-        rule_ids=section_figure_rule_ids,
-        extra_comments=[
-            f"Speculative rows counted: {gains.speculative_rows_count}.",
-            f"Guessed tax classes: {gains.guessed_class_count}.",
-            *(
-                ["Exemption-order reading: " + str(gains.exemption_order_note)]
-                if gains.exemption_order_note
-                else [],
-                ["Loss set-off order: " + loss_set_off_note(gains.fy)],
-            ),
-        ],
+        rule_ids=section_rule_ids,
+        extra_comments=comments,
     )
 
 
@@ -662,8 +880,8 @@ def _build_same_day_trades_csv(gains: GainsReport, complete: bool, missing_count
             [
                 _text(gains.pan),
                 _text(gains.fy),
-                _text(r.account_label),
-                _text(r.instrument_name),
+                _name_text(r.account_label),
+                _name_text(r.instrument_name),
                 _text(r.isin or ""),
                 _text(r.kind),
                 _text(r.scheme_basis),
@@ -727,8 +945,8 @@ def _income_event_rows(
                 str(e.event_id),
                 _text(e.trade_date.isoformat()),
                 _text(e.event_type),
-                _text(e.account_label),
-                _text(e.instrument_name),
+                _name_text(e.account_label),
+                _name_text(e.instrument_name),
                 _text(e.isin or ""),
                 _text(e.kind),
                 _money(e.amount),
@@ -754,7 +972,7 @@ def _build_dividends_by_quarter_csv(income: IncomeReport, complete: bool, missin
         "PAN",
         "FY",
         "Row Type",
-        "Quarter",
+        "Period",
         "Period Start",
         "Period End",
         "Taxable Dividends",
@@ -770,8 +988,14 @@ def _build_dividends_by_quarter_csv(income: IncomeReport, complete: bool, missin
     dividend_events = [
         e for e in income.events if e.event_type in ("DIVIDEND", "DIVIDEND_REINVEST")
     ]
-    ids = _rule_ids_income(income, events=dividend_events) or _rule_ids_income(
-        income, include_notes=True
+    ids = _unique_ids(
+        [
+            *(
+                _rule_ids_income(income, events=dividend_events)
+                or _rule_ids_income(income, include_notes=True)
+            ),
+            *income.dividend_period_rule_ids,
+        ]
     )
     rows: list[list[object]] = []
     for q in income.dividend_quarters:
@@ -779,8 +1003,8 @@ def _build_dividends_by_quarter_csv(income: IncomeReport, complete: bool, missin
             [
                 _text(income.pan or ""),
                 _text(income.fy),
-                "quarter_total",
-                _text(f"{q.quarter} {q.label}"),
+                "period_total",
+                _text(q.label),
                 _text(q.start_date.isoformat()),
                 _text(q.end_date.isoformat()),
                 _money(q.taxable_dividend),
@@ -820,7 +1044,7 @@ def _build_dividends_by_quarter_csv(income: IncomeReport, complete: bool, missin
         complete=complete,
         missing_count=missing_count,
         rule_ids=ids,
-        extra_comments=[f"Dividend quarter basis: {income.dividend_quarter_basis}"],
+        extra_comments=[f"Dividend period basis: {income.dividend_quarter_basis}"],
     )
 
 
@@ -1152,10 +1376,10 @@ def _build_sales_left_out_csv(gains: GainsReport, complete: bool, missing_count:
                 _text(gains.pan),
                 _text(gains.fy),
                 _text(r.sell_date.isoformat()),
-                _text(r.account_label),
+                _name_text(r.account_label),
                 str(r.sell_event_id),
                 _text("" if r.lot_id is None else r.lot_id),
-                _text(r.instrument_name),
+                _name_text(r.instrument_name),
                 _text(r.isin or ""),
                 _text(r.kind),
                 _units(r.units),
@@ -1173,9 +1397,9 @@ def _build_sales_left_out_csv(gains: GainsReport, complete: bool, missing_count:
                 _text(r.rule_evidence or ""),
                 _text(" | ".join(r.assumptions)),
                 _text(_rule_explanation(r.rule_ids, gains.fy)),
-                _text(_STATUS_LABELS.get(r.status, r.status)),
+                _text(_status_label_for_row(r)),
                 _text("; ".join(r.reasons)),
-                _text(_WHAT_TO_ENTER.get(r.status, "Enter the missing details for this sale.")),
+                _text(_what_to_enter_for_row(r)),
                 _text(r.note or ""),
             ]
         )
@@ -1208,9 +1432,9 @@ def _build_accounts_csv(ledger: Ledger, pan: str, fy: str, complete: bool, missi
             [
                 _text(pan),
                 _text(fy),
-                _text(row["account_label"]),
+                _name_text(row["account_label"]),
                 _text(row["account_kind"]),
-                _text(row["institution"]),
+                _name_text(row["institution"]),
                 _text(row["source_label"]),
                 _date(row["coverage_start"]),  # type: ignore[arg-type]
                 _date(row["coverage_end"]),  # type: ignore[arg-type]
@@ -1276,7 +1500,14 @@ def _build_rules_csv(ledger: Ledger, gains: GainsReport, income: IncomeReport, c
     )
 
 
-def _build_tax_totals_csv(ledger: Ledger, gains: GainsReport, income: IncomeReport, complete: bool, missing_count: int) -> str:
+def _build_tax_totals_csv(
+    ledger: Ledger,
+    gains: GainsReport,
+    income: IncomeReport,
+    display: dict[str, Decimal | None],
+    complete: bool,
+    missing_count: int,
+) -> str:
     header = [
         "PAN",
         "FY",
@@ -1298,30 +1529,25 @@ def _build_tax_totals_csv(ledger: Ledger, gains: GainsReport, income: IncomeRepo
         include_speculative=True,
         include_tax_rules=True,
     )
-    income_ids = _rule_ids_income(income, include_notes=True)
+    income_ids = _unique_ids(
+        [*_rule_ids_income(income, include_notes=True), *income.dividend_period_rule_ids]
+    )
     rows: list[list[object]] = []
     figures: list[tuple[str, str, Decimal | None, str, list[str], str]] = [
-        ("capital_gains", "stcg_111a_gain", gains.stcg_111a_gain, "", gain_ids, "section_total"),
-        ("capital_gains", "stcg_slab_gain", gains.stcg_slab_gain, "", gain_ids, "section_total"),
-        ("capital_gains", "ltcg_112a_gain", gains.ltcg_112a_gain, "", gain_ids, "section_total"),
-        ("capital_gains", "ltcg_112_gain", gains.ltcg_112_gain, "", gain_ids, "section_total"),
-        ("capital_gains", "exempt_gain", gains.exempt_gain, "", gain_ids, "section_total"),
-        ("capital_gains", "ltcg_112a_exemption_limit", gains.ltcg_112a_exemption_limit, "", gain_ids, "tax_total"),
-        ("capital_gains", "ltcg_112a_exemption_used", gains.ltcg_112a_exemption_used, "", gain_ids, "tax_total"),
-        ("capital_gains", "ltcg_112a_exemption_left", gains.ltcg_112a_exemption_left, "", gain_ids, "tax_total"),
-        ("capital_gains", "ltcg_112a_taxable", gains.ltcg_112a_taxable, "", gain_ids, "tax_total"),
-        (
-            "capital_gains",
-            "ltcg_112a_headroom",
-            gains.ltcg_112a_headroom if gains.totals_complete else None,
-            "",
-            gain_ids,
-            "tax_total",
-        ),
-        ("capital_gains", "estimated_stcg_111a_tax", gains.estimated_stcg_111a_tax, "", gain_ids, "tax_total"),
-        ("capital_gains", "estimated_ltcg_112a_tax", gains.estimated_ltcg_112a_tax, "", gain_ids, "tax_total"),
-        ("capital_gains", "estimated_ltcg_112_tax", gains.estimated_ltcg_112_tax, "", gain_ids, "tax_total"),
-        ("capital_gains", "estimated_total_tax", gains.estimated_total_tax, "", gain_ids, "tax_total"),
+        ("capital_gains", "stcg_111a_gain", display.get("stcg_111a_gain"), "", gain_ids, "section_total"),
+        ("capital_gains", "stcg_slab_gain", display.get("stcg_slab_gain"), "", gain_ids, "section_total"),
+        ("capital_gains", "ltcg_112a_gain", display.get("ltcg_112a_gain"), "", gain_ids, "section_total"),
+        ("capital_gains", "ltcg_112_gain", display.get("ltcg_112_gain"), "", gain_ids, "section_total"),
+        ("capital_gains", "exempt_gain", display.get("exempt_gain"), "", gain_ids, "section_total"),
+        ("capital_gains", "ltcg_112a_exemption_limit", display.get("ltcg_112a_exemption_limit"), "", gain_ids, "tax_total"),
+        ("capital_gains", "ltcg_112a_exemption_used", display.get("ltcg_112a_exemption_used"), "", gain_ids, "tax_total"),
+        ("capital_gains", "ltcg_112a_exemption_left", display.get("ltcg_112a_exemption_left"), "", gain_ids, "tax_total"),
+        ("capital_gains", "ltcg_112a_taxable", display.get("ltcg_112a_taxable"), "", gain_ids, "tax_total"),
+        ("capital_gains", "ltcg_112a_headroom", display.get("ltcg_112a_headroom"), "", gain_ids, "tax_total"),
+        ("capital_gains", "estimated_stcg_111a_tax", display.get("estimated_stcg_111a_tax"), "", gain_ids, "tax_total"),
+        ("capital_gains", "estimated_ltcg_112a_tax", display.get("estimated_ltcg_112a_tax"), "", gain_ids, "tax_total"),
+        ("capital_gains", "estimated_ltcg_112_tax", display.get("estimated_ltcg_112_tax"), "", gain_ids, "tax_total"),
+        ("capital_gains", "estimated_total_tax", display.get("estimated_total_tax"), "", gain_ids, "tax_total"),
         ("speculative", "speculative_gain", gains.speculative_gain, "", gain_ids, "total"),
         ("speculative", "speculative_rows_count", None, str(gains.speculative_rows_count), gain_ids, "count"),
         ("capital_gains", "excluded_sales_count", None, str(gains.excluded_sales_count), gain_ids, "count"),
@@ -1384,7 +1610,7 @@ def _build_tax_totals_csv(ledger: Ledger, gains: GainsReport, income: IncomeRepo
         )
     comments = [
         f"Loss set-off order: {loss_set_off_note(gains.fy)}",
-        f"Dividend quarter basis: {income.dividend_quarter_basis}",
+        f"Dividend period basis: {income.dividend_quarter_basis}",
     ]
     if gains.estimate_note:
         comments.append(f"Estimate note: {gains.estimate_note}")
@@ -1406,12 +1632,24 @@ def _html_money(value: Decimal | None) -> str:
 
 
 def _html_esc(value: object) -> str:
-    return html.escape("" if value is None else str(value), quote=True)
+    return html.escape(
+        mask_pans_in_text("" if value is None else str(value)), quote=True
+    )
 
 
-def _html_table(headers: list[str], rows: list[list[object]], *, numeric: set[int] | None = None) -> str:
+def _html_table(
+    headers: list[str],
+    rows: list[list[object]],
+    *,
+    numeric: set[int] | None = None,
+) -> str:
     numeric = numeric or set()
-    out = ['<table>', "<thead><tr>"]
+    wide = len(headers) >= 5
+    out = [
+        '<div class="table-wrap">',
+        f'<table class="{"wide" if wide else "plain"}">',
+        "<thead><tr>",
+    ]
     for h in headers:
         out.append(f"<th>{_html_esc(h)}</th>")
     out.append("</tr></thead><tbody>")
@@ -1423,7 +1661,7 @@ def _html_table(headers: list[str], rows: list[list[object]], *, numeric: set[in
             cls = ' class="num"' if idx in numeric else ""
             out.append(f"<td{cls}>{_html_esc(cell)}</td>")
         out.append("</tr>")
-    out.append("</tbody></table>")
+    out.append("</tbody></table></div>")
     return "".join(out)
 
 
@@ -1481,6 +1719,9 @@ def _summary_html(
     masked_pan: str,
     generated_at: str,
     missing: tuple[TaxPackMissing, ...],
+    display: dict[str, Decimal | None],
+    section_totals: list[GainSectionTotal],
+    unverified_figures: tuple[str, ...],
 ) -> str:
     complete = not missing
     status_word = "Complete" if complete else "Incomplete"
@@ -1494,8 +1735,6 @@ def _summary_html(
     statement_rows = _statement_rows(ledger, gains.pan)
     esc = _html_esc
 
-    # Every section carries the status in its header and a fixed running marker repeats in print,
-    # so an Incomplete pack says Incomplete on every printed page.
     def section(title: str, body: str, rule_ids: Iterable[str]) -> str:
         return (
             '<section class="sheet">'
@@ -1508,7 +1747,24 @@ def _summary_html(
             "</section>"
         )
 
+    def account_rows() -> list[list[object]]:
+        return [
+            [
+                r["account_label"],
+                r["account_kind"],
+                r["source_label"],
+                _date(r["coverage_start"]),  # type: ignore[arg-type]
+                _date(r["coverage_end"]),  # type: ignore[arg-type]
+                _date(r["statement_date"]),  # type: ignore[arg-type]
+                _date(r["imported_date"]),  # type: ignore[arg-type]
+            ]
+            for r in statement_rows
+        ]
+
     # Cover
+    unverified_text = (
+        f"{len(unverified_figures)} figure{'' if len(unverified_figures) == 1 else 's'} not verified"
+    )
     cover_parts = [
         '<section class="sheet cover">',
         '<div class="cover-top"><div><h1>Chavanni tax pack</h1>',
@@ -1516,12 +1772,20 @@ def _summary_html(
         f'<div class="status-box"><div class="status-big {"status-incomplete" if not complete else "status-complete"}">{esc(status_word)}</div>',
         f"<div>{esc(status_line)}</div></div></div>",
         '<dl class="facts">',
-        f"<dt>Person</dt><dd>{esc(_masked_label(label))}</dd>",
+        f"<dt>Person</dt><dd>{esc(label)}</dd>",
         f"<dt>PAN</dt><dd>{esc(masked_pan)}</dd>",
         f"<dt>Financial year</dt><dd>FY {esc(gains.fy)}</dd>",
         f"<dt>Made on</dt><dd>{esc(generated_at)} IST</dd>",
         f"<dt>Rules</dt><dd>{esc(RULE_VERSION)} — {esc(labels.status.replace('_', ' '))} rate table for this year</dd>",
         "</dl>",
+        "<p><strong>Not in this pack:</strong> the split of capital gains into the five Form ITR-2 "
+        "Schedule CG item F periods is not included.</p>",
+        f"<h2>Figures not verified</h2><p>{esc(unverified_text)}.</p>",
+        (
+            "<ul>" + "".join(f"<li>{esc(item)}</li>" for item in unverified_figures) + "</ul>"
+            if unverified_figures
+            else ""
+        ),
         f"<h2>What is missing</h2>{_html_missing_list(missing)}",
         "<h2>Accounts and statement dates covered</h2>",
         _html_table(
@@ -1534,18 +1798,7 @@ def _summary_html(
                 "Statement date",
                 "Imported",
             ],
-            [
-                [
-                    r["account_label"],
-                    r["account_kind"],
-                    r["source_label"],
-                    _date(r["coverage_start"]),  # type: ignore[arg-type]
-                    _date(r["coverage_end"]),  # type: ignore[arg-type]
-                    _date(r["statement_date"]),  # type: ignore[arg-type]
-                    _date(r["imported_date"]),  # type: ignore[arg-type]
-                ]
-                for r in statement_rows
-            ],
+            account_rows(),
         ),
         "<h3>Unverified rules this section relies on</h3>",
         _html_unverified_rules(all_rule_ids, gains.fy),
@@ -1554,21 +1807,33 @@ def _summary_html(
 
     # Capital gains
     section_rows = [
-        ["STCG 111A", gains.stcg_111a_gain],
-        ["STCG slab (including s.50AA / s.76)", gains.stcg_slab_gain],
-        ["LTCG 112A", gains.ltcg_112a_gain],
-        ["LTCG 112", gains.ltcg_112_gain],
-        ["Exempt", gains.exempt_gain],
-        ["112A exemption limit", gains.ltcg_112a_exemption_limit],
-        ["112A exemption used", gains.ltcg_112a_exemption_used],
-        ["112A exemption left", gains.ltcg_112a_exemption_left],
-        ["112A taxable", gains.ltcg_112a_taxable],
-        ["112A headroom", gains.ltcg_112a_headroom if gains.totals_complete else None],
-        ["Estimated STCG 111A tax", gains.estimated_stcg_111a_tax],
-        ["Estimated LTCG 112A tax", gains.estimated_ltcg_112a_tax],
-        ["Estimated LTCG 112 tax", gains.estimated_ltcg_112_tax],
-        ["Estimated total capital-gains tax", gains.estimated_total_tax],
+        ["STCG 111A", display.get("stcg_111a_gain")],
+        ["STCG slab (including s.50AA / s.76)", display.get("stcg_slab_gain")],
+        ["LTCG 112A", display.get("ltcg_112a_gain")],
+        ["LTCG 112", display.get("ltcg_112_gain")],
+        ["Exempt", display.get("exempt_gain")],
+        ["112A exemption limit", display.get("ltcg_112a_exemption_limit")],
+        ["112A exemption used", display.get("ltcg_112a_exemption_used")],
+        ["112A exemption left", display.get("ltcg_112a_exemption_left")],
+        ["112A taxable", display.get("ltcg_112a_taxable")],
+        ["112A headroom", display.get("ltcg_112a_headroom")],
+        ["Estimated STCG 111A tax", display.get("estimated_stcg_111a_tax")],
+        ["Estimated LTCG 112A tax", display.get("estimated_ltcg_112a_tax")],
+        ["Estimated LTCG 112 tax", display.get("estimated_ltcg_112_tax")],
+        ["Estimated total capital-gains tax", display.get("estimated_total_tax")],
         ["Net same-day speculative gain", gains.speculative_gain],
+    ]
+    section_total_rows = [
+        [
+            t.section_label,
+            t.rate_label,
+            t.rows_count,
+            _money(t.sale_consideration),
+            _money(t.cost_of_acquisition),
+            _money(t.transfer_expenses),
+            _money(t.gain),
+        ]
+        for t in section_totals
     ]
     gain_rows = [
         [
@@ -1577,10 +1842,12 @@ def _summary_html(
             _units(r.units),
             _money(r.cost_of_acquisition),
             _money(r.sale_consideration),
+            _money(r.transfer_expenses),
             _money(r.gain),
             r.section_label or r.section,
             r.term,
-            r.cost_source,
+            _rate_text(r.tax_rate_pct, complete=True, section=r.section),
+            _fmv_text(r.fmv_2018_total, r.acq_date, r.split_date, complete=True),
             {
                 "verified": "Verified",
                 "supported": "Based on secondary sources",
@@ -1611,11 +1878,30 @@ def _summary_html(
             else ""
         )
         + f'<p class="note">{esc(loss_set_off_note(gains.fy))}</p>'
+        + "<h3>Section totals by rate</h3>"
+        + _html_table(
+            ["Section", "Rate", "Rows", "Sale value", "Cost", "Expenses", "Gain"],
+            section_total_rows,
+            numeric={2, 3, 4, 5, 6},
+        )
         + "<h3>Capital gains per sale</h3>"
         + _html_table(
-            ["Sale date", "Instrument", "Units", "Cost", "Proceeds", "Gain", "Section", "Term", "Cost source", "Evidence"],
+            [
+                "Sale date",
+                "Instrument",
+                "Units",
+                "Cost",
+                "Proceeds",
+                "Expenses",
+                "Gain",
+                "Section",
+                "Term",
+                "Rate",
+                "31-Jan-2018 value",
+                "Evidence",
+            ],
             gain_rows,
-            numeric={2, 3, 4, 5},
+            numeric={2, 3, 4, 5, 6},
         )
     )
     sections = [
@@ -1651,8 +1937,8 @@ def _summary_html(
             r.sell_date.isoformat(),
             r.instrument_name,
             _units(r.units),
-            _STATUS_LABELS.get(r.status, r.status),
-            _WHAT_TO_ENTER.get(r.status, ""),
+            _status_label_for_row(r),
+            _what_to_enter_for_row(r),
         ]
         for r in gains.incomplete_rows
         if r.possibly_112a
@@ -1712,10 +1998,10 @@ def _summary_html(
         )
     )
 
-    # Dividends by quarter
-    quarter_rows = [
+    # Dividends by period (Form ITR-2, Schedule OS item 10)
+    period_rows = [
         [
-            f"{q.quarter} {q.label}",
+            q.label,
             q.start_date.isoformat(),
             q.end_date.isoformat(),
             _money(q.taxable_dividend),
@@ -1724,23 +2010,35 @@ def _summary_html(
         ]
         for q in income.dividend_quarters
     ]
-    quarter_ids = _rule_ids_income(
-        income,
-        events=[e for e in income.events if e.event_type in ("DIVIDEND", "DIVIDEND_REINVEST")],
-    ) or _rule_ids_income(income, include_notes=True)
+    period_ids = _unique_ids(
+        [
+            *(
+                _rule_ids_income(
+                    income,
+                    events=[
+                        e
+                        for e in income.events
+                        if e.event_type in ("DIVIDEND", "DIVIDEND_REINVEST")
+                    ],
+                )
+                or _rule_ids_income(income, include_notes=True)
+            ),
+            *income.dividend_period_rule_ids,
+        ]
+    )
     sections.append(
         section(
-            "Dividends by quarter",
+            "Dividends by period",
             f"<p class=\"note\">{esc(income.dividend_quarter_basis)}</p>"
             f"<p>Total dividends: taxable {esc(_money(income.taxable_dividend))}, "
             f"exempt {esc(_money(income.exempt_dividend))}, "
             f"total {esc(_money(income.total_dividend))}.</p>"
             + _html_table(
-                ["Quarter", "From", "To", "Taxable", "Exempt", "Total"],
-                quarter_rows,
+                ["Period", "From", "To", "Taxable", "Exempt", "Total"],
+                period_rows,
                 numeric={3, 4, 5},
             ),
-            quarter_ids,
+            period_ids,
         )
     )
 
@@ -1759,7 +2057,9 @@ def _summary_html(
         ]
         for e in income.events
     ]
-    income_ids = _rule_ids_income(income, include_notes=True)
+    income_ids = _unique_ids(
+        [*_rule_ids_income(income, include_notes=True), *income.dividend_period_rule_ids]
+    )
     sections.append(
         section(
             "Dividends, SGB coupons and other income",
@@ -1788,6 +2088,14 @@ def _summary_html(
         for e in income.events
         if e.event_type == "INTEREST"
     ]
+    interest_ids = _unique_ids(
+        [
+            *_rule_ids_income(
+                income, events=[e for e in income.events if e.event_type == "INTEREST"]
+            ),
+            *_rule_ids_income(income, include_notes=True),
+        ]
+    )
     sections.append(
         section(
             "Interest",
@@ -1800,14 +2108,7 @@ def _summary_html(
                 interest_rows,
                 numeric={3, 4, 5},
             ),
-            _unique_ids(
-                [
-                    *_rule_ids_income(
-                        income, events=[e for e in income.events if e.event_type == "INTEREST"]
-                    ),
-                    *_rule_ids_income(income, include_notes=True),
-                ]
-            ),
+            interest_ids,
         )
     )
 
@@ -1824,6 +2125,14 @@ def _summary_html(
         for e in income.events
         if e.event_type == "INTEREST" and e.kind == "sgb"
     ]
+    sgb_ids = _unique_ids(
+        [
+            rid
+            for e in income.events
+            if e.event_type == "INTEREST" and e.kind == "sgb"
+            for rid in e.rule_ids
+        ]
+    )
     sections.append(
         section(
             "SGB coupons",
@@ -1833,16 +2142,7 @@ def _summary_html(
                 sgb_rows,
                 numeric={3, 4},
             ),
-            _unique_ids(
-                [
-                    *[
-                        rid
-                        for e in income.events
-                        if e.event_type == "INTEREST" and e.kind == "sgb"
-                        for rid in e.rule_ids
-                    ]
-                ]
-            ),
+            sgb_ids,
         )
     )
 
@@ -1885,8 +2185,8 @@ def _summary_html(
             _units(r.units),
             _money(r.sale_consideration),
             _money(r.actual_cost),
-            _STATUS_LABELS.get(r.status, r.status),
-            _WHAT_TO_ENTER.get(r.status, ""),
+            _status_label_for_row(r),
+            _what_to_enter_for_row(r),
             r.note or "",
         ]
         for r in gains.incomplete_rows
@@ -1918,18 +2218,7 @@ def _summary_html(
                     "Statement date",
                     "Imported",
                 ],
-                [
-                    [
-                        r["account_label"],
-                        r["account_kind"],
-                        r["source_label"],
-                        _date(r["coverage_start"]),  # type: ignore[arg-type]
-                        _date(r["coverage_end"]),  # type: ignore[arg-type]
-                        _date(r["statement_date"]),  # type: ignore[arg-type]
-                        _date(r["imported_date"]),  # type: ignore[arg-type]
-                    ]
-                    for r in statement_rows
-                ],
+                account_rows(),
             ),
             [],
         )
@@ -1959,75 +2248,77 @@ def _summary_html(
         )
     )
 
-    css = """
-    :root { color-scheme: light; }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #161816; }
-    body { font-family: Georgia, "Times New Roman", serif; font-size: 11pt; line-height: 1.4; }
-    main { max-width: 1080px; margin: 0 auto; padding: 22px 18px 36px; }
-    h1 { font-size: 25pt; margin: 0 0 4px; letter-spacing: -0.01em; }
-    h2 { font-size: 15pt; margin: 0 0 8px; }
-    h3 { font-size: 11.5pt; margin: 16px 0 6px; text-transform: uppercase; letter-spacing: 0.04em; }
-    p { margin: 6px 0; }
-    .subtitle, .muted, .note { color: #5f625d; }
-    .note { font-size: 10pt; }
-    code, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.92em; overflow-wrap: anywhere; }
-    .sheet { margin: 0 0 26px; padding: 16px 18px 20px; border: 1px solid #cbc4b6; background: #fff; overflow-x: auto; }
-    .cover { border-width: 2px; }
-    .cover-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }
-    .status-box { border: 1px solid #cbc4b6; padding: 10px 12px; min-width: 190px; }
-    .status-big { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14pt; font-weight: 700; margin-bottom: 2px; }
-    .status { display: inline-block; border: 1px solid #cbc4b6; padding: 2px 8px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 9.5pt; font-weight: 700; white-space: nowrap; }
-    .status-incomplete { color: #7a1f16; border-color: #b83b2e; background: #fdecea; }
-    .status-complete { color: #136f4a; border-color: #136f4a; background: #eef8f2; }
-    .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 2px solid #161816; padding-bottom: 6px; margin-bottom: 10px; }
-    .section-head h2 { margin: 0; }
-    dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 14px 0 12px; }
-    dl.facts dt { font-weight: 700; }
-    dl.facts dd { margin: 0; }
-    table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 9.5pt; }
-    th, td { border-bottom: 1px solid #e4dfd4; padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
-    th { background: #f1eee7; font-weight: 700; }
-    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    ul { margin: 5px 0 10px 18px; padding: 0; }
-    li { margin: 0 0 5px; }
-    .pill { display: inline-block; border: 1px solid #cbc4b6; padding: 0 5px; font-size: 8.5pt; }
-    .running-status { display: none; }
-    .footer { margin-top: 20px; padding-top: 8px; border-top: 1px solid #cbc4b6; color: #5f625d; font-size: 9.5pt; }
-    @page { size: A4; margin: 16mm 12mm 18mm 12mm; }
-    @media print {
-      body { font-size: 10pt; }
-      main { max-width: none; padding: 0; }
-      .sheet { border: 0; margin: 0; padding: 0; overflow: visible; }
-      .sheet + .sheet { break-before: page; }
-      .running-status {
-        display: block; position: fixed; top: -10mm; left: 0; right: 0;
-        font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 9pt; font-weight: 700;
-        color: #7a1f16; border-bottom: 1px solid #b83b2e; padding-bottom: 2mm;
-      }
-      .running-footer {
-        display: block; position: fixed; bottom: -12mm; left: 0; right: 0;
-        font-size: 8pt; color: #5f625d; border-top: 1px solid #cbc4b6; padding-top: 1.5mm;
-      }
-      .running-footer, .running-status { background: #fff; }
-      tr, li { break-inside: avoid; }
-      thead { display: table-header-group; }
-      h2, h3 { break-after: avoid; }
-    }
+    css = f"""
+    :root {{ color-scheme: light; }}
+    * {{ box-sizing: border-box; }}
+    html, body {{ margin: 0; padding: 0; background: #fff; color: #161816; }}
+    body {{ font-family: Georgia, "Times New Roman", serif; font-size: 11pt; line-height: 1.4; }}
+    main {{ max-width: 1080px; margin: 0 auto; padding: 22px 18px 36px; }}
+    h1 {{ font-size: 25pt; margin: 0 0 4px; letter-spacing: -0.01em; }}
+    h2 {{ font-size: 15pt; margin: 0 0 8px; }}
+    h3 {{ font-size: 11.5pt; margin: 16px 0 6px; text-transform: uppercase; letter-spacing: 0.04em; }}
+    p {{ margin: 6px 0; }}
+    .subtitle, .muted, .note {{ color: #5f625d; }}
+    .note {{ font-size: 10pt; }}
+    code, .mono {{ font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.92em; overflow-wrap: anywhere; }}
+    .sheet {{ margin: 0 0 26px; padding: 16px 18px 20px; border: 1px solid #cbc4b6; background: #fff; }}
+    .cover {{ border-width: 2px; }}
+    .cover-top {{ display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }}
+    .status-box {{ border: 1px solid #cbc4b6; padding: 10px 12px; min-width: 190px; }}
+    .status-big {{ font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14pt; font-weight: 700; margin-bottom: 2px; }}
+    .status {{ display: inline-block; border: 1px solid #cbc4b6; padding: 2px 8px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 9.5pt; font-weight: 700; white-space: nowrap; }}
+    .status-incomplete {{ color: #7a1f16; border-color: #b83b2e; background: #fdecea; }}
+    .status-complete {{ color: #136f4a; border-color: #136f4a; background: #eef8f2; }}
+    .section-head {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 2px solid #161816; padding-bottom: 6px; margin-bottom: 10px; }}
+    .section-head h2 {{ margin: 0; }}
+    dl.facts {{ display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 14px 0 12px; }}
+    dl.facts dt {{ font-weight: 700; }}
+    dl.facts dd {{ margin: 0; }}
+    .table-wrap {{ max-width: 100%; overflow-x: auto; }}
+    table {{ width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 9.5pt; }}
+    table.wide {{ min-width: 700px; }}
+    th, td {{ border-bottom: 1px solid #e4dfd4; padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: break-word; word-break: normal; }}
+    th {{ background: #f1eee7; font-weight: 700; }}
+    td.num, th.num {{ text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+    ul {{ margin: 5px 0 10px 18px; padding: 0; }}
+    li {{ margin: 0 0 5px; }}
+    .pill {{ display: inline-block; border: 1px solid #cbc4b6; padding: 0 5px; font-size: 8.5pt; }}
+    .footer {{ margin-top: 20px; padding-top: 8px; border-top: 1px solid #cbc4b6; color: #5f625d; font-size: 9.5pt; }}
+    @page {{
+      size: A4;
+      margin: 16mm 9mm 20mm 9mm;
+      @top-center {{
+        content: {json.dumps(status_word)};
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: 8.5pt;
+        font-weight: 700;
+        color: {"#7a1f16" if not complete else "#136f4a"};
+      }}
+      @bottom-center {{
+        content: {json.dumps(RULES_DISCLAIMER)};
+        font-family: Georgia, "Times New Roman", serif;
+        font-size: 6.8pt;
+        color: #5f625d;
+      }}
+    }}
+    @media print {{
+      body {{ font-size: 9pt; }}
+      main {{ max-width: none; padding: 0; }}
+      .sheet {{ border: 0; margin: 0; padding: 0; }}
+      .sheet + .sheet {{ break-before: page; }}
+      .table-wrap {{ overflow: visible; max-width: none; }}
+      table, table.wide {{ min-width: 0; width: 100%; font-size: 7.6pt; }}
+      th, td {{ padding: 2px 3px; overflow-wrap: break-word; word-break: normal; }}
+      tr, li {{ break-inside: avoid; }}
+      thead {{ display: table-header-group; }}
+      h2, h3 {{ break-after: avoid; }}
+    }}
     """
-    running = (
-        f'<div class="running-status">{esc(status_word)}</div>'
-        if not complete
-        else '<div class="running-status" style="color:#136f4a;border-color:#136f4a">Complete</div>'
-    )
-    # Note: style attribute is fine in a standalone HTML file; CSP only applies to the app's SPA.
     return (
         "<!doctype html>\n"
         '<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light">'
-        f"<title>Chavanni tax pack — FY {esc(gains.fy)} — {esc(_masked_label(label))}</title>"
+        f"<title>Chavanni tax pack — FY {esc(gains.fy)} — {esc(label)}</title>"
         f"<style>{css}</style></head><body>"
-        f"{running}"
-        f'<div class="running-footer">{esc(RULES_DISCLAIMER)}</div>'
         "<main>"
         + "".join(cover_parts)
         + "".join(sections)
@@ -2050,7 +2341,10 @@ def build_tax_pack(
     pan = gains.pan
     fy = gains.fy
     pan_info = ledger.pans.get(pan)
-    label = pan_info.label if pan_info is not None else (mask_pan(pan) or "PAN")
+    raw_label = pan_info.label if pan_info is not None else (mask_pan(pan) or "PAN")
+    pan_id = pan_info.pan_id if pan_info is not None else None
+    label = _masked_label(raw_label)
+    person_label = label or mask_pan(pan)
     masked_pan = mask_pan(pan)
     if generated_at is None:
         now = now_ist()
@@ -2059,7 +2353,19 @@ def build_tax_pack(
     else:
         now = generated_at.astimezone(IST)
     generated_at_ist = now.strftime("%Y-%m-%d %H:%M:%S")
-    missing = missing_items(gains, income)
+    gains_q = gains_report_quality(ledger, gains, pan_id=pan_id, tax=False)
+    tax_q = gains_report_quality(ledger, gains, pan_id=pan_id, tax=True)
+    unknown_figures = gains_unknown_figures(
+        gains, gains_quality_state=gains_q.state, tax_quality_state=tax_q.state
+    )
+    display = gains_display_values(
+        gains, gains_quality_state=gains_q.state, tax_quality_state=tax_q.state
+    )
+    section_totals = gain_section_totals_display(gains, unknown_figures)
+    missing = missing_items(
+        ledger, gains, income, tax_quality=tax_q, gains_quality=gains_q
+    )
+    unverified_figures = _unverified_figures(ledger, gains, income)
     complete = not missing
     missing_count = len(missing)
 
@@ -2068,13 +2374,18 @@ def build_tax_pack(
         ledger=ledger,
         gains=gains,
         income=income,
-        label=label,
+        label=person_label,
         masked_pan=masked_pan,
         generated_at=generated_at_ist,
         missing=missing,
+        display=display,
+        section_totals=section_totals,
+        unverified_figures=unverified_figures,
     )
     files[CAPITAL_GAINS_CSV] = _build_capital_gains_csv_with_status(gains, complete, missing_count)
-    files[CAPITAL_GAINS_TOTALS_CSV] = _build_capital_gains_totals_csv(gains, complete, missing_count)
+    files[CAPITAL_GAINS_TOTALS_CSV] = _build_capital_gains_totals_csv(
+        gains, display, section_totals, complete, missing_count
+    )
     files[SCHEDULE_112A_CSV] = _build_schedule_112a_csv(
         gains, complete=complete, missing_count=missing_count
     )
@@ -2089,7 +2400,9 @@ def build_tax_pack(
         ledger, pan, fy, complete, missing_count
     )
     files[RULES_CSV] = _build_rules_csv(ledger, gains, income, complete, missing_count)
-    files[TAX_TOTALS_CSV] = _build_tax_totals_csv(ledger, gains, income, complete, missing_count)
+    files[TAX_TOTALS_CSV] = _build_tax_totals_csv(
+        ledger, gains, income, display, complete, missing_count
+    )
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -2097,13 +2410,14 @@ def build_tax_pack(
             assert name.isascii()
             zf.writestr(name, files[name].encode("utf-8"))
     return TaxPackResult(
-        filename=tax_pack_filename(fy, label, pan),
+        filename=tax_pack_filename(fy, raw_label, pan),
         zip_bytes=buf.getvalue(),
         complete=complete,
         missing_count=missing_count,
         missing=missing,
         generated_at_ist=generated_at_ist,
         files=PACK_FILES,
+        unverified=unverified_figures,
     )
 
 
@@ -2160,10 +2474,10 @@ def _build_capital_gains_csv_with_status(
             [
                 _text(gains.pan),
                 _text(gains.fy),
-                _text(r.account_label),
+                _name_text(r.account_label),
                 str(r.sell_event_id),
                 str(r.lot_id),
-                _text(r.instrument_name),
+                _name_text(r.instrument_name),
                 _text(r.isin or ""),
                 _text(r.kind),
                 _text(r.scheme_basis),
@@ -2177,14 +2491,14 @@ def _build_capital_gains_csv_with_status(
                 _money(r.transfer_expenses),
                 _money(r.stt),
                 _money(r.actual_cost),
-                _money(r.fmv_2018_total),
+                _fmv_text(r.fmv_2018_total, r.acq_date, r.split_date, complete=True),
                 _yes_no(r.grandfathered),
                 _money(r.cost_of_acquisition),
                 _money(r.gain),
                 _text(r.term),
                 _text(r.section),
                 _text(r.section_label or r.section),
-                _rate(r.tax_rate_pct),
+                _rate_text(r.tax_rate_pct, complete=True, section=r.section),
                 _text(r.rule_version),
                 _text("; ".join(r.rule_ids)),
                 _text(r.rule_evidence or ""),

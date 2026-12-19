@@ -200,14 +200,22 @@ def test_pack_totals_match_tax_api_for_all_demo_pans_and_all_years_with_data(tmp
                 "ppf_interest": income["ppf_interest"],
                 "other_interest": income["other_interest"],
             }
+            unknown_figures = set(gains["unknown_figures"])
             for figure, api_value in expected_pairs.items():
                 cell = totals[figure]["Amount"]
-                assert cell == ("unknown" if api_value is None else api_value), (
+                expected_cell = (
+                    "unknown"
+                    if api_value is None or figure in unknown_figures
+                    else api_value
+                )
+                assert cell == expected_cell, (
                     pan,
                     fy,
                     figure,
                     cell,
+                    expected_cell,
                     api_value,
+                    sorted(unknown_figures),
                 )
             count_pairs = {
                 "speculative_rows_count": gains["speculative_rows_count"],
@@ -225,17 +233,18 @@ def test_pack_totals_match_tax_api_for_all_demo_pans_and_all_years_with_data(tmp
 
             # Period rows match the API.
             _h, quarters = _csv_parts(zf.read("dividends_by_quarter.csv").decode("utf-8"))
-            quarter_totals = {
-                q["Quarter"].split()[0]: q for q in quarters if q["Row Type"] == "quarter_total"
+            period_totals = {
+                q["Period"]: q for q in quarters if q["Row Type"] == "period_total"
             }
             for q in income["dividend_quarters"]:
-                row = quarter_totals[q["quarter"]]
+                row = period_totals[q["label"]]
                 assert row["Taxable Dividends"] == q["taxable_dividend"]
                 assert row["Exempt Dividends"] == q["exempt_dividend"]
                 assert row["Total Dividends"] == q["total_dividend"]
                 assert row["Period Start"] == q["start_date"]
                 assert row["Period End"] == q["end_date"]
-            assert "Calendar quarters" in zf.read("dividends_by_quarter.csv").decode("utf-8")
+            dividend_csv_text = zf.read("dividends_by_quarter.csv").decode("utf-8")
+            assert "Form ITR-2, Schedule OS item 10" in dividend_csv_text
 
             # Per-sale rows match the API rows, including provenance columns.
             _h, cap = _csv_parts(zf.read("capital_gains.csv").decode("utf-8"))
@@ -422,7 +431,7 @@ def test_pack_matches_the_33_tax_examples(tmp_path: Path) -> None:
                             assert Decimal(row["Cost of Acquisition"]) == Decimal(str(expected_row["cost"]))
                             assert Decimal(row["Gain"]) == Decimal(str(expected_row["gain"]))
                             assert row["Tax Rate %"] == (
-                                "unknown" if expected_row["rate_percent"] is None else expected_row["rate_percent"]
+                                "not applicable" if expected_row["rate_percent"] is None else expected_row["rate_percent"]
                             )
                             if expected_row.get("sale_amount") is not None:
                                 net_sale = Decimal(row["Sale Consideration"]) - Decimal(
@@ -741,3 +750,617 @@ def test_pack_filename_is_ascii_safe_and_never_has_the_full_pan() -> None:
     assert not re.search(r"[^A-Za-z0-9._-]", name)
     pan_label = tax_pack_filename("2025-26", "ABCDE1234F", "ABCDE1234F")
     assert "ABCDE1234F" not in pan_label
+
+
+# ----------------------------------------------------------------------------------------------
+# Review fixes: unknown figures, complete/incomplete source, periods, section totals, print
+# ----------------------------------------------------------------------------------------------
+
+
+def _api_gains_income(loaded, fy: str, pan: str):
+    from chavanni.core.pans import pan_ids
+
+    sess = create_session(loaded.conn, scope="full")
+    pid = pan_ids(loaded.conn)[pan]
+    client = TestClient(create_app(loaded.cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(loaded.cfg), sess.session_id)
+    try:
+        gains = client.get(f"/api/gains?fy={fy}&pan_id={pid}").json()
+        income = client.get(f"/api/income?fy={fy}&pan_id={pid}").json()
+        return gains, income
+    finally:
+        client.close()
+
+
+_GAIN_FIGURES = (
+    "stcg_111a_gain",
+    "stcg_slab_gain",
+    "ltcg_112a_gain",
+    "ltcg_112_gain",
+    "exempt_gain",
+    "ltcg_112a_exemption_limit",
+    "ltcg_112a_exemption_used",
+    "ltcg_112a_exemption_left",
+    "ltcg_112a_taxable",
+    "ltcg_112a_headroom",
+    "estimated_stcg_111a_tax",
+    "estimated_ltcg_112a_tax",
+    "estimated_ltcg_112_tax",
+    "estimated_total_tax",
+)
+
+
+def _assert_pack_unknown_matches_api(result, gains_api: dict, *, fd) -> None:
+    zf = _open_zip(result.zip_bytes)
+    totals = _totals(zf.read("tax_totals.csv").decode("utf-8"))
+    unknown = set(gains_api.get("unknown_figures", []))
+    # The page shows — only for the figures the API marks unknown; every one of them is unknown
+    # in the pack, and every other one has the raw API figure.
+    for figure in _GAIN_FIGURES:
+        assert figure in totals or figure == "exempt_gain", (fd, figure, totals.keys())
+        if figure in totals:
+            expected = "unknown" if figure in unknown else gains_api[figure]
+            if expected is None:
+                expected = "unknown"
+            assert totals[figure]["Amount"] == expected, (fd, figure, totals[figure], expected, unknown)
+    # The summary and totals CSV agree with tax_totals.csv.
+    summary = zf.read("summary.html").decode("utf-8")
+    cg_totals = zf.read("capital_gains_totals.csv").decode("utf-8")
+    for figure in _GAIN_FIGURES:
+        if figure in unknown:
+            assert "unknown" in cg_totals, (fd, figure)
+            if figure == "estimated_total_tax":
+                assert "Estimated total capital-gains tax" in summary
+            if figure == "ltcg_112a_gain":
+                assert "LTCG 112A" in summary
+    # No unknown tax printed as a paisa zero on the cover's totals table.
+    if "estimated_total_tax" in unknown:
+        assert "Estimated total capital-gains tax</td><td class=\"num\">0.00" not in summary
+        assert "LTCG 112A</td><td class=\"num\">0.00" not in summary
+
+
+def test_pack_unknown_figures_match_api_for_every_tax_example(tmp_path: Path) -> None:
+    for path in fixture_files():
+        case, loaded = _pack_for_case(path, tmp_path)
+        try:
+            for fy in _case_fys(case):
+                for person in case["inputs"]["people"]:
+                    pan = str(person["pan"]).upper()
+                    result = _pack_for_loaded(loaded, fy, pan)
+                    gains_api, _income_api = _api_gains_income(loaded, fy, pan)
+                    _assert_pack_unknown_matches_api(
+                        result, gains_api, fd=(path.stem, fy, pan)
+                    )
+        finally:
+            loaded.conn.close()
+
+
+def test_pack_unknown_figures_for_extra_people(tmp_path: Path) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+
+    # Unknown cost and sale without purchase: existing fixture (two persons in one ledger).
+    case, loaded = _pack_for_case(
+        Path(__file__).resolve().parent / "fixtures" / "tax_cases" / "unknown-cost-and-sale-without-purchase.json",
+        tmp_path,
+    )
+    try:
+        result = _pack_for_loaded(loaded, case["financial_year"], PAN_A)
+        gains_api, _ = _api_gains_income(loaded, case["financial_year"], PAN_A)
+        assert gains_api["tax_quality"]["state"] == "unknown"
+        assert gains_api["unknown_figures"], gains_api
+        _assert_pack_unknown_matches_api(result, gains_api, fd="unknown-cost")
+    finally:
+        loaded.conn.close()
+
+    # Unknown sale price: CDSL market sale without a price (test helper).
+    from test_returns_left_out import _market_sale_without_price
+    from test_returns_left_out import open_env as open_returns_env
+
+    with open_returns_env(tmp_path / "market") as env:
+        _market_sale_without_price(env)
+        ledger = load_ledger(env.conn, as_of=date(2026, 12, 18))
+        replay = replay_lots(ledger)
+        gains = realized_gains(ledger, "2025-26", "QQQQQ1111Q", replay=replay)
+        income = compute_income(ledger, "2025-26", pan="QQQQQ1111Q", replay=replay)
+        result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        gains_api = env.client.get(
+            f"/api/gains?fy=2025-26&pan_id={env.pid('QQQQQ1111Q')}"
+        ).json()
+        assert gains_api["tax_quality"]["state"] == "unknown"
+        assert any(r["status"] == "needs_sale_price" for r in gains_api["incomplete_rows"])
+        _assert_pack_unknown_matches_api(result, gains_api, fd="unknown-sale-price")
+
+    # Gold bond without dates.
+    world = World(tmp_path / "sgb")
+    try:
+        inst = world.instrument(kind="sgb", name="SGB No Dates", isin="IN0000SGB999")
+        world.event(world.acc_a, inst, "SGB_ISSUE", "2020-09-01", "10", "50000")
+        world.event(world.acc_a, inst, "REDEMPTION", "2026-04-01", "10", "65000")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2026-27", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2026-27", pan=WORLD_PAN, replay=rep)
+        result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        client = world.client()
+        gains_api = client.get(
+            f"/api/gains?fy=2026-27&pan_id={world.pan_id(WORLD_PAN)}"
+        ).json()
+        assert gains_api["tax_quality"]["state"] == "unknown"
+        assert any(r["status"] == "needs_sgb_details" for r in gains_api["incomplete_rows"])
+        _assert_pack_unknown_matches_api(result, gains_api, fd="sgb-no-dates")
+    finally:
+        world.conn.close()
+
+    # NPS withdrawal.
+    world = World(tmp_path / "nps")
+    try:
+        inst = world.instrument(kind="nps", name="NPS Scheme E", isin=None)
+        world.event(world.acc_a, inst, "BUY", "2025-04-10", "100", "2000")
+        world.event(world.acc_a, inst, "WITHDRAWAL", "2026-05-10", "10", "250")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2026-27", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2026-27", pan=WORLD_PAN, replay=rep)
+        result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        client = world.client()
+        gains_api = client.get(
+            f"/api/gains?fy=2026-27&pan_id={world.pan_id(WORLD_PAN)}"
+        ).json()
+        assert gains_api["tax_quality"]["state"] == "unknown"
+        assert any(r["status"] == "nps_tax_unsupported" for r in gains_api["incomplete_rows"])
+        _assert_pack_unknown_matches_api(result, gains_api, fd="nps")
+    finally:
+        world.conn.close()
+
+
+def test_missing_31_jan_2018_value_marks_pack_incomplete_and_names_sale(tmp_path: Path) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+
+    world = World(tmp_path)
+    try:
+        inst = world.instrument(kind="equity", name="Old Share Ltd", isin="INE000A01099")
+        world.buy(world.acc_a, inst, "2016-05-01", "100", "10000")
+        world.sell(world.acc_a, inst, "2025-05-02", "100", "300000")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2025-26", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2025-26", pan=WORLD_PAN, replay=rep)
+        result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        client = world.client()
+        gains_api = client.get(
+            f"/api/gains?fy=2025-26&pan_id={world.pan_id(WORLD_PAN)}"
+        ).json()
+        assert gains_api["tax_quality"]["state"] == "incomplete"
+        assert gains_api["tax_pack_complete"] is False
+        assert gains_api["tax_pack_missing_count"] == 1
+        assert not result.complete and result.missing_count == 1
+        assert result.missing[0].instrument_name == "Old Share Ltd"
+        assert "31-Jan-2018" in result.missing[0].what_to_enter
+        zf = _open_zip(result.zip_bytes)
+        _check_common_files(zf, incomplete=True)
+        summary = zf.read("summary.html").decode("utf-8")
+        assert "Incomplete" in summary
+        assert "Old Share Ltd" in summary
+        assert "2025-05-02" in summary
+        assert "100.0000 units" in summary
+        assert "31-Jan-2018" in summary
+        _h, caps = _csv_parts(zf.read("capital_gains.csv").decode("utf-8"))
+        assert caps[0]["Status"].startswith("Needs 31-Jan-2018 value")
+    finally:
+        world.conn.close()
+
+
+def test_guessed_class_stays_complete_but_cover_names_unverified_figures(tmp_path: Path) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+
+    world = World(tmp_path)
+    try:
+        inst = world.instrument(kind="mutual_fund", name="Mystery Fund", isin="INF000A01077")
+        world.buy(world.acc_a, inst, "2023-01-10", "100", "10000")
+        world.sell(world.acc_a, inst, "2025-06-01", "100", "20000")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2025-26", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2025-26", pan=WORLD_PAN, replay=rep)
+        result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        assert result.complete
+        client = world.client()
+        gains_api = client.get(
+            f"/api/gains?fy=2025-26&pan_id={world.pan_id(WORLD_PAN)}"
+        ).json()
+        assert gains_api["tax_pack_complete"] is True
+        zf = _open_zip(result.zip_bytes)
+        summary = zf.read("summary.html").decode("utf-8")
+        assert "1 figure not verified" in summary
+        assert "Mystery Fund" in summary
+        assert "tax class is a guess" in summary.lower() or "tax class guessed" in summary.lower()
+    finally:
+        world.conn.close()
+
+
+def test_dividend_periods_are_the_five_itr2_schedule_os_periods(tmp_path: Path) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+    from chavanni.core.tax.rules import rules_payload
+
+    world = World(tmp_path)
+    try:
+        inst = world.instrument(kind="equity", name="Dividend Co Ltd", isin="INE000A01077")
+        amounts = {
+            "2025-04-01": 500,
+            "2025-06-14": 1000,
+            "2025-06-20": 2000,
+            "2025-09-15": 3000,
+            "2025-09-16": 4000,
+            "2025-12-15": 5000,
+            "2025-12-16": 6000,
+            "2026-03-15": 7000,
+            "2026-03-16": 8000,
+            "2026-03-31": 9000,
+        }
+        for day, amt in amounts.items():
+            world.event(world.acc_a, inst, "DIVIDEND", day, "1", str(amt))
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        income = compute_income(ledger, "2025-26", pan=WORLD_PAN, replay=replay_lots(ledger))
+        expected = [
+            ("2025-04-01", "2025-06-15", 1500),
+            ("2025-06-16", "2025-09-15", 5000),
+            ("2025-09-16", "2025-12-15", 9000),
+            ("2025-12-16", "2026-03-15", 13000),
+            ("2026-03-16", "2026-03-31", 17000),
+        ]
+        assert len(income.dividend_quarters) == 5
+        for q, (start, end, total) in zip(income.dividend_quarters, expected, strict=True):
+            assert q.start_date.isoformat() == start
+            assert q.end_date.isoformat() == end
+            assert q.total_dividend == Decimal(total).quantize(Decimal("0.01"))
+        assert income.dividend_period_rule_ids == ("dividend_periods_itr2_ay2026_27",)
+        assert rules_payload(list(income.dividend_period_rule_ids), "2025-26")[0]["evidence"] == "verified"
+        client = world.client()
+        pid = world.pan_id(WORLD_PAN)
+        api = client.get(f"/api/income?fy=2025-26&pan_id={pid}").json()
+        assert len(api["dividend_quarters"]) == 5
+        assert api["dividend_period_rule_ids"] == ["dividend_periods_itr2_ay2026_27"]
+        assert "16 June to 15 September" in api["dividend_quarter_basis"]
+        # A year whose form was not checked says so.
+        income24 = compute_income(ledger, "2024-25", pan=WORLD_PAN, replay=replay_lots(ledger))
+        api24 = client.get(f"/api/income?fy=2024-25&pan_id={pid}").json()
+        assert income24.dividend_period_rule_ids == ("dividend_periods_itr2_unchecked",)
+        assert "not verified" in income24.dividend_quarter_basis.lower()
+        assert api24["dividend_period_rule_ids"] == ["dividend_periods_itr2_unchecked"]
+        assert "not verified" in api24["dividend_quarter_basis"].lower()
+        # Pack CSV and HTML use the same five periods.
+        pack = build_tax_pack(ledger=ledger, gains=realized_gains(ledger, "2025-26", WORLD_PAN), income=income)
+        zf = _open_zip(pack.zip_bytes)
+        _h, rows = _csv_parts(zf.read("dividends_by_quarter.csv").decode("utf-8"))
+        periods = [r for r in rows if r["Row Type"] == "period_total"]
+        assert len(periods) == 5
+        assert [r["Period Start"] for r in periods] == [e[0] for e in expected]
+        assert [r["Period End"] for r in periods] == [e[1] for e in expected]
+        assert [r["Total Dividends"] for r in periods] == [
+            f"{Decimal(e[2]).quantize(Decimal('0.01')):.2f}" for e in expected
+        ]
+        assert "16 June to 15 September" in zf.read("summary.html").decode("utf-8")
+        assert "dividend_periods_itr2_ay2026_27" in zf.read("rules.csv").decode("utf-8")
+    finally:
+        world.conn.close()
+
+
+def test_dividend_period_rule_is_in_tax_rules_doc_with_sources() -> None:
+    text = (Path(__file__).resolve().parents[1] / "docs" / "tax-rules.md").read_text(encoding="utf-8")
+    assert 'id="dividend-periods"' in text or "dividend-periods" in text
+    assert "Notification No.46_2026.pdf" in text or "Notification%20No.46_2026.pdf" in text
+    assert "ITR2_Notified" in text or "ITR2_Notified%20Form" in text
+    assert "Upto 15/6" in text or "Upto 15 June" in text or "up to 15 June" in text.lower()
+    assert "16/6 to 15/9" in text or "16 June to 15 September" in text
+
+
+def test_section_totals_split_by_section_and_rate_with_sale_cost_expenses(tmp_path: Path) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+
+    world = World(tmp_path)
+    try:
+        specs = [
+            ("Old Equity", "INE000A01071", "2022-01-10", "2024-06-01", "100", "10000", "12000"),
+            ("New Equity", "INE000A01072", "2022-01-10", "2024-10-01", "100", "10000", "12000"),
+            ("Short Old", "INE000A01073", "2024-01-10", "2024-06-01", "100", "10000", "12000"),
+            ("Short New", "INE000A01074", "2024-01-10", "2024-10-01", "100", "10000", "12000"),
+        ]
+        for name, isin, buy_day, sell_day, qty, cost, proceeds in specs:
+            inst = world.instrument(kind="equity", name=name, isin=isin)
+            world.buy(world.acc_a, inst, buy_day, qty, cost)
+            world.sell(world.acc_a, inst, sell_day, qty, proceeds)
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2024-25", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2024-25", pan=WORLD_PAN, replay=rep)
+        # API exposes the rows split by section and rate, with sale value, cost and expenses.
+        client = world.client()
+        gains_api = client.get(
+            f"/api/gains?fy=2024-25&pan_id={world.pan_id(WORLD_PAN)}"
+        ).json()
+        api_totals = gains_api["section_totals"]
+        by_key = {(t["section"], t["rate_label"]): t for t in api_totals}
+        for section, rate in (("112A", "10%"), ("112A", "12.5%"), ("111A", "15%"), ("111A", "20%")):
+            assert (section, rate) in by_key, (section, rate, by_key)
+            t = by_key[(section, rate)]
+            assert t["sale_consideration"] == "12000.00"
+            assert t["cost_of_acquisition"] == "10000.00"
+            assert t["gain"] == "2000.00"
+            assert t["transfer_expenses"] == "0.00"
+        assert len(gains.section_totals) == 4
+        pack = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        zf = _open_zip(pack.zip_bytes)
+        _h, rows = _csv_parts(zf.read("capital_gains_totals.csv").decode("utf-8"))
+        section_rows = [r for r in rows if r["Row Type"] == "section_total"]
+        assert len(section_rows) == 4
+        assert {r["Rate"] for r in section_rows} == {"10%", "12.5%", "15%", "20%"}
+        for r in section_rows:
+            assert r["Sale Value"] == "12000.00"
+            assert r["Cost"] == "10000.00"
+            assert r["Expenses"] == "0.00"
+            assert r["Gain"] == "2000.00"
+        summary = zf.read("summary.html").decode("utf-8")
+        assert "Sale value" in summary and "Cost" in summary and "Expenses" in summary
+        assert "12.5%" in summary and "10%" in summary and "20%" in summary and "15%" in summary
+        # Unknown state makes every section total unknown too.
+        case, loaded = _pack_for_case(
+            Path(__file__).resolve().parent / "fixtures" / "tax_cases" / "unknown-cost-and-sale-without-purchase.json",
+            tmp_path / "unknown",
+        )
+        try:
+            result = _pack_for_loaded(loaded, case["financial_year"], PAN_A)
+            gains_api_unknown, _ = _api_gains_income(loaded, case["financial_year"], PAN_A)
+            zf2 = _open_zip(result.zip_bytes)
+            _h2, rows2 = _csv_parts(zf2.read("capital_gains_totals.csv").decode("utf-8"))
+            uk_sections = [r for r in rows2 if r["Row Type"] == "section_total"]
+            assert uk_sections
+            for r in uk_sections:
+                assert r["Sale Value"] == "unknown"
+                assert r["Cost"] == "unknown"
+                assert r["Expenses"] == "unknown"
+                assert r["Gain"] == "unknown"
+        finally:
+            loaded.conn.close()
+    finally:
+        world.conn.close()
+
+
+def test_filename_and_file_contents_mask_normalised_spaced_and_fullwidth_pans(tmp_path: Path) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+
+    for label, needle in (
+        ("ABCDE 1234 F", "ABCDE 1234 F"),
+        ("ABCDE_1234_F", "ABCDE_1234_F"),
+        ("ＡＢＣＤＥ１２３４Ｆ", "ABCDE1234F"),
+    ):
+        name = tax_pack_filename("2025-26", label, "ABCDE1234F")
+        assert "ABCDE1234F" not in name
+        assert "ABCDE" not in name or "234F" in name
+        assert needle not in name
+
+    world = World(tmp_path)
+    try:
+        with write_tx(world.conn):
+            world.conn.execute(
+                "UPDATE pans SET label = ? WHERE pan = ?",
+                ("Asha ABCDE 1234 F", WORLD_PAN),
+            )
+            world.conn.execute(
+                "UPDATE accounts SET external_id = ? WHERE id = ?",
+                ("ACC-ABCDE_1234_F", world.acc_a),
+            )
+        inst = world.instrument(kind="equity", name="Shares ABCDE1234F Ltd", isin="INE000A01078")
+        world.buy(world.acc_a, inst, "2024-05-01", "10", "1000")
+        world.sell(world.acc_a, inst, "2025-06-01", "10", "1500")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2025-26", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2025-26", pan=WORLD_PAN, replay=rep)
+        result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        for needle in ("ABCDE1234F", "ABCDE 1234 F", "ABCDE_1234_F"):
+            assert needle not in result.filename
+        zf = _open_zip(result.zip_bytes)
+        for name in PACK_FILES:
+            text = zf.read(name).decode("utf-8")
+            if name == "summary.html":
+                assert "ABCDE1234F" not in text
+                assert "ABCDE 1234 F" not in text
+                assert "ABCDE_1234_F" not in text
+            else:
+                # The owner's full PAN stays in the PAN column (Schedule 112A rule), but other
+                # people's PAN-like text in names and account numbers is masked.
+                assert "ABCDE1234F" not in text, (name, text[:300])
+                assert "ABCDE 1234 F" not in text
+                assert "ABCDE_1234_F" not in text
+    finally:
+        world.conn.close()
+
+
+def test_merger_fraction_what_to_enter_says_cash_received(tmp_path: Path) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+    from chavanni.core.ledger.engine import replay_lots
+
+    world = World(tmp_path)
+    try:
+        old = world.instrument(name="Old Fraction Ltd", isin="INE000A01081")
+        new = world.instrument(name="New Fraction Ltd", isin="INE000A01082")
+        world.buy(world.acc_a, old, "2020-01-10", "5", "10000")
+        create_action(
+            world.conn,
+            parse_draft(
+                instrument_id=old,
+                action_kind="MERGER",
+                ex_date="2026-06-01",
+                ratio_num="1",
+                ratio_den="10",
+                new_instrument_id=new,
+            ),
+        )
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2026-27", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2026-27", pan=WORLD_PAN, replay=rep)
+        result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        assert not result.complete
+        assert any(
+            "cash received" in m.what_to_enter.lower()
+            and "tradebook" not in m.what_to_enter.lower()
+            for m in result.missing
+        ), result.missing
+    finally:
+        world.conn.close()
+
+
+def test_pack_has_no_bare_list_comments_and_not_applicable_cells(tmp_path: Path) -> None:
+    case, loaded = _pack_for_case(
+        Path(__file__).resolve().parent / "fixtures" / "tax_cases" / "fifo-charges-and-stt.json",
+        tmp_path,
+    )
+    try:
+        result = _pack_for_loaded(loaded, case["financial_year"], PAN_A)
+    finally:
+        loaded.conn.close()
+    zf = _open_zip(result.zip_bytes)
+    totals_text = zf.read("capital_gains_totals.csv").decode("utf-8")
+    assert "\n# []\n" not in totals_text
+    assert "\n# [\"" not in totals_text
+    _h, caps = _csv_parts(zf.read("capital_gains.csv").decode("utf-8"))
+    assert caps
+    for row in caps:
+        # Purchases after 2018 and slab-rate gains: not applicable, not unknown.
+        if row["FMV 31-Jan-2018 Total"] == "unknown":
+            # Missing value is allowed only when grandfathering applies; fifo charges case has
+            # no pre-2018 lot.
+            raise AssertionError(row)
+        if row["Term"] == "STCG" and row["Section"] in ("SLAB", "50AA"):
+            assert row["Tax Rate %"] == "not applicable", row
+
+
+def test_pack_cover_says_schedule_cg_period_split_not_in_pack(tmp_path: Path) -> None:
+    case, loaded = _pack_for_case(
+        Path(__file__).resolve().parent / "fixtures" / "tax_cases" / "listed-share-before-23-july-2024.json",
+        tmp_path,
+    )
+    try:
+        result = _pack_for_loaded(loaded, case["financial_year"], PAN_A)
+    finally:
+        loaded.conn.close()
+    summary = _open_zip(result.zip_bytes).read("summary.html").decode("utf-8")
+    assert "Not in this pack" in summary
+    assert "Schedule CG item F" in summary
+
+
+def test_print_pack_with_60_sales_has_every_row_and_footer_on_every_page(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    pdftotext = shutil.which("pdftotext")
+    root = Path(__file__).resolve().parents[1]
+    node_modules = root / "frontend" / "node_modules" / "@playwright" / "test"
+    if not pdftotext or not node_modules.exists():
+        pytest.skip("Playwright node modules or pdftotext not available")
+
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+
+    world = World(tmp_path)
+    try:
+        for idx in range(60):
+            inst = world.instrument(
+                kind="equity",
+                name=f"Sale Row {idx:02d} Ltd",
+                isin=f"INE1X2{idx:05d}",
+            )
+            world.buy(world.acc_a, inst, "2024-05-01", "10", "1000")
+            world.sell(world.acc_a, inst, "2025-06-01", "10", "1500")
+        # One NPS withdrawal makes the pack Incomplete without removing any of the 60 sale rows.
+        nps = world.instrument(kind="nps", name="NPS Scheme E", isin=None)
+        world.event(world.acc_a, nps, "BUY", "2025-04-10", "100", "2000")
+        world.event(world.acc_a, nps, "WITHDRAWAL", "2026-03-10", "10", "250")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2025-26", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2025-26", pan=WORLD_PAN, replay=rep)
+        result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        assert not result.complete
+        summary_path = tmp_path / "summary.html"
+        summary_path.write_text(
+            _open_zip(result.zip_bytes).read("summary.html").decode("utf-8"),
+            encoding="utf-8",
+        )
+        pdf_path = tmp_path / "summary.pdf"
+        script = tmp_path / "print_pack.js"
+        script.write_text(
+            """
+const { chromium } = require('@playwright/test');
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  await page.goto('file://' + process.argv[2]);
+  await page.pdf({ path: process.argv[3], format: 'A4', printBackground: true, preferCSSPageSize: true });
+  const narrow = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await narrow.goto('file://' + process.argv[2]);
+  const layout = await narrow.evaluate(() => {
+    const wraps = [...document.querySelectorAll('.table-wrap')];
+    const perSale = wraps.find((w) => w.textContent.includes('Sale date') && w.textContent.includes('Proceeds'));
+    return {
+      documentWidth: document.documentElement.scrollWidth,
+      tableClient: perSale ? perSale.clientWidth : 0,
+      tableScroll: perSale ? perSale.scrollWidth : 0,
+    };
+  });
+  if (layout.documentWidth > 390) throw new Error('summary overflows 390px: ' + JSON.stringify(layout));
+  if (!(layout.tableScroll > layout.tableClient)) throw new Error('per-sale table does not scroll inside its box: ' + JSON.stringify(layout));
+  await browser.close();
+})();
+""",
+            encoding="utf-8",
+        )
+        import os
+
+        env = dict(os.environ)
+        env["NODE_PATH"] = str(root / "frontend" / "node_modules")
+        proc = subprocess.run(
+            ["node", str(script), str(summary_path), str(pdf_path)],
+            cwd=root / "frontend",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        pdf_text = subprocess.run(
+            [pdftotext, str(pdf_path), "-"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+        pages = [p for p in pdf_text.split("\f") if p.strip()]
+        assert len(pages) >= 2
+        for number, page_text in enumerate(pages, start=1):
+            assert RULES_DISCLAIMER in " ".join(page_text.split()), f"page {number} has no footer"
+            assert "Incomplete" in page_text, f"page {number} has no Incomplete"
+        all_text = " ".join(pdf_text.split())
+        for idx in range(60):
+            assert f"Sale Row {idx:02d} Ltd" in all_text, idx
+        for header in ("Sale date", "Instrument", "Proceeds", "Section", "Evidence"):
+            assert header in all_text, header
+    finally:
+        world.conn.close()

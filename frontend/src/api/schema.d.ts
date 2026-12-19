@@ -3142,6 +3142,30 @@ export interface components {
             /** Stocks Count */
             stocks_count: number;
         };
+        /** GainSectionTotalDto */
+        GainSectionTotalDto: {
+            /** Section */
+            section: string;
+            /** Section Label */
+            section_label: string;
+            /**
+             * Tax Rate Pct
+             * @description None for slab-rate gains.
+             */
+            tax_rate_pct?: string | null;
+            /** Rate Label */
+            rate_label: string;
+            /** Sale Consideration */
+            sale_consideration: string | null;
+            /** Cost Of Acquisition */
+            cost_of_acquisition: string | null;
+            /** Transfer Expenses */
+            transfer_expenses: string | null;
+            /** Gain */
+            gain: string | null;
+            /** Rows Count */
+            rows_count: number;
+        };
         /** GainsResponse */
         GainsResponse: {
             /** Fy */
@@ -3259,6 +3283,16 @@ export interface components {
              * @default 0
              */
             tax_pack_missing_count: number;
+            /**
+             * Unknown Figures
+             * @description Figures the Tax page shows as — and the tax pack writes as unknown.
+             */
+            unknown_figures?: string[];
+            /**
+             * Section Totals
+             * @description Sale value, cost, expenses and gain by section and rate, summed from counted rows; null when unknown.
+             */
+            section_totals?: components["schemas"]["GainSectionTotalDto"][];
             /**
              * Rows Filter
              * @description Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A headroom always cover all of the PAN's assets.
@@ -3983,6 +4017,8 @@ export interface components {
              * @default
              */
             dividend_quarter_basis: string;
+            /** Dividend Period Rule Ids */
+            dividend_period_rule_ids?: string[];
             /**
              * Rules Disclaimer
              * @default

@@ -298,6 +298,50 @@ export const TaxRealizedTab: React.FC<{
           }
         />
 
+      {(gains.section_totals ?? []).length > 0 && (
+        <section className="space-y-2" aria-labelledby="section-totals-heading">
+          <h3 id="section-totals-heading" className="text-[14px] font-semibold">
+            Totals by section and rate
+          </h3>
+          <div className="cv-card overflow-x-auto" tabIndex={0}>
+            <table className="cv-ledger-table">
+              <thead>
+                <tr>
+                  <th>Section</th>
+                  <th>Rate</th>
+                  <th className="num">Rows</th>
+                  <th className="num">Sale value</th>
+                  <th className="num">Cost</th>
+                  <th className="num">Expenses</th>
+                  <th className="num">Gain</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(gains.section_totals ?? []).map((t) => (
+                  <tr key={`${t.section}-${t.rate_label}`}>
+                    <td>{t.section_label}</td>
+                    <td>{t.rate_label}</td>
+                    <td className="num">{t.rows_count}</td>
+                    <td className="num">
+                      <Money value={t.sale_consideration} privacy={privacy} decimals={2} />
+                    </td>
+                    <td className="num">
+                      <Money value={t.cost_of_acquisition} privacy={privacy} decimals={2} />
+                    </td>
+                    <td className="num">
+                      <Money value={t.transfer_expenses} privacy={privacy} decimals={2} />
+                    </td>
+                    <td className="num font-semibold">
+                      <Money value={t.gain} privacy={privacy} decimals={2} signed showArrow />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {gains.speculative_rows_count > 0 && (
         <TaxSpeculativeSection
           gains={gains}

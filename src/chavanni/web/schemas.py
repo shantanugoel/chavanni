@@ -1257,6 +1257,18 @@ class IncompleteGainRowDto(BaseModel):
     quality: QualityDto
 
 
+class GainSectionTotalDto(BaseModel):
+    section: str
+    section_label: str
+    tax_rate_pct: str | None = Field(default=None, description="None for slab-rate gains.")
+    rate_label: str
+    sale_consideration: str | None
+    cost_of_acquisition: str | None
+    transfer_expenses: str | None
+    gain: str | None
+    rows_count: int
+
+
 class SpeculativeGainRowDto(BaseModel):
     """One same-day speculative/intraday match (issue #16, not verified)."""
 
@@ -1389,6 +1401,14 @@ class GainsResponse(BaseModel):
     tax_pack_missing_count: int = Field(
         default=0,
         description="Number of things missing from the year-end tax pack (incomplete sales and unknown EPF splits).",
+    )
+    unknown_figures: list[str] = Field(
+        default_factory=list,
+        description="Figures the Tax page shows as — and the tax pack writes as unknown.",
+    )
+    section_totals: list[GainSectionTotalDto] = Field(
+        default_factory=list,
+        description="Sale value, cost, expenses and gain by section and rate, summed from counted rows; null when unknown.",
     )
     rows_filter: str = Field(
         default="all",
@@ -2524,6 +2544,7 @@ class IncomeResponse(BaseModel):
     other_interest: str = "0.00"
     dividend_quarters: list[DividendQuarterDto] = Field(default_factory=list)
     dividend_quarter_basis: str = ""
+    dividend_period_rule_ids: list[str] = Field(default_factory=list)
     rules_disclaimer: str = ""
 
 

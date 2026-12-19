@@ -252,6 +252,18 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "unverified",
             "sales before 1 April 2017 (FY 2016-17 and earlier) are outside the checked rule table",
         ),
+        "dividend_periods_itr2_ay2023_24": (
+            "verified",
+            "the five period boundaries for FY 2022-23 (AY 2023-24) and FY 2025-26 (AY 2026-27)",
+        ),
+        "dividend_periods_itr2_ay2026_27": (
+            "verified",
+            "the five period boundaries for FY 2022-23 (AY 2023-24) and FY 2025-26 (AY 2026-27)",
+        ),
+        "dividend_periods_itr2_unchecked": (
+            "unverified",
+            "only the AY 2023-24 and AY 2026-27 forms were opened",
+        ),
     }
     assert set(expected) == set(TAX_RULES), (
         sorted(set(TAX_RULES) - set(expected)),

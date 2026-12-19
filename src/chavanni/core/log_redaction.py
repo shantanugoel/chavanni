@@ -18,6 +18,7 @@ import copy
 import logging
 import re
 import string
+import unicodedata
 from typing import Any
 
 # A PAN in any case. The compact form is matched anywhere, also glued to other letters or digits
@@ -421,6 +422,56 @@ def redact_prans(text: str, *, known_prans: object | None = None) -> str:
             need_decode=False,
         )
     return text
+
+
+_PAN_COMPACT_RE = re.compile(r"[A-Za-z]{5}[0-9]{4}[A-Za-z]")
+
+
+def _separator_pan_spans(text: str) -> list[tuple[int, int, str]]:
+    """PAN-shaped runs after removing spaces and separators (NFKC assumes ASCII forms)."""
+    alnum = [(i, ch) for i, ch in enumerate(text) if ch.isascii() and ch.isalnum()]
+    out: list[tuple[int, int, str]] = []
+    i = 0
+    while i <= len(alnum) - 10:
+        window = "".join(ch for _idx, ch in alnum[i : i + 10])
+        if _PAN_COMPACT_RE.fullmatch(window):
+            out.append((alnum[i][0], alnum[i + 9][0] + 1, window))
+            i += 10
+        else:
+            i += 1
+    return out
+
+
+def mask_pans_in_text(value: object) -> str:
+    """App's one text PAN masker: NFKC first, then PANs even across spaces/separators.
+
+    Ordinary PAN-shaped text (compact, spaced or dashed) uses `redact_text`'s own rule. A run
+    that only becomes PAN-shaped after removing separators (for example ``ABCDE_1234_F`` or
+    ``ＡＢＣＤＥ１２３４Ｆ`` after NFKC) is masked too so names and account numbers in files never
+    carry a full PAN.
+    """
+    text = unicodedata.normalize("NFKC", "" if value is None else str(value))
+    text = redact_text(text)
+    spans = _separator_pan_spans(text)
+    if not spans:
+        return text
+    parts: list[str] = []
+    last = 0
+    for start, end, compact in spans:
+        parts.append(text[last:start])
+        parts.append("******" + compact[-4:].upper())
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def contains_pan_like(value: object) -> bool:
+    """True when raw, spaced, dashed or separator-joined text still looks like a PAN."""
+    text = unicodedata.normalize("NFKC", "" if value is None else str(value))
+    if _PAN_SHAPED.search(text):
+        return True
+    compact = "".join(ch for ch in text if ch.isascii() and ch.isalnum())
+    return bool(_PAN_COMPACT_RE.search(compact))
 
 
 def redact_text(text: str) -> str:

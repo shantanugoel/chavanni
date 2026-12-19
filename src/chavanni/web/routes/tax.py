@@ -61,6 +61,8 @@ from chavanni.core.tax.gains import (
     SPECULATIVE_RULE_REF,
     SPECULATIVE_RULE_STATUS,
     export_schedule_112a_csv,
+    gain_section_totals_display,
+    gains_unknown_figures,
     harvest_decimal_text,
     loss_set_off_note,
     realized_gains,
@@ -98,6 +100,7 @@ from chavanni.web.schemas import (
     DividendQuarterDto,
     Fmv2018Request,
     Fmv2018Response,
+    GainSectionTotalDto,
     GainsResponse,
     HarvestLeftOutDto,
     HarvestReasonDto,
@@ -432,8 +435,16 @@ def get_gains(
     rep = realized_gains(ledger, clean_fy, pan, replay=replay, bucket=bucket)
     full_rep = rep if rep.rows_filter == "all" else realized_gains(ledger, clean_fy, pan, replay=replay)
     pack_income = compute_income(ledger, clean_fy, pan=pan, replay=replay)
-    pack_missing = missing_items(full_rep, pack_income)
     g_pan_id = _pan_id_for(ledger, pan)
+    gains_q = gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=False)
+    tax_q = gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=True)
+    unknown_figures = gains_unknown_figures(
+        full_rep, gains_quality_state=gains_q.state, tax_quality_state=tax_q.state
+    )
+    pack_missing = missing_items(
+        ledger, full_rep, pack_income, tax_quality=tax_q, gains_quality=gains_q
+    )
+    section_totals = gain_section_totals_display(full_rep, unknown_figures)
     incomplete_edit_ids = {
         r.order_source_event_id or r.lot_id
         for r in rep.incomplete_rows
@@ -628,15 +639,24 @@ def get_gains(
         estimated_total_tax=_s(rep.estimated_total_tax) or "0.00",
         tax_pack_complete=not pack_missing,
         tax_pack_missing_count=len(pack_missing),
+        unknown_figures=list(unknown_figures),
+        section_totals=[
+            GainSectionTotalDto(
+                section=t.section,
+                section_label=t.section_label,
+                tax_rate_pct=None if t.tax_rate_pct is None else _s(t.tax_rate_pct, 1),
+                rate_label=t.rate_label,
+                sale_consideration=_s(t.sale_consideration),
+                cost_of_acquisition=_s(t.cost_of_acquisition),
+                transfer_expenses=_s(t.transfer_expenses),
+                gain=_s(t.gain),
+                rows_count=t.rows_count,
+            )
+            for t in section_totals
+        ],
         rows_filter=rep.rows_filter,
-        gains_quality=_quality_dto(
-            gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=False),
-            pan_id=g_pan_id,
-        ),
-        tax_quality=_quality_dto(
-            gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=True),
-            pan_id=g_pan_id,
-        ),
+        gains_quality=_quality_dto(gains_q, pan_id=g_pan_id),
+        tax_quality=_quality_dto(tax_q, pan_id=g_pan_id),
     )
 
 
@@ -924,6 +944,7 @@ def get_income(
             for q in rep.dividend_quarters
         ],
         dividend_quarter_basis=rep.dividend_quarter_basis,
+        dividend_period_rule_ids=list(rep.dividend_period_rule_ids),
         rules_disclaimer=RULES_DISCLAIMER,
     )
 

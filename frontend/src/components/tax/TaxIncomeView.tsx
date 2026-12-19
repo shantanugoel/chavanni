@@ -247,13 +247,13 @@ export const TaxIncomeView: React.FC<{
           </div>
           <div className="pt-2 border-t border-[var(--cv-rule)] space-y-1">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Dividends by quarter
+              Dividends by period (Form ITR-2, Schedule OS item 10)
             </div>
             <div className="overflow-x-auto">
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
-                    <th>Quarter</th>
+                    <th>Period</th>
                     <th className="num">Taxable</th>
                     <th className="num">Exempt</th>
                     <th className="num">Total</th>
@@ -262,9 +262,7 @@ export const TaxIncomeView: React.FC<{
                 <tbody>
                   {(income.dividend_quarters ?? []).map((q) => (
                     <tr key={`${q.quarter}-${q.label}`}>
-                      <td>
-                        {q.quarter} {q.label}
-                      </td>
+                      <td>{q.label}</td>
                       <td className="num">
                         <Money value={q.taxable_dividend} privacy={privacy} decimals={2} />
                       </td>
@@ -279,7 +277,9 @@ export const TaxIncomeView: React.FC<{
                 </tbody>
               </table>
             </div>
-            <p className="text-[11px] text-[var(--cv-ink-muted)]">{income.dividend_quarter_basis}</p>
+            <p className="text-[11px] text-[var(--cv-ink-muted)]">
+              {income.dividend_quarter_basis}
+            </p>
           </div>
         </section>
 
