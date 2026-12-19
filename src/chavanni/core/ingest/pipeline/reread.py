@@ -21,7 +21,11 @@ from decimal import Decimal
 from chavanni.core.account_labels import account_label
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
-from chavanni.core.ingest.conflicts import active_ledger_row, incoming_fingerprint
+from chavanni.core.ingest.conflicts import (
+    GENERATED_DETAIL_KEYS,
+    active_ledger_row,
+    incoming_fingerprint,
+)
 from chavanni.core.ingest.models import (
     ImportPreview,
     ImportResult,
@@ -138,7 +142,8 @@ def _event_sig(row: sqlite3.Row) -> tuple[object, ...]:
     except (json.JSONDecodeError, TypeError):
         detail = {}
     if isinstance(detail, dict):
-        detail = {k: v for k, v in detail.items() if k not in ("edited_from_event_id",)}
+        ignored = GENERATED_DETAIL_KEYS | {"edited_from_event_id"}
+        detail = {k: v for k, v in detail.items() if k not in ignored}
     return (
         str(row["event_type"]),
         str(row["trade_date"]),

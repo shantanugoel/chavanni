@@ -1157,3 +1157,54 @@ def test_missing_pan_message_masks_the_pran(tmp_path: Path) -> None:
         )
     assert r.status_code == 400, r.text
     assert PRAN not in r.text
+
+
+@pytest.mark.parametrize(
+    ("answer", "units"),
+    [
+        ("replace_existing", ["150.0000", "62.0000"]),
+        ("keep_both", ["90.0000", "137.0000"]),
+        ("skip", ["140.0000", "75.0000"]),
+    ],
+)
+def test_conflict_answer_on_a_scheme_change_is_kept_when_the_file_is_read_again(
+    tmp_path: Path, answer: str, units: list[str]
+) -> None:
+    """A CSV change without a change_id gets a new one on every read: it is still the same row."""
+    client = _client(_cfg(tmp_path))
+    inst_e = _contribute(client, day="2025-01-11", qty="200", price="20")["instrument_id"]
+    change = _change(client, from_instrument_id=inst_e, units_out="60", units_in="75", day="2025-09-01",
+                     to_scheme_code="SM001004")
+    assert change.status_code == 200, change.text
+    rows = [
+        _csv_row(scheme_code=code, name=f"SBI NPS Scheme {asset} Tier I", manager="SBI Pension Funds",
+                 asset_class=asset, event_type=kind, day="2025-09-01", qty=qty, price="0", amount="0")
+        for code, asset, kind, qty in (
+            ("SM001003", "E", "TRANSFER_OUT", "50"), ("SM001004", "C", "TRANSFER_IN", "62")
+        )
+    ]
+    text = NPS_CSV_HEADER + "".join(rows)
+    res, preview = _csv_import(client, text, "change.csv", resolution=answer)
+    assert [d["status"] for d in preview["diff_events"]] == ["conflict", "conflict"]
+    assert [h["units"] for _i, h in sorted(_holdings(client).items())] == units
+
+    body = client.post(f"/api/imports/{res['import_file_id']}/reread", headers=ORIGIN).json()
+    assert set(body["reread"]["starting_conflict_resolutions"].values()) == {answer}
+    assert body["reread"]["nothing_changes"] is True
+    assert body["reread"]["holding_changes"] == []
+    done = client.post(
+        "/api/imports/commit", json={"preview_token": body["preview_token"]}, headers=ORIGIN
+    )
+    assert done.status_code == 200, done.text
+    assert [h["units"] for _i, h in sorted(_holdings(client).items())] == units
+
+    if answer == "skip":
+        other = text + _csv_row(
+            scheme_code="SM001003", name="SBI NPS Scheme E Tier I", manager="SBI Pension Funds",
+            asset_class="E", event_type="BUY", day="2025-10-01", qty="1", price="20", amount="20",
+        )
+        again = client.post(
+            "/api/imports/preview", files={"file": ("other.csv", other.encode(), "text/csv")},
+            headers=ORIGIN,
+        ).json()
+        assert again["skipped_before_count"] == 2
