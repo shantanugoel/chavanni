@@ -18,6 +18,7 @@ import sqlite3
 import threading
 import zipfile
 import zlib
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -52,8 +53,12 @@ from chavanni.core.ingest.models import (
     ParsedSnapshot,
 )
 from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES, ALLOWED_KINDS
+from chavanni.core.ledger.corporate_actions import (
+    MAX_RATIO_PART,
+    MIN_RATIO_PART,
+    instruments_same_stored_kind,
+)
 from chavanni.core.ledger.corporate_actions import SUPPORTED_KINDS as SUPPORTED_ACTION_KINDS
-from chavanni.core.ledger.corporate_actions import instruments_same_stored_kind
 from chavanni.core.ledger.user_actions import (
     ACTION_KINDS,
     action_checksum,
@@ -817,6 +822,24 @@ def _convert_table(
             detail_obj = json.loads(detail or "{}")
             retained = detail_obj.get("retained_cost_pct")
             new_instrument_id = i("new_instrument_id", nullable=True)
+            names_company = new_instrument_id is not None or any(
+                detail_obj.get(key) not in (None, "")
+                for key in ("new_instrument_id", "new_isin", "new_name")
+            )
+            if names_company and action_kind not in ("MERGER", "DEMERGER", "ISIN_CHANGE"):
+                raise IngestionError(
+                    f"{file} line {index}: a {action_kind} action must not name a new company."
+                )
+            if retained not in (None, "") and action_kind != "DEMERGER":
+                raise IngestionError(
+                    f"{file} line {index}: detail.retained_cost_pct applies to a DEMERGER only."
+                )
+            for part in ("ratio_num", "ratio_den"):
+                if not MIN_RATIO_PART <= Decimal(pos(part)) <= MAX_RATIO_PART:
+                    raise IngestionError(
+                        f"{file} line {index}: {part} must be between {MIN_RATIO_PART} and "
+                        f"{MAX_RATIO_PART}."
+                    )
             if action_kind == "MERGER" and new_instrument_id is None:
                 new_isin = detail_obj.get("new_isin")
                 detail_instrument = detail_obj.get("new_instrument_id")
@@ -1226,6 +1249,23 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
     action_ids = {r["id"] for r in tables["corporate_actions"]}
     instrument_by_id = {r["id"]: r for r in tables["instruments"]}
     today = today_ist()
+    linked: dict[int, set[int]] = defaultdict(set)  # also links undone since
+    for row in tables["instrument_links"]:
+        linked[row["old_instrument_id"]].add(row["new_instrument_id"])
+        linked[row["new_instrument_id"]].add(row["old_instrument_id"])
+
+    def linked_isins(instrument_id: int) -> set[str]:
+        seen, todo = {instrument_id}, [instrument_id]
+        while todo:
+            more = linked.get(todo.pop(), set()) - seen
+            seen |= more
+            todo += more
+        return {
+            str(instrument_by_id[iid]["isin"] or "").strip().upper()
+            for iid in seen
+            if iid in instrument_by_id
+        }
+
     for row in tables["corporate_actions"]:
         if row["instrument_id"] not in instruments:
             raise IngestionError(
@@ -1275,7 +1315,12 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                 "The ledger archive is damaged: an ISIN change cannot link an instrument to itself."
             )
         detail_obj = json.loads(row["detail"] or "{}")
-        if a_kind == "DEMERGER" and detail_obj.get("new_instrument_id") not in (None, "") and new_id is None:
+        named_isin = str(detail_obj.get("new_isin") or "").strip().upper()
+        if (
+            a_kind == "DEMERGER"
+            and new_id is None
+            and (named_isin or detail_obj.get("new_instrument_id") not in (None, ""))
+        ):
             raise IngestionError(
                 "The ledger archive is damaged: a demerger names a new company in its detail only."
             )
@@ -1290,6 +1335,16 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                     "The ledger archive is damaged: a demerger with a new company must give "
                     "detail.retained_cost_pct."
                 )
+        if (
+            a_kind in ("MERGER", "DEMERGER")
+            and new_id is not None
+            and named_isin
+            and named_isin not in linked_isins(new_id)
+        ):
+            raise IngestionError(
+                "The ledger archive is damaged: a merger or demerger names a different company "
+                "than its ISIN."
+            )
         if a_kind == "ISIN_CHANGE":
             target_row = instrument_by_id.get(new_id)
             detail_isin = str(detail_obj.get("new_isin") or "").strip().upper()

@@ -2581,7 +2581,7 @@ def replay_with_actions(
     included_ids = connected
     raw_events: list[LedgerEvent] = []
     # The actions decide again which rows name a share that was replaced by then.
-    for ev in ledger.memo.get("_events_as_printed", ledger.events):
+    for ev in ledger.listed_events:
         if ev.instrument_id not in included_ids:
             continue
         if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
@@ -3812,7 +3812,7 @@ def _replay_core(
     cycle_action_ids, cycle_instrument_ids = _corporate_action_cycle_ids(ledger)
     matches = move_matches(ledger, cutoff) if carry_moves else EventPairMatches()
     statement_action_mismatches: dict[int, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
-    for iid, kind_word, got, wanted in ledger.memo.get("_statement_action_records", ()):
+    for iid, kind_word, got, wanted in ledger.statement_action_records:
         statement_action_mismatches[iid].append((kind_word, got, wanted))
     grouped_events: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:

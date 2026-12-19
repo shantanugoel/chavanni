@@ -748,6 +748,16 @@ class Ledger:
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
     # Full source rows for the partial remainders in events. Edits apply to the full row.
     settlement_remainders: dict[int, LedgerEvent] = field(default_factory=dict)
+    # The rows as imported, when `events` has rows moved to another day for a merger or a split
+    # with a new ISIN (`action_rows.py`). Lists of transactions show these.
+    events_as_printed: list[LedgerEvent] | None = None
+    # (old share, kind of action, units in the statement, units expected), for Reconcile.
+    statement_action_records: tuple[tuple[int, str, Decimal, Decimal], ...] = ()
+
+    @property
+    def listed_events(self) -> list[LedgerEvent]:
+        """Every row with the date and units of its file, for lists of transactions."""
+        return self.events if self.events_as_printed is None else self.events_as_printed
 
 
 class UnmatchedDisposal(NamedTuple):

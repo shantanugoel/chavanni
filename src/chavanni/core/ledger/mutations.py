@@ -1083,7 +1083,7 @@ def edit_event(
     display_added: Decimal | None = None
     if is_statement_opening:
         shown_ledger = load_ledger(conn, instrument_ids=[int(row["instrument_id"])])
-        shown_ev = next((e for e in shown_ledger.events if e.id == int(row["id"])), None)
+        shown_ev = next((e for e in shown_ledger.listed_events if e.id == int(row["id"])), None)
         if display_units is not None:
             display_added = display_units
         elif shown_ev is not None and shown_ev.statement_units is not None:

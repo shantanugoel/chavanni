@@ -478,7 +478,7 @@ def get_holding_detail(
                     and acc.owner_pan == pan
                 )
             )
-            for ev in ledger.events
+            for ev in ledger.listed_events
         ):
             # Fully sold out with matched sales, or an emptied cash-ledger fund (EPF/PPF with
             # a full withdrawal): reachable so its events and tax class can still be opened.
@@ -533,7 +533,7 @@ def get_holding_detail(
         )
 
     evs_out: list[RecentEventDto] = []
-    for ev in reversed(ledger.events):
+    for ev in reversed(ledger.listed_events):
         if ev.instrument_id != instrument_id:
             continue
         ev = ledger.settlement_remainders.get(ev.id, ev)
@@ -806,7 +806,7 @@ def get_events(
     pan = _scope_pan(conn, pan_id)
     ledger = ledger_cache.get()
     out: list[RecentEventDto] = []
-    for ev in reversed(ledger.events):
+    for ev in reversed(ledger.listed_events):
         ev = ledger.settlement_remainders.get(ev.id, ev)
         acc = ledger.accounts[ev.account_id]
         inst = ledger.instruments[ev.instrument_id]
@@ -847,7 +847,7 @@ def patch_event(
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     ledger = load_ledger(conn)
-    shown = next((ev for ev in ledger.events if ev.id == event_id), None)
+    shown = next((ev for ev in ledger.listed_events if ev.id == event_id), None)
     patch_quantity = body.quantity
     patch_amount = body.amount
     display_units = None
@@ -918,7 +918,7 @@ def patch_event(
     updated = dict(updated)
     after = load_ledger(conn)
     updated_id = int(updated["id"])
-    fresh = next((ev for ev in after.events if ev.id == updated_id), None)
+    fresh = next((ev for ev in after.listed_events if ev.id == updated_id), None)
     source_event = after.memo.get("_source_events", {}).get(updated_id)
     ev = fresh or source_event
     if fresh is not None:
