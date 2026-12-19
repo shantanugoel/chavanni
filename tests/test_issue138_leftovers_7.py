@@ -1208,6 +1208,32 @@ def test_family_cashflow_keeps_a_gift_whose_first_purchase_is_not_counted(world:
     assert _cashflow_in(world)["2026-06"] == "10000.00"
 
 
+def test_family_cashflow_keeps_a_gift_of_units_without_a_purchase_on_record(world: World) -> None:
+    missing = world.instrument(name="Missing Ltd", isin="INE000A01012")
+    _gift_of_100(world, missing)
+    assert _cashflow_in(world)["2026-06"] == "10000.00"
+
+
+def test_family_cashflow_keeps_a_gift_with_only_part_of_its_purchase_on_record(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2026-02-10", "40", "4000")
+    _gift_of_100(world, inst)
+    family = _cashflow_in(world)
+    assert (family["2026-02"], family["2026-06"]) == ("4000.00", "10000.00")
+
+
+def test_family_cashflow_does_not_take_an_own_transfer_for_a_gift(world: World) -> None:
+    # A moves 100 units to another account of their own; B's 100 units came from outside.
+    inst = world.instrument()
+    second = world.account(PAN, "A2")
+    world.buy(world.acc_a, inst, "2026-02-10", "100", "10000")
+    entered = {"cost_known": True, "acquired_known": True, "original_acq_date": "2026-02-10"}
+    _gift_of_100(world, inst)
+    world.event(second, inst, "TRANSFER_IN", "2026-06-10", "100", "10000", detail=entered)
+    family = _cashflow_in(world)
+    assert (family["2026-02"], family["2026-06"]) == ("10000.00", "10000.00")
+
+
 @pytest.mark.parametrize(
     ("kind", "isin", "opening", "interest", "pct"),
     [("ppf", "PPF0001", "850000", "60350", "7.1"), ("custom", "GOLD0001", "100000", "5000", "5.0")],

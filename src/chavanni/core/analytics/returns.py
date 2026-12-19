@@ -785,29 +785,38 @@ def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
 
     The family paid for these units once, when the first person bought them. A pair is the same
     share, equal units, out on the day of the credit or up to three days before, and no other row
-    that fits either side. When the cost of any of the giver's units is unknown, that money was
-    never counted, so the gift stays as entered.
+    that fits either side. Every unit given must come from purchases on record with their cost and
+    date: otherwise that money was never counted, so the gift stays as entered. A transfer between
+    one person's own accounts is never a gift.
     """
-    uncounted: set[tuple[str | None, int]] = set()
+    own_moves = {
+        eid
+        for mv in _matched_moves_for(ledger, cutoff)
+        for eid in (mv.out_event_id, mv.in_event_id)
+    }
+    counted_units: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    for match in _replay_for(ledger, cutoff).closed_matches:
+        if match.cost_known and match.acquired_known:
+            counted_units[match.sell_event_id] += match.units
     outs: list[LedgerEvent] = []
     ins: dict[tuple[int, Decimal], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:
         acc = ledger.accounts.get(ev.account_id)
-        if ev.trade_date > cutoff or acc is None or acc.status == "superseded":
+        if (
+            ev.trade_date > cutoff
+            or acc is None
+            or acc.status == "superseded"
+            or ev.id in own_moves
+        ):
             continue
         if ev.event_type == "TRANSFER_OUT":
-            outs.append(ev)
+            if counted_units[ev.id] == abs(ev.quantity):
+                outs.append(ev)
         elif ev.event_type == "TRANSFER_IN":
             ins[(ev.instrument_id, abs(ev.quantity))].append(ev)
-        if ev.event_type in INFLOW_TYPES:
-            facts = event_facts(ledger, ev)
-            if not (facts.cost_known and facts.acquired_known):
-                uncounted.add((acc.owner_pan, ev.instrument_id))
     fits: list[tuple[int, int]] = []
     for out in outs:
         owner = ledger.accounts[out.account_id].owner_pan
-        if (owner, out.instrument_id) in uncounted:
-            continue
         for credit in ins.get((out.instrument_id, abs(out.quantity)), ()):
             if (
                 ledger.accounts[credit.account_id].owner_pan != owner

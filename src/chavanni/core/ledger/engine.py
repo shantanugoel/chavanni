@@ -5959,7 +5959,19 @@ def _replay_core(
 
 # Each change of a whole NPS holding back to an earlier scheme needs one more pass. A subscriber
 # may change schemes only a few times a year, so this is far more than a lifetime of changes.
+# Same-day circles with missing units never settle, so a ledger gets only the passes its own
+# number of changes can need.
 NPS_REPLAY_PASSES = 400
+NPS_MIN_REPLAY_PASSES = 64
+
+
+def _nps_replay_passes(ledger: Ledger) -> int:
+    changes = sum(
+        1
+        for ev in ledger.events
+        if ev.event_type == "TRANSFER_IN" and ev.detail.get("nps_scheme_change")
+    )
+    return min(NPS_REPLAY_PASSES, max(NPS_MIN_REPLAY_PASSES, changes + 2))
 
 
 def _replay(
@@ -5973,10 +5985,11 @@ def _replay(
     """Replay with statement cut points resolved against settlement and holidays (fix122d point 2)."""
     plan = _build_statement_cut_plan(ledger, cutoff)
     schedule = dict(plan.schedule)
+    nps_passes = _nps_replay_passes(ledger)
     while True:
         temp_adj: dict[int, tuple[Decimal, Decimal]] = {}
         preset: dict[int, tuple[CarriedSlice, ...]] | None = None
-        for _pass in range(NPS_REPLAY_PASSES):
+        for _pass in range(nps_passes):
             pre_sink: dict[
                 tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
             ] = {}
