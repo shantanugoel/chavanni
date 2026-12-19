@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from chavanni.core.permissions import database_files, ensure_private_dir, harden_owned_paths
@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 
 
 class ConfigError(ValueError):
-    """Raised when a configuration environment variable is invalid."""
+    """Raised when the configuration environment or config.toml is invalid or unreadable."""
 
 
 def _env_dir(name: str, default: Path) -> Path:
@@ -57,12 +57,17 @@ class Config:
     staleness_days: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_STALENESS_DAYS))
 
     @classmethod
-    def load(
+    def load_paths(
         cls,
         *,
         data_dir: Path | None = None,
         config_dir: Path | None = None,
     ) -> Config:
+        """Resolve the data/config paths with defaults, without reading config.toml.
+
+        Used before recovering an interrupted restore: the backup's config.toml may not be readable
+        yet, and the undo itself only needs the paths.
+        """
         resolved_data = (
             Path(data_dir).expanduser()
             if data_dir is not None
@@ -73,12 +78,34 @@ class Config:
             if config_dir is not None
             else _env_dir("CHAVANNI_CONFIG_DIR", Path.home() / ".config" / "chavanni")
         )
+        return cls(
+            data_dir=resolved_data,
+            config_dir=resolved_config,
+            db_path=resolved_data / "chavanni.db",
+            imports_dir=resolved_data / "imports",
+            backups_dir=resolved_data / "backups",
+            locks_dir=resolved_data / "locks",
+        )
+
+    @classmethod
+    def load(
+        cls,
+        *,
+        data_dir: Path | None = None,
+        config_dir: Path | None = None,
+    ) -> Config:
+        base = cls.load_paths(data_dir=data_dir, config_dir=config_dir)
 
         raw_cfg: dict = {}
-        cfg_file = resolved_config / "config.toml"
+        cfg_file = base.config_dir / "config.toml"
         if cfg_file.is_file():
-            with cfg_file.open("rb") as fh:
-                raw_cfg = tomllib.load(fh)
+            try:
+                with cfg_file.open("rb") as fh:
+                    raw_cfg = tomllib.load(fh)
+            except (OSError, tomllib.TOMLDecodeError) as exc:
+                raise ConfigError(
+                    f"Could not read {cfg_file}: {exc}. Fix or remove that file, then try again."
+                ) from exc
 
         web_cfg = raw_cfg.get("web", {})
         hostname = os.environ.get("CHAVANNI_HOSTNAME") or web_cfg.get("hostname", "localhost")
@@ -110,13 +137,8 @@ class Config:
         staleness = dict(DEFAULT_STALENESS_DAYS)
         staleness.update({str(k): int(v) for k, v in raw_cfg.get("staleness_days", {}).items()})
 
-        return cls(
-            data_dir=resolved_data,
-            config_dir=resolved_config,
-            db_path=resolved_data / "chavanni.db",
-            imports_dir=resolved_data / "imports",
-            backups_dir=resolved_data / "backups",
-            locks_dir=resolved_data / "locks",
+        return replace(
+            base,
             hostname=hostname,
             rp_id=rp_id,
             rp_name=rp_name,

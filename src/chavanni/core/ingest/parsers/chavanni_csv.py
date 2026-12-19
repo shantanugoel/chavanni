@@ -8,7 +8,10 @@ import re
 from collections import defaultdict
 from decimal import Decimal, DecimalException, localcontext
 
-from chavanni.core.export_format import LEDGER_CSV_SPREADSHEET_MESSAGE
+from chavanni.core.export_format import (
+    LEDGER_CSV_SPREADSHEET_MESSAGE,
+    looks_like_exported_ledger_csv,
+)
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -59,6 +62,8 @@ ALLOWED_EVENT_TYPES = frozenset(
 
 def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     """Parse universal Chavanni CSV (account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees)."""
+    if looks_like_exported_ledger_csv(data):
+        raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
     try:
         text = data.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as exc:

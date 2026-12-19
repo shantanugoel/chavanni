@@ -323,13 +323,15 @@ def sync_historical_mf_navs(
                                 inst_id = target_map.get(str(row["scheme_code"]))
                                 if inst_id is None:
                                     continue
-                                d_str = str(row["date"] or "")[:10]
-                                if d_str < cutoff_by_id.get(inst_id, min_cutoff):
+                                raw_date = str(row["date"] or "").strip()
+                                if not raw_date:
                                     continue
                                 try:
-                                    date.fromisoformat(d_str)
+                                    d_str = date.fromisoformat(raw_date[:10]).isoformat()
                                     nav_val = Decimal(str(row["nav"]))
                                 except (ValueError, InvalidOperation):
+                                    continue
+                                if d_str < cutoff_by_id.get(inst_id, min_cutoff):
                                     continue
                                 if not nav_val.is_finite() or nav_val <= Decimal("0"):
                                     continue

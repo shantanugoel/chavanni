@@ -49,6 +49,8 @@ from chavanni.core.ingest.models import (
     ParsedInstrument,
     ParsedSnapshot,
 )
+from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES, ALLOWED_KINDS
+from chavanni.core.ledger.corporate_actions import SUPPORTED_KINDS as SUPPORTED_ACTION_KINDS
 from chavanni.core.ledger.user_actions import (
     ACTION_KINDS,
     action_checksum,
@@ -60,6 +62,8 @@ from chavanni.core.settings import ALLOWED_SETTING_KEYS, normalize_setting_value
 
 MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 EXPORT_MARKER_PREFIX = "imported_ledger_export:"
+_ARCHIVE_EVENT_TYPES = ALLOWED_EVENT_TYPES | {"REVERSAL"}
+_ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
 
 _TABLE_ORDER: dict[str, str] = {
     "pans": "pan",
@@ -412,6 +416,28 @@ def _need_decimal(file: str, line: int, col: str, value: str, *, nullable: bool 
     return value
 
 
+def _need_nonnegative_decimal(
+    file: str, line: int, col: str, value: str, *, nullable: bool = False
+) -> str | None:
+    text = _need_decimal(file, line, col, value, nullable=nullable)
+    if text is None:
+        return None
+    if Decimal(text) < 0:
+        raise IngestionError(f"{file} line {line}: {col} cannot be negative.")
+    return text
+
+
+def _need_positive_decimal(
+    file: str, line: int, col: str, value: str, *, nullable: bool = False
+) -> str | None:
+    text = _need_decimal(file, line, col, value, nullable=nullable)
+    if text is None:
+        return None
+    if Decimal(text) <= 0:
+        raise IngestionError(f"{file} line {line}: {col} must be greater than zero.")
+    return text
+
+
 def _need_date(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> str | None:
     if value == "" and nullable:
         return None
@@ -426,7 +452,14 @@ def _need_date(file: str, line: int, col: str, value: str, *, nullable: bool = F
 
 
 def _need_month(file: str, line: int, value: str) -> str:
-    if not re.fullmatch(r"\d{4}-\d{2}", value):
+    try:
+        exact = (
+            bool(re.fullmatch(r"\d{4}-\d{2}", value))
+            and date.fromisoformat(f"{value}-01").isoformat()[:7] == value
+        )
+    except ValueError:
+        exact = False
+    if not exact:
         raise IngestionError(f"{file} line {line}: month must be written YYYY-MM.")
     return value
 
@@ -434,7 +467,11 @@ def _need_month(file: str, line: int, value: str) -> str:
 def _need_timestamp(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> str | None:
     if value == "" and nullable:
         return None
-    if not value or not value.isascii():
+    if (
+        not value
+        or not value.isascii()
+        or not re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:$|[T ])", value)
+    ):
         raise IngestionError(f"{file} line {line}: {col} must be an ISO date/time.")
     try:
         datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -585,11 +622,20 @@ def _convert_table(
         def dec(col: str, nullable: bool = False, _n: int = index, _row: dict[str, str] = row) -> str | None:
             return _need_decimal(file, _n, col, _row[col], nullable=nullable)
 
+        def nonneg(col: str, nullable: bool = False, _n: int = index, _row: dict[str, str] = row) -> str | None:
+            return _need_nonnegative_decimal(file, _n, col, _row[col], nullable=nullable)
+
+        def pos(col: str, nullable: bool = False, _n: int = index, _row: dict[str, str] = row) -> str | None:
+            return _need_positive_decimal(file, _n, col, _row[col], nullable=nullable)
+
         if table == "pans":
+            is_primary = i("is_primary")
+            if is_primary not in (0, 1):
+                raise IngestionError(f"{file} line {index}: is_primary must be 0 or 1.")
             rec = {
                 "pan": row["pan"],
                 "label": row["label"],
-                "is_primary": i("is_primary"),
+                "is_primary": is_primary,
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
                 "pan_id": _opt(row["pan_id"]),
             }
@@ -607,9 +653,14 @@ def _convert_table(
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             }
         elif table == "instruments":
+            kind = row["kind"]
+            if kind not in _ARCHIVE_INSTRUMENT_KINDS:
+                raise IngestionError(
+                    f"{file} line {index}: kind is an unknown instrument kind '{kind}'."
+                )
             rec = {
                 "id": i("id"),
-                "kind": row["kind"],
+                "kind": kind,
                 "isin": _opt(row["isin"]),
                 "amfi_code": _opt(row["amfi_code"]),
                 "ticker": _opt(row["ticker"]),
@@ -651,8 +702,8 @@ def _convert_table(
                 "account_id": i("account_id"),
                 "instrument_id": i("instrument_id"),
                 "as_of": d("as_of"),
-                "reported_units": dec("reported_units"),
-                "reported_value": dec("reported_value", nullable=True),
+                "reported_units": nonneg("reported_units"),
+                "reported_value": nonneg("reported_value", nullable=True),
                 "source_kind": row["source_kind"],
             }
         elif table == "statement_account_lists":
@@ -676,21 +727,42 @@ def _convert_table(
                 "instrument_id": i("instrument_id"),
                 "as_of": d("as_of"),
                 "source": row["source"],
-                "price": dec("price"),
-                "prev_close": dec("prev_close", nullable=True),
+                "price": nonneg("price"),
+                "prev_close": nonneg("prev_close", nullable=True),
                 "currency": row["currency"],
             }
         elif table == "corporate_actions":
+            action_kind = row["action_kind"]
+            if action_kind not in SUPPORTED_ACTION_KINDS:
+                raise IngestionError(
+                    f"{file} line {index}: action_kind is unknown '{action_kind}'."
+                )
+            detail = _need_json(file, index, "detail", row["detail"], kind=dict)
+            retained = json.loads(detail or "{}").get("retained_cost_pct")
+            if retained not in (None, ""):
+                try:
+                    if isinstance(retained, bool):
+                        raise InvalidOperation
+                    pct = Decimal(str(retained))
+                except InvalidOperation as exc:
+                    raise IngestionError(
+                        f"{file} line {index}: detail.retained_cost_pct must be a number "
+                        "between 0 and 100."
+                    ) from exc
+                if not pct.is_finite() or pct < 0 or pct > 100:
+                    raise IngestionError(
+                        f"{file} line {index}: detail.retained_cost_pct must be between 0 and 100."
+                    )
             rec = {
                 "id": i("id"),
                 "instrument_id": i("instrument_id"),
-                "action_kind": row["action_kind"],
+                "action_kind": action_kind,
                 "ex_date": d("ex_date"),
                 "record_date": d("record_date", nullable=True),
                 "allotment_date": d("allotment_date", nullable=True),
-                "ratio_num": dec("ratio_num"),
-                "ratio_den": dec("ratio_den"),
-                "detail": _need_json(file, index, "detail", row["detail"], kind=dict),
+                "ratio_num": pos("ratio_num"),
+                "ratio_den": pos("ratio_den"),
+                "detail": detail,
                 "source": row["source"],
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
                 "replaces_id": i("replaces_id", nullable=True),
@@ -708,10 +780,13 @@ def _convert_table(
         elif table == "nav_2018_01_31":
             rec = {
                 "instrument_id": i("instrument_id"),
-                "fmv": dec("fmv"),
+                "fmv": nonneg("fmv"),
                 "source": row["source"],
             }
         elif table == "mf_portfolio_holdings":
+            is_hedged = i("is_hedged")
+            if is_hedged not in (0, 1):
+                raise IngestionError(f"{file} line {index}: is_hedged must be 0 or 1.")
             rec = {
                 "id": i("id"),
                 "scheme_id": i("scheme_id"),
@@ -722,7 +797,7 @@ def _convert_table(
                 "asset_type": row["asset_type"],
                 "sector": _opt(row["sector"]),
                 "market_cap": _opt(row["market_cap"]),
-                "is_hedged": i("is_hedged"),
+                "is_hedged": is_hedged,
                 "source": row["source"],
             }
         elif table == "dismissed_notes":
@@ -808,15 +883,57 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
             raise IngestionError(
                 f"{file} line {index}: unknown format version '{row['format_version']}'."
             )
+        event_type = row["event_type"]
+        if event_type not in _ARCHIVE_EVENT_TYPES:
+            raise IngestionError(
+                f"{file} line {index}: event_type is unknown '{event_type}'."
+            )
+        kind = row["kind"]
+        if kind not in _ARCHIVE_INSTRUMENT_KINDS:
+            raise IngestionError(
+                f"{file} line {index}: kind is an unknown instrument kind '{kind}'."
+            )
         detail_text = row["detail_json"] or "{}"
         _need_json(file, index, "detail_json", detail_text, kind=dict)
-        qty = _need_decimal(file, index, "quantity", row["quantity"])
-        price = _need_decimal(file, index, "price", row["price"])
-        amount = _need_decimal(file, index, "amount", row["amount"])
-        fees = _need_decimal(file, index, "fees", row["fees"])
+        detail_obj = json.loads(detail_text)
+        acquired_on = detail_obj.get("original_acq_date")
+        if acquired_on not in (None, ""):
+            try:
+                acquired_exact = (
+                    isinstance(acquired_on, str)
+                    and date.fromisoformat(acquired_on).isoformat() == acquired_on
+                )
+            except ValueError:
+                acquired_exact = False
+            if not acquired_exact:
+                raise IngestionError(
+                    f"{file} line {index}: detail_json.original_acq_date must be a date "
+                    "written YYYY-MM-DD."
+                )
+        for key in ("stt", "employee_amount", "employer_amount", "taxable_corpus", "entered_for_units"):
+            raw_value = detail_obj.get(key)
+            if raw_value in (None, ""):
+                continue
+            try:
+                if isinstance(raw_value, bool):
+                    raise InvalidOperation
+                number = Decimal(str(raw_value))
+            except InvalidOperation as exc:
+                raise IngestionError(
+                    f"{file} line {index}: detail_json.{key} must be a non-negative decimal number."
+                ) from exc
+            if not number.is_finite() or number < 0 or number > Decimal("1000000000000000"):
+                raise IngestionError(
+                    f"{file} line {index}: detail_json.{key} must be a non-negative decimal number."
+                )
+        _need_date(file, index, "original_acq_date", row["original_acq_date"], nullable=True)
+        qty = _need_nonnegative_decimal(file, index, "quantity", row["quantity"])
+        price = _need_nonnegative_decimal(file, index, "price", row["price"])
+        amount = _need_nonnegative_decimal(file, index, "amount", row["amount"])
+        fees = _need_nonnegative_decimal(file, index, "fees", row["fees"])
         rec = {
             "id": _need_int(file, index, "id", row["id"]),
-            "event_type": row["event_type"],
+            "event_type": event_type,
             "account_id": _need_int(file, index, "account_id", row["account_id"]),
             "instrument_id": _need_int(file, index, "instrument_id", row["instrument_id"]),
             "trade_date": _need_date(file, index, "trade_date", row["trade_date"]),
