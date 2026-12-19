@@ -2,6 +2,7 @@ import React from "react";
 import type { components } from "../../api/schema";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
+import { accountNameWithOwner } from "../../lib/pan";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 
@@ -24,6 +25,7 @@ export const HoldingDetailLots: React.FC<{
                 <thead>
                   <tr>
                     <th>Acq</th>
+                    <th>Account</th>
                     <th className="num">Units</th>
                     <th className="num">Cost</th>
                     <th>Term</th>
@@ -41,6 +43,9 @@ export const HoldingDetailLots: React.FC<{
                             )}
                           </span>
                         )}
+                      </td>
+                      <td className="text-[11px]">
+                        {accountNameWithOwner(l.account_label, l.owner_pan)}
                       </td>
                       <td className="num">
                         {Number.isFinite(Number(l.remaining_units))

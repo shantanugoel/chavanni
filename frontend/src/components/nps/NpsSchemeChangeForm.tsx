@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { apiJson, ApiError, type Shortfall } from "../../lib/api";
-import { maskPan } from "../../lib/pan";
+import { accountNameWithOwner } from "../../lib/pan";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import {
   accountsForHolding,
@@ -245,7 +245,7 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
             <option value="">Select account…</option>
             {accountOptions.map((a) => (
               <option key={a.id} value={a.id}>
-                {a.label} · {maskPan(a.owner_pan)}
+                {accountNameWithOwner(a.label, a.owner_pan)}
               </option>
             ))}
           </select>

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Download, Plus, Upload } from "lucide-react";
 import type { components } from "../api/schema";
 import { HoldingsEventsTab } from "../components/holdings/HoldingsEventsTab";
@@ -14,6 +14,7 @@ type LotDto = components["schemas"]["LotDto"];
 type HoldingDto = components["schemas"]["HoldingDto"];
 type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
 type HoldingsSummaryResponse = components["schemas"]["HoldingsSummaryResponse"];
+type AccountDto = components["schemas"]["AccountDto"];
 
 export interface HoldingsPageProps {
   holdings: HoldingDto[];
@@ -32,6 +33,7 @@ export interface HoldingsPageProps {
   onBulkDeleteEvents: (eventIds: number[], confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
   summary?: HoldingsSummaryResponse | null;
+  accounts?: AccountDto[];
   onDataChanged?: () => Promise<void>;
 }
 
@@ -51,8 +53,13 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   onDeleteEvent,
   onBulkDeleteEvents,
   summary = null,
+  accounts = [],
   onDataChanged,
 }) => {
+  const ownerByAccount = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
+    [accounts]
+  );
   const [subTab, setSubTab] = useState<"positions" | "lots" | "events">("positions");
   // Kept here so the chosen filter is still set after a visit to another tab.
   const [posFilter, setPosFilter] = useState<PosFilter>("all");
@@ -208,6 +215,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           posFilter={posFilter}
           onPosFilter={setPosFilter}
           summary={summary}
+          ownerByAccount={ownerByAccount}
         />
       )}
 

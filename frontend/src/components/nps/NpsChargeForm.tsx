@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { apiJson, ApiError, type Shortfall } from "../../lib/api";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { accountsForHolding, field, labelCls, todayIstDate, type NpsAccount, type NpsHolding } from "./npsShared";
+import { accountNameWithOwner } from "../../lib/pan";
 
 export interface NpsChargeFormProps {
   accounts: NpsAccount[];
@@ -31,6 +32,10 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
     () => holdings.find((h) => String(h.instrument_id) === form.instrument_id),
     [holdings, form.instrument_id]
   );
+  const selectedAccount = useMemo(() => {
+    const matching = accountsForHolding(accounts, holding);
+    return matching.find((a) => String(a.id) === form.account_id) || matching[0];
+  }, [accounts, holding, form.account_id]);
   const submit = async (confirmShortfall: boolean) => {
     const matching = accountsForHolding(accounts, holding);
     const account = matching.find((a) => String(a.id) === form.account_id) || matching[0];
@@ -152,6 +157,14 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
           </button>
         </div>
       </div>
+      {selectedAccount && (
+        <p className="text-[11px] text-[var(--cv-ink-muted)]">
+          Account:{" "}
+          <span className="font-semibold text-[var(--cv-ink)]">
+            {accountNameWithOwner(selectedAccount.label, selectedAccount.owner_pan)}
+          </span>
+        </p>
+      )}
       <p className="text-[11px] text-[var(--cv-ink-muted)]">
         A charge (for example, a scheme charge taken by cancelling units) removes units without
         recording a sale or a taxable gain, and keeps their cost on the remaining units.

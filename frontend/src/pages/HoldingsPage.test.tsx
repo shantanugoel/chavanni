@@ -20,14 +20,26 @@ const holding = (id: number, name: string, gain: string) =>
     quality: exact,
   }) as unknown as HoldingDto;
 
-const page = (holdings: HoldingDto[]) => {
+const page = (
+  holdings: HoldingDto[],
+  {
+    lots = [],
+    events = [],
+    accounts = [],
+  }: {
+    lots?: components["schemas"]["LotDto"][];
+    events?: components["schemas"]["RecentEventDto"][];
+    accounts?: components["schemas"]["AccountDto"][];
+  } = {}
+) => {
   const done = vi.fn().mockResolvedValue(undefined);
   return render(
     <HoldingsPage
       holdings={holdings}
-      lots={[]}
-      events={[]}
+      lots={lots}
+      events={events}
       unmatchedSales={[]}
+      accounts={accounts}
       privacy={false}
       onSelectInstrument={vi.fn()}
       onOpenManualPanel={vi.fn()}
@@ -41,6 +53,58 @@ const page = (holdings: HoldingDto[]) => {
 };
 
 describe("HoldingsPage positions", () => {
+  it("shows the owner next to same-named accounts in open lots and ledger events", () => {
+    const lot = (lotId: number, accountId: number, ownerPan: string) =>
+      ({
+        lot_id: lotId,
+        account_id: accountId,
+        account_label: "Manual · HOME-1",
+        owner_pan: ownerPan,
+        instrument_id: 1,
+        instrument_name: "Winner Ltd",
+        isin: null,
+        kind: "equity",
+        acq_date: "2026/04/10",
+        event_type: "BUY",
+        original_units: "10",
+        remaining_units: "10",
+        unit_cost: "100",
+        remaining_cost: "1000",
+        remaining_fees: "0",
+        holding_days: 10,
+        term_status: "STCG",
+        market_value: "1200",
+        unrealized_gain: "200",
+        quality: exact,
+      }) as unknown as components["schemas"]["LotDto"];
+    const event = (id: number, ownerPan: string) =>
+      ({
+        id,
+        trade_date: "2026/04/10",
+        event_type: "BUY",
+        instrument_id: 1,
+        instrument_name: "Winner Ltd",
+        account_label: "Manual · HOME-1",
+        owner_pan: ownerPan,
+        quantity: "10",
+        price: "100",
+        amount: "1000",
+        fees: "0",
+        source_kind: "manual",
+        quality: exact,
+      }) as unknown as components["schemas"]["RecentEventDto"];
+    page([], {
+      lots: [lot(1, 1, "ABCDE1234F"), lot(2, 2, "QQQQQ1111Q")],
+      events: [event(1, "ABCDE1234F"), event(2, "QQQQQ1111Q")],
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Open lots/ }));
+    expect(screen.getByText("Manual · HOME-1 (••••••234F)")).toBeTruthy();
+    expect(screen.getByText("Manual · HOME-1 (••••••111Q)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Ledger events/ }));
+    expect(screen.getByText("Manual · HOME-1 (••••••234F)")).toBeTruthy();
+    expect(screen.getByText("Manual · HOME-1 (••••••111Q)")).toBeTruthy();
+  });
+
   it("keeps the chosen filter after a visit to another tab", () => {
     page([holding(1, "Winner Ltd", "200"), holding(2, "Loser Ltd", "-100")]);
     expect(screen.getAllByText("Winner Ltd").length).toBeGreaterThan(0);
