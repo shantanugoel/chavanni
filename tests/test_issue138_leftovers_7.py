@@ -812,6 +812,34 @@ def test_opening_balance_without_price_or_amount_is_not_a_free_gain(tmp_path: Pa
         w.conn.close()
 
 
+def test_tax_pack_names_sales_that_cost_unknown_rules_leave_out(tmp_path: Path) -> None:
+    from chavanni.core.analytics.income import compute_income
+    from chavanni.core.ingest.pipeline import commit_import, preview_import
+    from chavanni.core.tax.pack import build_tax_pack
+
+    w = World(tmp_path)
+    try:
+        raw = (
+            "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+            f"A,{PAN},equity,INE467B01029,TCS,TCS,OPENING_LOT,2024-06-01,10,,,\n"
+            f"A,{PAN},equity,INE467B01029,TCS,TCS,SELL,2025-08-01,10,3000,30000,0\n"
+        ).encode()
+        prev = preview_import(w.conn, raw, "zero-sale.csv")
+        commit_import(w.conn, w.cfg, prev, raw)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, FY, PAN, replay=rep)
+        income = compute_income(ledger, FY, pan=PAN, replay=rep)
+        pack = build_tax_pack(ledger=ledger, gains=gains, income=income)
+        assert pack.complete is False
+        assert any(
+            m.kind == "sale" and m.instrument_name == "TCS" and m.status == "needs_cost"
+            for m in pack.missing
+        )
+    finally:
+        w.conn.close()
+
+
 def test_segregated_units_keep_parent_date_and_cost_unknown_and_parent_cost_not_verified(
     tmp_path: Path,
 ) -> None:
