@@ -484,8 +484,8 @@ export function useInboxImport({
         const id = fileId(f);
         setStepText(
           files.length === 1
-            ? `Reading ${f.name} & matching folios…`
-            : `Previewing file ${i + 1} of ${files.length}: ${f.name}…`
+            ? `Reading ${maskPanText(f.name)} & matching folios…`
+            : `Previewing file ${i + 1} of ${files.length}: ${maskPanText(f.name)}…`
         );
         try {
           const fd = new FormData();
