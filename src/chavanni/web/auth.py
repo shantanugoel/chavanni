@@ -35,7 +35,7 @@ from webauthn.helpers.structs import (
 )
 
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.connect import write_tx
 from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, reserve_attempt
 
 SESSION_TTL = timedelta(days=7)
