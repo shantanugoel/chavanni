@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import test_import_undo_origins as undo
 import test_issue37_import_guidance as ig
 import test_issue150_account_person as t150
 import test_nps_review143c as nps
@@ -23,6 +24,7 @@ from chavanni.core.data_mode import (
 )
 from chavanni.core.db.connect import write_tx
 from chavanni.core.db.migrate import migrate
+from chavanni.core.ingest.pipeline import preview_import, reverse_import
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.tax.gains import realized_gains
 
@@ -286,3 +288,29 @@ def test_replace_two_scheme_changes_with_equal_out_rows_works(tmp_path: Path) ->
     for pair in partners.values():
         assert {p["event_type"] for p in pair} == {"TRANSFER_OUT", "TRANSFER_IN"}
     assert all(e["id"] in by_id for e in active)
+
+
+def test_replace_on_share_rows_takes_only_the_old_row_the_preview_names(tmp_path: Path) -> None:
+    """Two fills that both answer "replace #1" leave the day's other, unrelated buy alone."""
+    cfg, conn = undo._setup_ledger(tmp_path)
+    old = (
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,10,1600.00,\n"
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,5,1700.00,\n"
+    )
+    new = (
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,4,1600.00,\n"
+        b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,6,1600.00,\n"
+    )
+    undo._import(conn, cfg, undo.tradebook(old), "old.csv")
+    named = {
+        diff.conflicting_event_id
+        for diff in preview_import(conn, undo.tradebook(new), "new.csv").diff_events
+    }
+    assert len(named) == 1
+    new_id = undo._import(conn, cfg, undo.tradebook(new), "new.csv", resolution="replace_existing")
+    held = [int(Decimal(r["quantity"])) for r in undo._active(conn, undo.INFY)]
+    assert sorted(held) == [4, 5, 6]
+    reverse_import(conn, new_id)
+    held = [int(Decimal(r["quantity"])) for r in undo._active(conn, undo.INFY)]
+    assert sorted(held) == [5, 10]
+    conn.close()

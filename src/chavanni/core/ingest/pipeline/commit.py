@@ -813,11 +813,16 @@ def _import_transaction(
         if conflict_actions.get(diff.row_index) != "replace_existing":
             continue
         detail = diff.event.detail if isinstance(diff.event.detail, dict) else {}
+        if not detail.get("nps_scheme_change"):
+            # The old row the preview names, never another one: the user chose that row.
+            if diff.conflicting_event_id is not None:
+                replace_targets[diff.row_index] = int(diff.conflicting_event_id)
+            continue
         candidates = _replace_candidates(diff)
         if not candidates:
             continue
         target = int(diff.conflicting_event_id) if diff.conflicting_event_id in candidates else candidates[0]
-        if len(candidates) > 1 and detail.get("nps_scheme_change"):
+        if len(candidates) > 1:
             partner_ev = event_partners.get(id(diff.event))
             partner_diff = diff_by_event.get(id(partner_ev)) if partner_ev is not None else None
             partner_candidates: set[int] = set()
