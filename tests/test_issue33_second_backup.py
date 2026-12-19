@@ -307,3 +307,11 @@ def test_settings_lists_pre_migration_and_pre_restore_with_restore_commands(tmp_
     assert by_path[str(unverified_bundle)]["restore_command"] is None
     assert summary["raw_statements_count"] == 1
     assert summary["raw_statements_size_bytes"] == len(b"raw statement")
+
+
+def test_settings_mcp_command_names_the_project_folder(tmp_path: Path) -> None:
+    """The command people copy from Settings runs from the folder with pyproject.toml."""
+    command = _client(_cfg(tmp_path)).get("/api/settings/summary").json()["mcp_stdio_command"]
+    project = Path(__file__).resolve().parents[1]
+    assert (project / "pyproject.toml").is_file()
+    assert command == f"uv run --directory {project} chavanni mcp"

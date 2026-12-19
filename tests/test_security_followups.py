@@ -407,7 +407,7 @@ def test_parallel_wrong_recovery_keys_are_limited_before_the_slow_check(
 
     import httpx
 
-    from chavanni.web import app as app_module
+    from chavanni.web.routes import auth as auth_routes
 
     cfg, _conn, app = env
     calls = 0
@@ -420,7 +420,7 @@ def test_parallel_wrong_recovery_keys_are_limited_before_the_slow_check(
         time.sleep(0.25)
         return False
 
-    monkeypatch.setattr(app_module, "verify_recovery_key", slow_verify)
+    monkeypatch.setattr(auth_routes, "verify_recovery_key", slow_verify)
 
     async def hammer():  # noqa: ANN202
         transport = httpx.ASGITransport(app=app)

@@ -461,7 +461,7 @@ def test_an_unexplained_credit_says_the_cost_is_unknown_and_the_way_out_works(tm
 def test_the_words_for_bonus_units_say_they_were_added_at_zero_cost() -> None:
     """A bonus credit is never settled by trades, so an undo cannot reach this through the app;
     the words, and the way out they give (edit the row to enter a cost), are checked here."""
-    from chavanni.core.ingest.pipeline import _group_decision
+    from chavanni.core.ingest.pipeline.undo import _group_decision
 
     class _Commit:
         import_file_id = 7
@@ -479,7 +479,7 @@ def test_a_change_made_on_an_edit_that_was_not_done_again_goes_back_to_the_row_i
     on it then goes to the row that edit was made on, and back along the edits, as far as a row is
     there. An edit that was done and whose row is gone is not looked behind. No sequence of the
     app's actions reaches this by itself, so the replay's lookup is driven directly."""
-    import chavanni.core.ingest.pipeline as pl
+    import chavanni.core.ingest.pipeline.undo as pl
 
     cfg, conn = _setup_ledger(tmp_path)
     fid = _import(conn, cfg, zerodha(("INFY", INFY, "2025-12-01", "buy", "5", "1900.00", "T1")), "one.csv")

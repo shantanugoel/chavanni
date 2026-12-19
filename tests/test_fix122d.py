@@ -845,7 +845,7 @@ def test_cas_warnings_do_not_say_snapshots_only(tmp_path: Path) -> None:
 
 
 def test_preview_holding_change_sentences_are_clear() -> None:
-    from chavanni.core.ingest.pipeline import _change_sentence, _delta_words
+    from chavanni.core.ingest.pipeline.preview import _change_sentence, _delta_words
 
     assert _change_sentence(D(0), D(0)) == "Holdings unchanged."
     assert "Holdings:" not in _change_sentence(D(30), D(30))
