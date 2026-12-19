@@ -526,6 +526,7 @@ def get_gains(
                 stt=_s(r.stt) or "0.00",
                 term=r.term,
                 section=r.section,
+                tax_rate_pct=_s(r.tax_rate_pct, 1),
                 status=r.status,
                 quality_reasons=list(r.reasons),
                 quality_note=r.note,
@@ -607,6 +608,12 @@ def get_gains(
         ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
         estimate_note=rep.estimate_note,
         estimate_leaves_out=list(rep.estimate_leaves_out),
+        exemption_order_rule_ids=list(rep.exemption_order_rule_ids),
+        exemption_order_rules=[
+            TaxRuleDto(**item) for item in rules_payload(rep.exemption_order_rule_ids, rep.fy)
+        ],
+        exemption_order_rule_evidence=rep.exemption_order_rule_evidence,
+        exemption_order_note=rep.exemption_order_note,
         rules_disclaimer=RULES_DISCLAIMER,
         estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
         estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
@@ -684,12 +691,12 @@ def get_tax_harvest(
             sale_date=c.sale_date.isoformat(),
             price=harvest_decimal_text(c.price, 2),
             price_date=c.price_date.isoformat(),
-            sale_amount=f"{c.sale_amount:.2f}",
+            sale_amount=_s(c.sale_amount) or "0.00",
             units=harvest_decimal_text(c.units, 4),
-            short_term_gain=f"{c.short_term_gain:.2f}",
-            long_term_gain=f"{c.long_term_gain:.2f}",
-            total_gain=f"{c.total_gain:.2f}",
-            bonus_stripping_adjustment=f"{c.bonus_stripping_adjustment:.2f}",
+            short_term_gain=_s(c.short_term_gain) or "0.00",
+            long_term_gain=_s(c.long_term_gain) or "0.00",
+            total_gain=_s(c.total_gain) or "0.00",
+            bonus_stripping_adjustment=_s(c.bonus_stripping_adjustment) or "0.00",
             bonus_stripping_note=c.bonus_stripping_note,
             warnings=[
                 HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings
@@ -736,6 +743,13 @@ def get_tax_harvest(
         ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
         estimate_note=res.estimate_note,
         estimate_leaves_out=list(res.estimate_leaves_out),
+        exemption_order_rule_ids=list(res.exemption_order_rule_ids),
+        exemption_order_rules=[
+            TaxRuleDto(**item)
+            for item in rules_payload(res.exemption_order_rule_ids, res.fy)
+        ],
+        exemption_order_rule_evidence=res.exemption_order_rule_evidence,
+        exemption_order_note=res.exemption_order_note,
         rules_disclaimer=RULES_DISCLAIMER,
         stcg_realized=_s(res.stcg_realized) or "0.00",
         excluded_sales_count=res.excluded_sales_count,

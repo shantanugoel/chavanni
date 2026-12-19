@@ -1,0 +1,153 @@
+{
+  "id": "demerger-purchase-charges",
+  "title": "Demerger splits purchase charges 40% to resulting company and 60% retained",
+  "rules": [
+    "corporate-actions-and-transfers",
+    "section-112a-exemption",
+    "holding-periods"
+  ],
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "PARENT",
+        "kind": "equity",
+        "name": "Parent Industries Ltd",
+        "isin": "INE000A01043",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "NEWCO",
+        "kind": "equity",
+        "name": "Resulting Spinoff Ltd",
+        "isin": "INE000A01044",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2021-01-05",
+        "account": "demat",
+        "instrument": "PARENT",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "1000000.00",
+        "charges": "10000.00",
+        "stt": "1000.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2024-08-01",
+        "account": "demat",
+        "instrument": "NEWCO",
+        "type": "SELL",
+        "units": "500",
+        "amount": "1000000.00",
+        "charges": "0.00",
+        "stt": "1000.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2024-08-02",
+        "account": "demat",
+        "instrument": "PARENT",
+        "type": "SELL",
+        "units": "1000",
+        "amount": "1200000.00",
+        "charges": "0.00",
+        "stt": "1200.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": [
+      {
+        "id": "c1",
+        "instrument": "PARENT",
+        "kind": "DEMERGER",
+        "ex_date": "2024-02-01",
+        "record_date": null,
+        "allotment_date": null,
+        "ratio": "1:2",
+        "resulting_instrument": "NEWCO",
+        "cost_share_percent": "40"
+      }
+    ]
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "500",
+        "acquired": "2021-01-05",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "1000000.00",
+        "cost": "404000.00",
+        "gain": "596000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t3",
+        "units": "1000",
+        "acquired": "2021-01-05",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "1200000.00",
+        "cost": "606000.00",
+        "gain": "594000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "1190000.00",
+      "exemption_used": "125000.00",
+      "exemption_left": "0.00",
+      "estimated_tax": "133125.00"
+    }
+  },
+  "working": [
+    "Bought 1,000 PARENT shares on 2021-01-05 at ₹1,000.00 = ₹1000000.00 plus purchase charges ₹10000.00 (STT ₹1000.00 recorded separately and not used); total cost of acquisition with purchase charges = ₹1010000.00. Demerger c1: ex-date 2024-02-01, ratio 1:2 (new:old), resulting company NEWCO, cost share to resulting company 40%.",
+    "The cost of acquisition (including purchase charges, following s.49(2C)-(2D) and the cost rules in docs/tax-rules.md) is split in the same 40/60 share. NEWCO cost = ₹1010000.00 × 40 / 100 = ₹404000.00. PARENT cost falls by the same amount: ₹1010000.00 − ₹404000.00 = ₹606000.00. Units: 1,000 old × 1/2 = 500 NEWCO shares; PARENT 1,000 shares unchanged.",
+    "Sold 500 NEWCO shares on 2024-08-01 at ₹2,000.00 = ₹1000000.00; gain = ₹1000000.00 − ₹404000.00 = ₹596000.00. Sold 1,000 PARENT shares on 2024-08-02 at ₹1,200.00 = ₹1200000.00; gain = ₹1200000.00 − ₹606000.00 = ₹594000.00.",
+    "Both holdings include the old holding period from 2021-01-05, so both are held more than 12 months: LTCG s.112A at 12.5% after 23 July 2024.",
+    "Total LTCG = ₹596000.00 + ₹594000.00 = ₹1190000.00. Exemption used = lower of ₹1190000.00 and ₹1,25,000.00 = ₹125000.00; taxable gain = ₹1065000.00; tax = ₹1065000.00 × 12.5% = ₹133125.00.",
+    "If all purchase charges stayed with the old company, NEWCO cost would be ₹400000.00 (gain ₹600000.00) and PARENT cost ₹610000.00 (gain ₹590000.00). The total gain and tax would happen to be the same, but both rows' costs and gains would be wrong, so this example catches that error."
+  ],
+  "working_b": [
+    "c1: 1 NEWCO share for every 2 PARENT: 1000 x 1/2 = 500 NEWCO shares.",
+    "Purchase cost is 1000000.00 + purchase charges 10000.00 = 1010000.00. Cost share of NEWCO 40%: 1010000.00 x 40% = 404000.00; PARENT keeps 1010000.00 - 404000.00 = 606000.00. The purchase charges are split by the same 40/60 cost share.",
+    "NEWCO's holding period includes the time PARENT was held, so it starts on 2021-01-05.",
+    "t2: 500 of 500 units sold on 2024-08-01. Sale amount 1000000.00 x 500/500 = 1000000.00; less selling charges 0.00 x 500/500 = 0.00; net 1000000.00 - 0.00 = 1000000.00.",
+    "t2: cost of the 500 NEWCO shares 404000.00. STT 1000.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t2: held from 2021-01-05 to 2024-08-01; 12 months end on 2022-01-05; 2024-08-01 is after that, so held more than 12 months: long-term. Section 112A, transfer on or after 23 July 2024: 12.5%. Gain = 1000000.00 - 404000.00 = 596000.00.",
+    "t3: 1000 of 1000 units sold on 2024-08-02. Sale amount 1200000.00 x 1000/1000 = 1200000.00; less selling charges 0.00 x 1000/1000 = 0.00; net 1200000.00 - 0.00 = 1200000.00.",
+    "t3: cost of the 1000 PARENT shares after the demerger 606000.00. STT 1200.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost. Held from 2021-01-05 to 2024-08-02, more than 12 months: long-term; section 112A, 12.5%. Gain = 1200000.00 - 606000.00 = 594000.00.",
+    "112A gain at 12.5%: 1190000.00 - exemption 125000.00 = 1065000.00; tax 1065000.00 x 12.5% = 133125.00. Exemption used 125000.00, left 0.00. Estimated tax (no surcharge, cess or slab-rate tax) = 133125.00."
+  ]
+}

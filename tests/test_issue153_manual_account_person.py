@@ -792,8 +792,10 @@ def test_folio_number_of_several_own_accounts_is_chosen_from_the_list(
 ) -> None:
     """Fix check of PR #157: the entry went into the folio although a broker account held it."""
     cfg, conn = setup(tmp_path)
+    # An equity row under the same number makes the broker account; a mutual-fund CSV row with
+    # a folio number now goes to a folio account, the same as a hand entry.
     raw = chavanni(
-        equity_row(number, PAN, "10", "2024-04-10", kind="mutual_fund", isin=FUND_ISIN, ticker="",
+        equity_row(number, PAN, "10", "2024-04-10", kind="equity", isin=FUND_ISIN, ticker="",
                    name="Made Up Fund"),
     )
     import_file(conn, cfg, raw, "broker.csv", pan=PAN)

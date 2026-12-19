@@ -1,0 +1,161 @@
+{
+  "id": "annual-exemption-both-rates-fy-2024-25",
+  "title": "FY 2024-25: gains before and from 23 July, one ₹1.25 lakh exemption",
+  "rules": [
+    "section-112a-exemption",
+    "holding-periods"
+  ],
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "PRELOT",
+        "kind": "equity",
+        "name": "Pre July Ltd",
+        "isin": "INE000A01010",
+        "facts": {
+          "listed": true
+        }
+      },
+      {
+        "id": "POSTLOT",
+        "kind": "equity",
+        "name": "Post July Ltd",
+        "isin": "INE000A01011",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2022-01-10",
+        "account": "demat",
+        "instrument": "PRELOT",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2024-07-22",
+        "account": "demat",
+        "instrument": "PRELOT",
+        "type": "SELL",
+        "units": "100",
+        "amount": "250000.00",
+        "charges": "0.00",
+        "stt": "250.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2022-02-10",
+        "account": "demat",
+        "instrument": "POSTLOT",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "100.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2024-07-23",
+        "account": "demat",
+        "instrument": "POSTLOT",
+        "type": "SELL",
+        "units": "100",
+        "amount": "250000.00",
+        "charges": "0.00",
+        "stt": "250.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "100",
+        "acquired": "2022-01-10",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "250000.00",
+        "cost": "100000.00",
+        "gain": "150000.00",
+        "rate_percent": "10",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "t4",
+        "units": "100",
+        "acquired": "2022-02-10",
+        "bought_by": "t3",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "250000.00",
+        "cost": "100000.00",
+        "gain": "150000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "300000.00",
+      "exemption_used": "125000.00",
+      "exemption_left": "0.00",
+      "estimated_tax": "21250.00"
+    }
+  },
+  "working": [
+    "PRELOT: bought 100 × ₹1,000.00 = ₹100000.00; sold on 2024-07-22 at 100 × ₹2,500.00 = ₹250000.00; gain = ₹250000.00 − ₹100000.00 = ₹150000.00. Held over 12 months; sale before 23 July 2024: s.112A at 10%.",
+    "POSTLOT: bought 100 × ₹1,000.00 = ₹100000.00; sold on 2024-07-23 at 100 × ₹2,500.00 = ₹250000.00; gain = ₹250000.00 − ₹100000.00 = ₹150000.00. Held over 12 months; sale on/after 23 July 2024: s.112A at 12.5%.",
+    "Total s.112A gain = ₹150000.00 + ₹150000.00 = ₹300000.00. The FY 2024-25 exemption is ₹1,25,000 for the whole year, applied once to the total of gains before and after 23 July 2024 (not separately per sale).",
+    "Order across rate buckets is not prescribed by the Act (Unverified). Applying the exemption to the lower-rate 10% gain first: pre-23-July gain absorbs ₹125000.00 of exemption and post-23-July gain absorbs ₹0.00.",
+    "Taxable PRELOT = ₹150000.00 − ₹125000.00 = ₹25000.00; tax = ₹25000.00 × 10% = ₹2500.00.",
+    "Taxable POSTLOT = ₹150000.00 − ₹0.00 = ₹150000.00; tax = ₹150000.00 × 12.5% = ₹18750.00.",
+    "Total estimated tax = ₹2500.00 + ₹18750.00 = ₹21250.00. Using ₹1,00,000 exemption would give ₹23750.00; applying the exemption to the 12.5% gain first would give ₹18125.00."
+  ],
+  "working_b": [
+    "t2: 100 of 100 units sold on 2024-07-22. Sale amount 250000.00 x 100/100 = 250000.00; less selling charges 0.00 x 100/100 = 0.00; net 250000.00 - 0.00 = 250000.00.",
+    "t2: cost from t1 = 100000.00 x 100/100 = 100000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t2: STT 250.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t2: held from 2022-01-10 to 2024-07-22; 12 months end on 2023-01-10; 2024-07-22 is after that, so held more than 12 months: long-term.",
+    "t2: section 112A, transfer before 23 July 2024: 10%.",
+    "t2: gain = 250000.00 - 100000.00 = 150000.00.",
+    "t4: 100 of 100 units sold on 2024-07-23. Sale amount 250000.00 x 100/100 = 250000.00; less selling charges 0.00 x 100/100 = 0.00; net 250000.00 - 0.00 = 250000.00.",
+    "t4: cost from t3 = 100000.00 x 100/100 = 100000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 100000.00 + 0.00 = 100000.00.",
+    "t4: STT 250.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t4: held from 2022-02-10 to 2024-07-23; 12 months end on 2023-02-10; 2024-07-23 is after that, so held more than 12 months: long-term.",
+    "t4: section 112A, transfer on or after 23 July 2024: 12.5%.",
+    "t4: gain = 250000.00 - 100000.00 = 150000.00.",
+    "One 1,25,000.00 exemption covers the whole of FY 2024-25 (Verified). It is set against the 10% gain first, the reading that does not understate tax (this order is Unverified).",
+    "112A gain at 10%: 150000.00 - exemption 125000.00 = 25000.00; tax 25000.00 x 10% = 2500.00.",
+    "112A gain at 12.5%: 150000.00 - exemption 0.00 = 150000.00; tax 150000.00 x 12.5% = 18750.00.",
+    "Exemption for the year 125000.00: used 125000.00, left 125000.00 - 125000.00 = 0.00.",
+    "Estimated tax (no surcharge, cess or slab-rate tax) = 21250.00."
+  ]
+}

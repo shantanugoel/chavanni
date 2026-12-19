@@ -1,0 +1,107 @@
+{
+  "id": "hybrid-fund-with-70-percent-equity",
+  "title": "Aggressive hybrid fund sold in June 2025",
+  "rules": [
+    "equity-oriented-fund"
+  ],
+  "financial_year": "2025-26",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "folio",
+        "pan": "ABCDE1234F",
+        "kind": "mf_folio",
+        "institution": "Example Mutual Fund",
+        "number": "55501"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "HYB",
+        "kind": "mutual_fund",
+        "name": "Example Aggressive Hybrid Fund",
+        "isin": "INF000A01011",
+        "facts": {
+          "amfi_category": "Hybrid Scheme - Aggressive Hybrid Fund",
+          "domestic_listed_equity_percent": "70"
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2023-04-03",
+        "account": "folio",
+        "instrument": "HYB",
+        "type": "BUY",
+        "units": "1000",
+        "amount": "200000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2025-06-02",
+        "account": "folio",
+        "instrument": "HYB",
+        "type": "REDEMPTION",
+        "units": "1000",
+        "amount": "400000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t2",
+        "units": "1000",
+        "acquired": "2023-04-03",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "400000.00",
+        "cost": "200000.00",
+        "gain": "200000.00",
+        "rate_percent": "12.5",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "200000.00",
+      "exemption_used": "125000.00",
+      "exemption_left": "0.00",
+      "estimated_tax": "9375.00"
+    }
+  },
+  "working": [
+    "FY 2025-26: Income-tax Act, 1961, s.112A and s.2(42A).",
+    "Fund classification: HYB is a mutual fund with AMFI category Hybrid Scheme - Aggressive Hybrid Fund; its facts give 70% of total proceeds in domestic listed equity shares. The statutory test for an equity-oriented fund (s.112A Explanation (a)) needs at least 65%; 70% >= 65%, so HYB is an equity-oriented fund. The SEBI aggressive-hybrid band (65-80% equity) is only a hint and does not replace the tax test.",
+    "Buy t1 on 2023-04-03: cost = 200000.00 + 0.00 purchase charges = 200000.00 for 1000 units.",
+    "REDEMPTION t2 on 2025-06-02: sale amount = 400000.00 - 0.00 selling charges = 400000.00; STT 0.00 is not deducted. Gain = 400000.00 - 200000.00 = 200000.00.",
+    "Holding 2023-04-03 to 2025-06-02: more than 12 months (about 2 years 2 months). A unit of an equity-oriented fund is long-term after 12 months whether listed or not (s.2(42A)).",
+    "Transfer is on 2025-06-02 (FY 2025-26, after 23 July 2024): the s.112A rate is 12.5% and the annual exemption is 125000.00.",
+    "Exemption used = min(200000.00, 125000.00) = 125000.00; exemption left = 125000.00 - 125000.00 = 0.00; taxable 112A gain = 200000.00 - 125000.00 = 75000.00.",
+    "estimated_tax = 75000.00 x 12.5% = 9375.00 (without surcharge, cess, slab-rate tax or basic-exemption adjustment)."
+  ],
+  "working_b": [
+    "The fund has 70% in listed shares of domestic companies. An equity-oriented fund needs at least 65%, so it is equity-oriented (s.112A Explanation (a)(ii)). The percentage decides, not the category name.",
+    "With 70% in shares it can't have more than 65% in debt, so it is not a specified fund under s.50AA for FY 2025-26, though bought after 1 Apr 2023.",
+    "Bought 3 Apr 2023, sold 2 Jun 2025: more than 12 months, so long-term.",
+    "Gain: 400000.00 - 200000.00 = 200000.00.",
+    "No STT is recorded (0.00); the redemption is taken as chargeable to STT, so s.112A applies. STT would change no gain.",
+    "Exemption: 200000.00 - 125000.00 = 75000.00. Exemption left: 0.00.",
+    "Tax: 75000.00 x 12.5% = 9375.00.",
+    "Evidence: the definition, period, rate and exemption are Verified. Which year's average decides a fund's status is Unverified; the 70% is taken as the fund house's figure that applies to this sale."
+  ]
+}

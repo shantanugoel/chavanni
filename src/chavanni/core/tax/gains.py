@@ -65,6 +65,8 @@ from chavanni.core.tax.fund_class import (
 from chavanni.core.tax.rules import (
     ESTIMATE_OMISSION_ORDER,
     ESTIMATE_OMISSION_TEXTS,
+    EXEMPTION_ORDER_NOTE,
+    EXEMPTION_ORDER_RULE_ID,
     GRANDFATHERING_DATE,
     RULES_DISCLAIMER,
     SGB_MATURITY_UNKNOWN_NOTE,
@@ -159,6 +161,11 @@ def _note_with_guess(note: str | None, source: str) -> str | None:
     if note and "class is a guess" in note.lower():
         return note
     return f"{note} {GUESSED_NOTE}" if note else GUESSED_NOTE
+
+
+def _row_evidence(rule_ids: tuple[str, ...] | list[str]) -> str:
+    """Evidence of a row's cited rules; a row that cites no rule at all is not verified."""
+    return rule_evidence_for(rule_ids) or "unverified"
 
 
 SALE_PRICE_NOTE = (
@@ -267,6 +274,8 @@ class IncompleteGainRow:
     upper_limit: bool = False
     unsupported_note: str | None = None
     sale_price_note: str | None = None
+    # Known rate for the known term and section when only the cost is missing (issue #28).
+    tax_rate_pct: Decimal | None = None
     # Unknown-date units in the pool may have been sold first (issue #129).
     order_uncertain: bool = False
     order_source_event_id: int | None = None
@@ -342,6 +351,11 @@ class GainsReport:
     estimate_note: str | None = None
     # What the tax estimate leaves out, in order; only entries that can matter for this page (#23).
     estimate_leaves_out: tuple[str, ...] = ()
+    # FY 2024-25 exemption-order reading, attached to the exemption and estimated tax only when
+    # both rate sides have net taxable gains and the exemption does not cover everything.
+    exemption_order_rule_ids: tuple[str, ...] = ()
+    exemption_order_rule_evidence: str | None = None
+    exemption_order_note: str | None = None
 
     @property
     def totals_complete(self) -> bool:
@@ -460,6 +474,9 @@ class TaxHarvestReport:
     headroom_note: str | None = None
     year_note: str | None = None
     estimate_leaves_out: tuple[str, ...] = ()
+    exemption_order_rule_ids: tuple[str, ...] = ()
+    exemption_order_rule_evidence: str | None = None
+    exemption_order_note: str | None = None
 
     @property
     def totals_complete(self) -> bool:
@@ -605,6 +622,29 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
             "indexation before 23 July 2024, which the app does not apply; the figure is an "
             "unindexed upper limit where that is valid (docs/tax-rules.md#section-112-ltcg)."
         )
+    same_day_sales = {
+        r.sell_event_id
+        for r in rows
+        if r.term != "EXEMPT" and "speculative_same_day" in r.rule_ids
+    }
+    if same_day_sales:
+        m = len(same_day_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} whose lots "
+            "depend on same-day buy and sell matching (docs/tax-rules.md#intraday-speculative)."
+        )
+    undated_sales = {
+        r.sell_event_id
+        for r in rows
+        if r.term != "EXEMPT" and "holding_undated_units" in r.rule_ids
+    }
+    if undated_sales:
+        m = len(undated_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} whose units "
+            "depend on the order of older units with a missing purchase date "
+            "(docs/tax-rules.md#corporate-actions-and-transfers)."
+        )
     return " ".join(parts) if parts else None
 
 
@@ -674,10 +714,26 @@ class SetOff:
     # Slab-rate gain left after losses, in the loss order that leaves more of it. Its tax isn't in
     # the estimate (the slab is unknown), so the headroom checks it separately.
     slab_left: Decimal
+    # Net s.112A gain left after losses, by rate (10% and 12.5% in FY 2024-25).
+    ltcg_112a_by_rate: tuple[tuple[Decimal | None, Decimal], ...] = ()
 
     @property
     def total_tax(self) -> Decimal:
         return self.tax_111a + self.tax_112a + self.tax_112
+
+
+def exemption_order_applies(so: SetOff, limit: Decimal, fy: str) -> bool:
+    """True when the FY 2024-25 exemption allocation changes tax.
+
+    The order matters only when net s.112A gains remain at both 10% and 12.5% after loss set-off
+    and the single ₹1,25,000 exemption does not cover all of them.
+    """
+    if fy != "2024-25":
+        return False
+    by_rate = {rate: amount for rate, amount in so.ltcg_112a_by_rate if amount > ZERO}
+    low = by_rate.get(Decimal("10"), ZERO)
+    high = by_rate.get(Decimal("12.5"), ZERO)
+    return low > ZERO and high > ZERO and low + high > limit
 
 
 def _raw_groups(rows: list[RealizedGainRow]) -> dict[_Group, Decimal]:
@@ -763,7 +819,12 @@ def _set_off(groups: dict[_Group, Decimal], limit: Decimal) -> SetOff:
             after_losses += left[pool]
             tax_112a += (left[pool] - covered) * (pool[1] or ZERO) / HUNDRED
         slab_left = sum((g for (b, _), g in left.items() if b == "SLAB"), ZERO)
-        return SetOff(tax("111A"), tax_112a, tax("112"), after_losses, slab_left)
+        by_rate = tuple(
+            (pool[1], left[pool])
+            for pool in pools
+            if pool[0] == "112A" and left[pool] > ZERO
+        )
+        return SetOff(tax("111A"), tax_112a, tax("112"), after_losses, slab_left, by_rate)
 
     anything = (*_SHORT_TERM, *_LONG_TERM)
     short_first = run([(short_loss, anything), (long_loss, _LONG_TERM)])
@@ -977,6 +1038,64 @@ def realized_gains(
     rep = replay or replay_lots(ledger)
     events_by_id = {ev.id: ev for ev in ledger.events}
 
+    # A sale whose units are in doubt because of an undated units pool (issue #129) cites the
+    # rule for undated units; every slice of that sale does (including a known slice whose
+    # certainty follows from the same reading).
+    order_sale_ids = {
+        m.sell_event_id
+        for m in rep.closed_matches
+        if m.owner_pan == pan and m.order_uncertain
+    }
+    # A sale after a same-day buy/sell match of the same person's shares depends on that
+    # matching: the old lots are still there only because the same-day trade matched first.
+    # Same-day matching is not per account: one demat and one broker of a person are one FIFO
+    # queue, and an own transfer carries the lots. The dependence also carries through a saved
+    # merger/demerger (and a split with a new ISIN if the ids differ) in date order, old company
+    # to new company only, when the old share's first same-day day is on or before the ex-date.
+    first_speculative_day: dict[tuple[str, int], date] = {}
+    for sm in rep.speculative_matches:
+        if sm.owner_pan != pan:
+            continue
+        key = (pan, sm.instrument_id)
+        earlier = first_speculative_day.get(key)
+        if earlier is None or sm.trade_date < earlier:
+            first_speculative_day[key] = sm.trade_date
+    chained_speculative_day = dict(first_speculative_day)
+    actions: list[tuple[date, int, int, int]] = []
+    seen_actions: set[int] = set()
+    for actions_of_instrument in ledger.corporate_actions.values():
+        for ca in actions_of_instrument:
+            if ca.id in seen_actions:
+                continue
+            seen_actions.add(ca.id)
+            if (
+                ca.action_kind in ("MERGER", "DEMERGER", "SPLIT", "ISIN_CHANGE")
+                and ca.new_instrument_id is not None
+                and ca.instrument_id != ca.new_instrument_id
+            ):
+                actions.append((ca.ex_date, ca.id, ca.instrument_id, ca.new_instrument_id))
+    actions.sort()
+    # A circle of actions cannot loop forever: every write only lowers a day to an action's
+    # ex-date, so the fixed point is reached within a few passes over the saved actions.
+    for _ in range(len(actions) + 2):
+        changed = False
+        for ex_date, _aid, source_id, target_id in actions:
+            old_key = (pan, source_id)
+            old_day = chained_speculative_day.get(old_key)
+            if old_day is None or old_day > ex_date:
+                continue
+            new_key = (pan, target_id)
+            current = chained_speculative_day.get(new_key)
+            if current is None or ex_date < current:
+                chained_speculative_day[new_key] = ex_date
+                changed = True
+        if not changed:
+            break
+
+    def _same_day_matching_before(instrument_id: int, sell_date: date) -> bool:
+        first = chained_speculative_day.get((pan, instrument_id))
+        return first is not None and first <= sell_date
+
     # See docs/tax-rules.md#intraday-speculative (issue #16): speculative/intraday matches are
     # reported in their own section and never enter any capital-gains row or total below.
     speculative_all: list[SpeculativeGainRow] = []
@@ -1065,6 +1184,7 @@ def realized_gains(
                 note=NPS_TAX_NOTE,
                 cost_source="unknown",
                 assumptions=(NPS_TAX_NOTE,),
+                rule_evidence="unverified",
                 unsupported=True,
                 unsupported_note=NPS_TAX_NOTE,
             )
@@ -1102,6 +1222,12 @@ def realized_gains(
                 if missing
             )
             sp_rules_list = list(_transfer_rule_ids(m))
+            if m.sell_event_id in order_sale_ids and "holding_undated_units" not in sp_rules_list:
+                sp_rules_list.append("holding_undated_units")
+            if _same_day_matching_before(
+                m.instrument_id, m.sell_date
+            ) and "speculative_same_day" not in sp_rules_list:
+                sp_rules_list.append("speculative_same_day")
             if (
                 m.bonus_stripping_note
                 or m.bonus_stripping_loss_ignored > ZERO
@@ -1164,7 +1290,7 @@ def realized_gains(
                             ),
                         ),
                     ),
-                    rule_evidence=rule_evidence_for(sp_rule_ids),
+                    rule_evidence=_row_evidence(sp_rule_ids),
                     order_uncertain=m.order_uncertain,
                     order_source_event_id=m.order_source_event_id,
                 )
@@ -1214,6 +1340,16 @@ def realized_gains(
                 if rid not in incomplete_rule_ids_list:
                     incomplete_rule_ids_list.append(rid)
             if (
+                m.sell_event_id in order_sale_ids
+                and "holding_undated_units" not in incomplete_rule_ids_list
+            ):
+                incomplete_rule_ids_list.append("holding_undated_units")
+            if (
+                _same_day_matching_before(m.instrument_id, m.sell_date)
+                and "speculative_same_day" not in incomplete_rule_ids_list
+            ):
+                incomplete_rule_ids_list.append("speculative_same_day")
+            if (
                 m.bonus_stripping_note
                 or m.bonus_stripping_loss_ignored > ZERO
                 or m.bonus_stripping_adjustment > ZERO
@@ -1244,6 +1380,7 @@ def realized_gains(
                     stt=to_paisa(m.stt),
                     term=decision_terminal.term if decision_terminal else None,
                     section=decision_terminal.section if decision_terminal else None,
+                    tax_rate_pct=decision_terminal.rate_pct if decision_terminal else None,
                     possibly_112a=(
                         decision_terminal.section == "112A"
                         if decision_terminal
@@ -1275,7 +1412,7 @@ def realized_gains(
                             ),
                         ),
                     ),
-                    rule_evidence=rule_evidence_for(incomplete_rule_ids),
+                    rule_evidence=_row_evidence(incomplete_rule_ids),
                     unsupported=known_decision.unsupported if known_decision else False,
                     upper_limit=known_decision.upper_limit if known_decision else False,
                     unsupported_note=(
@@ -1370,7 +1507,7 @@ def realized_gains(
                             "The sale is left out of every total until the missing SGB details are entered.",
                         ),
                     ),
-                    rule_evidence=rule_evidence_for(
+                    rule_evidence=_row_evidence(
                         tuple(dict.fromkeys((*decision.rule_ids, *_transfer_rule_ids(m))))
                     ),
                     unsupported=decision.unsupported,
@@ -1414,6 +1551,16 @@ def realized_gains(
         for rid in _transfer_rule_ids(m):
             if rid not in row_rule_ids:
                 row_rule_ids.append(rid)
+        if (
+            m.sell_event_id in order_sale_ids
+            and "holding_undated_units" not in row_rule_ids
+        ):
+            row_rule_ids.append("holding_undated_units")
+        if (
+            _same_day_matching_before(m.instrument_id, m.sell_date)
+            and "speculative_same_day" not in row_rule_ids
+        ):
+            row_rule_ids.append("speculative_same_day")
         if (
             m.bonus_stripping_loss_ignored > ZERO
             or m.bonus_stripping_adjustment > ZERO
@@ -1473,7 +1620,7 @@ def realized_gains(
                 assumptions=_assumptions_for(
                     row_rule_ids_tuple, row_cost_source, cost_assumption=cost_assumption
                 ),
-                rule_evidence=rule_evidence_for(row_rule_ids_tuple),
+                rule_evidence=_row_evidence(row_rule_ids_tuple),
                 unsupported=decision.unsupported,
                 upper_limit=decision.upper_limit,
                 unsupported_note=decision.unsupported_note,
@@ -1558,6 +1705,7 @@ def realized_gains(
                 note=UNMATCHED_SALE_NOTE,
                 cost_source="unknown",
                 assumptions=("No earlier purchase is on record, so no gain is worked out.",),
+                rule_evidence="unverified",
             )
         )
 
@@ -1605,6 +1753,9 @@ def realized_gains(
     taxable_112a = so.ltcg_112a_after_losses - exemption_used
     headroom = ltcg_112a_headroom(rows, limit, ltcg_112a_rate(fy))
     est_stcg_111a, est_ltcg_112a, est_ltcg_112 = (to_paisa(so.tax_111a), to_paisa(so.tax_112a), to_paisa(so.tax_112))
+    exemption_order = exemption_order_applies(so, limit, fy)
+    exemption_order_ids = (EXEMPTION_ORDER_RULE_ID,) if exemption_order else ()
+    exemption_order_note = EXEMPTION_ORDER_NOTE if exemption_order else None
     omission_ids = _omission_ids_for(
         rows,
         speculative_all,
@@ -1665,6 +1816,9 @@ def realized_gains(
         guessed_class_count=sum(1 for r in rows if r.basis_source == SOURCE_GUESS),
         estimate_note=_estimate_note(rows, fy),
         estimate_leaves_out=estimate_leaves_out(omission_ids),
+        exemption_order_rule_ids=exemption_order_ids,
+        exemption_order_rule_evidence=rule_evidence_for(exemption_order_ids),
+        exemption_order_note=exemption_order_note,
     )
 
 
@@ -1696,7 +1850,7 @@ def _row_status(r: RealizedGainRow) -> str:
         return status
     if r.basis_source == SOURCE_GUESS:
         return "Complete" + _GUESSED_STATUS
-    if unverified_rule_note(r.rule_note) is not None:
+    if unverified_rule_note(r.rule_note) is not None or r.rule_evidence == "unverified":
         return "Complete, not verified"
     return "Complete, unsupported" if r.unsupported else "Complete"
 
@@ -1848,6 +2002,9 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
         writer.writerow(["# Estimate leaves out:"])
         for item in report.estimate_leaves_out:
             writer.writerow([f"# - {item}"])
+    if report.exemption_order_note:
+        writer.writerow(["# Exemption and estimated tax (FY 2024-25):"])
+        writer.writerow([f"# {report.exemption_order_note}"])
     writer.writerow([f"# {RULES_DISCLAIMER}"])
     return buf.getvalue()
 
@@ -3222,6 +3379,9 @@ def tax_harvesting(
         estimate_note=gains.estimate_note,
         headroom_note=headroom_note,
         year_note=year_note,
+        exemption_order_rule_ids=gains.exemption_order_rule_ids,
+        exemption_order_rule_evidence=gains.exemption_order_rule_evidence,
+        exemption_order_note=gains.exemption_order_note,
     )
     if not is_current:
         return base_report
@@ -3751,7 +3911,7 @@ def tax_harvesting(
                 for r in rows
             ),
             rule_ids=tuple(rule_ids),
-            rule_evidence=rule_evidence_for(tuple(rule_ids)),
+            rule_evidence=_row_evidence(tuple(rule_ids)),
             assumptions=tuple(assumptions),
             section_labels=tuple(section_labels),
         )
@@ -4047,6 +4207,9 @@ def tax_harvesting(
         headroom_note=headroom_note,
         year_note=year_note,
         estimate_leaves_out=gains.estimate_leaves_out,
+        exemption_order_rule_ids=gains.exemption_order_rule_ids,
+        exemption_order_rule_evidence=gains.exemption_order_rule_evidence,
+        exemption_order_note=gains.exemption_order_note,
     )
 
 

@@ -1,0 +1,152 @@
+{
+  "id": "same-day-buy-sell-beside-old-holding",
+  "title": "Same-day buy and sell matched as speculative beside long-held shares",
+  "rules": [
+    "intraday-speculative",
+    "corporate-actions-and-transfers",
+    "section-112a-exemption",
+    "holding-periods"
+  ],
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "SAMEOLD",
+        "kind": "equity",
+        "name": "Same Day Ltd",
+        "isin": "INE000A01027",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "t1",
+        "date": "2020-01-15",
+        "account": "demat",
+        "instrument": "SAMEOLD",
+        "type": "BUY",
+        "units": "100",
+        "amount": "50000.00",
+        "charges": "0.00",
+        "stt": "50.00",
+        "facts": {}
+      },
+      {
+        "id": "t2",
+        "date": "2024-08-01",
+        "account": "demat",
+        "instrument": "SAMEOLD",
+        "type": "BUY",
+        "units": "20",
+        "amount": "20000.00",
+        "charges": "0.00",
+        "stt": "20.00",
+        "facts": {}
+      },
+      {
+        "id": "t3",
+        "date": "2024-08-01",
+        "account": "demat",
+        "instrument": "SAMEOLD",
+        "type": "SELL",
+        "units": "20",
+        "amount": "24000.00",
+        "charges": "0.00",
+        "stt": "24.00",
+        "facts": {}
+      },
+      {
+        "id": "t4",
+        "date": "2024-08-02",
+        "account": "demat",
+        "instrument": "SAMEOLD",
+        "type": "SELL",
+        "units": "100",
+        "amount": "200000.00",
+        "charges": "0.00",
+        "stt": "200.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "t3",
+        "units": "20",
+        "acquired": "2024-08-01",
+        "bought_by": "t2",
+        "term": "SPECULATIVE",
+        "section": null,
+        "sale_amount": "24000.00",
+        "cost": "20000.00",
+        "gain": "4000.00",
+        "rate_percent": null,
+        "evidence": "Unverified"
+      },
+      {
+        "sale": "t4",
+        "units": "100",
+        "acquired": "2020-01-15",
+        "bought_by": "t1",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "200000.00",
+        "cost": "50000.00",
+        "gain": "150000.00",
+        "rate_percent": "12.5",
+        "evidence": "Unverified"
+      }
+    ],
+    "totals": {
+      "speculative": "4000.00",
+      "ltcg_112a": "150000.00",
+      "exemption_used": "125000.00",
+      "exemption_left": "0.00",
+      "estimated_tax": "3125.00"
+    }
+  },
+  "working": [
+    "Bought 100 SAMEOLD shares on 2020-01-15 at ₹500.00 = ₹50000.00 (STT recorded separately and not used). On 2024-08-01 bought 20 shares at ₹1,000.00 = ₹20000.00 and sold 20 shares at ₹1,200.00 = ₹24000.00 in the same account.",
+    "Same-day matching rule (Unverified): same-day buy and sell of the same share in the same account (20 units bought t2, 20 units sold t3) are matched first as a speculative transaction. Speculative profit = ₹24000.00 − ₹20000.00 = ₹4000.00, taxed at slab rates as business income (not in estimated_tax); only the net delivered quantity is matched FIFO against older lots.",
+    "Next day 2024-08-02: sold 100 shares at ₹2,000.00 = ₹200000.00. Because the same-day 20 shares were matched together, the old 2020 lot of 100 shares is still intact and sold here: cost ₹50000.00, gain = ₹200000.00 − ₹50000.00 = ₹150000.00. Held from 2020-01-15, more than 12 months: LTCG s.112A at 12.5%.",
+    "Exemption used = lower of ₹150000.00 and ₹1,25,000.00 = ₹125000.00; taxable gain = ₹150000.00 − ₹125000.00 = ₹25000.00; estimated tax = ₹25000.00 × 12.5% = ₹3125.00.",
+    "Totals: speculative ₹4000.00; ltcg_112a ₹150000.00; exemption used ₹125000.00; estimated tax ₹3125.00. If same-day matching were ignored and FIFO applied to the 2020 lot, the same-day sale would take 20 old shares at cost ₹10000.00, gain ₹14000.00, and the next day's sale would mix 80 old and 20 new shares, changing both the speculative and LTCG figures."
+  ],
+  "working_b": [
+    "On 2024-08-01, 20 bought and 20 sold in the same account: matched with each other first, speculation business income, not a capital gain (Unverified matching). Net delivered 20 - 20 = 0, so the old 100 shares are untouched.",
+    "t3: 20 of 20 units sold on 2024-08-01. Sale amount 24000.00 x 20/20 = 24000.00; less selling charges 0.00 x 20/20 = 0.00; net 24000.00 - 0.00 = 24000.00.",
+    "t3: cost from t2 = 20000.00 x 20/20 = 20000.00, plus purchase charges 0.00 x 20/20 = 0.00; cost 20000.00 + 0.00 = 20000.00.",
+    "t3: STT 24.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t3: gain = 24000.00 - 20000.00 = 4000.00.",
+    "t4: 100 of 100 units sold on 2024-08-02. Sale amount 200000.00 x 100/100 = 200000.00; less selling charges 0.00 x 100/100 = 0.00; net 200000.00 - 0.00 = 200000.00.",
+    "t4: cost from t1 = 50000.00 x 100/100 = 50000.00, plus purchase charges 0.00 x 100/100 = 0.00; cost 50000.00 + 0.00 = 50000.00.",
+    "t4: STT 200.00 is not deducted from the sale amount, and STT on the purchase is not added to the cost.",
+    "t4: held from 2020-01-15 to 2024-08-02; 12 months end on 2021-01-15; 2024-08-02 is after that, so held more than 12 months: long-term.",
+    "t4: section 112A, transfer on or after 23 July 2024: 12.5%.",
+    "t4: gain = 200000.00 - 50000.00 = 150000.00.",
+    "t4 is marked Unverified too, because its lots depend on the same-day matching.",
+    "112A gain at 12.5%: 150000.00 - exemption 125000.00 = 25000.00; tax 25000.00 x 12.5% = 3125.00.",
+    "Exemption for the year 125000.00: used 125000.00, left 125000.00 - 125000.00 = 0.00.",
+    "Slab-rate tax is not part of estimated_tax.",
+    "Estimated tax (no surcharge, cess or slab-rate tax) = 3125.00."
+  ]
+}

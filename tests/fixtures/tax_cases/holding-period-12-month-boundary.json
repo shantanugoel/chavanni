@@ -1,0 +1,202 @@
+{
+  "id": "holding-period-12-month-boundary",
+  "title": "Three sales of listed shares in July 2024",
+  "rules": [
+    "holding-periods"
+  ],
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "demat",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201"
+      },
+      {
+        "id": "demat2",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "NSDL",
+        "number": "1202"
+      },
+      {
+        "id": "demat3",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1203"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "INFY",
+        "kind": "equity",
+        "name": "Infosys",
+        "isin": "INE009A01021",
+        "facts": {
+          "listed": true
+        }
+      }
+    ],
+    "transactions": [
+      {
+        "id": "b1",
+        "date": "2023-07-17",
+        "account": "demat",
+        "instrument": "INFY",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "b2",
+        "date": "2023-07-17",
+        "account": "demat2",
+        "instrument": "INFY",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "b3",
+        "date": "2023-07-17",
+        "account": "demat3",
+        "instrument": "INFY",
+        "type": "BUY",
+        "units": "100",
+        "amount": "100000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "s1",
+        "date": "2024-07-16",
+        "account": "demat",
+        "instrument": "INFY",
+        "type": "SELL",
+        "units": "100",
+        "amount": "400000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "s2",
+        "date": "2024-07-17",
+        "account": "demat2",
+        "instrument": "INFY",
+        "type": "SELL",
+        "units": "100",
+        "amount": "400000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      },
+      {
+        "id": "s3",
+        "date": "2024-07-18",
+        "account": "demat3",
+        "instrument": "INFY",
+        "type": "SELL",
+        "units": "100",
+        "amount": "400000.00",
+        "charges": "0.00",
+        "stt": "0.00",
+        "facts": {}
+      }
+    ],
+    "corporate_actions": []
+  },
+  "expected": {
+    "rows": [
+      {
+        "sale": "s1",
+        "units": "100",
+        "acquired": "2023-07-17",
+        "bought_by": "b1",
+        "term": "STCG",
+        "section": "111A",
+        "sale_amount": "400000.00",
+        "cost": "100000.00",
+        "gain": "300000.00",
+        "rate_percent": "15",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "s2",
+        "units": "100",
+        "acquired": "2023-07-17",
+        "bought_by": "b2",
+        "term": "STCG",
+        "section": "111A",
+        "sale_amount": "400000.00",
+        "cost": "100000.00",
+        "gain": "300000.00",
+        "rate_percent": "15",
+        "evidence": "Verified"
+      },
+      {
+        "sale": "s3",
+        "units": "100",
+        "acquired": "2023-07-17",
+        "bought_by": "b3",
+        "term": "LTCG",
+        "section": "112A",
+        "sale_amount": "400000.00",
+        "cost": "100000.00",
+        "gain": "300000.00",
+        "rate_percent": "10",
+        "evidence": "Verified"
+      }
+    ],
+    "totals": {
+      "ltcg_112a": "300000.00",
+      "stcg_111a": "600000.00",
+      "exemption_used": "125000.00",
+      "exemption_left": "0.00",
+      "estimated_tax": "107500.00"
+    }
+  },
+  "working": [
+    "FY 2024-25: Income-tax Act, 1961. Trade (contract-note) date is the acquisition and sale date (C704); FIFO is per demat account (s.45(2A); C768) and each account holds only its own single lot, so no cross-account FIFO arises.",
+    "s1: demat bought b1 on 2023-07-17 for 100 units: cost = 100000.00 + 0.00 purchase charges = 100000.00. Sold s1 on 2024-07-16: sale amount = 400000.00 - 0.00 selling charges = 400000.00; STT 0.00 is not deducted. Gain = 400000.00 - 100000.00 = 300000.00.",
+    "Holding 2023-07-17 to 2024-07-16: 17 July 2023 to 16 July 2024 is less than 12 months (one day before the 12-month anniversary), so not long-term: STCG under s.111A. Transfer is before 23 July 2024, so the s.111A rate is 15%.",
+    "s2: demat2 bought b2 on 2023-07-17 for 100 units: cost = 100000.00 + 0.00 = 100000.00. Sold s2 on 2024-07-17: sale amount = 400000.00 - 0.00 = 400000.00; STT 0.00 is not deducted. Gain = 400000.00 - 100000.00 = 300000.00.",
+    "Holding 2023-07-17 to 2024-07-17: exactly 12 months; an asset is long-term only if held MORE than 12 months, so STCG under s.111A at 15% (before 23 July 2024).",
+    "s3: demat3 bought b3 on 2023-07-17 for 100 units: cost = 100000.00 + 0.00 = 100000.00. Sold s3 on 2024-07-18: sale amount = 400000.00 - 0.00 = 400000.00; STT 0.00 is not deducted. Gain = 400000.00 - 100000.00 = 300000.00.",
+    "Holding 2023-07-17 to 2024-07-18: 12 months and 1 day, more than 12 months, so LTCG under s.112A. Transfer is on or after 1 April 2024 and before 23 July 2024, so the s.112A rate is 10% with the FY 2024-25 exemption of 125000.00 (the same aggregate limit applies to transfers before and after 23 July in FY 2024-25).",
+    "Totals before exemption: stcg_111a = 300000.00 + 300000.00 = 600000.00; ltcg_112a = 300000.00.",
+    "Exemption used against 112A gain = min(300000.00, 125000.00) = 125000.00; exemption left = 125000.00 - 125000.00 = 0.00.",
+    "STCG 111A tax = 600000.00 x 15% = 90000.00. 112A taxable gain = 300000.00 - 125000.00 = 175000.00; tax = 175000.00 x 10% = 17500.00.",
+    "estimated_tax = 90000.00 + 17500.00 = 107500.00 (no surcharge, cess, basic-exemption adjustment or slab-rate tax)."
+  ],
+  "working_b": [
+    "FIFO runs per demat account, so each sale uses the purchase in its own account.",
+    "A listed share is long-term only if held MORE than 12 months, counted from the purchase trade date to the sale trade date. Twelve months from 17 Jul 2023 end on 17 Jul 2024.",
+    "s1, 16 Jul 2024: one day less than 12 months, short-term.",
+    "s2, 17 Jul 2024: exactly 12 months, which is not more than 12 months, so short-term.",
+    "s3, 18 Jul 2024: 12 months and one day, long-term.",
+    "Gain on each sale: 400000.00 - 100000.00 = 300000.00.",
+    "All three sales are before 23 Jul 2024: 15% short-term (s.111A) and 10% long-term (s.112A).",
+    "No STT is recorded (0.00). The shares are listed and the sale is taken as an exchange sale chargeable to STT, so the listed-equity sections apply. STT would change no gain.",
+    "Short-term: 300000.00 + 300000.00 = 600000.00; x 15% = 90000.00.",
+    "Long-term: the exemption for the whole of FY 2024-25 is 1,25,000, also for sales before 23 Jul 2024. 300000.00 - 125000.00 = 175000.00; x 10% = 17500.00. Exemption left: 0.00.",
+    "Estimated tax: 90000.00 + 17500.00 = 107500.00.",
+    "Evidence: periods, rates and exemption are Verified. The open point on how much of the exemption goes to 10% or 12.5% gains doesn't matter, because there is no 12.5% gain."
+  ]
+}

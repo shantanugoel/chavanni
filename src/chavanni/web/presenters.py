@@ -19,6 +19,7 @@ from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
     fy_bounds,
     open_lot_tax_context,
+    provident_valuation_note,
     scheme_class_on,
 )
 from chavanni.core.ledger.models import (
@@ -47,6 +48,7 @@ from chavanni.core.ledger.quality import (
     statement_display_amount,
 )
 from chavanni.core.pans import pan_for_id, pan_ids
+from chavanni.core.rounding import to_paisa
 from chavanni.core.settings import (
     get_app_settings,
 )
@@ -342,7 +344,8 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
         return f"{v:.4f}"
     if places == 1:
         return f"{v:.1f}"
-    return f"{v:.2f}"
+    # Money on every screen uses the same paisa rounding as tax and holdings.
+    return f"{to_paisa(v):.2f}"
 
 
 def _pan_id_for(ledger: Ledger, pan: str | None) -> str | None:
@@ -417,7 +420,11 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
         "quality_reasons": [] if is_nps_change else list(facts.reasons),
-        "quality_note": None if is_nps_change else facts.note,
+        "quality_note": (
+            None
+            if is_nps_change
+            else (facts.note or provident_valuation_note(ledger, ev))
+        ),
         "quality": quality_payload(event_quality(ledger, ev, pan_id=pan_id)),
     }
 
