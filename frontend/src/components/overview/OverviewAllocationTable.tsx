@@ -9,13 +9,12 @@ type OverviewResponse = components["schemas"]["OverviewResponse"];
 export const OverviewAllocationTable: React.FC<{
   data: OverviewResponse;
   privacy: boolean;
-  themeKey: string;
-}> = ({ data, privacy, themeKey }) => {
-  const assetPalette = overviewPalette(themeKey);
+}> = ({ data, privacy }) => {
+  const assetPalette = overviewPalette();
   return (
           <section className="space-y-2">
             <h2 className="text-[15px] font-semibold tracking-tight">Asset allocation summary</h2>
-            <div className="cv-card overflow-x-auto">
+            <div className="cv-card overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>

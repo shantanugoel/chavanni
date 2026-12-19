@@ -82,7 +82,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           <OverviewAllocation data={data} privacy={privacy} themeKey={themeKey} />
           <OverviewTopHoldings data={data} privacy={privacy} themeKey={themeKey} onNavigate={onNavigate} />
           <OverviewMovers data={data} privacy={privacy} onNavigate={onNavigate} />
-          <OverviewAllocationTable data={data} privacy={privacy} themeKey={themeKey} />
+          <OverviewAllocationTable data={data} privacy={privacy} />
           <OverviewRecentActivity data={data} privacy={privacy} onNavigate={onNavigate} />
         </div>
         <OverviewMarginNotes

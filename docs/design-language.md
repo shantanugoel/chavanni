@@ -23,11 +23,12 @@ Tokens live in `frontend/src/styles/theme.css` as CSS custom properties (`--cv-*
 | `--cv-surface-raised` / `--cv-surface-sunken` | `#ffffff` / `#eeebe2` | `#171b1b` / `#121515` | Cards, panels, table headers |
 | `--cv-ink` / `--cv-ink-muted` | `#161816` / `#5f625d` | `#f0ede6` / `#929792` | Primary text & muted labels |
 | `--cv-rule` / `--cv-rule-strong` | `#e4dfd4` / `#cbc4b6` | `#252b2b` / `#374040` | Ledger rules & borders |
-| `--cv-accent` / `--cv-gold` | `#0f5c4d` / `#a97524` | `#38b296` / `#dfa74b` | Primary actions, focus, secondary series |
+| `--cv-accent` / `--cv-gold` | `#0f5c4d` / `#875917` | `#38b296` / `#dfa74b` | Primary actions, focus, secondary series |
 | `--cv-gain` / `--cv-loss` | `#136f4a` / `#b83b2e` | `#4cc990` / `#ee7b70` | Positive/negative deltas (always with `▲`/`▼`) |
-| `--cv-warning` / `--cv-error` | `#a86207` / `#b3261e` | `#eab052` / `#f28b82` | Stale chips, conflicts, validation errors |
+| `--cv-warning` / `--cv-error` | `#945604` / `#b3261e` | `#eab052` / `#f28b82` | Stale chips, conflicts, validation errors |
 | `--cv-warning-ink` / `--cv-error-ink` | `#ffffff` / `#ffffff` | `#161816` / `#161816` | Text on `--cv-warning` / `--cv-error` fills (passes WCAG AA 4.5:1 in both themes) |
 
+- **Chart palette:** `--cv-chart-1` … `--cv-chart-6` and `--cv-chart-area-from` / `--cv-chart-area-to` in `theme.css` are the only chart series colours, with a light and dark set chosen for contrast on both surfaces.
 - **Self-hosted fonts (no CDN):** `@fontsource/inter` (global UI and `tabular-nums` numbers), `@fontsource/source-serif-4` (Overview lead sentence), and `@fontsource/ibm-plex-mono` (ISINs, folios, PANs, recovery keys, keyboard badges), using weights `400` and `600` only.
 - **Motion:** Short transitions (110–200ms ease-out) for hover states and the slide-over panel; disabled under `prefers-reduced-motion`. Numbers never animate.
 

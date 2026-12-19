@@ -20,14 +20,14 @@
   --cv-accent-hover: #0b473b;
   --cv-accent-ink: #ffffff;
   --cv-accent-soft: #e6f2ef;
-  --cv-gold: #a97524;
+  --cv-gold: #875917;
   --cv-gold-soft: #fbf3e4;
   --cv-gain: #136f4a;
   --cv-gain-soft: #e7f5ee;
   --cv-loss: #b83b2e;
   --cv-loss-soft: #fceeed;
   --cv-loss-ink: #ffffff;
-  --cv-warning: #a86207;
+  --cv-warning: #945604;
   --cv-warning-ink: #ffffff;
   --cv-warning-soft: #fef4e4;
   --cv-error: #b3261e;
@@ -35,6 +35,15 @@
   --cv-error-soft: #fdeceb;
   --cv-shadow-card: 0 1px 3px rgba(22, 24, 22, 0.04), 0 1px 2px rgba(22, 24, 22, 0.02);
   --cv-shadow-raised: 0 10px 30px -6px rgba(22, 24, 22, 0.12), 0 2px 8px -2px rgba(22, 24, 22, 0.06);
+  /* Chart series and area fill tokens (read by charts/theme.ts, readable on light surfaces). */
+  --cv-chart-1: #0f5c4d;
+  --cv-chart-2: #875917;
+  --cv-chart-3: #3b6588;
+  --cv-chart-4: #9e4a3d;
+  --cv-chart-5: #2c7c7b;
+  --cv-chart-6: #6e558a;
+  --cv-chart-area-from: rgba(15, 92, 77, 0.16);
+  --cv-chart-area-to: rgba(15, 92, 77, 0);
 }
 
 :root[data-theme="dark"] {
@@ -66,9 +75,29 @@
   --cv-error-soft: #311918;
   --cv-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
   --cv-shadow-raised: 0 14px 36px -6px rgba(0, 0, 0, 0.65), 0 2px 10px -2px rgba(0, 0, 0, 0.4);
+  --cv-chart-1: #38b296;
+  --cv-chart-2: #dfa74b;
+  --cv-chart-3: #6fa0c9;
+  --cv-chart-4: #e07a6d;
+  --cv-chart-5: #4fc0be;
+  --cv-chart-6: #a58cd1;
+  --cv-chart-area-from: rgba(56, 178, 150, 0.22);
+  --cv-chart-area-to: rgba(56, 178, 150, 0);
 }
 
 @layer base {
+  html {
+    /* Keep keyboard focus clear of the fixed top bar and, on phones, the bottom navigation. */
+    scroll-padding-top: 96px;
+    scroll-padding-bottom: 20px;
+  }
+
+  @media (max-width: 767px) {
+    html {
+      scroll-padding-bottom: 76px;
+    }
+  }
+
   html,
   body {
     background-color: var(--cv-surface);
@@ -224,8 +253,21 @@
 .cv-sticky-col {
   position: sticky;
   left: 0;
-  background-color: inherit;
+  background-color: var(--cv-surface-raised);
   z-index: 2;
+  box-shadow: inset -1px 0 0 var(--cv-rule);
+}
+
+.cv-ledger-table tbody tr:hover .cv-sticky-col {
+  background-color: var(--cv-surface-sunken);
+}
+
+.cv-ledger-table tbody tr[data-selected="true"] .cv-sticky-col {
+  background-color: var(--cv-accent-soft);
+}
+
+.cv-ledger-table tfoot .cv-sticky-col {
+  background-color: var(--cv-surface-sunken);
 }
 
 .cv-ledger-table th.cv-sticky-col {

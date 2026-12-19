@@ -175,6 +175,7 @@ export const SettingsMcpTab: React.FC<{
                   <label key={p.pan_id} className="inline-flex items-center gap-1.5">
                     <input
                       type="checkbox"
+                      className="h-6 w-6 shrink-0"
                       checked={tokenPanIds.includes(p.pan_id)}
                       onChange={(e) =>
                         setTokenPanIds((prev) =>
@@ -235,7 +236,7 @@ export const SettingsMcpTab: React.FC<{
               </div>
             )}
 
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>

@@ -110,7 +110,7 @@ export const InboxPreviewItem: React.FC<{
                                   Nothing changes in your holdings.
                                 </div>
                               ) : prev.reread.holding_changes.length > 0 ? (
-                                <div className="overflow-x-auto">
+                                <div className="overflow-x-auto" tabIndex={0}>
                                   <table className="cv-ledger-table">
                                     <thead>
                                       <tr>
@@ -205,7 +205,7 @@ export const InboxPreviewItem: React.FC<{
                                     onClick={() =>
                                       setDiffFilter((p) => ({ ...p, [item.id]: fid }))
                                     }
-                                    className={`whitespace-nowrap px-2 py-0.5 rounded-[4px] ${
+                                    className={`inline-flex items-center justify-center whitespace-nowrap min-h-6 px-2 py-0.5 rounded-[4px] ${
                                       activeDiffFilter === fid
                                         ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
                                         : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
@@ -247,7 +247,7 @@ export const InboxPreviewItem: React.FC<{
                                             depositoryAnswers: { [g.group_key]: e.target.value },
                                           })
                                         }
-                                        className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
+                                        className="min-h-6 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
                                       >
                                         <option value="">Choose…</option>
                                         <option value="add">
@@ -306,7 +306,7 @@ export const InboxPreviewItem: React.FC<{
                                 </div>
                               )}
 
-                              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto max-h-[340px]">
+                              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto max-h-[340px]" tabIndex={0}>
                                 <table className="cv-ledger-table">
                                   <thead>
                                     <tr>
@@ -387,7 +387,7 @@ export const InboxPreviewItem: React.FC<{
                                                     conflictResolutions: { [rowIdx]: e.target.value },
                                                   })
                                                 }
-                                                className="mt-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface)] text-[11px] text-[var(--cv-ink)]"
+                                                className="mt-1 min-h-6 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface)] text-[11px] text-[var(--cv-ink)]"
                                               >
                                                 <option value="skip">
                                                   {d.skipped_before

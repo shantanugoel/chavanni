@@ -70,7 +70,7 @@ export const SettingsSystemTab: React.FC<{
               </div>
             </div>
 
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table min-w-[760px]">
                 <thead>
                   <tr>
@@ -393,7 +393,7 @@ export const SettingsSystemTab: React.FC<{
                 again.
               </p>
             </div>
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>

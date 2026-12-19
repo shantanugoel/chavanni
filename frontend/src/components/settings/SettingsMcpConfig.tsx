@@ -32,7 +32,7 @@ export const SettingsMcpConfig: React.FC<{
                   Couldn&apos;t copy automatically — select the text and copy it by hand.
                 </p>
               )}
-              <pre className="p-4 font-mono-code text-[11.5px] overflow-x-auto">
+              <pre className="p-4 font-mono-code text-[11.5px] overflow-x-auto" tabIndex={0}>
                 {httpConfigSnippet}
               </pre>
             </div>
@@ -58,7 +58,7 @@ export const SettingsMcpConfig: React.FC<{
                   Couldn&apos;t copy automatically — select the text and copy it by hand.
                 </p>
               )}
-              <pre className="p-4 font-mono-code text-[11.5px] overflow-x-auto">
+              <pre className="p-4 font-mono-code text-[11.5px] overflow-x-auto" tabIndex={0}>
                 {stdioConfigSnippet}
               </pre>
             </div>

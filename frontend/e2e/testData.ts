@@ -249,3 +249,76 @@ export const ONE_PAN_CSV = [
   ),
   "",
 ].join("\n");
+
+export const EDGE_HOLDINGS = [
+  {
+    account: "E2E-VERY-LONG-ACCOUNT-NAME-ALPHA",
+    pan: "QQQQQ1111Q",
+    ticker: "EDGELONG",
+    isin: "INE0EDGE0001",
+    name: "Shri Chavanni Very Long Mutual Fund Scheme Name That Wraps Across Several Lines Direct Growth Plan",
+    buyDate: "2024-05-10",
+    units: 1000,
+    buyPrice: 250000,
+    currentPrice: 40,
+    earlierPrice: 45,
+  },
+  {
+    account: "E2E-EDGE-BETA",
+    pan: "QQQQQ1111Q",
+    ticker: "EDGEBIG",
+    isin: "INE0EDGE0002",
+    name: "Chavanni Edge Huge Gain Holding Ltd",
+    buyDate: "2024-06-10",
+    units: 50,
+    buyPrice: 100,
+    currentPrice: 500000,
+    earlierPrice: 450000,
+  },
+] as const;
+
+export const EDGE_CSV = [
+  HEADER,
+  ...EDGE_HOLDINGS.map((h) =>
+    row(
+      h.account,
+      h.pan,
+      h.ticker,
+      h.name,
+      "BUY",
+      h.buyDate,
+      h.units,
+      h.buyPrice,
+      h.units * h.buyPrice
+    )
+  ),
+  "",
+].join("\n");
+
+/** A file that asks for a new account's PAN and conflicts with the seeded E2E holding's buy. */
+export const PAN_AND_CONFLICT_CSV = [
+  HEADER,
+  row(
+    HOLDING.account,
+    HOLDING.pan,
+    HOLDING.ticker,
+    HOLDING.name,
+    "BUY",
+    HOLDING.buyDate,
+    HOLDING.initialUnits,
+    HOLDING.price + 1,
+    HOLDING.initialUnits * (HOLDING.price + 1)
+  ),
+  row(
+    "E2E-KEY-NEW",
+    "QQQQQ1111Q",
+    HOLDING.ticker,
+    HOLDING.name,
+    "BUY",
+    "2025-08-01",
+    5,
+    50,
+    250
+  ),
+  "",
+].join("\n");
