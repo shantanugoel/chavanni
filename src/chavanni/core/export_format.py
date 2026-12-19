@@ -90,6 +90,7 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "superseded_by",
         "created_at",
     ),
+    "account_links.csv": ("account_id", "holds_in_account_id", "created_at"),
     "instruments.csv": (
         "id",
         "kind",
@@ -246,6 +247,7 @@ EXPORTED_TABLES = frozenset(
     {
         "pans",
         "accounts",
+        "account_links",
         "instruments",
         "import_files",
         "import_file_coverage",
