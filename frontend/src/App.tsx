@@ -6,6 +6,7 @@ import { QualityUiContext } from "./components/common/QualityBadge";
 import type { EventEditPayload } from "./lib/eventEdit";
 import type { ManualPrefill } from "./components/holdings/ManualEventPanel";
 import { AppShell, type NavBadge, type NavTab } from "./components/shell/AppShell";
+import { RightPanel } from "./components/shell/RightPanel";
 import { useAuthStatus } from "./hooks/useAuthStatus";
 import { useHoldingDetail } from "./hooks/useHoldingDetail";
 import { useLedgerData } from "./hooks/useLedgerData";
@@ -558,6 +559,21 @@ export const App: React.FC = () => {
 
   const pans = meta?.pans || [];
 
+  const closeRightPanel = () => {
+    if (manualPanelOpen) {
+      setManualPanelOpen(false);
+      setManualPrefill(null);
+      return;
+    }
+    setSelectedInstrumentId(null);
+    setBonusCreditOpen(null);
+    setPendingEditEventId(null);
+    setPendingFmvOpen(false);
+  };
+  const rightPanelTitle = manualPanelOpen
+    ? "Add manual transaction or asset"
+    : holdingDetail?.holding.name || "Holding details";
+
   const panelContent =
     tab === "holdings" && manualPanelOpen ? (
       <ManualEventPanel
@@ -565,10 +581,7 @@ export const App: React.FC = () => {
         pans={pans}
         prefill={manualPrefill}
         privacy={privacy}
-        onClose={() => {
-          setManualPanelOpen(false);
-          setManualPrefill(null);
-        }}
+        onClose={closeRightPanel}
         onAddManualEvent={async (payload) => {
           await apiJson("/api/manual-events", {
             method: "POST",
@@ -585,12 +598,7 @@ export const App: React.FC = () => {
         privacy={privacy}
         allotmentLeadDays={meta?.corporate_action_allotment_lead_days ?? 0}
         themeKey={resolvedTheme}
-        onClose={() => {
-          setSelectedInstrumentId(null);
-          setBonusCreditOpen(null);
-          setPendingEditEventId(null);
-          setPendingFmvOpen(false);
-        }}
+        onClose={closeRightPanel}
         openBonusCreditDate={
           bonusCreditOpen &&
           (bonusCreditOpen.instrumentId === null ||
@@ -631,12 +639,17 @@ export const App: React.FC = () => {
     ) : undefined;
 
   const activeRightPanel = panelContent ? (
-    <PageLoadErrorBoundary resetKey={`panel-${tab}-${selectedInstrumentId ?? "manual"}`}>
+    <PageLoadErrorBoundary
+      resetKey={`panel-${tab}-${selectedInstrumentId ?? "manual"}`}
+      panel={{ title: rightPanelTitle, onClose: closeRightPanel }}
+    >
       <React.Suspense
         fallback={
-          <div role="status" className="cv-card p-4 text-[13px] text-[var(--cv-ink-muted)]">
-            Loading…
-          </div>
+          <RightPanel open title={rightPanelTitle} onClose={closeRightPanel}>
+            <div role="status" className="cv-card p-4 text-[13px] text-[var(--cv-ink-muted)]">
+              Loading…
+            </div>
+          </RightPanel>
         }
       >
         {panelContent}

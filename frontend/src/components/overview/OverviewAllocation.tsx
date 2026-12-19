@@ -18,6 +18,7 @@ export const OverviewAllocation: React.FC<{
   const [breakdownMode, setBreakdownMode] = useState<"cap" | "sector">("cap");
   const [assetShowTable, setAssetShowTable] = useState(false);
   const [capShowTable, setCapShowTable] = useState(false);
+  const [assetChartError, setAssetChartError] = useState(false);
   const donutRef = useRef<HTMLDivElement | null>(null);
   const assetMix = useMemo(() => data.asset_mix || [], [data.asset_mix]);
   const capMix = useMemo(() => data.market_cap_mix || [], [data.market_cap_mix]);
@@ -33,6 +34,7 @@ export const OverviewAllocation: React.FC<{
     let cancelled = false;
     let chart: ECharts | null = null;
     let ro: ResizeObserver | null = null;
+    setAssetChartError(false);
     void loadECharts()
       .then((echarts) => {
         if (cancelled || !el.isConnected) return;
@@ -67,6 +69,7 @@ export const OverviewAllocation: React.FC<{
       })
       .catch(() => {
         // The rest of Overview stays usable if the chart chunk cannot be loaded.
+        if (!cancelled) setAssetChartError(true);
       });
     return () => {
       cancelled = true;
@@ -117,6 +120,20 @@ export const OverviewAllocation: React.FC<{
                       ))}
                     </tbody>
                   </table>
+                </div>
+              ) : assetChartError ? (
+                <div
+                  role="alert"
+                  className="min-h-[170px] flex flex-col items-center justify-center gap-2 text-center px-4 text-[12px] text-[var(--cv-ink-muted)]"
+                >
+                  <span>This chart could not be loaded.</span>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="px-3 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold text-[var(--cv-ink)]"
+                  >
+                    Reload page
+                  </button>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-[140px_minmax(0,1fr)] gap-3 items-center my-auto">
