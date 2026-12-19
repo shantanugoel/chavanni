@@ -6,7 +6,7 @@ import dataclasses
 import hashlib
 import json
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -486,61 +486,39 @@ def preview_statement(
         )
 
     def _pick_conflict_row(
-        same_day: list[sqlite3.Row], cross: list[sqlite3.Row]
+        quantity: Decimal, same_day: list[sqlite3.Row], cross: list[sqlite3.Row]
     ) -> tuple[sqlite3.Row | None, bool, list[int]]:
         """The clashing old row this question should name.
 
-        When the old rows are equal copies of one another, each new row in this file names a
-        different copy, and any rows beyond the copies are new. With distinct old rows the
-        first clashing row is named as before (so one answer never touches an unrelated row).
+        Old rows that the file confirms are never offered. Of the others, first one with the
+        same units, then a copy of several equal rows, then any other. Each copy is named once,
+        so each of several new rows replaces its own copy; when nothing is left the row is new.
         """
-        candidates: list[tuple[sqlite3.Row, bool]] = [
-            (row, True) for row in same_day
-        ] + [(row, False) for row in cross]
-        seen: set[int] = set()
         ordered: list[tuple[sqlite3.Row, bool]] = []
-        for row, from_same_day in candidates:
-            event_id = int(row["id"])
-            if event_id in seen:
-                continue
-            seen.add(event_id)
-            ordered.append((row, from_same_day))
-        if not ordered:
+        seen: set[int] = set()
+        for row, from_same_day in [*((r, True) for r in same_day), *((r, False) for r in cross)]:
+            if int(row["id"]) not in seen:
+                seen.add(int(row["id"]))
+                ordered.append((row, from_same_day))
+        keys = {int(row["id"]): _conflict_row_key(int(row["id"])) for row, _kind in ordered}
+        counts = Counter(keys.values())
+
+        def is_copy(row: sqlite3.Row) -> bool:
+            return counts[keys[int(row["id"])]] > 1
+
+        unused = [pair for pair in ordered if int(pair[0]["id"]) not in used_conflict_ids]
+        if not unused:
             return None, False, []
-        keys = [_conflict_row_key(int(row["id"])) for row, _kind in ordered]
-        counts: dict[tuple[object, ...], int] = {}
-        for key in keys:
-            counts[key] = counts.get(key, 0) + 1
-        equal_rows = [
-            (row, kind)
-            for (row, kind), key in zip(ordered, keys, strict=True)
-            if counts[key] > 1
-        ]
-        if equal_rows:
-            # Only copies of equal old rows are offered; another row that merely falls on the
-            # same day is never a replacement candidate for them.
-            chosen = next(
-                (
-                    pair
-                    for pair in equal_rows
-                    if int(pair[0]["id"]) not in used_conflict_ids
-                ),
-                None,
-            )
-            if chosen is None:
-                return None, False, []
+        units = abs(quantity)
+        chosen = min(
+            unused,
+            key=lambda pair: (
+                abs(Decimal(str(pair[0]["quantity"]))) != units,
+                not is_copy(pair[0]),
+            ),
+        )
+        if is_copy(chosen[0]):
             used_conflict_ids.add(int(chosen[0]["id"]))
-        else:
-            chosen = next(
-                (
-                    pair
-                    for pair in ordered
-                    if int(pair[0]["id"]) not in used_conflict_ids
-                ),
-                None,
-            )
-            if chosen is None:
-                return None, False, []
         chosen_row, from_same_day = chosen
         chosen_id = int(chosen_row["id"])
         clashing_ids = [chosen_id] + [
@@ -602,6 +580,7 @@ def preview_statement(
                 ev.detail.get("opening_balance_only")
                 or ev.detail.get("demat_opening_balance")
             ):
+                used_conflict_ids.add(int(matched_other["id"]))
                 continue
         is_opening_only = bool(
             ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
@@ -802,7 +781,9 @@ def preview_statement(
             )
 
         if status == "new" and (srows or crows):
-            chosen, from_same_day, clashing = _pick_conflict_row(srows, crows)
+            chosen, from_same_day, clashing = _pick_conflict_row(
+                ev.quantity, srows, crows
+            )
             if chosen is not None:
                 status = "conflict"
                 conflicting_id = int(chosen["id"])

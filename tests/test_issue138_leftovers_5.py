@@ -363,7 +363,7 @@ def _buys(conn) -> list[Decimal]:
         Decimal(r["quantity"])
         for r in conn.execute(
             "SELECT le.quantity FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
-            "WHERE i.isin = ? AND le.event_type = 'BUY' AND le.event_type != 'REVERSAL' "
+            "WHERE i.isin IN (?, 'INE009A01039') AND le.event_type = 'BUY' AND le.event_type != 'REVERSAL' "
             "AND NOT EXISTS (SELECT 1 FROM ledger_events v WHERE v.event_type = 'REVERSAL' "
             "AND v.related_event_id = le.id)",
             (undo.INFY,),
@@ -569,6 +569,94 @@ def test_conflict_never_offers_an_old_row_the_file_confirms(tmp_path: Path) -> N
     assert sum(_buys(conn)) == Decimal("83")
     reverse_import(conn, done.import_file_id)
     assert _buys(conn) == [Decimal("10"), Decimal("10"), Decimal("50")]
+    conn.close()
+
+
+def _answer_all(conn, cfg, raw: bytes, name: str, answer: str, **kwargs):
+    prev = _preview(conn, raw, name, **kwargs)
+    questions = {d.row_index: answer for d in prev.diff_events if d.status == "conflict"}
+    if answer == "replace_existing":
+        for d in prev.diff_events:
+            if d.status == "conflict" and "Same trade is already in" in d.reason:
+                questions[d.row_index] = "skip"
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions=questions,
+        **kwargs,
+    )
+    return prev
+
+
+def _infy(*quantities: int, isin: str = "INE009A01021") -> bytes:
+    return undo.tradebook(
+        *[f"INFY,{isin},2025-01-10,NSE,EQ,buy,{q},1600.00,\n".encode() for q in quantities]
+    )
+
+
+@pytest.mark.parametrize(("answer", "units"), [("skip", "70"), ("replace_existing", "71")])
+def test_corrected_row_asks_about_the_unused_old_row_beside_equal_ones(
+    tmp_path: Path, answer: str, units: str
+) -> None:
+    cfg, conn = undo._setup_ledger(tmp_path)
+    undo._import(conn, cfg, _infy(10, 10, 50), "old.csv")
+    prev = _answer_all(conn, cfg, _infy(10, 10, 51), "new.csv", answer)
+    assert [d.status for d in prev.diff_events] == ["duplicate", "duplicate", "conflict"]
+    assert sum(_buys(conn)) == Decimal(units)
+    conn.close()
+
+
+@pytest.mark.parametrize("answer", ["skip", "replace_existing"])
+@pytest.mark.parametrize("order", [(10, 10, 50), (50, 10, 10), (10, 50, 10)])
+def test_same_trades_under_a_linked_new_isin_are_not_added_again(
+    tmp_path: Path, order: tuple[int, ...], answer: str
+) -> None:
+    cfg, conn = undo._setup_ledger(tmp_path)
+    undo._import(conn, cfg, _infy(10, 10, 50), "old.csv")
+    old_id = int(
+        conn.execute("SELECT id FROM instruments WHERE isin = 'INE009A01021'").fetchone()[0]
+    )
+    with write_tx(conn):
+        new_id = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('equity', 'INE009A01039', 'INFY')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO instrument_links (old_instrument_id, new_instrument_id, old_isin, "
+            "new_isin, changed_on, source, created_at, moved_rows) VALUES "
+            "(?, ?, 'INE009A01021', 'INE009A01039', '2025-06-02', 'manual', '2026-01-01', '{}')",
+            (old_id, new_id),
+        )
+    prev = _answer_all(conn, cfg, _infy(*order, isin="INE009A01039"), "new.csv", answer)
+    assert [d.status for d in prev.diff_events] == ["conflict"] * 3
+    assert len({d.conflicting_event_id for d in prev.diff_events}) == 3
+    assert sum(_buys(conn)) == Decimal("70")
+    conn.close()
+
+
+@pytest.mark.parametrize("order", [(10, 11, 11), (11, 11, 10)])
+def test_row_confirmed_by_a_file_of_another_type_is_not_replaced(
+    tmp_path: Path, order: tuple[int, ...]
+) -> None:
+    cfg, conn = undo._setup_ledger(tmp_path)
+    head = (
+        "account,pan,institution,kind,isin,ticker,name,event_type,trade_date,quantity,price,"
+        "amount,fees\n"
+    )
+    row = f"HOME-1,{PAN},Zerodha,equity,INE009A01021,INFY,INFY,BUY,2025-01-10,10,1600,16000,0\n"
+    undo._import(conn, cfg, (head + row * 2).encode(), "old.csv")
+    (account,) = conn.execute("SELECT id FROM accounts WHERE external_id = 'HOME-1'").fetchone()
+    raw = _infy(*order)
+    (key,) = {d.account_key for d in _preview(conn, raw, "new.csv").diff_events}
+    prev = _answer_all(
+        conn, cfg, raw, "new.csv", "replace_existing", account_overrides={key: int(account)}
+    )
+    assert sum("Same trade is already in" in d.reason for d in prev.diff_events) == 1
+    assert _buys(conn) == sorted(Decimal(q) for q in order)
     conn.close()
 
 

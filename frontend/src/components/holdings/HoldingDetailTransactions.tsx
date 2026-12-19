@@ -124,8 +124,7 @@ export const HoldingDetailTransactions: React.FC<{
                 <thead>
                   <tr>
                     <th>Date</th>
-                    <th>Type</th>
-                    <th className="hidden sm:table-cell">Account</th>
+                    <th>Type, account</th>
                     <th className="num">Qty</th>
                     <th className="num">Amount</th>
                     <th>Action</th>
@@ -140,12 +139,9 @@ export const HoldingDetailTransactions: React.FC<{
                         </td>
                         <td className="text-[10.5px] sm:text-[11px]">
                           <span className="break-words">{ev.event_type}</span>
-                          <span className="block sm:hidden text-[10px] text-[var(--cv-ink-muted)] break-all">
+                          <span className="block text-[10px] text-[var(--cv-ink-muted)] break-all">
                             {accountNameWithOwner(ev.account_label, ev.owner_pan)}
                           </span>
-                        </td>
-                        <td className="hidden sm:table-cell text-[11px]">
-                          {accountNameWithOwner(ev.account_label, ev.owner_pan)}
                         </td>
                         <td className="num whitespace-nowrap">
                           <span className="inline-flex flex-col items-end">
@@ -230,7 +226,7 @@ export const HoldingDetailTransactions: React.FC<{
                       </tr>
                       {confirmDeleteEvId === ev.id && (
                         <tr>
-                          <td colSpan={6} className="bg-[var(--cv-surface-sunken)]">
+                          <td colSpan={5} className="bg-[var(--cv-surface-sunken)]">
                             <div className="flex flex-wrap items-center gap-2 py-1 text-[11px]">
                               <span className="font-semibold text-[var(--cv-ink)]">
                                 {ev.nps_scheme_change
