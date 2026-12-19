@@ -19,7 +19,9 @@ export default defineConfig({
   // Each run gets its own trace folder so two runs in one checkout do not overwrite each other.
   outputDir: path.resolve(CONFIG_DIR, "test-results", `run-${process.pid}`),
   fullyParallel: false,
-  workers: 1,
+  // Each spec file starts its own servers on free ports in its own temporary folders, so two
+  // files can run side by side safely and keep CI time down.
+  workers: 2,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   reporter: [["list"]],

@@ -69,6 +69,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
 
   return (
     <div className="space-y-4">
+      <h1 className="sr-only">Holdings</h1>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1 border border-[var(--cv-rule)] rounded-[8px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
           {(["positions", "lots", "events"] as const).map((t) => (

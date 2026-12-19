@@ -69,7 +69,21 @@ export const InboxUploadTab: React.FC<{
               writing anything to your ledger.
             </div>
 
-            <div
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={STATEMENT_FILE_ACCEPT}
+              onChange={(e) => {
+                if (e.target.files?.length) addFiles(e.target.files);
+                e.target.value = "";
+              }}
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
+            />
+            <button
+              type="button"
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragActive(true);
@@ -83,43 +97,32 @@ export const InboxUploadTab: React.FC<{
                 }
               }}
               onClick={() => fileInputRef.current?.click()}
-              className={`p-6 rounded-[8px] border border-dashed cursor-pointer text-center transition-colors ${
+              className={`w-full p-6 rounded-[8px] border border-dashed cursor-pointer text-center transition-colors ${
                 dragActive
                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)]"
                   : "border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] hover:border-[var(--cv-accent)]"
               }`}
             >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept={STATEMENT_FILE_ACCEPT}
-                onChange={(e) => {
-                  if (e.target.files?.length) addFiles(e.target.files);
-                  e.target.value = "";
-                }}
-                className="hidden"
-              />
-              <Upload className="w-5 h-5 mx-auto mb-2 text-[var(--cv-accent)]" />
+              <Upload className="w-5 h-5 mx-auto mb-2 text-[var(--cv-accent)]" aria-hidden="true" />
               {files.length > 0 ? (
-                <div className="text-[13px]">
+                <span className="block text-[13px]">
                   <span className="font-semibold text-[var(--cv-ink)]">
                     {files.length} file{files.length === 1 ? "" : "s"} queued
                   </span>{" "}
                   <span className="text-[var(--cv-ink-muted)]">— click or drop to add more</span>
-                </div>
+                </span>
               ) : (
-                <div className="text-[13px] text-[var(--cv-ink-muted)] space-y-1">
-                  <div className="font-semibold text-[var(--cv-accent)]">
+                <span className="block text-[13px] text-[var(--cv-ink-muted)] space-y-1">
+                  <span className="block font-semibold text-[var(--cv-accent)]">
                     Drop statement files here or click to browse (single or multiple)
-                  </div>
-                  <div className="text-[11px]">
+                  </span>
+                  <span className="block text-[11px]">
                     Supports: CAMS / KFintech MF CAS PDF · NSDL / CDSL Demat CAS PDF · Zerodha
                     Console CSV / XLSX · CDSL Easi transaction file or CSV · Chavanni CSV
-                  </div>
-                </div>
+                  </span>
+                </span>
               )}
-            </div>
+            </button>
 
             {files.length > 0 && (
               <div className="border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface)] p-2.5 space-y-2">

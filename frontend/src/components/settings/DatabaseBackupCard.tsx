@@ -93,7 +93,7 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
           {error}
         </div>
       )}
-      <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto max-h-[260px]">
+      <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto max-h-[260px]" tabIndex={0}>
         <table className="cv-ledger-table min-w-[300px]">
           <thead>
             <tr>

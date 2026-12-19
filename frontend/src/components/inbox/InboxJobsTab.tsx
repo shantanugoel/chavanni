@@ -91,7 +91,7 @@ export const InboxJobsTab: React.FC<{
                 times set in Settings.
               </div>
             ) : (
-            <div className="cv-card overflow-x-auto">
+            <div className="cv-card overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>

@@ -189,7 +189,7 @@ export const InboxPreviewItem: React.FC<{
                                 </div>
                               )}
 
-                              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto max-h-[340px]">
+                              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto max-h-[340px]" tabIndex={0}>
                                 <table className="cv-ledger-table">
                                   <thead>
                                     <tr>

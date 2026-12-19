@@ -118,7 +118,7 @@ export const HoldingDetailTransactions: React.FC<{
             />
 
 
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-auto max-h-[300px]">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-auto max-h-[300px]" tabIndex={0}>
               <table className="cv-ledger-table cv-ledger-table-compact">
                 <thead>
                   <tr>
@@ -236,7 +236,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(ev.id);
                                 setEvDraft(eventFormValues(ev));
                               }}
-                              className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
+                              className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -248,7 +248,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(null);
                                 setConfirmDeleteEvId(ev.id);
                               }}
-                              className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
+                              className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

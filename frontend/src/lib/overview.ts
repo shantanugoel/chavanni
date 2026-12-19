@@ -35,8 +35,6 @@ export function eventTypePillClass(eventType: string): string {
   return "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]";
 }
 
-export function overviewPalette(themeKey: string): string[] {
-  return themeKey === "dark"
-    ? ["#38b296", "#dfa74b", "#6fa0c9", "#e07a6d", "#4fc0be", "#a58cd1"]
-    : ["#0f5c4d", "#a97524", "#3b6588", "#9e4a3d", "#2c7c7b", "#6e558a"];
+export function overviewPalette(): string[] {
+  return [1, 2, 3, 4, 5, 6].map((n) => `var(--cv-chart-${n})`);
 }

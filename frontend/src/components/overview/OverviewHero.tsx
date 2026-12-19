@@ -102,7 +102,7 @@ export const OverviewHero: React.FC<{
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Invested Capital
             </div>
-            <div className="text-[19px] font-semibold text-[var(--cv-ink)] flex flex-wrap items-center gap-1.5">
+            <div className="text-[17px] min-[1440px]:text-[19px] font-semibold text-[var(--cv-ink)] flex flex-wrap items-center gap-1.5">
               <Money value={data.total_invested} privacy={privacy} />
               <QualityBadge quality={data.invested_quality} subject="Invested capital" compact />
             </div>
@@ -115,7 +115,7 @@ export const OverviewHero: React.FC<{
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Unrealized P&amp;L
             </div>
-            <div className="text-[19px] font-semibold">
+            <div className="text-[17px] min-[1440px]:text-[19px] font-semibold">
               <Money
                 value={data.total_gain}
                 privacy={privacy}

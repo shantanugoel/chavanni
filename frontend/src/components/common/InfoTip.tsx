@@ -73,6 +73,10 @@ export interface InfoTipProps {
 
 const EDGE_GAP = 8;
 
+// Only one explanation popover is open at a time (tabbing to one and hovering another must not
+// show both). Each open popover registers how to close itself here.
+const openInfoTips = new Map<string, () => void>();
+
 /**
  * Accessible hover, focus and tap popover explaining Indian finance & tax terminology.
  *
@@ -117,6 +121,18 @@ export const InfoTip: React.FC<InfoTipProps> = ({
   };
   useEffect(() => cancelHide, []);
   const tipId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    for (const [id, close] of openInfoTips) {
+      if (id !== tipId) close();
+    }
+    openInfoTips.set(tipId, () => setOpen(false));
+    return () => {
+      openInfoTips.delete(tipId);
+    };
+  }, [open, tipId]);
+
   const entry = term ? GLOSSARY[term] : undefined;
   const title = label || entry?.term || "";
   const body = explanation || entry?.explanation || "";
@@ -131,7 +147,9 @@ export const InfoTip: React.FC<InfoTipProps> = ({
       tip.style.maxHeight = `${clientHeight - 2 * EDGE_GAP}px`;
       // A popover taller than the window needs the pointer to scroll its text; one with a fix link
       // needs it so the link is clickable/tappable by mouse, keyboard and touch.
-      tip.style.pointerEvents = linkPath || tip.scrollHeight > tip.clientHeight ? "auto" : "none";
+      const bodyEl = tip.querySelector<HTMLElement>("[data-infotip-body]");
+      const bodyScrolls = !!bodyEl && (bodyEl.scrollHeight > bodyEl.clientHeight || bodyEl.scrollWidth > bodyEl.clientWidth);
+      tip.style.pointerEvents = linkPath || bodyScrolls || tip.scrollHeight > tip.clientHeight ? "auto" : "none";
       const anchor = button.getBoundingClientRect();
       const { width, height } = tip.getBoundingClientRect();
       const left = anchor.left + anchor.width / 2 - width / 2;
@@ -146,10 +164,19 @@ export const InfoTip: React.FC<InfoTipProps> = ({
       const button = buttonRef.current;
       if (!button) return;
       const { left, top, width, height } = button.getBoundingClientRect();
-      // Nothing, or something else, is drawn there once the button leaves the window, its scrolling
-      // table, or goes under the top bar.
-      const shown = document.elementFromPoint(left + width / 2, top + height / 2);
-      if (button.contains(shown) || tipRef.current?.contains(shown)) place();
+      const cx = left + width / 2;
+      const cy = top + height / 2;
+      if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) {
+        setOpen(false);
+        return;
+      }
+      // Ignore the popover itself when checking what covers the button: when a tiny window makes
+      // the popover cover its own button it may stay open, but a sticky/fixed bar between them
+      // means the button has scrolled out of sight and the popover must close.
+      const shown = document
+        .elementsFromPoint(cx, cy)
+        .find((el) => !tipRef.current?.contains(el));
+      if (shown && button.contains(shown)) place();
       else setOpen(false);
     };
     place();
@@ -252,9 +279,28 @@ export const InfoTip: React.FC<InfoTipProps> = ({
               if (e.pointerType === "mouse") scheduleHide();
             }}
             onClick={(e) => {
-              // A popover this tall covers its own button, so the second tap lands here.
+              // A popover this tall covers its own button, so the second tap lands here. A click
+              // on the text's own scrollbar must not close it.
               e.stopPropagation();
-              if (!(e.target as HTMLElement).closest("a")) setOpen(false);
+              const target = e.target as HTMLElement;
+              if (target.closest("a")) return;
+              const outer = e.currentTarget.getBoundingClientRect();
+              const inOuterScrollbar =
+                e.clientX >= outer.left + e.currentTarget.clientWidth ||
+                e.clientY >= outer.top + e.currentTarget.clientHeight;
+              const scroller = tipRef.current?.querySelector<HTMLElement>("[data-infotip-body]") ?? null;
+              let inInnerScrollbar = false;
+              if (scroller) {
+                const rect = scroller.getBoundingClientRect();
+                // Overlay scrollbars take no layout width, so treat the outer strip as the bar.
+                const nearRight = e.clientX >= rect.right - 18;
+                const nearBottom = e.clientY >= rect.bottom - 18;
+                inInnerScrollbar =
+                  (scroller.scrollHeight > scroller.clientHeight && nearRight) ||
+                  (scroller.scrollWidth > scroller.clientWidth && nearBottom);
+              }
+              if (inOuterScrollbar || inInnerScrollbar) return;
+              setOpen(false);
             }}
             className="fixed z-[100] w-64 sm:w-72 max-w-[calc(100vw-16px)] p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed flex flex-col overflow-hidden whitespace-pre-line"
           >
@@ -263,7 +309,13 @@ export const InfoTip: React.FC<InfoTipProps> = ({
                 {title}
               </span>
             )}
-            <span className="block min-h-0 overflow-y-auto text-[11.5px] text-[var(--cv-ink-muted)] whitespace-pre-line">{body}</span>
+            <span
+              data-infotip-body=""
+              tabIndex={0}
+              className="block min-h-0 overflow-y-auto text-[11.5px] text-[var(--cv-ink-muted)] whitespace-pre-line"
+            >
+              {body}
+            </span>
             {linkPath && (
               <a
                 ref={linkRef}
