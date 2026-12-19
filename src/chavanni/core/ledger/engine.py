@@ -4248,7 +4248,7 @@ def compute_reconcile(
                     note = (f"{note}. " if note else "") + (
                         "This folio's units match its statement, but the same fund is also held in "
                         + ", ".join(
-                            f"{other.institution} · {other.external_id} "
+                            f"{format_account_label(other.institution, other.external_id, other.kind)} "
                             f"({_plain_decimal_text(units)} units)"
                             for other, units in elsewhere
                         )

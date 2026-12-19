@@ -450,9 +450,14 @@ const NpsPanel: React.FC<NpsPanelProps> = ({ privacy, selectedPan, onChanged }) 
               {ev.trade_date} · {ev.event_type} · {ev.instrument_name} ·{" "}
               {Number(ev.quantity).toLocaleString("en-IN", { maximumFractionDigits: 3 })} units ·{" "}
               <Money value={ev.amount} privacy={privacy} decimals={2} />
-              {ev.voluntary_amount
-                ? ` · voluntary ${privacy ? "₹ •••••" : `₹${ev.voluntary_amount}`}`
-                : ""}
+              {ev.voluntary_amount ? (
+                <>
+                  {" "}· voluntary{" "}
+                  <Money value={ev.voluntary_amount} privacy={privacy} decimals={2} />
+                </>
+              ) : (
+                ""
+              )}
               {ev.nps_scheme_change ? " · scheme change" : ""}
               {ev.nps_charge ? " · charge (units cancelled)" : ""}
             </span>

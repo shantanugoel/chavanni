@@ -1498,7 +1498,7 @@ def statement_bonus_difference_notes(
         gkey = (aid, acc.owner_pan or f"account:{acc.id}")
         bonus_by_group[gkey] += effect.credited_units
         inst_by_group[gkey] = effect.instrument_id
-        label = f"{acc.institution} · {acc.external_id}"
+        label = format_account_label(acc.institution, acc.external_id, acc.kind)
         if label not in accounts_by_group[gkey]:
             accounts_by_group[gkey].append(label)
     for (aid, account_id), statement_units in totals.items():
