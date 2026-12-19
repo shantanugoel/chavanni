@@ -3,6 +3,7 @@ import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { RuleDetails } from "./RuleDetails";
 import { evidenceLabel, evidencePillClass, rowEvidence, unitsLabel } from "../../lib/tax";
+import { maskInrText } from "../../lib/privacy";
 
 type HarvestSuggestionDto = components["schemas"]["HarvestSuggestionDto"];
 type HarvestLeftOutDto = components["schemas"]["HarvestLeftOutDto"];
@@ -111,7 +112,7 @@ export function HarvestSuggestionCard({
   );
 }
 
-export function HarvestLeftOutCard({ e }: { e: HarvestLeftOutDto }) {
+export function HarvestLeftOutCard({ e, privacy }: { e: HarvestLeftOutDto; privacy: boolean }) {
   const hasLocks = e.locked_units && Number(e.locked_units) > 0;
   return (
     <div className="cv-card p-3 sm:p-4 space-y-1.5">
@@ -138,7 +139,7 @@ export function HarvestLeftOutCard({ e }: { e: HarvestLeftOutDto }) {
       )}
       <ul className="space-y-1 text-[12px] leading-snug">
         {e.reasons.map((r) => (
-          <li key={`${r.code}-${r.message}`}>{r.message}</li>
+          <li key={`${r.code}-${r.message}`}>{privacy ? maskInrText(r.message) : r.message}</li>
         ))}
       </ul>
     </div>

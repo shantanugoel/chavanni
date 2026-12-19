@@ -165,6 +165,7 @@ export const TaxHarvestTab: React.FC<{
                       <HarvestLeftOutCard
                         key={`${e.account_id}-${e.instrument_id}`}
                         e={e}
+                        privacy={privacy}
                       />
                     ))}
                   </div>

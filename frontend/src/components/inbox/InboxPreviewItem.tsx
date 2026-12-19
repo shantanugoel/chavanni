@@ -1,6 +1,7 @@
 import { AlertTriangle } from "lucide-react";
 import React from "react";
 import { maskPan } from "../../lib/pan";
+import { maskInrText } from "../../lib/privacy";
 import { Money } from "../money/Money";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
 
@@ -255,7 +256,7 @@ export const InboxPreviewItem: React.FC<{
                                             )}
                                           </td>
                                           <td className="text-[12px] text-[var(--cv-ink-muted)]">
-                                            <div>{d.reason}</div>
+                                            <div>{privacy ? maskInrText(d.reason) : d.reason}</div>
                                             {d.status === "conflict" && (
                                               <select
                                                 aria-label={`Conflict resolution for row ${rowIdx}`}
