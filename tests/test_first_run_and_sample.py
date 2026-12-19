@@ -329,3 +329,87 @@ def test_listed_technical_terms_are_gone_from_main_screens() -> None:
             if term in text:
                 hits.append(f"{path.relative_to(root)}: {term}")
     assert hits == []
+
+
+def test_cli_sample_backup_and_restore_never_touch_real_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    seed_demo_data(conn)
+    conn.close()
+    before = _real_snapshot(cfg)
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
+
+    cli_main(["--sample", "run", "backup"])
+    out = capsys.readouterr().out
+    assert "sample data" in out.lower()
+    sample_daily = cfg.data_dir / "sample" / "backups" / "daily"
+    backups = list(sample_daily.glob("*.db"))
+    assert backups
+    assert not (cfg.backups_dir / "daily").exists()
+    assert _real_snapshot(cfg) == before
+
+    # Restoring a sample backup with --sample replaces only the sample database.
+    sample_db = cfg.data_dir / "sample" / "chavanni.db"
+    sample_conn = connect_rw(sample_db)
+    sample_conn.execute("UPDATE pans SET label = 'Changed in sample'")
+    sample_conn.close()
+    cli_main(["--sample", "restore", str(backups[0])])
+    out = capsys.readouterr().out
+    assert "Restored" in out and "real data is not used" in out.lower()
+    sample_conn = connect_rw(sample_db)
+    assert sample_conn.execute("SELECT count(*) FROM pans WHERE label = 'Changed in sample'").fetchone()[0] == 0
+    sample_conn.close()
+    assert _real_snapshot(cfg) == before
+
+
+def test_sample_mode_checks_session_read_only_and_switch_waits_for_sample_requests(
+    tmp_path: Path,
+) -> None:
+    import threading
+    import time
+
+    from chavanni.core.data_mode import DataModeController
+    from chavanni.core.ledger.cache import LedgerCache
+
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    seed_demo_data(conn)
+    conn.close()
+    session = _session(cfg)
+    # Make the real session look stale: a sample request must still not update last_seen_at.
+    conn = connect_rw(cfg.db_path)
+    conn.execute("UPDATE sessions SET last_seen_at = '2000-01-01T00:00:00+00:00'")
+    conn.close()
+    before = _real_snapshot(cfg)
+    with _client(cfg, session) as client:
+        assert client.post("/api/sample-data/enter", headers=ORIGIN).status_code == 200
+        assert client.get("/api/holdings").status_code == 200
+        assert _real_snapshot(cfg) == before
+
+    # A switch waits for an in-flight sample request before dropping the sample database.
+    cache = LedgerCache(cfg.db_path)
+    try:
+        ctrl = DataModeController(cfg, cache)
+        ctx = ctrl.pin()
+        assert ctx.mode == "sample"
+        done = threading.Event()
+
+        def leave() -> None:
+            ctrl.leave_sample()
+            done.set()
+
+        thread = threading.Thread(target=leave)
+        thread.start()
+        time.sleep(0.2)
+        assert not done.is_set()
+        assert (cfg.data_dir / "sample" / "chavanni.db").is_file()
+        ctrl.unpin(ctx)
+        thread.join(timeout=5)
+        assert done.is_set()
+        assert not (cfg.data_dir / "sample").exists()
+        assert ctrl.current_mode() == "real"
+    finally:
+        cache.close()

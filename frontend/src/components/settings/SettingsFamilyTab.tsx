@@ -87,47 +87,53 @@ export const SettingsFamilyTab: React.FC<{
               </div>
             </form>
 
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
-              <table className="cv-ledger-table">
-                <thead>
-                  <tr>
-                    <th>PAN</th>
-                    <th>Label</th>
-                    <th>Role</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pans.length === 0 ? (
+            {pans.length === 0 ? (
+              <div className="rounded-[8px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-4 text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+                No family members yet. Import a statement or add a PAN above; each person will be
+                listed here with their PAN and label.
+              </div>
+            ) : (
+              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+                <table className="cv-ledger-table">
+                  <thead>
                     <tr>
-                      <td colSpan={3} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                        No family members yet. Import a statement or add a PAN above; each person
-                        will be listed here with their PAN and label.
-                      </td>
+                      <th>PAN</th>
+                      <th>Label</th>
+                      <th>Role</th>
                     </tr>
-                  ) : pans.map((p) => (
-                    <tr key={p.pan_id}>
-                      <td className="font-semibold">
-                        <PanText pan={p.pan} privacy={privacy} />
-                      </td>
-                      <td>{maskPanText(p.label)}</td>
-                      <td>
-                        {p.is_primary ? (
-                          <span className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[11px] font-semibold">
-                            Primary
-                          </span>
-                        ) : (
-                          "Member"
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {pans.map((p) => (
+                      <tr key={p.pan_id}>
+                        <td className="font-semibold">
+                          <PanText pan={p.pan} privacy={privacy} />
+                        </td>
+                        <td>{maskPanText(p.label)}</td>
+                        <td>
+                          {p.is_primary ? (
+                            <span className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[11px] font-semibold">
+                              Primary
+                            </span>
+                          ) : (
+                            "Member"
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           <div className="cv-card p-5 space-y-3">
             <h2 className="text-[15px] font-semibold">Accounts &amp; Folios: who owns what</h2>
+            {accounts.length === 0 ? (
+              <div className="rounded-[8px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-4 text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+                No accounts or folios yet. Import a statement or add a holding to create one; you
+                can change which person owns each account here.
+              </div>
+            ) : (
             <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
               <table className="cv-ledger-table">
                 <thead>
@@ -140,14 +146,7 @@ export const SettingsFamilyTab: React.FC<{
                   </tr>
                 </thead>
                 <tbody>
-                  {accounts.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                        No accounts or folios yet. Import a statement or add a holding to create one;
-                        you can change which person owns each account here.
-                      </td>
-                    </tr>
-                  ) : accounts.map((a) => (
+                  {accounts.map((a) => (
                     <tr key={a.id}>
                       <td>{a.kind}</td>
                       <td className="font-semibold">{a.institution}</td>
@@ -199,6 +198,7 @@ export const SettingsFamilyTab: React.FC<{
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         </div>
   );

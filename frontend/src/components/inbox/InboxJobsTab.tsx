@@ -78,6 +78,12 @@ export const InboxJobsTab: React.FC<{
 
           <section className="space-y-2">
             <h2 className="text-[15px] font-semibold">Recent job runs</h2>
+            {jobs.length === 0 ? (
+              <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+                No sync or backup runs yet. Use Run now above, or let the scheduler run them at the
+                times set in Settings.
+              </div>
+            ) : (
             <div className="cv-card overflow-x-auto">
               <table className="cv-ledger-table">
                 <thead>
@@ -89,14 +95,7 @@ export const InboxJobsTab: React.FC<{
                   </tr>
                 </thead>
                 <tbody>
-                  {jobs.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                        No sync or backup runs yet. Use Run now above, or let the scheduler run them
-                        at the times set in Settings.
-                      </td>
-                    </tr>
-                  ) : jobs.map((r) => (
+                  {jobs.map((r) => (
                     <tr key={r.id}>
                       <td className="font-mono-code font-semibold">{r.job_name}</td>
                       <td>
@@ -123,6 +122,7 @@ export const InboxJobsTab: React.FC<{
                 </tbody>
               </table>
             </div>
+            )}
           </section>
     </div>
   );

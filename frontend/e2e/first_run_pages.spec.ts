@@ -79,11 +79,11 @@ test("empty database: every page has a useful neutral empty state", async ({ pag
   await expectNoTechnicalTerms(page);
 
   await goTab(page, "Holdings");
-  await expect(page.getByText(/No holdings yet\./)).toBeVisible();
+  await expect(page.getByText(/No holdings yet/).first()).toBeVisible();
   await page.getByRole("button", { name: /Open lots \(0\)/ }).click();
-  await expect(page.getByText(/No open lots yet\./)).toBeVisible();
+  await expect(page.getByText(/No open lots yet/).first()).toBeVisible();
   await page.getByRole("button", { name: /Ledger events \(0\)/ }).click();
-  await expect(page.getByText(/No transactions yet\./)).toBeVisible();
+  await expect(page.getByText(/No transactions yet/).first()).toBeVisible();
   await expectNoTechnicalTerms(page);
 
   await goTab(page, "Data Health");
@@ -189,6 +189,12 @@ test("one PAN: every page loads and Tax selects the only person automatically", 
   await expect(saleRow).toBeVisible();
   await expect(page.getByLabel("PAN scope")).not.toHaveValue("");
   await expectNoTechnicalTerms(page);
+  // The asset-type filter says there are no disposals of that type, not for the whole PAN.
+  await page.getByRole("button", { name: "Fixed/Gold", exact: true }).first().click();
+  await expect(
+    page.getByText(`No disposals of this asset type in FY 2025-26.`)
+  ).toBeVisible();
+  await page.getByRole("button", { name: "All", exact: true }).first().click();
 
   await goTab(page, "Settings");
   await expect(page.getByRole("button", { name: "Family & PANs" })).toBeVisible();
