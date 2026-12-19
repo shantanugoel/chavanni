@@ -50,7 +50,7 @@ export const TaxSpeculativeSection: React.FC<{
             estimate above; Chavanni doesn&apos;t know your slab. A speculation loss can be set off
             only against speculation profit, so it never reduces capital gains.
           </p>
-          <div className="cv-card overflow-x-auto">
+          <div className="cv-card overflow-x-auto" tabIndex={0}>
             <table className="cv-ledger-table">
               <thead>
                 <tr>

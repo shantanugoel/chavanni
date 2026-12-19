@@ -244,6 +244,7 @@ export const TaxIncomeView: React.FC<{
           title="Monthly Dividend & Interest Cashflow (Apr–Mar)"
           ariaSummary="Stacked bar chart of monthly taxable dividends, exempt dividends, taxable interest, and exempt interest."
           height={230}
+          headingLevel={2}
           themeKey={`${themeKey}-${privacy}`}
           buildOption={incomeChartOption}
           tableHeaders={[
@@ -269,7 +270,7 @@ export const TaxIncomeView: React.FC<{
         <div className="space-y-4">
           <section className="space-y-2">
             <h3 className="text-[14px] font-semibold">By Instrument</h3>
-            <div className="cv-card overflow-x-auto">
+            <div className="cv-card overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
@@ -334,7 +335,7 @@ export const TaxIncomeView: React.FC<{
 
           <section className="space-y-2">
             <h3 className="text-[14px] font-semibold">Payout Ledger ({income.events.length})</h3>
-            <div className="cv-card overflow-x-auto max-h-[340px]">
+            <div className="cv-card overflow-x-auto max-h-[340px]" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>

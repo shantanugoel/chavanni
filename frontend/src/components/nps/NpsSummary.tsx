@@ -76,7 +76,7 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
     )}
 
     {holdings.length > 0 && (
-      <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+      <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
         <table className="cv-ledger-table cv-ledger-table-compact text-[12px] w-full sm:min-w-[780px] [&_th]:px-1 [&_td]:px-1 sm:[&_th]:px-2 sm:[&_td]:px-2">
           <thead>
             <tr>

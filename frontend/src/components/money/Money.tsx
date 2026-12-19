@@ -30,6 +30,8 @@ export interface MoneyProps {
   signed?: boolean;
   showArrow?: boolean;
   pct?: string | number | null;
+  /** Let the percentage move to its own line when the amount is too wide for one line. */
+  wrapPct?: boolean;
   currency?: "INR" | "USD";
   neutralZero?: boolean;
   className?: string;
@@ -43,6 +45,7 @@ export const Money: React.FC<MoneyProps> = ({
   signed = false,
   showArrow = false,
   pct,
+  wrapPct = false,
   currency = "INR",
   neutralZero = false,
   className = "",
@@ -85,17 +88,26 @@ export const Money: React.FC<MoneyProps> = ({
         : "text-[var(--cv-ink-muted)]"
       : "";
 
+  const lineClass = wrapPct ? "inline-flex flex-wrap gap-x-1.5" : "whitespace-nowrap";
+  const join = (amount: string): React.ReactNode =>
+    wrapPct ? (
+      <>
+        <span className="whitespace-nowrap">{amount}</span>
+        {pctStr && <span className="whitespace-nowrap">{pctStr.trim()}</span>}
+      </>
+    ) : (
+      amount + pctStr
+    );
+
   const arrow = showArrow ? (isPos ? "▲ " : isNeg ? "▼ " : "") : "";
 
   if (privacy) {
     return (
       <span
-        className={`inline-block font-mono-code whitespace-nowrap ${toneClass} ${className}`}
+        className={`${wrapPct ? "" : "inline-block "}font-mono-code ${lineClass} ${toneClass} ${className}`}
         aria-label="amount hidden"
       >
-        {arrow}
-        {symbol} •••••
-        {pctStr}
+        {join(`${arrow}${symbol} •••••`)}
       </span>
     );
   }
@@ -104,12 +116,8 @@ export const Money: React.FC<MoneyProps> = ({
   const formatted = formatIndianNumber(num, { decimals, compact });
 
   return (
-    <span className={`whitespace-nowrap ${toneClass} ${className}`}>
-      {arrow}
-      {signPrefix}
-      {symbol}
-      {formatted}
-      {pctStr}
+    <span className={`${lineClass} ${toneClass} ${className}`}>
+      {join(`${arrow}${signPrefix}${symbol}${formatted}`)}
     </span>
   );
 };

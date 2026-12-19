@@ -93,7 +93,7 @@ export const SettingsFamilyTab: React.FC<{
                 listed here with their PAN and label.
               </div>
             ) : (
-              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
                 <table className="cv-ledger-table">
                   <thead>
                     <tr>
@@ -138,7 +138,7 @@ export const SettingsFamilyTab: React.FC<{
                 can change which person owns each account here.
               </div>
             ) : (
-            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
@@ -163,6 +163,7 @@ export const SettingsFamilyTab: React.FC<{
                       <td>
                         <div className="flex items-center gap-1.5">
                           <select
+                            aria-label={`Owner PAN for ${a.institution} ${a.external_id}`}
                             value={acctPanDraft[a.id] ?? a.owner_pan ?? ""}
                             onChange={(e) =>
                               setAcctPanDraft({ ...acctPanDraft, [a.id]: e.target.value })
