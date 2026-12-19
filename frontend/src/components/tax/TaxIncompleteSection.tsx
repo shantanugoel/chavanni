@@ -32,8 +32,8 @@ export const TaxIncompleteSection: React.FC<{
             Sales that need a cost, date, price or earlier purchase ({incompleteRows.length})
           </h3>
           <ul className="cv-card divide-y divide-[var(--cv-rule)]">
-            {incompleteRows.map((r: IncompleteGainRowDto) => {
-              const key = `${r.sell_event_id}-${r.lot_id}`;
+            {incompleteRows.map((r: IncompleteGainRowDto, index) => {
+              const key = `${r.sell_event_id}-${r.lot_id}-${index}`;
               const open = costEntryKey === key && !!r.lot_event;
               const sgbProblem = (r.quality_reasons ?? []).includes("sgb_maturity_unknown");
               const needsCost =
@@ -112,6 +112,9 @@ export const TaxIncompleteSection: React.FC<{
                       </div>
                     )}
                   </div>
+                  {r.quality_note && (
+                    <p className="text-[12px] leading-snug text-[var(--cv-ink)]">{r.quality_note}</p>
+                  )}
                   {open && r.lot_event && (
                     <CostEntryForm
                       event={r.lot_event}

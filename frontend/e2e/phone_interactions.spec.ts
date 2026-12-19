@@ -827,6 +827,7 @@ test("at 1500px the holding panel is non-modal; below 1500 it still traps focus"
   await page.keyboard.press("Enter");
   panel = page.getByRole("complementary", { name: HOLDING.name });
   await expect(panel).toBeVisible();
+  // Tab counts only once the panel's own code has loaded.
   await expect(
     panel.getByRole("button", { name: "Record transaction for this holding" })
   ).toBeVisible();

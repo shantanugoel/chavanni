@@ -15,6 +15,24 @@ import type { EventEditPayload } from "../../lib/eventEdit";
 type GainsResponse = components["schemas"]["GainsResponse"];
 type RealizedGainRowDto = components["schemas"]["RealizedGainRowDto"];
 
+export function realizedEmptyMessage(options: {
+  rowsFiltered: boolean;
+  scopeName: string;
+  selectedFy: string;
+  hasIncomplete: boolean;
+}): string {
+  const { rowsFiltered, scopeName, selectedFy, hasIncomplete } = options;
+  if (rowsFiltered) {
+    return hasIncomplete
+      ? `No completed disposals of this asset type in FY ${selectedFy}. Sales with unknown figures are listed below.`
+      : `No disposals of this asset type in FY ${selectedFy}.`;
+  }
+  if (hasIncomplete) {
+    return `No completed realized disposals for ${scopeName} in FY ${selectedFy}. Sales with unknown figures are listed below.`;
+  }
+  return `No realized disposals for ${scopeName} in FY ${selectedFy}. Import a statement or add a sale to see gains and tax here.`;
+}
+
 export const TaxRealizedTab: React.FC<{
   gains: GainsResponse;
   privacy: boolean;
@@ -216,11 +234,12 @@ export const TaxRealizedTab: React.FC<{
           data={gains.rows}
           columns={realizedColumns}
           searchPlaceholder="Filter realized disposals…"
-          emptyMessage={
-            rowsFiltered
-              ? `No disposals of this asset type in FY ${selectedFy}.`
-              : `No realized disposals for ${scopeName} in FY ${selectedFy}. Import a statement or add a sale to see gains and tax here.`
-          }
+          emptyMessage={realizedEmptyMessage({
+            rowsFiltered,
+            scopeName,
+            selectedFy,
+            hasIncomplete: incompleteRows.length > 0,
+          })}
           numericColumnIds={["units", "cost_of_acquisition", "sale_consideration", "gain"]}
           getRowId={(r) => `${r.sell_event_id}-${r.lot_id}`}
           isRowExpanded={(r) => expandedSaleKey === `${r.sell_event_id}-${r.lot_id}`}

@@ -171,7 +171,10 @@ export function LedgerTable<T>({
                   colSpan={columns.length}
                   className="text-center py-8 text-[var(--cv-ink-muted)]"
                 >
-                  {emptyMessage}
+                  {/* Stays in view when the table is wider than a phone. */}
+                  <div className="sticky left-4 mx-auto w-fit max-w-[calc(100vw-4rem)]">
+                    {emptyMessage}
+                  </div>
                 </td>
               </tr>
             ) : (
