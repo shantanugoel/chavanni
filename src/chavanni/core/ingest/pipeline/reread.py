@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Context, Decimal
+from decimal import Decimal
 
 from chavanni.core.account_labels import account_label
 from chavanni.core.config import Config
@@ -44,7 +44,7 @@ from chavanni.core.ingest.pipeline.undo import (
     reverse_import_in_transaction,
 )
 from chavanni.core.ledger.engine import load_ledger, replay_lots
-from chavanni.core.ledger.quality import plain_units
+from chavanni.core.ledger.quality import plain_units, without_noise
 from chavanni.core.nps import nps_change_id
 from chavanni.core.secrets import mask_pan
 
@@ -228,12 +228,8 @@ def _change_id(row: sqlite3.Row) -> str:
         return ""
 
 
-# Sums are worked out to 28 digits; the last ones depend on the order of the rows.
-_COMPARED = Context(prec=20)
-
-
 def _exact(value: Decimal) -> str:
-    return plain_units(_COMPARED.plus(value))
+    return plain_units(without_noise(value))
 
 
 def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:

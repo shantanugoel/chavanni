@@ -197,6 +197,41 @@ def test_reread_sees_a_swap_of_many_small_sales(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_reread_never_moves_a_gain_whose_cost_is_exactly_half_a_paisa(tmp_path: Path) -> None:
+    """One share costs ₹50.005: the order of the sales must not decide how that is rounded."""
+    from chavanni.core.tax.gains import realized_gains
+
+    cfg, conn = ig.setup(tmp_path)
+    buy = ig.zerodha(("HDFCBANK", ig.HDFC, "2023-01-10", "buy", "401", "100.01", "B1"))
+    sale = ig.zerodha(("HDFCBANK", ig.HDFC, "2026-03-10", "sell", "3", "61.00", "S0"))
+    sales = ig.zerodha(
+        *(("HDFCBANK", ig.HDFC, "2026-03-10", "sell", "1", "60.00", f"S{n}") for n in range(1, 6))
+    )
+    _import_tradebook(cfg, conn, buy, "buy.csv")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, source, created_at) VALUES ((SELECT id FROM instruments WHERE isin = ?), "
+            "'SPLIT', '2025-03-03', '2', '1', 'manual', '2026-01-01')",
+            (ig.HDFC,),
+        )
+    first_id = _import_tradebook(cfg, conn, sale, "sale.csv")
+    _import_tradebook(cfg, conn, sales, "sales.csv")
+
+    def gains() -> list[Decimal]:
+        return sorted(r.gain for r in realized_gains(load_ledger(conn), "2025-26", PAN).rows)
+
+    before = gains()
+    assert len(before) == 6
+    with ig.client_for(cfg, conn) as client:
+        prev = _reread(client, first_id)
+        assert prev.status_code == 200, prev.text
+        done = _commit_preview(client, prev.json())
+        assert done.status_code == 200, done.text
+    assert gains() == before
+    conn.close()
+
+
 def test_reread_compares_same_day_speculative_matches(tmp_path: Path) -> None:
     cfg, conn = ig.setup(tmp_path)
     file1 = _tradebook_with_times(

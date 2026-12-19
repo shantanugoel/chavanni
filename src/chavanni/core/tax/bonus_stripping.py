@@ -58,6 +58,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     effective_fmv_2018_per_unit,
     is_bonus_credit,
+    without_noise,
 )
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
@@ -91,7 +92,7 @@ BONUS_PREFILL_MAX_RATIO_PART = 10
 
 
 def _q2(value: Decimal) -> Decimal:
-    return value.quantize(PAISE)
+    return without_noise(value).quantize(PAISE)
 
 
 def _money(value: Decimal) -> str:

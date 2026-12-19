@@ -44,6 +44,7 @@ from chavanni.core.ledger.quality import (
     USER_ENTERED_COST_KEY,
     effective_fmv_2018_per_unit,
     is_bonus_credit,
+    without_noise,
 )
 from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.bonus_stripping import (
@@ -595,7 +596,7 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
 
 
 def _q2(val: Decimal) -> Decimal:
-    return val.quantize(Decimal("0.01"))
+    return without_noise(val).quantize(Decimal("0.01"))
 
 
 def _join_notes(*notes: str | None) -> str | None:
