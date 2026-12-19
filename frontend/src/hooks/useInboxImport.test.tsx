@@ -2,6 +2,7 @@
 import type React from "react";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { ApiError } from "../lib/api";
 import type { ImportPreviewResponse } from "../lib/inbox";
 import { useInboxImport } from "./useInboxImport";
 
@@ -156,6 +157,66 @@ describe("a file for an account number that belongs to another person", () => {
     );
     const form = onPreview.mock.calls[onPreview.mock.calls.length - 1][0];
     expect(JSON.parse(String(form.get("pan_confirmations")))[KEY]).toBe(ASHA);
+    expect(hook.result.current.missingPoints).toEqual([]);
+  });
+
+  it("keeps Commit disabled and shows the server's reason next to the account", async () => {
+    const card = `${KEY}|${RAVI}`;
+    const message =
+      "Account Manual · ACC-1 belongs to PAN ••••••234F, but the file names PAN ••••••111Q.";
+    let refuse = false;
+    const onPreview = vi.fn(async (_form: FormData) => {
+      if (refuse) {
+        throw new ApiError(
+          400,
+          message,
+          { code: "owner_conflict", account_key: KEY, message },
+          {}
+        );
+      }
+      const preview = previewOf(RAVI);
+      Object.assign(preview.unconfirmed_accounts[0], {
+        existing_pan: ASHA,
+        owner_conflict: true,
+        pan_required: true,
+        pan_required_message: message,
+      });
+      return preview;
+    });
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["x"], "ravi.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(hook.result.current.missingPoints).toEqual([message]);
+
+    refuse = true;
+    await act(async () =>
+      hook.result.current.repreviewWithPanMap(hook.result.current.choosePan(card, RAVI))
+    );
+    expect(hook.result.current.accountErrors[card]).toBe(message);
+    expect(hook.result.current.missingPoints).toEqual([message]);
+    expect(hook.result.current.batchItems[0].error).toBeNull();
+
+    refuse = false;
+    const goodPreview = previewOf(RAVI);
+    goodPreview.unconfirmed_accounts[0].existing_pan = ASHA;
+    goodPreview.unconfirmed_accounts[0].owner_conflict = false;
+    goodPreview.unconfirmed_accounts[0].pan_required = false;
+    goodPreview.unconfirmed_accounts[0].pan_required_message = null;
+    onPreview.mockImplementation(async () => goodPreview);
+    await act(async () =>
+      hook.result.current.repreviewWithPanMap(hook.result.current.choosePan(card, ASHA))
+    );
+    expect(hook.result.current.accountErrors[card]).toBeUndefined();
     expect(hook.result.current.missingPoints).toEqual([]);
   });
 

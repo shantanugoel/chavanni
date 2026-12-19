@@ -22,7 +22,12 @@ from fastapi import (
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.file_guidance import UnknownFileError, build_unknown_file_info
-from chavanni.core.ingest.models import CommitBlockedError, ImportPreview, IngestionError
+from chavanni.core.ingest.models import (
+    CommitBlockedError,
+    ImportPreview,
+    IngestionError,
+    OwnerConflictError,
+)
 from chavanni.core.ingest.parsers.mapped import (
     MappingQuestionsError,
     analyze_mapping,
@@ -72,6 +77,7 @@ from chavanni.web.schemas import (
     ImportPreviewErrorResponse,
     ImportPreviewResponse,
     LostEditDto,
+    OwnerConflictDto,
     RereadPreviewDto,
     ReverseImportDto,
     SavedColumnMappingDto,
@@ -170,6 +176,12 @@ def _parse_conflict_resolutions(raw: str | None) -> dict[int, str]:
     return cleaned
 
 
+def _public_key_for(internal: str | None) -> str | None:
+    if internal is None:
+        return None
+    return _public_account_key(internal) if _private_account_key(internal) else internal
+
+
 def _preview_error(exc: BaseException) -> HTTPException:
     if isinstance(exc, UnknownFileError):
         detail = exc.detail()
@@ -184,6 +196,14 @@ def _preview_error(exc: BaseException) -> HTTPException:
                 "message": redact_text_keep_example(str(exc)),
                 "missing": [redact_text_keep_example(m) for m in exc.missing],
             },
+        )
+    if isinstance(exc, OwnerConflictError):
+        return HTTPException(
+            status_code=400,
+            detail=OwnerConflictDto(
+                account_key=_public_key_for(exc.account_key),
+                message=redact_text_keep_example(str(exc)),
+            ).model_dump(),
         )
     return HTTPException(status_code=400, detail=redact_text_keep_example(str(exc)))
 

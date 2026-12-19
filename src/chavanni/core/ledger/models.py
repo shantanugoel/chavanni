@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    PROVIDENT_INVESTED_UNKNOWN,
     PURCHASE_DATE_UNKNOWN,
     UNMATCHED_DISPOSAL,
     left_out_note,
@@ -823,7 +824,9 @@ class HoldingSummary:
     def quality_reasons(self) -> tuple[str, ...]:
         out: list[str] = []
         if not self.cost_known:
-            out.append(COST_UNKNOWN)
+            out.append(
+                PROVIDENT_INVESTED_UNKNOWN if self.kind in ("epf", "ppf") else COST_UNKNOWN
+            )
         if not self.acquired_known:
             out.append(PURCHASE_DATE_UNKNOWN)
         if self.unmatched_sales:

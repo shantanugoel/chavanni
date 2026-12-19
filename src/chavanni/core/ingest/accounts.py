@@ -12,6 +12,7 @@ from datetime import date
 from chavanni.core.account_labels import account_label
 from chavanni.core.ingest.models import (
     IngestionError,
+    OwnerConflictError,
     ParsedAccount,
     ParsedStatement,
     UnconfirmedAccount,
@@ -857,7 +858,7 @@ def resolve_account(
                             + f" Choose PAN {mask_pan(owner_pan)} to file this file under the present owner."
                         )
                     return acc, row
-                raise IngestionError(message)
+                raise OwnerConflictError(message, account_key=acc.account_key)
             return _own_account_for_pan(conn, acc, person_pan, planned_accounts)
 
     if (
@@ -891,7 +892,7 @@ def resolve_account(
                         + f" Choose PAN {mask_pan(owner_pan)} to file this file under the present owner."
                     )
                 return acc, row
-            raise IngestionError(message)
+            raise OwnerConflictError(message, account_key=acc.account_key)
     return acc, row
 
 

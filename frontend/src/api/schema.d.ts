@@ -3421,7 +3421,7 @@ export interface components {
             cost_unknown_units: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -3554,7 +3554,7 @@ export interface components {
         /** ImportPreviewErrorResponse */
         ImportPreviewErrorResponse: {
             /** Detail */
-            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"] | components["schemas"]["MappingQuestionsDto"];
+            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"] | components["schemas"]["MappingQuestionsDto"] | components["schemas"]["OwnerConflictDto"];
         };
         /** ImportPreviewResponse */
         ImportPreviewResponse: {
@@ -3806,7 +3806,7 @@ export interface components {
             status: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -4107,7 +4107,7 @@ export interface components {
             acquired_known: boolean;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -4799,6 +4799,24 @@ export interface components {
              */
             pending_bonus_note?: string | null;
         };
+        /**
+         * OwnerConflictDto
+         * @description The chosen PAN belongs to another person for this real account number.
+         */
+        OwnerConflictDto: {
+            /**
+             * Code
+             * @default owner_conflict
+             */
+            code: string;
+            /**
+             * Account Key
+             * @description The card's account key from the previous preview, so the reason sits next to that account.
+             */
+            account_key?: string | null;
+            /** Message */
+            message: string;
+        };
         /** PanDto */
         PanDto: {
             /** Pan */
@@ -5263,7 +5281,7 @@ export interface components {
             acquired_on?: string | null;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */

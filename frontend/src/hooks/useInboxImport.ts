@@ -26,6 +26,18 @@ function unknownFileFromError(err: unknown): UnknownFileDetail | null {
   return null;
 }
 
+function ownerConflictFromError(err: unknown): { accountKey: string | null; message: string } | null {
+  if (!(err instanceof ApiError)) return null;
+  const detail = err.detail;
+  if (!detail || typeof detail !== "object") return null;
+  const d = detail as { code?: unknown; account_key?: unknown; message?: unknown };
+  if (d.code !== "owner_conflict" || typeof d.message !== "string") return null;
+  return {
+    accountKey: typeof d.account_key === "string" ? d.account_key : null,
+    message: d.message,
+  };
+}
+
 function initialConflictResolutions(res: ImportPreviewResponse): Record<number, string> {
   const out: Record<number, string> = {};
   for (const d of res.diff_events) {
@@ -53,12 +65,14 @@ export function useInboxImport({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [diffFilter, setDiffFilter] = useState<Record<string, DiffFilter>>({});
   const [panMap, setPanMap] = useState<Record<string, string>>({});
+  const [accountErrors, setAccountErrors] = useState<Record<string, string>>({});
   const [customPanAccounts, setCustomPanAccounts] = useState<Record<string, boolean>>({});
   // A PAN found in a statement (or typed) stays masked until revealed; privacy mode always masks.
   const [revealedPanInputs, setRevealedPanInputs] = useState<Record<string, boolean>>({});
   const [accountOverrides, setAccountOverrides] = useState<Record<string, number>>({});
   const [panBeforeLink, setPanBeforeLink] = useState<Record<string, string>>({});
   const [commitResult, setCommitResult] = useState<string | null>(null);
+  const [previewFocusTick, setPreviewFocusTick] = useState(0);
   const [previewing, setPreviewing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,7 +134,32 @@ export function useInboxImport({
             item.rereadImportId != null
               ? await onRereadImport(item.rereadImportId, fd)
               : await onPreview(fd);
+          const cleared = (item.preview?.unconfirmed_accounts ?? []).map((acc) => cardKey(acc));
+          if (cleared.length > 0) {
+            setAccountErrors((prev) => {
+              if (!cleared.some((k) => k in prev)) return prev;
+              const next = { ...prev };
+              for (const k of cleared) delete next[k];
+              return next;
+            });
+          }
         } catch (err) {
+          const conflict = ownerConflictFromError(err);
+          if (conflict) {
+            const accounts = item.preview?.unconfirmed_accounts ?? [];
+            const match =
+              accounts.find((acc) => acc.account_key === conflict.accountKey) ??
+              (accounts.length === 1 ? accounts[0] : null);
+            if (match) {
+              setAccountErrors((prev) => ({ ...prev, [cardKey(match)]: conflict.message }));
+              setBatchItems((cur) =>
+                cur.map((it) =>
+                  it.id === item.id ? { ...it, error: null, unknownFile: null } : it
+                )
+              );
+              continue;
+            }
+          }
           setBatchItems((cur) =>
             cur.map((it) =>
               it.id === item.id
@@ -184,6 +223,12 @@ export function useInboxImport({
   const choosePan = (accountKey: string, pan: string) => {
     const nextMap = { ...panMap, [accountKey]: pan };
     setPanMap(nextMap);
+    setAccountErrors((prev) => {
+      if (!(accountKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[accountKey];
+      return next;
+    });
     if (accountKey in panBeforeLink) setPanBeforeLink({ ...panBeforeLink, [accountKey]: pan });
     return nextMap;
   };
@@ -191,6 +236,12 @@ export function useInboxImport({
   // Linking uses the PAN of the linked account's owner. Going back to "Auto" brings back the PAN
   // the file or the user gave, so a tried link never moves the file to somebody else.
   const linkAccount = (accountKey: string, account: { id: number; owner_pan?: string | null } | null) => {
+    setAccountErrors((prev) => {
+      if (!(accountKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[accountKey];
+      return next;
+    });
     const ownPan = accountKey in panBeforeLink ? panBeforeLink[accountKey] : panMap[accountKey] ?? "";
     const nextOverrides = { ...accountOverrides };
     const nextBefore = { ...panBeforeLink };
@@ -250,6 +301,7 @@ export function useInboxImport({
     setCommitResult(null);
     setAccountOverrides({});
     setPanBeforeLink({});
+    setAccountErrors({});
     setConfirmLostEdits(false);
     setStepText(null);
   };
@@ -257,6 +309,7 @@ export function useInboxImport({
   const removeFile = (idToRemove: string) => {
     setFiles((prev) => prev.filter((f) => fileId(f) !== idToRemove));
     setBatchItems([]);
+    setAccountErrors({});
     setExpandedIds({});
     setError(null);
     setCommitResult(null);
@@ -274,6 +327,7 @@ export function useInboxImport({
     setCustomPanAccounts({});
     setAccountOverrides({});
     setPanBeforeLink({});
+    setAccountErrors({});
     setConfirmLostEdits(false);
     setError(null);
     setCommitResult(null);
@@ -379,6 +433,7 @@ export function useInboxImport({
     if (files.length === 0 || previewing || committing) return;
     setError(null);
     setCommitResult(null);
+    setAccountErrors({});
     setPreviewing(true);
     const results: BatchItem[] = [];
     const nextPanMap: Record<string, string> = {};
@@ -464,6 +519,7 @@ export function useInboxImport({
           ? `Ready to review (${ready} parsed, ${failed} failed)`
           : `Ready to review (${ready} file${ready === 1 ? "" : "s"})`
       );
+      setPreviewFocusTick((n) => n + 1);
     } finally {
       setPreviewing(false);
     }
@@ -472,6 +528,7 @@ export function useInboxImport({
   const startReread = async (importId: number, rereadPassword?: string) => {
     setError(null);
     setCommitResult(null);
+    setAccountErrors({});
     setPreviewing(true);
     try {
       const fd = new FormData();
@@ -536,6 +593,7 @@ export function useInboxImport({
       setConfirmLostEdits(false);
       setDiffFilter({});
       setStepText("Ready to review (1 file)");
+      setPreviewFocusTick((n) => n + 1);
       return res;
     } finally {
       setPreviewing(false);
@@ -547,7 +605,7 @@ export function useInboxImport({
       (item) => item.preview && !item.preview.already_imported && !item.commitResult
     );
     if (commitTargets.length === 0 || committing || previewing) return;
-    if (batchMissingPoints(batchItems, panMap, accountOverrides).length > 0) return;
+    if (batchMissingPoints(batchItems, panMap, accountOverrides, accountErrors).length > 0) return;
     if (lostEditMessages.length > 0 && !confirmLostEdits) return;
 
     setError(null);
@@ -623,6 +681,7 @@ export function useInboxImport({
         setExpandedIds({});
         setAccountOverrides({});
         setPanBeforeLink({});
+        setAccountErrors({});
         setConfirmLostEdits(false);
       }
       setStepText(null);
@@ -684,7 +743,7 @@ export function useInboxImport({
   const totalSettles = batchItems.reduce((s, it) => s + (it.preview?.settles_count || 0), 0);
   const totalQuestions = batchItems.reduce((s, it) => s + (it.preview?.question_count || 0), 0);
   const totalSnaps = batchItems.reduce((s, it) => s + (it.preview?.snapshot_count || 0), 0);
-  const missingPoints = batchMissingPoints(batchItems, panMap, accountOverrides);
+  const missingPoints = batchMissingPoints(batchItems, panMap, accountOverrides, accountErrors);
   const failedPreviewCount = batchItems.filter((it) => it.error !== null).length;
   const totalCommitCount = committableItems.reduce((sum, item) => {
     if (!item.preview) return sum;
@@ -722,6 +781,7 @@ export function useInboxImport({
     setDiffFilter,
     panMap,
     setPanMap,
+    accountErrors,
     customPanAccounts,
     setCustomPanAccounts,
     revealedPanInputs,
@@ -729,6 +789,7 @@ export function useInboxImport({
     accountOverrides,
     setAccountOverrides,
     commitResult,
+    previewFocusTick,
     previewing,
     committing,
     error,

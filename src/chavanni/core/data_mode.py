@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -163,6 +164,21 @@ def _sample_marker_ok(sdir: Path) -> bool:
         return False
 
 
+_SAMPLE_MARKER_TMP_RE = re.compile(
+    rf"^\.{re.escape(SAMPLE_MARKER_FILENAME)}\.\d+\.\d+\.tmp$"
+)
+
+
+def _is_own_marker_temp(path: Path) -> bool:
+    """A marker temp file this app wrote before an interrupted replace, never a stranger's file."""
+    try:
+        if path.is_symlink() or not path.is_file() or not _SAMPLE_MARKER_TMP_RE.match(path.name):
+            return False
+        return path.read_text(encoding="utf-8") == SAMPLE_MARKER_CONTENT
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def _folder_is_empty(path: Path) -> bool:
     try:
         return path.is_dir() and not path.is_symlink() and next(path.iterdir(), None) is None
@@ -170,17 +186,36 @@ def _folder_is_empty(path: Path) -> bool:
         return False
 
 
+def _only_own_marker_temps(path: Path) -> bool:
+    """True when the folder holds only marker temp files this app wrote (no other entries)."""
+    try:
+        if not path.is_dir() or path.is_symlink():
+            return False
+        entries = list(path.iterdir())
+    except OSError:
+        return False
+    return bool(entries) and all(_is_own_marker_temp(entry) for entry in entries)
+
+
 def _write_sample_marker(sdir: Path) -> None:
     ensure_private_dir(sdir)
     marker = sdir / SAMPLE_MARKER_FILENAME
     tmp = sdir / f".{SAMPLE_MARKER_FILENAME}.{os.getpid()}.{threading.get_ident()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
     try:
-        os.write(fd, SAMPLE_MARKER_CONTENT.encode("ascii"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, marker)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+        try:
+            os.write(fd, SAMPLE_MARKER_CONTENT.encode("ascii"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, marker)
+    except OSError:
+        try:
+            if _is_own_marker_temp(tmp):
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _check_sample_folder_for_creation(config: Config) -> Path:
@@ -203,7 +238,7 @@ def _check_sample_folder_for_creation(config: Config) -> Path:
             f"Cannot enter sample mode: {sdir} is in the way and was not created by Chavanni. "
             "Move it aside; nothing was deleted."
         )
-    if _sample_marker_ok(sdir) or _folder_is_empty(sdir):
+    if _sample_marker_ok(sdir) or _folder_is_empty(sdir) or _only_own_marker_temps(sdir):
         return sdir
     raise DataModeError(
         f"Cannot enter sample mode: {sdir} already exists and has no Chavanni sample marker "
@@ -229,7 +264,11 @@ def _drop_sample_folder(config: Config) -> None:
         return
     if not sdir.is_dir():
         raise DataModeError(f"Refusing to remove {sdir}: it is not a sample data folder.")
-    if not _sample_marker_ok(sdir) and not _folder_is_empty(sdir):
+    if (
+        not _sample_marker_ok(sdir)
+        and not _folder_is_empty(sdir)
+        and not _only_own_marker_temps(sdir)
+    ):
         raise DataModeError(
             f"Refusing to delete {sdir}: it has no Chavanni sample marker "
             f"({SAMPLE_MARKER_FILENAME}). Move it aside if you no longer need it."

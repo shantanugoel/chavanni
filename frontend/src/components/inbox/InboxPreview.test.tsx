@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { components } from "../../api/schema";
 import type { BatchItem } from "../../lib/inbox";
@@ -75,6 +75,8 @@ function state(batchItems: BatchItem[], panMap: Record<string, string> = {}): In
         ? ["Choose a PAN for Manual · MANUAL."]
         : [],
     panMap,
+    accountErrors: {},
+    previewFocusTick: 0,
     accountOverrides: {},
     committing: false,
     previewing: false,
@@ -355,5 +357,39 @@ describe("InboxPreview account owners", () => {
     );
     expect(screen.getByText("Manual · ACC-1 (••••••234F)")).toBeTruthy();
     expect(screen.getByText("Manual · ACC-1 (••••••111Q)")).toBeTruthy();
+    expect(screen.getByText(/File:.*nopan\.csv/)).toBeTruthy();
+    expect(screen.getByText(/File:.*ravi\.csv/)).toBeTruthy();
+  });
+
+  it("shows a refused owner PAN next to that account rather than as a parse error", () => {
+    const base = {
+      account_key: "demat:Manual:ACC-1",
+      institution: "Manual",
+      external_id: "ACC-1",
+      kind: "demat",
+      existing_pan: null,
+      holding_pattern: "single",
+      needs_confirmation: true,
+      is_secondary_joint_copy: false,
+      linked_account_without_pan: false,
+      owner_conflict: true,
+      pan_required: true,
+      pan_required_message: "This account belongs to another PAN.",
+    };
+    const prev = preview({
+      unconfirmed_accounts: [{ ...base, detected_pan: "QQQQQ1111Q" }],
+    });
+    const batch = item(prev);
+    const s = state([batch], { "demat:Manual:ACC-1|QQQQQ1111Q": "QQQQQ1111Q" });
+    const message = "Account Manual · ACC-1 belongs to PAN ••••••234F, but the file names PAN ••••••111Q.";
+    s.accountErrors = { "demat:Manual:ACC-1|QQQQQ1111Q": message };
+    s.missingPoints = [message];
+    render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
+    expect(screen.queryByText("Parse error")).toBeNull();
+    const card = screen.getByText("Manual · ACC-1 (••••••111Q)").closest("div.p-3");
+    expect(card).toBeTruthy();
+    expect(within(card as HTMLElement).getByText(message)).toBeTruthy();
+    const button = screen.getByRole("button", { name: /Fix 1 missing point first/ });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
   });
 });

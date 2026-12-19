@@ -1,7 +1,49 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+type TrapHandler = (e: KeyboardEvent) => void;
+
+interface TrapEntry {
+  id: symbol;
+  handler: TrapHandler;
+  priority: number;
+}
+
+// One stack for every open trap, so only the topmost panel or dialog handles Tab and Escape.
+const traps: TrapEntry[] = [];
+
+export function hasOpenFocusTrap(): boolean {
+  return traps.length > 0;
+}
+
+function onWindowKey(e: KeyboardEvent): void {
+  const top = traps[traps.length - 1];
+  if (top) top.handler(e);
+}
+
+function registerTrap(
+  handler: TrapHandler,
+  priority: number
+): { unregister: () => void; isTop: () => boolean } {
+  const id = Symbol("focus-trap");
+  if (traps.length === 0) window.addEventListener("keydown", onWindowKey);
+  const entry: TrapEntry = { id, handler, priority };
+  // Higher-priority dialogs (command palette, shortcuts) stay above a panel that finishes
+  // mounting later; equal priorities stack in the order they opened (latest on top).
+  const at = traps.findIndex((t) => t.priority > priority);
+  if (at < 0) traps.push(entry);
+  else traps.splice(at, 0, entry);
+  return {
+    unregister: () => {
+      const idx = traps.findIndex((t) => t.id === id);
+      if (idx >= 0) traps.splice(idx, 1);
+      if (traps.length === 0) window.removeEventListener("keydown", onWindowKey);
+    },
+    isTop: () => traps.length > 0 && traps[traps.length - 1].id === id,
+  };
+}
 
 function focusableInside(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
@@ -15,19 +57,26 @@ function focusableInside(root: HTMLElement): HTMLElement[] {
 
 /**
  * Move focus into an open dialog/panel, keep Tab inside it, close it on Escape and return focus
- * to whatever held focus before it opened (issue #38).
+ * to whatever held focus before it opened (issue #38). With `nonModal`, focus stays on the page
+ * (Tab follows page order) and Escape still closes the panel; only the topmost trap handles keys.
  */
 export function useFocusTrap(
   open: boolean,
   containerRef: RefObject<HTMLElement | null>,
   onClose: () => void,
-  options: { initialFocusRef?: RefObject<HTMLElement | null> } = {}
+  options: {
+    initialFocusRef?: RefObject<HTMLElement | null>;
+    nonModal?: boolean;
+    priority?: number;
+  } = {}
 ): void {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const initialFocusRef = options.initialFocusRef;
+  const nonModal = options.nonModal ?? false;
+  const priority = options.priority ?? 0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusFirst = () => {
@@ -41,8 +90,8 @@ export function useFocusTrap(
       const items = focusableInside(root);
       (items[0] ?? root).focus();
     };
-    // Wait for the dialog/panel to commit and any caller autofocus timer to settle.
-    const timer = window.setTimeout(focusFirst, 0);
+    let timer: number | undefined;
+    let trap: { unregister: () => void; isTop: () => boolean } | null = null;
 
     const onKey = (e: KeyboardEvent) => {
       const root = containerRef.current;
@@ -54,7 +103,7 @@ export function useFocusTrap(
         onCloseRef.current();
         return;
       }
-      if (e.key !== "Tab") return;
+      if (nonModal || e.key !== "Tab") return;
       const items = focusableInside(root);
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (items.length === 0) {
@@ -75,13 +124,23 @@ export function useFocusTrap(
         first.focus();
       }
     };
-    window.addEventListener("keydown", onKey);
+    trap = registerTrap(onKey, priority);
+    if (!nonModal) {
+      // Wait for the dialog/panel to commit and any caller autofocus timer to settle.
+      timer = window.setTimeout(() => {
+        if (trap?.isTop()) focusFirst();
+      }, 0);
+    }
     return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("keydown", onKey);
+      if (timer !== undefined) window.clearTimeout(timer);
+      trap?.unregister();
       if (previous && previous.isConnected) {
         previous.focus({ preventScroll: true });
+        // A re-render in the same commit can put focus back where it was; put it on the opener.
+        queueMicrotask(() => {
+          if (previous.isConnected) previous.focus({ preventScroll: true });
+        });
       }
     };
-  }, [open, containerRef, initialFocusRef]);
+  }, [open, containerRef, initialFocusRef, nonModal, priority]);
 }

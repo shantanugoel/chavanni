@@ -380,6 +380,9 @@ EPF_EMPLOYEE_AMOUNT_MISSING = "epf_employee_amount_missing"
 # An EPF interest credit with no recorded tax-year split: the report says unknown rather than
 # guessing from the account's lifetime taxable ratio (issue #22/#63).
 EPF_SPLIT_UNKNOWN = "epf_split_unknown"
+# An EPF or PPF account whose rows don't explain a withdrawal: invested is unknown, not a cost
+# the user can enter (the missing interest or stated balance fixes it).
+PROVIDENT_INVESTED_UNKNOWN = "provident_invested_unknown"
 # An ignored bonus-stripping loss changes this gain or tax cost (issue #62).
 BONUS_STRIPPING = "bonus_stripping"
 # An SGB exchange price could not be cleaned because the coupon or issue details are missing.
@@ -619,6 +622,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/holdings",
         "Open EPF holding",
     ),
+    PROVIDENT_INVESTED_UNKNOWN: ReasonSpec(
+        PROVIDENT_INVESTED_UNKNOWN,
+        "Invested unknown",
+        "A withdrawal was more than the recorded contributions and interest, or a stated balance "
+        "does not match them, so what was paid in cannot be split. Enter the missing interest or "
+        "correct the stated balance from Holdings.",
+        UNKNOWN,
+        "/holdings",
+        "Open holding",
+    ),
     BONUS_STRIPPING: ReasonSpec(
         BONUS_STRIPPING,
         "Bonus stripping",
@@ -660,6 +673,7 @@ REASON_ORDER: tuple[str, ...] = (
     TAX_RULE_UNSUPPORTED,
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
+    PROVIDENT_INVESTED_UNKNOWN,
     BONUS_STRIPPING,
     NO_DISCLOSURE,
     DISCLOSURE_STALE,
@@ -684,11 +698,19 @@ def reason_spec(code: str) -> ReasonSpec:
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
 _NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED})
-_COST_CODES = frozenset({COST_UNKNOWN})
+_COST_CODES = frozenset({COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN})
 # Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
 _INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
 _GAIN_CODES = frozenset(
-    {COST_UNKNOWN, PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, BONUS_STRIPPING, SGB_PRICE_ESTIMATED}
+    {
+        COST_UNKNOWN,
+        PROVIDENT_INVESTED_UNKNOWN,
+        PRICE_MISSING,
+        PRICE_STALE,
+        UNITS_MISMATCH,
+        BONUS_STRIPPING,
+        SGB_PRICE_ESTIMATED,
+    }
 )
 _REALIZED_CODES = frozenset(
     {
@@ -1947,7 +1969,12 @@ def holding_quality(
                 if price is not None and cost_unknown_units > _ZERO
                 else (market_value if market_value is not None else None)
             )
-            reasons.append(make_reason(COST_UNKNOWN, value=cost_value, detail=h.quality_note))
+            cost_code = (
+                PROVIDENT_INVESTED_UNKNOWN
+                if kind in ("epf", "ppf")
+                else COST_UNKNOWN
+            )
+            reasons.append(make_reason(cost_code, value=cost_value, detail=h.quality_note))
         if not h.acquired_known:
             reasons.append(
                 make_reason(PURCHASE_DATE_UNKNOWN, value=market_value, detail=h.quality_note)

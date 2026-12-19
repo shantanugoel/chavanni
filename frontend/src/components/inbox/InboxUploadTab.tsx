@@ -1,5 +1,5 @@
 import { BookOpen, ChevronDown, ChevronRight, Download, Upload, X } from "lucide-react";
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { InboxErrorBanner } from "./InboxErrorBanner";
 import { InboxPreview } from "./InboxPreview";
 import type { InboxImportState } from "../../hooks/useInboxImport";
@@ -13,6 +13,10 @@ export const InboxUploadTab: React.FC<{
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
   const { files, dragActive, setDragActive, fileInputRef, password, setPassword, sourceKind, setSourceKind, stepText, batchItems, commitResult, previewing, committing, error, guideOpen, setGuideOpen, addFiles, removeFile, clearAllFiles, handlePreview, downloadCsvTemplate, currentStep } = s;
+  const commitResultRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (commitResult) commitResultRef.current?.focus();
+  }, [commitResult]);
   return (
     <div className="space-y-4">
           {/* 3-Step Import Progress Header */}
@@ -299,7 +303,12 @@ export const InboxUploadTab: React.FC<{
           <InboxErrorBanner error={error} />
 
           {commitResult && (
-            <div className="p-3 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold">
+            <div
+              ref={commitResultRef}
+              role="status"
+              tabIndex={-1}
+              className="p-3 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold outline-none"
+            >
               {commitResult}
             </div>
           )}

@@ -407,11 +407,32 @@ def compute_overview(
         if not lead.endswith("."):
             lead += "."
     if totals.cost_unknown_count:
-        n_unknown = totals.cost_unknown_count
-        lead += (
-            f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
-            f"{'are' if n_unknown != 1 else 'is'} left out of invested, gain and XIRR."
+        unknown_cost = [
+            h for h in holdings_list if h.market_value is not None and h.cost_basis is None
+        ]
+        left_out_unknown = sum(
+            1 for h in unknown_cost if ov_left_out.reasons.get(h.instrument_id)
         )
+        included_unknown = max(0, len(unknown_cost) - left_out_unknown)
+        if included_unknown == 0:
+            n_unknown = totals.cost_unknown_count
+            lead += (
+                f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
+                f"{'are' if n_unknown != 1 else 'is'} left out of invested, gain and XIRR."
+            )
+        elif left_out_unknown == 0:
+            lead += (
+                f" {included_unknown} holding{'s' if included_unknown != 1 else ''} with an "
+                f"unknown cost {'are' if included_unknown != 1 else 'is'} left out of invested "
+                "and gain."
+            )
+        else:
+            lead += (
+                f" {left_out_unknown} holding{'s' if left_out_unknown != 1 else ''} with an "
+                f"unknown cost {'are' if left_out_unknown != 1 else 'is'} left out of invested, "
+                f"gain and XIRR; {included_unknown} more "
+                f"{'are' if included_unknown != 1 else 'is'} left out of invested and gain."
+            )
     if totals.unpriced_count:
         n_unpriced = totals.unpriced_count
         lead += (

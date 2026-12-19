@@ -6,6 +6,7 @@ import {
   useReactTable,
   type ColumnDef,
   type SortingState,
+  type Table,
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
@@ -15,7 +16,7 @@ export interface LedgerTableProps<T> {
   columns: ColumnDef<T, unknown>[];
   searchPlaceholder?: string;
   onRowClick?: (row: T) => void;
-  footerRow?: React.ReactNode;
+  footerRow?: React.ReactNode | ((rows: T[]) => React.ReactNode);
   emptyMessage?: string;
   initialSorting?: SortingState;
   numericColumnIds?: string[];
@@ -27,6 +28,8 @@ export interface LedgerTableProps<T> {
   /** Optional expanded content under a row (controlled by the caller). */
   isRowExpanded?: (row: T) => boolean;
   renderExpandedRow?: (row: T) => React.ReactNode;
+  /** Phone card view using the same filtered and sorted rows as the table. */
+  renderCards?: (rows: T[], table: Table<T>) => React.ReactNode;
 }
 
 export function LedgerTable<T>({
@@ -45,6 +48,7 @@ export function LedgerTable<T>({
   defaultFilter = "",
   isRowExpanded,
   renderExpandedRow,
+  renderCards,
 }: LedgerTableProps<T>) {
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
   const [globalFilter, setGlobalFilter] = useState(defaultFilter);
@@ -82,6 +86,10 @@ export function LedgerTable<T>({
 
   const numSet = new Set(numericColumnIds);
   const filteredRows = table.getFilteredRowModel().rows;
+  const renderedRows = table.getRowModel().rows;
+  const visibleRows = renderedRows.map((r) => r.original);
+  const footer =
+    typeof footerRow === "function" ? footerRow(visibleRows) : footerRow;
 
   return (
     <div className="space-y-2.5">
@@ -121,7 +129,8 @@ export function LedgerTable<T>({
         </div>
       </div>
 
-      <div className="cv-card overflow-x-auto" tabIndex={0} aria-label="Scrollable table">
+      {renderCards && <div className="md:hidden">{renderCards(visibleRows, table)}</div>}
+      <div className={`${renderCards ? "hidden md:block" : ""} cv-card overflow-x-auto`} tabIndex={0} aria-label="Scrollable table">
         <table className={`cv-ledger-table ${compact ? "cv-ledger-table-compact" : ""}`}>
           <thead>
             {table.getHeaderGroups().map((hg) => (
@@ -213,7 +222,7 @@ export function LedgerTable<T>({
               })
             )}
           </tbody>
-          {footerRow && <tfoot>{footerRow}</tfoot>}
+          {footer && <tfoot>{footer}</tfoot>}
         </table>
       </div>
     </div>

@@ -28,6 +28,14 @@ class PasswordRequiredError(IngestionError):
     """Raised when an encrypted statement PDF needs a password or wrong password was given."""
 
 
+class OwnerConflictError(IngestionError):
+    """The file's account number belongs to another person than the PAN chosen for it."""
+
+    def __init__(self, message: str, *, account_key: str | None = None) -> None:
+        super().__init__(message)
+        self.account_key = account_key
+
+
 class CommitBlockedError(IngestionError):
     """Commit is refused because required PANs or answers are still missing (issue #37)."""
 
