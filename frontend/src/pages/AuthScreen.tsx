@@ -321,14 +321,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       </section>
 
       {/* Right Authentication Card */}
-      <section className="relative flex items-center justify-center px-6 pb-6 pt-16 sm:p-10">
+      <section className="relative flex flex-col items-center justify-center gap-4 px-6 pb-6 pt-6 sm:p-10">
         {onCycleTheme && (
           <button
             type="button"
             onClick={onCycleTheme}
             title={`Theme: ${themeMode}`}
-            aria-label={`Switch theme (current: ${themeMode})`}
-            className="absolute top-5 right-5 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
+            aria-label={`Switch theme, currently ${themeMode}`}
+            className="self-end sm:absolute sm:top-5 sm:right-5 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
           >
             <ThemeIcon className="w-3.5 h-3.5" />
             <span className="capitalize">{themeMode}</span>

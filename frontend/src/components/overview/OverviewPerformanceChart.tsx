@@ -28,6 +28,7 @@ export const OverviewPerformanceChart: React.FC<{
             subtitle={`Period: ${selectedPeriod} · Daily mark-to-market replay`}
             ariaSummary="Chart comparing portfolio performance against Nifty 50 TRI and invested capital."
             height={265}
+            headingLevel={2}
             themeKey={`${themeKey}-${perfMode}-${privacy}-${selectedPeriod}`}
             buildOption={heroChartOption}
             headerExtra={

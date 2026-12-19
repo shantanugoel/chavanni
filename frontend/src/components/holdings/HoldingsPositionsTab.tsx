@@ -359,6 +359,155 @@ export const HoldingsPositionsTab: React.FC<{
         </div>
       )}
 
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex flex-wrap items-center border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface-raised)] p-0.5 text-[12px] max-w-full">
+            {(
+              [
+                ["all", "All"],
+                ["profit", "In profit"],
+                ["loss", "In loss"],
+                ...(hasRegularPlans ? [["regular", "Regular plans"] as const] : []),
+              ] as Array<[PosFilter, string]>
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onPosFilter(id)}
+                className={`px-2.5 py-1 rounded-[4px] transition-colors ${
+                  posFilter === id
+                    ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
+                    : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+          <span className="text-[12px] text-[var(--cv-ink-muted)] md:hidden">
+            {filteredHoldings.length} of {holdings.length} holdings
+          </span>
+        </div>
+
+        <div className="md:hidden space-y-2.5" data-testid="holdings-cards">
+          {filteredHoldings.length === 0 ? (
+            <div className="cv-card p-4 text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+              {holdings.length === 0
+                ? "No holdings yet. Import a statement or add a transaction to see positions here, with units, cost, value and returns."
+                : "No holdings match this filter."}
+            </div>
+          ) : (
+            filteredHoldings.map((h) => {
+              const unknownGain = h.cost_basis === null || h.market_value === null;
+              return (
+                <article
+                  key={h.instrument_id}
+                  data-selected={selectedInstrumentId === h.instrument_id ? "true" : undefined}
+                  onClick={() => onSelectInstrument(h.instrument_id)}
+                  className={`cv-card p-3.5 space-y-2.5 cursor-pointer transition-colors ${
+                    selectedInstrumentId === h.instrument_id ? "border-[var(--cv-accent)]" : ""
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-semibold text-[13.5px] leading-snug text-[var(--cv-ink)] break-words">
+                        {h.name}
+                      </div>
+                      <div className="text-[11px] text-[var(--cv-ink-muted)] font-mono-code break-all">
+                        {h.isin || h.ticker || h.kind.toUpperCase()}
+                        {h.sub_category ? ` · ${h.sub_category}` : ""}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                      {h.plan_type === "regular" && (
+                        <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]">
+                          Regular
+                        </span>
+                      )}
+                      <QualityBadge quality={h.quality} subject={h.name} compact />
+                    </div>
+                  </div>
+                  {(h.unmatched_sales ?? []).length > 0 && (
+                    <div className="text-[11px] text-[var(--cv-warning)] leading-snug">
+                      {unmatchedBadgeLabel(h.unmatched_sales ?? [])}:{" "}
+                      {(h.unmatched_sales ?? [])
+                        .map(
+                          (s) =>
+                            `${s.units} units ${unmatchedUnitVerb([s])} on ${s.sell_date} (${s.account_label}) — ${s.cause}`
+                        )
+                        .join(" ")}
+                    </div>
+                  )}
+                  {h.pending_bonus_note && (
+                    <div className="text-[11px] text-[var(--cv-warning)] leading-snug">
+                      {h.pending_bonus_note}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2 border-t border-[var(--cv-rule)] pt-2 text-[12px]">
+                    <div className="min-w-0">
+                      <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                        Value
+                      </div>
+                      <div className="font-semibold text-[14px] text-[var(--cv-ink)] break-words">
+                        <Money value={h.market_value} privacy={privacy} className="!whitespace-normal break-words" />
+                      </div>
+                    </div>
+                    <div className="min-w-0 text-right">
+                      <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                        Unrealized P&amp;L
+                      </div>
+                      <div className="font-semibold text-[13px] break-words">
+                        {unknownGain ? (
+                          <span
+                            className="text-[var(--cv-ink-muted)]"
+                            title={
+                              h.market_value === null
+                                ? "Needs a price: not guessed"
+                                : "Needs the cost: not guessed"
+                            }
+                          >
+                            —
+                          </span>
+                        ) : (
+                          <Money
+                            value={h.unrealized_gain}
+                            privacy={privacy}
+                            signed
+                            showArrow
+                            pct={h.unrealized_gain_pct}
+                            className="!whitespace-normal break-words"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                      {h.kind === "epf" || h.kind === "ppf"
+                        ? "Tap for details"
+                        : `${Number(h.units).toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 3,
+                          })} units · tap for details`}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`View details for ${h.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectInstrument(h.instrument_id);
+                      }}
+                      className="shrink-0 text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+                    >
+                      Details →
+                    </button>
+                  </div>
+                </article>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block">
         <LedgerTable
           data={filteredHoldings}
           columns={posColumns}
@@ -380,31 +529,6 @@ export const HoldingsPositionsTab: React.FC<{
             "xirr_pct",
           ]}
           onRowClick={(h) => onSelectInstrument(h.instrument_id)}
-          renderToolbar={() => (
-            <div className="inline-flex items-center border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface-raised)] p-0.5 text-[12px]">
-              {(
-                [
-                  ["all", "All"],
-                  ["profit", "In profit"],
-                  ["loss", "In loss"],
-                  ...(hasRegularPlans ? [["regular", "Regular plans"] as const] : []),
-                ] as Array<[PosFilter, string]>
-              ).map(([id, lbl]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onPosFilter(id)}
-                  className={`px-2.5 py-1 rounded-[4px] transition-colors ${
-                    posFilter === id
-                      ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                      : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-          )}
           footerRow={
             filteredHoldings.length > 0 ? (
               <>
@@ -438,6 +562,7 @@ export const HoldingsPositionsTab: React.FC<{
             ) : undefined
           }
         />
+        </div>
 
       {soldOutSales.length > 0 && (
         <div className="cv-card p-3.5 space-y-2">
@@ -450,7 +575,7 @@ export const HoldingsPositionsTab: React.FC<{
               out of positions, totals and allocation until the earlier purchase is added.
             </p>
           </div>
-          <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+          <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto" tabIndex={0}>
             <table className="cv-ledger-table cv-ledger-table-compact">
               <thead>
                 <tr>

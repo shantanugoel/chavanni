@@ -12,6 +12,8 @@ export interface ChartTokens {
   surfaceSunken: string;
   isDark: boolean;
   palette: string[];
+  areaFrom: string;
+  areaTo: string;
 }
 
 export function readChartTokens(): ChartTokens {
@@ -20,13 +22,13 @@ export function readChartTokens(): ChartTokens {
     styles.getPropertyValue(name).trim() || fallback;
   const accent = get("--cv-accent", "#0f5c4d");
   const accentSoft = get("--cv-accent-soft", "#e6f2ef");
-  const gold = get("--cv-gold", "#a97524");
+  const gold = get("--cv-gold", "#875917");
   const gain = get("--cv-gain", "#136f4a");
-  const warning = get("--cv-warning", "#a86207");
+  const warning = get("--cv-warning", "#945604");
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-  const palette = isDark
-    ? ["#38b296", "#dfa74b", "#6fa0c9", "#e07a6d", "#4fc0be", "#a58cd1"]
-    : ["#0f5c4d", "#a97524", "#3b6588", "#9e4a3d", "#2c7c7b", "#6e558a"];
+  const palette = [1, 2, 3, 4, 5, 6].map((n) =>
+    get(`--cv-chart-${n}`, isDark ? "#38b296" : "#0f5c4d")
+  );
 
   return {
     ink: get("--cv-ink", "#161816"),
@@ -42,5 +44,7 @@ export function readChartTokens(): ChartTokens {
     surfaceSunken: get("--cv-surface-sunken", "#eeebe2"),
     isDark,
     palette,
+    areaFrom: get("--cv-chart-area-from", isDark ? "rgba(56,178,150,0.22)" : "rgba(15,92,77,0.16)"),
+    areaTo: get("--cv-chart-area-to", "rgba(15,92,77,0)"),
   };
 }

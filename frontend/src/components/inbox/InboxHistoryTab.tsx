@@ -104,7 +104,7 @@ export const InboxHistoryTab: React.FC<{
           listed here with what it added and an option to reverse it.
         </div>
       ) : (
-        <div className="cv-card overflow-x-auto">
+        <div className="cv-card overflow-x-auto" tabIndex={0}>
           <table className="cv-ledger-table">
             <thead>
               <tr>
