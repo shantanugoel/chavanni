@@ -4158,6 +4158,7 @@ def compute_holdings(
                     units=ONE,
                     avg_cost=cost,
                     cost_basis=cost,
+                    tax_cost_basis=cost,
                     latest_price=total_val,
                     price_date=ledger.as_of,
                     price_source="ledger",
