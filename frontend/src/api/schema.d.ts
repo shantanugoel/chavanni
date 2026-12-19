@@ -3168,6 +3168,26 @@ export interface components {
              */
             estimate_leaves_out?: string[];
             /**
+             * Exemption Order Rule Ids
+             * @description The 2024-25 exemption-order rule id when the exemption and estimated tax depend on which rate side is covered first: only when both 10% and 12.5% have net gains after losses and the exemption does not cover all of them. Empty otherwise.
+             */
+            exemption_order_rule_ids?: string[];
+            /**
+             * Exemption Order Rules
+             * @description The exemption-order rule entry with its Not verified evidence label, when it applies.
+             */
+            exemption_order_rules?: components["schemas"]["TaxRuleDto"][];
+            /**
+             * Exemption Order Rule Evidence
+             * @description Evidence level of the exemption-order rule (unverified) when it applies; null otherwise.
+             */
+            exemption_order_rule_evidence?: string | null;
+            /**
+             * Exemption Order Note
+             * @description The Not verified exemption-order note shown beside the exemption and estimated tax when it applies.
+             */
+            exemption_order_note?: string | null;
+            /**
              * Rules Disclaimer
              * @description Statement that no chartered accountant or other tax professional has reviewed these rules.
              * @default
@@ -3932,6 +3952,11 @@ export interface components {
             term: string | null;
             /** Section */
             section: string | null;
+            /**
+             * Tax Rate Pct
+             * @description Rate for the known term and section, when the purchase date is known; null when unknown.
+             */
+            tax_rate_pct?: string | null;
             /**
              * Status
              * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | needs_sgb_details_and_cost
@@ -6042,6 +6067,17 @@ export interface components {
             estimate_note?: string | null;
             /** Estimate Leaves Out */
             estimate_leaves_out?: string[];
+            /**
+             * Exemption Order Rule Ids
+             * @description The 2024-25 exemption-order rule id when the exemption and estimated tax depend on it; empty otherwise.
+             */
+            exemption_order_rule_ids?: string[];
+            /** Exemption Order Rules */
+            exemption_order_rules?: components["schemas"]["TaxRuleDto"][];
+            /** Exemption Order Rule Evidence */
+            exemption_order_rule_evidence?: string | null;
+            /** Exemption Order Note */
+            exemption_order_note?: string | null;
             /**
              * Rules Disclaimer
              * @default

@@ -26,6 +26,7 @@ from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.gains import loss_set_off_note, realized_gains
 from chavanni.core.tax.rules import (
     TAX_RULES,
+    add_months,
     classify_disposal,
     estimate_leaves_out,
     fy_tax_labels,
@@ -96,6 +97,10 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
         ),
         "holding_unlisted_pre_2024": ("verified", "the periods and the date of change"),
         "holding_unlisted_from_2024": ("verified", "the periods and the date of change"),
+        "holding_undated_units": (
+            "unverified",
+            "showing that part of a sale as unknown because its FIFO order depends on a missing purchase date",
+        ),
         "holding_sgb_listed": (
             "unverified",
             "whether an SGB held as an RBI Certificate of Holding, not in demat, is a",
@@ -908,7 +913,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "equity",
             "equity_oriented",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: "holding_12m",
+            lambda d, acq: "holding_12m",
             {"holding_12m": 12},
         ),
         (
@@ -916,7 +921,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "mutual_fund",
             "equity_oriented",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: "holding_12m",
+            lambda d, acq: "holding_12m",
             {"holding_12m": 12},
         ),
         (
@@ -924,7 +929,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "etf",
             "equity_oriented",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: "holding_12m",
+            lambda d, acq: "holding_12m",
             {"holding_12m": 12},
         ),
         (
@@ -932,8 +937,14 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "etf",
             "other",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: (
-                "holding_listed_unit_from_2024" if d >= date(2024, 7, 23) else "holding_listed_unit_pre_2024"
+            lambda d, acq: (
+                "holding_listed_unit_pre_2024"
+                if d < date(2024, 7, 23)
+                else (
+                    "holding_unlisted_from_2024"
+                    if d > add_months(acq, 24)
+                    else "holding_listed_unit_from_2024"
+                )
             ),
             {"holding_listed_unit_pre_2024": 36, "holding_listed_unit_from_2024": 12},
         ),
@@ -942,7 +953,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
             "mutual_fund",
             "other",
             [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
-            lambda d: (
+            lambda d, acq: (
                 "holding_unlisted_from_2024" if d >= date(2024, 7, 23) else "holding_unlisted_pre_2024"
             ),
             {"holding_unlisted_pre_2024": 36, "holding_unlisted_from_2024": 24},
@@ -961,7 +972,7 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
                     sell_event_type="SELL",
                     lot_event_type="BUY",
                 )
-                expected = expected_rule(sell)
+                expected = expected_rule(sell, acq)
                 assert expected in d.rule_ids, (name, sell, acq, d.rule_ids)
                 for rid in d.rule_ids:
                     rule = TAX_RULES[rid]

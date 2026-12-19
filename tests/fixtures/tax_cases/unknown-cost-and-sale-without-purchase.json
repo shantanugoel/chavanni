@@ -3,6 +3,7 @@
   "title": "Unknown cost from an opening balance and a sale with no purchase",
   "rules": [
     "section-112a-exemption",
+    "holding-periods",
     "which-act-applies"
   ],
   "financial_year": "2024-25",
@@ -93,13 +94,13 @@
         "units": "50",
         "acquired": "2022-05-01",
         "bought_by": "t1",
-        "term": "UNKNOWN",
-        "section": null,
+        "term": "LTCG",
+        "section": "112A",
         "sale_amount": "150000.00",
         "cost": null,
         "gain": null,
-        "rate_percent": null,
-        "evidence": "Unverified"
+        "rate_percent": "12.5",
+        "evidence": "Verified"
       },
       {
         "sale": "t3",
@@ -118,14 +119,14 @@
     "totals": {}
   },
   "working": [
-    "UNKCOST: opening balance on 2024-04-01 adds 100 units with cost_known=false and acquired_on=2022-05-01 (acquisition date known, cost unknown). Sold 50 units on 2024-08-01 at ₹3,000.00 = ₹150000.00; sale proceeds known, but cost is unknown, so gain is null and the row's term is UNKNOWN. Never invent a cost; the remaining 50 units also have unknown cost. STT ₹150.00 is recorded separately and not used.",
-    "NOPURCHASE: sold 10 units on 2024-08-02 at ₹400.00 = ₹4000.00 with no purchase, opening balance or transfer-in on record. Cost and acquisition date are unknown; gain null, term UNKNOWN. Do not invent a purchase price or date.",
+    "UNKCOST: opening balance on 2024-04-01 adds 100 units with cost_known=false and acquired_on=2022-05-01 (acquisition date known, cost unknown). Sold 50 units on 2024-08-01 at ₹3,000.00 = ₹150000.00; sale proceeds known and the purchase date is known, held from 2022-05-01 to 2024-08-01, more than 12 months, so term LTCG and section 112A at 12.5% (corrected, see issue #28). The cost is unknown, so gain is null. Never invent a cost; the remaining 50 units also have unknown cost. STT ₹150.00 is recorded separately and not used.",
+    "NOPURCHASE: sold 10 units on 2024-08-02 at ₹400.00 = ₹4000.00 with no purchase, opening balance or transfer-in on record. Cost and acquisition date are unknown; gain null, term UNKNOWN. Do not invent a purchase price or date. STT ₹4.00 is recorded separately and not used.",
     "No known capital gain, exemption or tax can be computed for either sale. Both rows are kept out of gain totals (totals empty); they must be completed with the missing cost/date before a gain can be worked out."
   ],
   "working_b": [
-    "t2: sale amount for 50 of 50 units = 150000.00 x 50/50 = 150000.00 (charges 0.00).",
-    "t2: the purchase date is known (2022-05-01, more than 12 months before) but the cost is not, so cost and gain are unknown, not 0.00.",
-    "t3: sale amount for 10 of 10 units = 4000.00 x 10/10 = 4000.00 (charges 0.00).",
+    "t2: sale amount for 50 of 50 units = 150000.00 x 50/50 = 150000.00 (charges 0.00). STT 150.00 is recorded separately and not deducted from the sale amount.",
+    "t2: the purchase date is known (2022-05-01) and held until 2024-08-01, more than 12 months, so term LTCG and section 112A at 12.5%; purchase STT is not added to the cost. The cost is not known, so cost and gain are unknown, not 0.00 (corrected, see issue #28).",
+    "t3: sale amount for 10 of 10 units = 4000.00 x 10/10 = 4000.00 (charges 0.00). STT 4.00 is recorded separately and not deducted from the sale amount.",
     "t3: no purchase or balance was ever recorded, so date, cost, gain and term are unknown.",
     "Both sales are left out of every gain total: 0.00 is the sum of the known gains only, and the totals and the estimated tax are incomplete.",
     "UNKCOST left: 100 - 50 = 50 units, cost unknown. NOPURCHASE left: 0."

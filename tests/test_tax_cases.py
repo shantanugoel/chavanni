@@ -581,7 +581,11 @@ def _actual_rows(loaded: LoadedCase, case: dict) -> list[dict]:
                         ),
                         "cost": _money(r.actual_cost) if r.actual_cost is not None else None,
                         "gain": None,
-                        "rate_percent": None,
+                        "rate_percent": (
+                            _plain_decimal(r.tax_rate_pct)
+                            if getattr(r, "tax_rate_pct", None) is not None
+                            else None
+                        ),
                         "evidence": _evidence(r.rule_evidence),
                         "held_from": r.acq_date.isoformat() if r.acq_date else None,
                         "loss_ignored": "0.00",
@@ -1049,11 +1053,12 @@ def test_unverified_rule_is_listed_beside_each_affected_figure(path: Path, tmp_p
                     assert _evidence(row.rule_evidence) == expected["evidence"], (
                         case["id"], expected, row
                     )
-                    rule_ids = tuple(
-                        rid
-                        for rid in row.rule_ids
-                        if rid != "ltcg_112a_exemption_order_fy2024_25"
-                    )
+                    rule_ids = tuple(row.rule_ids)
+                    if not rule_ids:
+                        # A row that cites no rule at all (a sale with no purchase) is still
+                        # reported as not verified; there is no rule id to list with it.
+                        assert expected["evidence"] == "Unverified", (case["id"], expected)
+                        continue
                     rules = rules_payload(rule_ids, fy)
                     assert any(
                         (r["evidence"] == "unverified" and expected["evidence"] == "Unverified")

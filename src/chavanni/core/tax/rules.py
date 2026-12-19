@@ -65,6 +65,18 @@ TAX_FOOTER = (
 )
 RULES_DISCLAIMER = TAX_FOOTER
 
+# The FY 2024-25 exemption-order reading is about the allocation of the single exemption across
+# the 10% and 12.5% sides, not about any one sale.  It is attached to the exemption and estimated
+# tax figures only when both sides have net gains left after losses and the exemption runs out.
+EXEMPTION_ORDER_RULE_ID = "ltcg_112a_exemption_order_fy2024_25"
+EXEMPTION_ORDER_RULE_REF = "docs/tax-rules.md#section-112a-exemption"
+EXEMPTION_ORDER_NOTE = (
+    "Not verified: the law does not say whether the \u20b91,25,000 exemption for FY 2024-25 is set "
+    "against the 10% (before 23 July 2024) gains or the 12.5% gains first. Chavanni sets it "
+    "against the 10% gains first, which does not understate tax "
+    "(docs/tax-rules.md#section-112a-exemption)."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class TaxRule:
@@ -207,6 +219,13 @@ _RULES: tuple[TaxRule, ...] = (
         "unverified", "corporate-actions-and-transfers",
         "For split shares sold at a loss or break-even, the holding period keeps the original purchase date, though in some years the other reading gives more tax.",
         ("The gain or loss is decided from the actual cost before any 31-Jan-2018 value.",),
+    ),
+    TaxRule(
+        "holding_undated_units", "2(42A)", "2(101)", date(2017, 4, 1), None,
+        "part of the sale unknown until the purchase date is entered",
+        "unverified", "corporate-actions-and-transfers",
+        "When units with an unknown purchase date may have been older than the dated lots sold, the part of the sale they could have filled is shown as unknown and left out of tax until the date is entered.",
+        ("No Act, Rule or circular says how to show a sale whose FIFO order depends on an unknown purchase date.",),
     ),
     TaxRule(
         "holding_guessed_class", "2(42A)", "2(101)", date(2017, 4, 1), None, "class with more tax",
@@ -1231,7 +1250,16 @@ def classify_disposal(
     elif equity_oriented:
         hold_rule = "holding_12m"
     elif listed_unit:
-        hold_rule = "holding_listed_unit_from_2024" if post_budget_24 else "holding_listed_unit_pre_2024"
+        if post_budget_24:
+            # Held more than 24 months: the result does not depend on the Supported 12-month
+            # reading for listed non-equity units, so cite the general 24-month rule instead.
+            hold_rule = (
+                "holding_unlisted_from_2024"
+                if sell_date > add_months(acq_date, 24)
+                else "holding_listed_unit_from_2024"
+            )
+        else:
+            hold_rule = "holding_listed_unit_pre_2024"
     elif listed:
         hold_rule = "holding_12m"
     else:
@@ -1268,8 +1296,6 @@ def classify_disposal(
                 )
             charge_rule = "ltcg_112a_from_2024" if post_budget_24 else "ltcg_112a_pre_2024"
             rule_ids = [charge_rule, _exemption_rule_id(sell_date), hold_rule]
-            if date(2024, 4, 1) <= sell_date <= date(2025, 3, 31):
-                rule_ids.append("ltcg_112a_exemption_order_fy2024_25")
             return TaxRuleDecision(
                 rule_version=RULE_VERSION,
                 section="112A",

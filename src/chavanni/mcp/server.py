@@ -103,7 +103,7 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import RULES_DISCLAIMER, rules_payload
+from chavanni.core.tax.rules import RULES_DISCLAIMER, rule_evidence_for, rules_payload
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
@@ -316,6 +316,26 @@ def _family_estimate_note(reps: Iterable[GainsReport | TaxHarvestReport]) -> str
     )
 
 
+def _exemption_order_fields(reps: Iterable[GainsReport | TaxHarvestReport], fy: str) -> dict[str, Any]:
+    """The FY 2024-25 exemption-order note and rule, or empty fields when it does not apply."""
+    reps = list(reps)
+    ids: list[str] = []
+    notes: list[str] = []
+    for rep in reps:
+        for rid in getattr(rep, "exemption_order_rule_ids", ()):
+            if rid not in ids:
+                ids.append(rid)
+        note = getattr(rep, "exemption_order_note", None)
+        if note and note not in notes:
+            notes.append(note)
+    return {
+        "exemption_order_rule_ids": ids,
+        "exemption_order_rules": rules_payload(ids, fy),
+        "exemption_order_rule_evidence": rule_evidence_for(ids),
+        "exemption_order_note": " ".join(notes) if notes else None,
+    }
+
+
 def _headroom(value: Decimal, complete: bool) -> str | None:
     """The 112A room left as text, or None while any sale is left out (#13, #15)."""
     return f"{value:.2f}" if complete else None
@@ -345,6 +365,7 @@ def _format_gains_report(
         "ltcg_112a_headroom": _headroom(rep.ltcg_112a_headroom, rep.totals_complete),
         "estimate_note": rep.estimate_note,
         "estimate_leaves_out": list(rep.estimate_leaves_out),
+        **_exemption_order_fields([rep], rep.fy),
         "rules_disclaimer": RULES_DISCLAIMER,
         "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
         "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
@@ -472,6 +493,7 @@ def _format_incomplete_row(
         "gain": None,
         "term": r.term,
         "section": r.section,
+        "tax_rate_pct": str(r.tax_rate_pct) if r.tax_rate_pct is not None else None,
         "section_label": r.section_label or r.section,
         "rule_ids": list(r.rule_ids),
         "rules": rules_payload(r.rule_ids, fy),
@@ -605,6 +627,7 @@ def _harvest_summary(
         "headroom_note": res.headroom_note,
         "loss_offset_note": res.loss_offset_note,
         "estimate_leaves_out": list(res.estimate_leaves_out),
+        **_exemption_order_fields([res], res.fy),
         "rules_disclaimer": RULES_DISCLAIMER,
         "option_note": res.option_note,
         "separate_lists_note": res.separate_lists_note,
@@ -1434,6 +1457,7 @@ def create_mcp_server(
             ),
             "estimate_note": _family_estimate_note(reps),
             "estimate_leaves_out": list(merge_estimate_leaves_out(reps)),
+            **_exemption_order_fields(reps, target_fy),
             "rules_disclaimer": RULES_DISCLAIMER,
             "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
             "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
@@ -1636,6 +1660,7 @@ def create_mcp_server(
             ),
             "estimate_note": _family_estimate_note(res for _, res in results),
             "estimate_leaves_out": list(merge_estimate_leaves_out(res for _, res in results)),
+            **_exemption_order_fields((res for _, res in results), target_fy),
             "rules_disclaimer": RULES_DISCLAIMER,
             "stcg_realized": f"{sum((res.stcg_realized for _, res in results), ZERO):.2f}",
             "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),

@@ -2305,7 +2305,7 @@ _No gain rows (income only)._
 
 ## Unknown cost from an opening balance and a sale with no purchase
 
-`unknown-cost-and-sale-without-purchase` · **Financial year:** 2024-25 · **Rules:** [LTCG on listed equity and equity-oriented funds, and the annual exemption (s.112A / s.198)](tax-rules.md#section-112a-exemption), [Which Act applies to which year](tax-rules.md#which-act-applies)
+`unknown-cost-and-sale-without-purchase` · **Financial year:** 2024-25 · **Rules:** [LTCG on listed equity and equity-oriented funds, and the annual exemption (s.112A / s.198)](tax-rules.md#section-112a-exemption), [Holding periods: shares, fund units, gold ETFs and funds, bonds (s.2(42A) / s.2(101))](tax-rules.md#holding-periods), [Which Act applies to which year](tax-rules.md#which-act-applies)
 
 ### Inputs
 
@@ -2336,7 +2336,7 @@ _No gain rows (income only)._
 
 | sale | units | acquired | bought_by | term | section | sale_amount | cost | gain | rate_percent | evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| t2 | 50 | 2022-05-01 | t1 | UNKNOWN | null | 150000.00 | null | null | null | Unverified |
+| t2 | 50 | 2022-05-01 | t1 | LTCG | 112A | 150000.00 | null | null | 12.5 | Verified |
 | t3 | 10 | null | null | UNKNOWN | null | 4000.00 | null | null | null | Unverified |
 
 **Totals:**
@@ -2345,15 +2345,15 @@ _No totals are asserted for this example._
 
 ### Working (Agent A)
 
-1. UNKCOST: opening balance on 2024-04-01 adds 100 units with cost_known=false and acquired_on=2022-05-01 (acquisition date known, cost unknown). Sold 50 units on 2024-08-01 at ₹3,000.00 = ₹150000.00; sale proceeds known, but cost is unknown, so gain is null and the row's term is UNKNOWN. Never invent a cost; the remaining 50 units also have unknown cost. STT ₹150.00 is recorded separately and not used.
-2. NOPURCHASE: sold 10 units on 2024-08-02 at ₹400.00 = ₹4000.00 with no purchase, opening balance or transfer-in on record. Cost and acquisition date are unknown; gain null, term UNKNOWN. Do not invent a purchase price or date.
+1. UNKCOST: opening balance on 2024-04-01 adds 100 units with cost_known=false and acquired_on=2022-05-01 (acquisition date known, cost unknown). Sold 50 units on 2024-08-01 at ₹3,000.00 = ₹150000.00; sale proceeds known and the purchase date is known, held from 2022-05-01 to 2024-08-01, more than 12 months, so term LTCG and section 112A at 12.5% (corrected, see issue #28). The cost is unknown, so gain is null. Never invent a cost; the remaining 50 units also have unknown cost. STT ₹150.00 is recorded separately and not used.
+2. NOPURCHASE: sold 10 units on 2024-08-02 at ₹400.00 = ₹4000.00 with no purchase, opening balance or transfer-in on record. Cost and acquisition date are unknown; gain null, term UNKNOWN. Do not invent a purchase price or date. STT ₹4.00 is recorded separately and not used.
 3. No known capital gain, exemption or tax can be computed for either sale. Both rows are kept out of gain totals (totals empty); they must be completed with the missing cost/date before a gain can be worked out.
 
 ### Working (Agent B)
 
-1. t2: sale amount for 50 of 50 units = 150000.00 x 50/50 = 150000.00 (charges 0.00).
-2. t2: the purchase date is known (2022-05-01, more than 12 months before) but the cost is not, so cost and gain are unknown, not 0.00.
-3. t3: sale amount for 10 of 10 units = 4000.00 x 10/10 = 4000.00 (charges 0.00).
+1. t2: sale amount for 50 of 50 units = 150000.00 x 50/50 = 150000.00 (charges 0.00). STT 150.00 is recorded separately and not deducted from the sale amount.
+2. t2: the purchase date is known (2022-05-01) and held until 2024-08-01, more than 12 months, so term LTCG and section 112A at 12.5%; purchase STT is not added to the cost. The cost is not known, so cost and gain are unknown, not 0.00 (corrected, see issue #28).
+3. t3: sale amount for 10 of 10 units = 4000.00 x 10/10 = 4000.00 (charges 0.00). STT 4.00 is recorded separately and not deducted from the sale amount.
 4. t3: no purchase or balance was ever recorded, so date, cost, gain and term are unknown.
 5. Both sales are left out of every gain total: 0.00 is the sum of the known gains only, and the totals and the estimated tax are incomplete.
 6. UNKCOST left: 100 - 50 = 50 units, cost unknown. NOPURCHASE left: 0.

@@ -16,7 +16,7 @@ import calendar
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import ROUND_FLOOR, Decimal, localcontext
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -33,10 +33,13 @@ EPF_LIMIT_NO_EMPLOYER = Decimal("500000")
 
 
 def money(value: Decimal) -> Decimal:
-    # Drop the last-digit noise, then round to the paisa, as the app's to_paisa() does.
+    # Drop the last-digit noise, then round an exact half paisa up (away from zero for negatives),
+    # as the format and the app's to_paisa() say.
     with localcontext() as ctx:
         ctx.prec = 60
-        return value.quantize(Decimal("1E-12")).quantize(PAISA)
+        return value.quantize(Decimal("1E-12"), rounding=ROUND_HALF_UP).quantize(
+            PAISA, rounding=ROUND_HALF_UP
+        )
 
 
 def money_text(value: Decimal | None) -> str | None:
@@ -475,13 +478,33 @@ class Calculator:
                 lot.bonus_adjustment -= slice_adj
             acquisition_date = lot.acq_date if lot.acquired_known else None
             if not (lot.acquired_known and lot.cost_known):
+                # A known purchase date keeps the term, section and rate it would have had:
+                # only the cost and gain are unknown (issue #28 correction).
+                decision = None
+                if lot.acquired_known and lot.split_date is None:
+                    decision = self._classify(
+                        instrument=instrument,
+                        account=account,
+                        lot=lot,
+                        acq_date=lot.acq_date,
+                        acquired_known=True,
+                        sell_date=sell_date,
+                        sell_event_type=sell_event_type,
+                        lot_event_type=lot.event_type,
+                        split_date=lot.split_date,
+                        actual_cost=ZERO,
+                        sale_gross=slice_gross,
+                        sale_fees=slice_fee,
+                        tx=tx,
+                    )
                 row = self._incomplete_row(
                     tx=tx,
                     units=take,
                     sale_amount=slice_gross - slice_fee,
                     acquisition_date=acquisition_date,
                     bought_by=lot.bought_by if lot.acquired_known else None,
-                    evidence="Unverified",
+                    evidence=decision["evidence"] if decision else "Unverified",
+                    decision=decision,
                 )
                 self._add_row(row)
             else:
@@ -578,19 +601,19 @@ class Calculator:
 
     def _incomplete_row(
         self, *, tx: dict, units: Decimal, sale_amount: Decimal, acquisition_date: date | None,
-        bought_by: str | None, evidence: str | None,
+        bought_by: str | None, evidence: str | None, decision: dict | None = None,
     ) -> dict:
         return {
             "sale": str(tx["id"]),
             "units": unit_text(units),
             "acquired": acquisition_date.isoformat() if acquisition_date else None,
             "bought_by": bought_by,
-            "term": "UNKNOWN",
-            "section": None,
+            "term": decision["term"] if decision else "UNKNOWN",
+            "section": decision["section"] if decision else None,
             "sale_amount": money_text(sale_amount),
             "cost": None,
             "gain": None,
-            "rate_percent": None,
+            "rate_percent": rate_text(decision["rate"]) if decision else None,
             "evidence": evidence,
         }
 
