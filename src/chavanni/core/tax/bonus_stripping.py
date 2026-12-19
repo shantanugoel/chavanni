@@ -56,7 +56,6 @@ from chavanni.core.ledger.models import (
     ReplayResult,
 )
 from chavanni.core.ledger.quality import (
-    BONUS_CREDIT_KEY,
     effective_fmv_2018_per_unit,
     is_bonus_credit,
 )
@@ -169,10 +168,13 @@ BONUS_EVENT_TYPES = frozenset({"TRANSFER_IN", "BUY"})
 
 def is_statement_bonus_credit_event(ev) -> bool:
     """A statement's own bonus row. Statements give no cost for one, so a row with a cost is one the
-    user edited: it counts as what they entered, also when they turned it into a purchase."""
+    user edited: it counts as what they entered, also when they turned it into a purchase.
+
+    A CDSL bonus row changed to BUY at zero and a CAS BONUS row (also stored as BUY) are the same
+    thing: the narration/marker makes it a bonus credit, never a zero-cost purchase nobody priced.
+    """
     return (
-        (ev.event_type == "TRANSFER_IN" or ev.detail.get(BONUS_CREDIT_KEY) is True)
-        and ev.event_type in BONUS_EVENT_TYPES
+        ev.event_type in BONUS_EVENT_TYPES
         and abs(ev.quantity) > ZERO
         and ev.amount == ZERO
         and ev.fees == ZERO

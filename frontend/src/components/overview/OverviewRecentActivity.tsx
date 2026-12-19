@@ -1,6 +1,7 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { Money } from "../money/Money";
+import { showsEventAmount } from "../../lib/holdingsPanel";
 import { eventTypePillClass, type OverviewNavigate } from "../../lib/overview";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
@@ -67,7 +68,11 @@ export const OverviewRecentActivity: React.FC<{
                         </span>
                       </td>
                       <td className="num">
-                        <Money value={ev.amount} privacy={privacy} />
+                        {showsEventAmount(ev) ? (
+                          <Money value={ev.amount} privacy={privacy} />
+                        ) : (
+                          <span className="text-[var(--cv-ink-muted)]">—</span>
+                        )}
                       </td>
                     </tr>
                   ))}

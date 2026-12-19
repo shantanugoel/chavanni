@@ -25,6 +25,7 @@ from chavanni.core.ingest.accounts import (
 from chavanni.core.ingest.conflicts import (
     active_ledger_fingerprint,
     incoming_fingerprint,
+    parsed_event_partners,
 )
 from chavanni.core.ingest.depository import (
     BROKER_EVENT_TYPES,
@@ -1230,7 +1231,15 @@ def _validate_committed_nps(
     try:
         validate_nps_scheme_change_events(mapped)
     except ValueError as exc:
-        raise IngestionError(f"Import refused: {exc} Nothing was saved.") from exc
+        message = str(exc)
+        if "scheme change" in message.lower():
+            message += (
+                " Both rows of every NPS scheme change must stay whole together: to keep the "
+                "existing change choose skip for the conflicting row, or to replace it choose "
+                "replace for both of its rows (or delete the existing change and import both rows "
+                "together)."
+            )
+        raise IngestionError(f"Import refused: {message} Nothing was saved.") from exc
 
 
 def _store_skipped_conflict_decisions(
@@ -1244,13 +1253,14 @@ def _store_skipped_conflict_decisions(
     now: str,
 ) -> None:
     """Remember skipped conflicts and forget choices that were changed (issue #37)."""
+    event_partners = parsed_event_partners([d.event for d in preview.diff_events])
     for diff in preview.diff_events:
         if diff.status != "conflict":
             continue
         ev = diff.event
         kind, institution, external_id = account_identities[ev.account_key]
         pan = account_pans.get(ev.account_key) or ""
-        incoming_fp = incoming_fingerprint(ev)
+        incoming_fp = incoming_fingerprint(ev, partner=event_partners.get(id(ev)))
         action = conflict_actions.get(diff.row_index, "skip")
         if action == "skip":
             ids = list(

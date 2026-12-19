@@ -474,8 +474,8 @@ def _need_date(file: str, line: int, col: str, value: str, *, nullable: bool = F
         exact = date.fromisoformat(value).isoformat() == value
     except ValueError:
         exact = False
-    if not exact:
-        raise IngestionError(f"{file} line {line}: {col} must be a date written YYYY-MM-DD.")
+    if not exact or date.fromisoformat(value) < date(1900, 1, 1):
+        raise IngestionError(f"{file} line {line}: {col} must be a date written YYYY-MM-DD (1900 or later).")
     return value
 
 

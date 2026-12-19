@@ -5,6 +5,7 @@ import type { components } from "../api/schema";
 import type { Shortfall } from "../lib/api";
 import { eventFormValues, eventEditHint, type EventFormValues } from "../lib/eventEdit";
 import { eventTypePillClass } from "../lib/overview";
+import { showsEventAmount } from "../lib/holdingsPanel";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
 
@@ -203,7 +204,7 @@ export function useHoldingsEvents({
           <span className="inline-flex flex-col items-end gap-0.5">
             {alreadyCounted ? (
               <span className="text-[var(--cv-ink-muted)]">—</span>
-            ) : ev.cost_known || partlyAdded ? (
+            ) : partlyAdded || showsEventAmount(ev) ? (
               <Money value={ev.amount} privacy={privacy} decimals={2} />
             ) : (
               <span className="text-[var(--cv-ink-muted)]">—</span>

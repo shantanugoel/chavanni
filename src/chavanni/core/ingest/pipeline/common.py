@@ -6,7 +6,7 @@ import dataclasses
 import json
 import sqlite3
 from collections.abc import Iterator, Mapping
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -338,11 +338,19 @@ def _cross_source_conflicts(
         # a possible copy of a purchase (fix122d point 4).
         return []
     placeholders = ",".join("?" for _ in target_types)
+    try:
+        low_date = (ev.trade_date - timedelta(days=2)).isoformat()
+    except OverflowError:
+        low_date = date.min.isoformat()
+    try:
+        high_date = (ev.trade_date + timedelta(days=2)).isoformat()
+    except OverflowError:
+        high_date = date.max.isoformat()
     params: list[object] = [
         pan,
         instrument_id,
-        (ev.trade_date - timedelta(days=2)).isoformat(),
-        (ev.trade_date + timedelta(days=2)).isoformat(),
+        low_date,
+        high_date,
         *sorted(target_types),
     ]
     if account_id is not None:

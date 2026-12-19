@@ -293,8 +293,13 @@ def acquisition_facts(
         default_acquired = has_original_date
     else:
         zero_cost_transfer = event_type == "TRANSFER_IN" and amount + fees == 0 and not bonus
-        default_cost = not zero_cost_transfer
-        default_acquired = not zero_cost_transfer or bool(detail.get(ACQUIRED_ON_KEY))
+        # A purchase nobody priced is not a known zero cost unless it is a bonus (nil by law).
+        zero_cost_purchase = event_type == "BUY" and amount + fees == 0 and not bonus
+        zero_cost = zero_cost_transfer or zero_cost_purchase
+        default_cost = not zero_cost
+        default_acquired = (
+            not zero_cost or event_type == "BUY" or bool(detail.get(ACQUIRED_ON_KEY))
+        )
     cost_known = detail.get(COST_KNOWN_KEY, default_cost) is not False
     acquired_known = detail.get(ACQUIRED_KNOWN_KEY, default_acquired) is not False
     if cost_known and acquired_known:
@@ -1397,7 +1402,7 @@ def event_facts_with_replay(ledger, ev, replay=None) -> AcquisitionFacts:
     if not info:
         return facts
     mv, side = info
-    if side != "in" or mv.kind not in ("own_transfer", "nps_scheme_change"):
+    if side != "in" or mv.kind not in ("own_transfer", "fund_merger", "nps_scheme_change"):
         return facts
     cost_known = facts.cost_known or bool(mv.cost_known)
     acquired_known = facts.acquired_known or bool(
@@ -1412,11 +1417,33 @@ def event_facts_with_replay(ledger, ev, replay=None) -> AcquisitionFacts:
     )
 
 
-def _nps_change_cause_reason(ledger, ev, mv) -> QualityReason:
+def _nps_change_cause_reason(ledger, ev, mv, replay=None) -> QualityReason | None:
     inst = ledger.instruments.get(ev.instrument_id)
     old_name = inst.name if inst is not None else "the old scheme"
     covered = getattr(mv, "covered_units", _ZERO)
     out_units = mv.out_units
+    if covered >= out_units:
+        # If every unknown slice came from an earlier NPS scheme change, that earlier change
+        # already carries the one cause item; repeating it here would tell the user to edit a
+        # contribution that is not there.
+        if replay is None:
+            from chavanni.core.ledger.engine import replay_lots
+
+            replay = replay_lots(ledger)
+        unknown_matches = [
+            m
+            for m in replay.closed_matches
+            if m.sell_event_id == ev.id and (not m.cost_known or not m.acquired_known)
+        ]
+        events_by_id = {e.id: e for e in ledger.events}
+        if unknown_matches:
+            def _from_scheme_change(match) -> bool:
+                origin = events_by_id.get(getattr(match, "origin_event_id", None))
+                detail = origin.detail if origin is not None and isinstance(origin.detail, dict) else {}
+                return bool(detail.get("nps_scheme_change"))
+
+            if all(_from_scheme_change(m) for m in unknown_matches):
+                return None
     if covered < out_units:
         missing = out_units - covered
         detail = (
@@ -1475,7 +1502,9 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
                 and side == "out"
                 and not (mv.cost_known and mv.acquired_known)
             ):
-                reasons.append(_nps_change_cause_reason(ledger, ev, mv))
+                cause = _nps_change_cause_reason(ledger, ev, mv, replay)
+                if cause is not None:
+                    reasons.append(cause)
     elif ev.event_type in ACQUISITION_EVENTS:
         facts = event_facts_with_replay(ledger, ev, replay)
         if not facts.cost_known:

@@ -464,6 +464,9 @@ class OpenLot:
     # tax rules that carried its cost/date (own-account transfer, scheme merger, gift/inheritance).
     origin_event_id: int | None = None
     transfer_rule_ids: tuple[str, ...] = ()
+    # True when a charge carried unknown cost onto this otherwise-known lot; the lot's own event
+    # has its cost and date, so editing that event would not fix this unknown (issue #138).
+    cost_unknown_from_charge: bool = False
 
     @property
     def cost_with_fees(self) -> Decimal:
@@ -619,6 +622,10 @@ class CashBalanceState:
     owner_pan: str | None
     total_contributions: Decimal = ZERO
     total_withdrawals: Decimal = ZERO
+    # What is still paid in after proportional withdrawals, for the gain shown (issue #138).
+    # Contributions and withdrawals above keep their tax meaning; this never goes below zero.
+    invested: Decimal = ZERO
+    invested_known: bool = True
     exempt_interest: Decimal = ZERO
     taxable_interest: Decimal = ZERO
     # EPF interest whose taxable/exempt split cannot be known from the balance/composition on

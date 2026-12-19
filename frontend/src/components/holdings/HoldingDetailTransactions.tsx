@@ -3,7 +3,7 @@ import React from "react";
 import type { components } from "../../api/schema";
 import { ApiError, type Shortfall } from "../../lib/api";
 import { eventFormValues, type EventEditPayload, type EventFormValues } from "../../lib/eventEdit";
-import { needsCostOrDate } from "../../lib/holdingsPanel";
+import { needsCostOrDate, showsEventAmount } from "../../lib/holdingsPanel";
 import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Money } from "../money/Money";
@@ -151,7 +151,7 @@ export const HoldingDetailTransactions: React.FC<{
                         </td>
                         <td className="num">
                           <span className="inline-flex flex-col items-end gap-0.5">
-                            {ev.cost_known ? (
+                            {showsEventAmount(ev) ? (
                               <Money value={ev.amount} privacy={privacy} decimals={2} />
                             ) : (
                               <span className="text-[var(--cv-ink-muted)]">—</span>

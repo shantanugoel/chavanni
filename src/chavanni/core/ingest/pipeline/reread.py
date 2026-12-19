@@ -25,6 +25,7 @@ from chavanni.core.ingest.conflicts import (
     GENERATED_DETAIL_KEYS,
     active_ledger_row,
     incoming_fingerprint,
+    parsed_event_partners,
 )
 from chavanni.core.ingest.models import (
     ImportPreview,
@@ -122,12 +123,71 @@ class _LedgerView:
         )
 
 
+def _fingerprint_rows(conn: sqlite3.Connection, table: str) -> list[tuple[object, ...]]:
+    """The rows a person or an import writes; feed refresh noise is left out.
+
+    Feed syncs write instrument catalogue/classification columns, unused catalogue rows, official
+    31-Jan-2018 values, portfolio disclosure rows and feed-state settings. Those never change what
+    a re-read of a saved statement means, so they are ignored here. Everything else (including a
+    user's own metadata, FMV, class, settings and every imported ledger row) is compared.
+    """
+    if table == "instruments":
+        rows = conn.execute(
+            """
+            SELECT i.id, i.kind, i.isin, i.exchange, i.name, i.currency, i.metadata
+            FROM instruments i
+            WHERE EXISTS (SELECT 1 FROM ledger_events le WHERE le.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM statement_snapshots ss WHERE ss.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM corporate_actions ca WHERE ca.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM scheme_classification sc WHERE sc.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM nav_2018_01_31 n WHERE n.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM user_actions ua WHERE ua.instrument_id = i.id)
+               OR EXISTS (SELECT 1 FROM mf_portfolio_holdings m WHERE m.scheme_id = i.id)
+            ORDER BY i.id
+            """
+        ).fetchall()
+        out: list[tuple[object, ...]] = []
+        for row in rows:
+            meta = row["metadata"]
+            try:
+                parsed = json.loads(str(meta or "{}"))
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                parsed.pop("amfi_name", None)
+                meta = json.dumps(parsed, sort_keys=True, separators=(",", ":"), default=str)
+            out.append((row["id"], row["kind"], row["isin"], row["exchange"], row["name"], row["currency"], meta))
+        return out
+    if table == "nav_2018_01_31":
+        return [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT * FROM nav_2018_01_31 WHERE source != 'casparser_isin' ORDER BY rowid"
+            ).fetchall()
+        ]
+    if table == "mf_portfolio_holdings":
+        return [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT * FROM mf_portfolio_holdings WHERE source != 'india_mf_info' ORDER BY rowid"
+            ).fetchall()
+        ]
+    if table == "app_settings":
+        return [
+            tuple(r)
+            for r in conn.execute(
+                "SELECT * FROM app_settings WHERE key NOT LIKE 'feed_state_%' ORDER BY rowid"
+            ).fetchall()
+        ]
+    return [tuple(r) for r in conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()]
+
+
 def state_fingerprint(conn: sqlite3.Connection) -> str:
     """Stable digest of the ledger data a re-read preview saw (any write since makes it stale)."""
     digest = hashlib.sha256()
     for table in _FINGERPRINT_TABLES:
         try:
-            rows = conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+            rows = _fingerprint_rows(conn, table)
         except sqlite3.Error:
             continue
         digest.update(table.encode())
@@ -233,32 +293,84 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
         str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
     }
     # Two equal rows can be paired with different partners, which no comparison of rows shows, so
-    # compare the cost and dates of the replay too.
+    # compare the cost and dates of the replay too. Costs are rounded to the paisa only here: a
+    # re-read may split one day's cost by a sub-paisa amount differently without changing any figure
+    # shown or stored. Summing the parts of one day before rounding avoids a false change from a
+    # different split of the same day's cost.
+    def _paisa(value: Decimal) -> Decimal:
+        return value.quantize(Decimal("0.01"))
+
     lots: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
+    held_groups: dict[tuple[int, int, str, bool, bool], list[Decimal]] = {}
     for lot in rep.open_lots:
-        lots[(lot.account_id, lot.instrument_id)].append(
+        key = (lot.account_id, lot.instrument_id, str(lot.acq_date), lot.cost_known, lot.acquired_known)
+        agg = held_groups.setdefault(key, [Decimal("0"), Decimal("0"), Decimal("0")])
+        agg[0] += lot.remaining_units
+        agg[1] += lot.remaining_cost
+        agg[2] += lot.remaining_fees
+    for (account_id, instrument_id, acq_date, cost_known, acquired_known), agg in held_groups.items():
+        lots[(account_id, instrument_id)].append(
             (
                 "held",
-                str(lot.acq_date),
+                acq_date,
                 "",
-                plain_units(lot.remaining_units),
-                plain_units(lot.remaining_cost),
-                plain_units(lot.remaining_fees),
-                lot.cost_known,
-                lot.acquired_known,
+                plain_units(agg[0]),
+                plain_units(_paisa(agg[1])),
+                plain_units(_paisa(agg[2])),
+                cost_known,
+                acquired_known,
             )
         )
+    sold_groups: dict[
+        tuple[int, int, str, str, bool, bool, bool], list[Decimal]
+    ] = {}
     for sold in rep.closed_matches:
-        lots[(sold.account_id, sold.instrument_id)].append(
+        key = (
+            sold.account_id,
+            sold.instrument_id,
+            str(sold.acq_date),
+            str(sold.sell_date),
+            sold.cost_known,
+            sold.acquired_known,
+            sold.sale_price_known,
+        )
+        agg = sold_groups.setdefault(key, [Decimal("0")] * 6)
+        agg[0] += sold.units
+        agg[1] += sold.cost_amount
+        agg[2] += sold.allocated_acq_fees
+        agg[3] += sold.sale_amount
+        agg[4] += sold.allocated_sell_fees
+        agg[5] += sold.stt
+    for (account_id, instrument_id, acq_date, sell_date, cost_known, acquired_known, sale_known), agg in sold_groups.items():
+        lots[(account_id, instrument_id)].append(
             (
                 "sold",
-                str(sold.acq_date),
-                str(sold.sell_date),
-                plain_units(sold.units),
-                plain_units(sold.cost_amount),
-                plain_units(sold.allocated_acq_fees),
-                sold.cost_known,
-                sold.acquired_known,
+                acq_date,
+                sell_date,
+                plain_units(agg[0]),
+                plain_units(_paisa(agg[1])),
+                plain_units(_paisa(agg[2])),
+                plain_units(_paisa(agg[3])),
+                plain_units(_paisa(agg[4])),
+                plain_units(_paisa(agg[5])),
+                cost_known,
+                acquired_known,
+                sale_known,
+            )
+        )
+    for spec in rep.speculative_matches:
+        lots[(spec.account_id, spec.instrument_id)].append(
+            (
+                "speculative",
+                str(spec.trade_date),
+                "",
+                plain_units(spec.units),
+                plain_units(_paisa(spec.buy_amount)),
+                plain_units(_paisa(spec.buy_fees)),
+                plain_units(_paisa(spec.buy_stt)),
+                plain_units(_paisa(spec.sale_amount)),
+                plain_units(_paisa(spec.sale_fees)),
+                plain_units(_paisa(spec.sale_stt)),
             )
         )
     return _LedgerView(
@@ -433,10 +545,14 @@ def _match_saved_choices(
     saved_event_keys: set[tuple[str, str]],
 ) -> tuple[dict[int, str], dict[str, str]]:
     resolutions: dict[int, str] = {}
+    preview_partners = parsed_event_partners([d.event for d in preview.diff_events])
     for diff in preview.diff_events:
         if diff.status != "conflict":
             continue
-        key = (diff.event.account_key, incoming_fingerprint(diff.event))
+        key = (
+            diff.event.account_key,
+            incoming_fingerprint(diff.event, partner=preview_partners.get(id(diff.event))),
+        )
         saved = saved_conflicts.get(key)
         if saved is None:
             continue
@@ -462,7 +578,11 @@ def _match_saved_choices(
             continue
         if all(
             row is not None
-            and (row.event.account_key, incoming_fingerprint(row.event)) in saved_event_keys
+            and (
+                row.event.account_key,
+                incoming_fingerprint(row.event, partner=preview_partners.get(id(row.event))),
+            )
+            in saved_event_keys
             for row in rows
         ):
             answers[group.group_key] = saved
@@ -548,8 +668,12 @@ def reread_import_preview(
                     if str(v) in VALID_QUESTION_ANSWERS
                 }
             )
+            saved_partners = parsed_event_partners(list(commit.statement.events))
             for idx, ev in enumerate(commit.statement.events):
-                event_key = (ev.account_key, incoming_fingerprint(ev))
+                event_key = (
+                    ev.account_key,
+                    incoming_fingerprint(ev, partner=saved_partners.get(id(ev))),
+                )
                 saved_event_keys.add(event_key)
                 act = commit.resolutions.get(str(idx))
                 if act in ("skip", "keep_both", "replace_existing"):

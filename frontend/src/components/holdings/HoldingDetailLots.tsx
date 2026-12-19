@@ -64,6 +64,7 @@ export const HoldingDetailLots: React.FC<{
                         )}
                         {l.event_id !== null &&
                           !schemeChangeEventIds.has(String(l.event_id)) &&
+                          !l.cost_unknown_from_charge &&
                           (!l.cost_known || !l.acquired_known) && (
                           <button
                             type="button"
