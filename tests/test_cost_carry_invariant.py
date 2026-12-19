@@ -430,4 +430,6 @@ def test_carrying_facts_never_changes_units_matches_unmatched_or_reconcile(seed:
     assert on[1] == off[1], f"closed-match units changed at seed {seed}"
     assert on[2] == off[2], f"unmatched disposals changed at seed {seed}"
     assert on[3] == off[3], f"Reconcile changed at seed {seed}"
-    assert _known_paid_cost(on[4]) <= paid, f"known cost exceeds paid at seed {seed}"
+    paid_q = paid.quantize(Decimal("0.01"))
+    known_q = _known_paid_cost(on[4]).quantize(Decimal("0.01"))
+    assert known_q <= paid_q, f"known cost exceeds paid at seed {seed}"

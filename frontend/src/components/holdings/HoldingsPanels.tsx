@@ -35,7 +35,7 @@ type PanDto = components["schemas"]["PanDto"];
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
 
 /** Events whose purchase date can differ from the date the statement recorded them. */
-export const ACQUIRED_ON_EVENT_TYPES = new Set(["OPENING_LOT", "TRANSFER_IN"]);
+export const ACQUIRED_ON_EVENT_TYPES = new Set(["OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER"]);
 
 /** Whether a stored event still lacks a real cost or purchase date. */
 export function needsCostOrDate(ev: Pick<RecentEventDto, "quality_reasons">): boolean {
@@ -342,6 +342,7 @@ const EDIT_EVENT_TYPES = [
   "BUY",
   "SELL",
   "SWITCH_IN",
+  "SWITCH_IN_MERGER",
   "SWITCH_OUT",
   "REDEMPTION",
   "DIVIDEND",

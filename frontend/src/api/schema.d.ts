@@ -2209,8 +2209,8 @@ export interface components {
          *       above, and a PATCH checks that when quantity, price or amount changes or event_type changes;
          *     - REDEMPTION, SWITCH_IN, SWITCH_OUT, DIVIDEND_REINVEST, SGB_ISSUE and RSU_VEST carry the cash
          *       value in the amount: a positive price with a zero amount is refused on add, CSV and a PATCH
-         *       that sends quantity, price, amount or event_type (OPENING_LOT, TRANSFER_IN and TRANSFER_OUT
-         *       still allow a zero amount for an unknown cost or no cash flow).
+         *       that sends quantity, price, amount or event_type (OPENING_LOT, TRANSFER_IN, SWITCH_IN_MERGER
+         *       and TRANSFER_OUT still allow a zero amount for an unknown cost or no cash flow).
          *
          *     Numbers sent by the client (quantity, price, amount, fees) are plain ASCII decimals with an
          *     optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
@@ -2218,7 +2218,7 @@ export interface components {
          *     returned as zero. trade_date and acquired_on must be strict YYYY-MM-DD, and trade_date cannot be
          *     after today in IST. An edit that would create new unmatched disposal units is refused with
          *     HTTP 409 unless confirm_shortfall is true, writing nothing. acquired_on applies only to
-         *     OPENING_LOT and TRANSFER_IN; only an explicit
+         *     OPENING_LOT, TRANSFER_IN and SWITCH_IN_MERGER; only an explicit
          *     empty string clears it (whitespace-only is refused as an invalid date), and it is refused on any
          *     other event type, even when empty. A BUY's acquisition date is its trade date: switching to BUY
          *     or changing a BUY's trade date sets acquired_known true and drops any stale original_acq_date.
@@ -2273,7 +2273,7 @@ export interface components {
             cost_known?: boolean | null;
             /**
              * Acquired On
-             * @description Real purchase date (strict YYYY-MM-DD) of an opening balance or transfer in; the trade date stays the date the units were recorded. Only an explicit empty string clears it; whitespace-only is rejected as an invalid date. Left out: unchanged. Refused on any other event type, even when empty.
+             * @description Real purchase date (strict YYYY-MM-DD) of an opening balance, transfer in or merger allotment; the trade date stays the date the units were recorded. Only an explicit empty string clears it; whitespace-only is rejected as an invalid date. Left out: unchanged. Refused on any other event type, even when empty.
              */
             acquired_on?: string | null;
             /**
@@ -4316,7 +4316,7 @@ export interface components {
             acquired_known: boolean;
             /**
              * Acquired On
-             * @description Purchase date entered for an opening balance or transfer in, if it differs from trade_date.
+             * @description Purchase date entered for an opening balance, transfer in or merger allotment, if it differs from trade_date.
              */
             acquired_on?: string | null;
             /**

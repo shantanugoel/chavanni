@@ -427,6 +427,9 @@ class OpenLot:
     # Trade date of the event that opened the lot (the statement or transfer date for an opening
     # balance whose purchase date is unknown).
     recorded_on: date | None = None
+    # Date the lot is queued for FIFO selling: the credit date for TRANSFER_IN/SWITCH_IN_MERGER
+    # lots (docs/tax-rules.md, Circular 768), otherwise as on main (`acq_date`).
+    queue_date: date | None = None
     # Stable same-day FIFO tie-break from the source row, independent of import order/event ids.
     fifo_key: tuple[object, ...] = ()
     # Ex-date of the latest split or consolidation these units went through; `acq_date` stays the
@@ -537,6 +540,22 @@ class ClosedLotMatch:
     # but marking it not settled (#125); the credit date is used only for the warning.
     bonus_stripping_pending: bool = False
     bonus_stripping_credit_date: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MatchedMove:
+    """A matched own-account transfer or fund merger and whether all its units carried known cost."""
+
+    out_event_id: int
+    in_event_id: int
+    kind: str  # own_transfer | fund_merger
+    out_date: date
+    in_date: date
+    out_instrument_id: int
+    in_instrument_id: int
+    out_units: Decimal
+    in_units: Decimal
+    cost_known: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -698,6 +717,8 @@ class ReplayResult:
     corporate_action_effects: list[BonusEffect] = field(default_factory=list)
     # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
     pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
+    # Matched own-account transfers and fund mergers (issue #24).
+    matched_moves: tuple[MatchedMove, ...] = ()
     # Statement bonus credit event id -> saved bonus action id chosen for it (#125).
     matched_statement_bonus_credits: dict[int, int] = field(default_factory=dict)
     # Event id -> units of that statement credit explained by the saved bonus action.

@@ -50,6 +50,7 @@ ALLOWED_EDIT_EVENT_TYPES = frozenset(
         "BUY",
         "SELL",
         "SWITCH_IN",
+        "SWITCH_IN_MERGER",
         "SWITCH_OUT",
         "REDEMPTION",
         "DIVIDEND",
@@ -211,7 +212,7 @@ def delete_events(
 
 
 # Acquisitions whose purchase date can differ from the trade date the statement recorded.
-ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN"})
+ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER"})
 # Acquisitions dated by their own trade date (a BUY, switch-in, reinvestment, etc.): no separate
 # purchase date is carried, so switching to one clears any unknown purchase date.
 TRADE_DATE_ACQUISITION_EVENT_TYPES = ACQUISITION_EVENT_TYPES - ACQUIRED_ON_EVENT_TYPES
@@ -824,8 +825,9 @@ def edit_event(
 
     Cost and purchase-date knowledge (core/ledger/quality.py) carries over unless set here:
     `cost_known=True` says the amount and fees are what was paid; `acquired_on` (YYYY-MM-DD) is the
-    real purchase date of an opening balance or transfer, kept apart from the trade date the
-    statement recorded; only an explicit empty string clears it (whitespace-only is an invalid date).
+    real purchase date of an opening balance, transfer or merger allotment, kept apart from the
+    trade date the statement recorded; only an explicit empty string clears it (whitespace-only is
+    an invalid date).
     A BUY's acquisition date is its trade date: switching to BUY or changing a BUY's trade date sets
     acquired_known true and drops any stale original_acq_date.
 
@@ -1084,8 +1086,8 @@ def edit_event(
     if acq_on_provided:
         if ev_type not in ACQUIRED_ON_EVENT_TYPES:
             raise ValueError(
-                "A separate purchase date applies only to opening balances and transfers in; "
-                "change the trade date instead."
+                "A separate purchase date applies only to opening balances, transfers in and "
+                "merger allotments; change the trade date instead."
             )
         raw_acq = str(acquired_on)
         if raw_acq == "":

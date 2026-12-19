@@ -54,6 +54,26 @@ INFLOW_TYPES = frozenset(
 OUTFLOW_TYPES = frozenset({"SELL", "SWITCH_OUT", "REDEMPTION", "WITHDRAWAL", "DIVIDEND", "TRANSFER_OUT"})
 
 
+def _matched_moves_for(ledger: Ledger, cutoff: date | None = None):
+    """Replay-derived matched moves (cost carries) for `cutoff`, cached in the ledger memo."""
+    cut = cutoff or ledger.as_of
+    key = ("matched_moves", cut)
+    moves = ledger.memo.get(key)
+    if moves is None:
+        moves = replay_lots(ledger, cut).matched_moves
+    return tuple(moves)
+
+
+def _known_move_event_ids(ledger: Ledger, cutoff: date | None = None) -> set[int]:
+    """Both event ids of matched moves that carried known cost for all their units."""
+    out: set[int] = set()
+    for mv in _matched_moves_for(ledger, cutoff):
+        if mv.cost_known:
+            out.add(mv.out_event_id)
+            out.add(mv.in_event_id)
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class XirrResult:
     rate_pct: Decimal | None
@@ -242,8 +262,11 @@ def _event_reasons(ledger: Ledger, pan: str | None) -> dict[int, frozenset[str]]
     if cached is not None:
         return cached
     found: dict[int, set[str]] = defaultdict(set)
+    internal_known = _known_move_event_ids(ledger, ledger.as_of)
     for ev in ledger.events:
         if ev.trade_date > ledger.as_of:
+            continue
+        if ev.id in internal_known:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
@@ -320,8 +343,11 @@ def returns_left_out(
     # Decision 7: a no-known-cost arrival that cannot be valued on its own date leaves the
     # instrument out of TWR with cost_unknown, as XIRR does.
     twr_cost_unknown: set[int] = set()
+    internal_known = _known_move_event_ids(ledger, ledger.as_of)
     for ev in ledger.events:
         if ev.trade_date > ledger.as_of or ev.event_type not in ACQUISITION_EVENTS:
+            continue
+        if ev.id in internal_known:
             continue
         if statement_balance_adds_nothing(ev):
             continue
@@ -383,10 +409,13 @@ def portfolio_cashflows(
     cfs: list[tuple[date, Decimal]] = []
 
     source = ledger.events if instrument_id is None else _events_for_instrument(ledger, instrument_id)
+    internal_known = _known_move_event_ids(ledger, cutoff)
     for ev in source:
         if ev.trade_date > cutoff:
             continue
         if start_date and ev.trade_date < start_date:
+            continue
+        if ev.id in internal_known:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
@@ -446,6 +475,17 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
         if pt is not None:
             return abs(ev.quantity) * pt.price
     return ev.amount + ev.fees
+
+
+def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) -> Decimal:
+    """Market value of one leg of a matched move on its own date, for TWR."""
+    pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+    units = abs(ev.quantity)
+    if pt is not None:
+        return units * pt.price
+    if ev.event_type in INFLOW_TYPES:
+        return ev.amount + ev.fees
+    return max(ZERO, ev.amount - ev.fees)
 
 
 def _portfolio_value_on(
@@ -579,6 +619,11 @@ def twr_and_series(
     columns still show the whole portfolio, since they are amounts and not a return.
     """
     twr_left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket).twr_ids
+    known_move_by_event = {}
+    for mv in _matched_moves_for(ledger, end):
+        if mv.cost_known:
+            known_move_by_event[mv.out_event_id] = mv
+            known_move_by_event[mv.in_event_id] = mv
     # Group external cashflows by date
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
@@ -602,6 +647,17 @@ def twr_and_series(
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
+        move = known_move_by_event.get(ev.id)
+        if move is not None:
+            # A matched move with known cost is not outside money. Same-day legs add no flow;
+            # different-day legs value both legs at market price so TWR stays linked.
+            if move.out_date != move.in_date:
+                value = _matched_move_market_value(ledger, ev, pan=pan)
+                if ev.id == move.out_event_id:
+                    flows_by_date[ev.trade_date] -= value
+                else:
+                    flows_by_date[ev.trade_date] += value
+            continue
         if ev.event_type in INFLOW_TYPES:
             flows_by_date[ev.trade_date] += _inflow_value(ledger, ev, pan=pan)
         elif ev.event_type in OUTFLOW_TYPES:
