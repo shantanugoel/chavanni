@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import sqlite3
 import zipfile
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ import httpx
 
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ledger.isin_history import instrument_group_ids, isin_map
 from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.scope import instruments_that_matter
 
@@ -222,14 +224,9 @@ def fill_bhavcopy_gaps(
     out: dict[str, list[str]] = {"gaps_filled": [], "no_data_days": [], "gap_errors": []}
     matter = instruments_that_matter(conn).priced
     held: dict[str, sqlite3.Row] = {
-        str(r["isin"]).upper(): r
-        for r in conn.execute(
-            """
-            SELECT i.id, i.isin, i.kind, i.metadata FROM instruments i
-            WHERE i.kind IN ('equity', 'etf', 'sgb') AND i.isin IS NOT NULL AND trim(i.isin) != ''
-            """
-        )
-        if int(r["id"]) in matter
+        code: r
+        for code, r in isin_map(conn).items()
+        if r["kind"] in ("equity", "etf", "sgb") and int(r["id"]) in matter
     }
     if not held or gap_fill_days <= 0:
         return out
@@ -246,7 +243,7 @@ def fill_bhavcopy_gaps(
             start = max(start, date.fromisoformat(str(first_row["d"])[:10]))
         except ValueError:
             pass
-    held_ids = [int(r["id"]) for r in held.values()]
+    held_ids = sorted({int(r["id"]) for r in held.values()})
     covered = {
         str(r["as_of"])
         for r in conn.execute(
@@ -403,12 +400,120 @@ def sync_nse_bhavcopy(
     }
 
 
-def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
-    existing_by_isin: dict[str, sqlite3.Row] = {
-        r["isin"]: r
-        for r in conn.execute("SELECT id, isin, kind, metadata FROM instruments WHERE isin IS NOT NULL")
-        if r["isin"]
+_NAME_STOPWORDS = frozenset(
+    {"ltd", "limited", "the", "co", "company", "india", "inc", "plc", "corp", "corporation"}
+)
+
+
+def _name_tokens(value: str | None) -> set[str]:
+    text = (value or "").replace("-", " ").replace("_", " ")
+    return {
+        token
+        for token in "".join(ch.lower() if ch.isalnum() else " " for ch in text).split()
+        if token not in _NAME_STOPWORDS
     }
+
+
+def _normalize_ticker(value: str | None) -> str:
+    text = (value or "").strip().upper()
+    for suffix in ("-EQ", "-BE", ".NS", ".BO"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)]
+    return text
+
+
+def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
+    existing_by_isin: dict[str, sqlite3.Row] = isin_map(conn)
+
+    # Price-file hints for Data Health: only an ISIN not in use whose whole name or exact
+    # ticker fits a share still held (net units > 0). No price is stored for a share nobody holds.
+    held_rows = conn.execute(
+        """
+        SELECT i.id, i.isin, i.ticker, i.name, i.kind,
+               COALESCE(SUM(
+                   CASE
+                       WHEN le.event_type IN ('BUY', 'TRANSFER_IN', 'SWITCH_IN_MERGER',
+                                              'OPENING_LOT', 'BONUS', 'SEGREGATION',
+                                              'SGB_ISSUE', 'SWITCH_IN')
+                           THEN ABS(CAST(le.quantity AS REAL))
+                       WHEN le.event_type IN ('SELL', 'TRANSFER_OUT', 'SWITCH_OUT',
+                                              'SWITCH_OUT_MERGER', 'REDEMPTION',
+                                              'WITHDRAWAL')
+                           THEN -ABS(CAST(le.quantity AS REAL))
+                       ELSE 0
+                   END
+               ), 0) AS net_units
+        FROM instruments i
+        JOIN ledger_events le ON le.instrument_id = i.id
+        WHERE le.event_type <> 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events r
+              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+          )
+        GROUP BY i.id
+        HAVING net_units > 0.00000001
+        """
+    ).fetchall()
+    in_use_ids = {int(r["id"]) for r in held_rows}
+    held_by_ticker: dict[str, list[sqlite3.Row]] = {}
+    held_names: list[tuple[str, sqlite3.Row]] = []
+    held_isins: set[str] = set()
+    held_group_ids: set[int] = set()
+    for hr in held_rows:
+        if hr["kind"] not in ("equity", "etf"):
+            continue
+        try:
+            row_group = set(instrument_group_ids(conn, int(hr["id"])))
+        except Exception:
+            row_group = {int(hr["id"])}
+        if len(row_group) > 1:
+            # An already linked share needs no hint for another ISIN.
+            continue
+        if hr["isin"]:
+            held_isins.add(str(hr["isin"]).strip().upper())
+        ticker = _normalize_ticker(hr["ticker"])
+        if ticker:
+            held_by_ticker.setdefault(ticker, []).append(hr)
+        full = re.sub(r"[^a-z0-9]+", "", str(hr["name"] or "").lower())
+        if full:
+            held_names.append((full, hr))
+        held_group_ids.update(row_group)
+
+    def feed_name_fits(symbol: str) -> bool:
+        key = _normalize_ticker(symbol)
+        if key and key in held_by_ticker:
+            return True
+        full = re.sub(r"[^a-z0-9]+", "", str(symbol or "").lower())
+        if not full:
+            return False
+        return any(full == held_name for held_name, _hr in held_names)
+
+    def record_candidate(r: BhavcopyRow, inst_id: int | None) -> None:
+        if inst_id is not None and inst_id in in_use_ids:
+            return
+        if inst_id is not None:
+            try:
+                if set(instrument_group_ids(conn, int(inst_id))) & held_group_ids:
+                    return
+            except Exception:
+                pass
+        code = r.isin.strip().upper()
+        if not code or code in held_isins:
+            return
+        if not feed_name_fits(r.symbol):
+            return
+        if inst_id is None:
+            return
+        conn.execute(
+            """
+            INSERT INTO price_feed_candidates (isin, ticker, name, trade_date, kind, source)
+            VALUES (?, ?, ?, ?, 'equity', 'nse_bhavcopy')
+            ON CONFLICT(isin, trade_date, source) DO UPDATE SET
+                ticker = excluded.ticker,
+                name = excluded.name
+            """,
+            (code, r.symbol, r.symbol, r.trade_date.isoformat()),
+        )
 
     prices_upserted = 0
     with write_tx(conn):
@@ -433,10 +538,10 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                     (kind, r.isin, r.symbol, r.symbol),
                 )
                 inst_id = int(cur.lastrowid) if cur.lastrowid else int(
-                    conn.execute("SELECT id FROM instruments WHERE isin = ?", (r.isin,)).fetchone()["id"]
+                    isin_map(conn)[r.isin]["id"]
                 )
                 inserted_row = conn.execute(
-                    "SELECT id, isin, kind, metadata FROM instruments WHERE id = ?",
+                    "SELECT * FROM instruments WHERE id = ?",
                     (inst_id,),
                 ).fetchone()
                 if inserted_row is not None:
@@ -454,4 +559,5 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
             if inst_id in matter:
                 _upsert_price(conn, inst_id, r)
                 prices_upserted += 1
+            record_candidate(r, inst_id)
     return prices_upserted

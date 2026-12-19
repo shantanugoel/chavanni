@@ -222,6 +222,27 @@ _RULES: tuple[TaxRule, ...] = (
         ("The statement amount and date are not the previous owner's cost or purchase date; until entered they stay unknown.",),
     ),
     TaxRule(
+        "share_merger", "47(vii), 49(2)", "70(1)(f), 73 Table Sl. 2", date(2017, 4, 1), None,
+        "cost of the old shares and the time held",
+        "verified", "corporate-actions-and-transfers",
+        "Shares received in a merger of an Indian company paid in its shares keep the old shares' cost and holding period.",
+        ("The merger ratio is the new shares received for the old shares held; the total cost stays the same to the paisa.",),
+    ),
+    TaxRule(
+        "share_demerger", "47(vid), 49(2C)-(2D)", "70(1)(k), 73 Table Sl. 14-15", date(2017, 4, 1), None,
+        "old cost x share of net book value transferred; old cost falls by the same amount",
+        "verified", "corporate-actions-and-transfers",
+        "Shares received in a demerger get the old cost multiplied by the share of cost entered, and the old shares' cost falls by that amount; the holding period includes the old shares' period.",
+        ("The demerger ratio and cost share come from the company's announcement; the app does not guess them.",),
+    ),
+    TaxRule(
+        "fmv_2018_merger_demerger", "55(2)(ac)", "90(7)-(8)", date(2018, 4, 1), None,
+        "not verified: merger moves the 31-Jan-2018 total; demerger splits it by the cost share",
+        "unverified", "corporate-actions-and-transfers",
+        "Not verified: how the 31-Jan-2018 value maps after a merger or demerger is not stated in the law; the app moves the whole value total in a merger and splits it by the same share as the cost in a demerger, so the value exists once.",
+        ("No official source states how the 31-Jan-2018 value maps onto the resulting company's shares; a demerger never doubles the value.",),
+    ),
+    TaxRule(
         "own_account_transfer", None, None, date(2017, 4, 1), None,
         "cost and holding period kept",
         "unverified", "corporate-actions-and-transfers",

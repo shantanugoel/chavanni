@@ -211,6 +211,33 @@ class Account:
         return account_label(self.institution, self.external_id, self.kind)
 
 
+def effective_instrument_kind(
+    *,
+    kind: str,
+    isin: str | None = None,
+    ticker: str | None = None,
+    name: str | None = None,
+    category: str | None = None,
+    sub_category: str | None = None,
+) -> str:
+    """The one effective kind of an instrument, from its stored kind and identifying fields."""
+    if is_fof_heading(category, sub_category):
+        return "mutual_fund"
+    if is_etf_instrument(
+        kind=kind,
+        name=name,
+        ticker=ticker,
+        category=category,
+        sub_category=sub_category,
+        isin=isin,
+    ):
+        return "etf"
+    if kind == "etf" or (kind == "equity" and is_fund_isin(isin)):
+        # Listed units, but the name says fund of funds: it is a mutual fund.
+        return "mutual_fund"
+    return kind
+
+
 @dataclass(frozen=True, slots=True)
 class Instrument:
     id: int
@@ -233,21 +260,14 @@ class Instrument:
 
     @property
     def effective_kind(self) -> str:
-        if is_fof_heading(self.category, self.sub_category):
-            return "mutual_fund"
-        if is_etf_instrument(
+        return effective_instrument_kind(
             kind=self.kind,
-            name=self.name,
+            isin=self.isin,
             ticker=self.ticker,
+            name=self.name,
             category=self.category,
             sub_category=self.sub_category,
-            isin=self.isin,
-        ):
-            return "etf"
-        if self.kind == "etf" or (self.kind == "equity" and is_fund_isin(self.isin)):
-            # Listed units, but the name says fund of funds: it is a mutual fund.
-            return "mutual_fund"
-        return self.kind
+        )
 
     @property
     def bucket(self) -> str:
@@ -300,6 +320,11 @@ class LedgerEvent:
     # and `statement_explained` the units already in the records at that date.
     statement_units: Decimal | None = None
     statement_explained: Decimal | None = None
+    # Stored instrument id before any ISIN link was resolved for reading (issue #26).
+    stored_instrument_id: int | None = None
+    # The row's own date when it names a share that a merger or a split with a new ISIN had replaced
+    # by then: `trade_date` is the day before that action, and the row comes last on it.
+    printed_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,6 +340,11 @@ class CorporateAction:
     source: str
     # The date a bonus was credited, when known. The bonus lot starts on it, else on `ex_date`.
     allotment_date: date | None = None
+    # Resulting company of a merger or demerger (issue #26).
+    new_instrument_id: int | None = None
+    # Stored source/target ids before ISIN links were resolved for reading (issue #26).
+    stored_instrument_id: int | None = None
+    stored_new_instrument_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,6 +372,25 @@ class BonusEffect:
     bonus_stripping_note: str | None = None
     # True when the bonus cost is unknown because an original sale's cost/date was unknown.
     bonus_stripping_cost_unknown: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ShareActionEffect:
+    """What one share merger or demerger did to one account (issue #26)."""
+
+    action_id: int
+    action_kind: str  # MERGER | DEMERGER
+    account_id: int
+    source_instrument_id: int
+    new_instrument_id: int
+    ex_date: date
+    units_before: Decimal
+    units_after: Decimal
+    cost_before: Decimal
+    cost_after: Decimal
+    new_cost_total: Decimal = ZERO
+    dropped_units: Decimal = ZERO
+    fraction_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -449,6 +498,8 @@ class OpenLot:
     split_date: date | None = None
     # The bonus action that created this lot, when it is a bonus lot (#62).
     bonus_action_id: int | None = None
+    # Fraction left out of a merger/demerger credit and the "cash not counted" note (issue #26).
+    fraction_note: str | None = None
     # The statement bonus credit event that created this lot, when it came from a statement (#125).
     statement_bonus_credit_id: int | None = None
     # Bonus-stripping loss added to this lot's cost, and the "not verified" note (#62).
@@ -558,6 +609,7 @@ class ClosedLotMatch:
     # but marking it not settled (#125); the credit date is used only for the warning.
     bonus_stripping_pending: bool = False
     bonus_stripping_credit_date: date | None = None
+    fifo_key: tuple[object, ...] = ()
     # True when unknown-date units in the pool may have been sold first (issue #129). The slice's
     # cost, date and term are then unknown. `order_source_event_id` is the row that brought the
     # undated units (also when they were sold themselves): the date is entered there.
@@ -751,6 +803,19 @@ class ReplayResult:
     speculative_matches: list[SpeculativeMatch] = field(default_factory=list)
     # One entry per bonus applied to an account (issue #25).
     corporate_action_effects: list[BonusEffect] = field(default_factory=list)
+    # One entry per share merger/demerger applied to an account (issue #26).
+    share_action_effects: list[ShareActionEffect] = field(default_factory=list)
+    # Statement credits of the new company explained by a merger/demerger action (#26).
+    matched_statement_share_credits: dict[int, int] = field(default_factory=dict)
+    statement_share_credit_linked_units: dict[int, Decimal] = field(default_factory=dict)
+    statement_share_credit_remaining_units: dict[int, Decimal] = field(default_factory=dict)
+    statement_share_credit_totals_by_action: dict[tuple[int, int], Decimal] = field(
+        default_factory=dict
+    )
+    # Statement depository rows that are the record of a merger/demerger/split with a new ISIN
+    # (old debit + new credit matching the action), not a sale or a second holding (issue #26).
+    # (instrument id, action word, statement units, expected units): statement credit did not fit.
+    statement_action_mismatches: tuple[tuple[int, str, Decimal, Decimal], ...] = ()
     # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
     pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
     # Matched own-account transfers and fund mergers (issue #24).

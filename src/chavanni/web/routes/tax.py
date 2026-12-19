@@ -30,6 +30,7 @@ from chavanni.core.ledger.fmv_2018 import (
     format_fmv_value,
     set_user_fmv_2018,
 )
+from chavanni.core.ledger.isin_history import canonical_instrument_id
 from chavanni.core.ledger.models import (
     Ledger,
 )
@@ -165,6 +166,12 @@ def _classification_ledger(
     return ledger
 
 
+def _canonical_instrument(conn: sqlite3.Connection, instrument_id: int) -> int:
+    if conn.execute("SELECT 1 FROM instruments WHERE id = ?", (instrument_id,)).fetchone() is None:
+        raise HTTPException(status_code=404, detail="Instrument not found.")
+    return canonical_instrument_id(conn, int(instrument_id))
+
+
 def _fmv_response(ledger: Ledger, instrument_id: int) -> Fmv2018Response:
     fmv = ledger.nav_2018.get(instrument_id)
     source = ledger.nav_2018_source.get(instrument_id) if fmv is not None else None
@@ -188,7 +195,8 @@ def get_instrument_classification(
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
-    return _classification_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+    iid = _canonical_instrument(conn, instrument_id)
+    return _classification_response(_classification_ledger(conn, iid, ledger_cache), iid)
 
 
 @instrument_router.post(
@@ -208,11 +216,12 @@ def preview_instrument_classification(
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
+    iid = _canonical_instrument(conn, instrument_id)
+    ledger = _classification_ledger(conn, iid, ledger_cache)
     try:
         preview = preview_override(
             ledger,
-            instrument_id,
+            iid,
             (body.before_fy2025_26, body.from_fy2025_26) if body else None,
             pan=pan,
         )
@@ -220,7 +229,7 @@ def preview_instrument_classification(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     ids = pan_ids(conn)
     return ClassPreviewResponse(
-        instrument_id=instrument_id,
+        instrument_id=iid,
         unchanged_sales=preview.unchanged_sales,
         other_changed_sales=preview.other_changed_sales,
         sales=[
@@ -272,13 +281,14 @@ def put_instrument_classification(
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
-    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
+    iid = _canonical_instrument(conn, instrument_id)
+    ledger = _classification_ledger(conn, iid, ledger_cache)
     try:
-        check_overridable(ledger, instrument_id)
-        set_user_override(conn, instrument_id, body.before_fy2025_26, body.from_fy2025_26)
+        check_overridable(ledger, iid)
+        set_user_override(conn, iid, body.before_fy2025_26, body.from_fy2025_26)
     except ClassOverrideError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _classification_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+    return _classification_response(_classification_ledger(conn, iid, ledger_cache), iid)
 
 
 @instrument_router.delete(
@@ -293,13 +303,14 @@ def delete_instrument_classification(
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
-    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
+    iid = _canonical_instrument(conn, instrument_id)
+    ledger = _classification_ledger(conn, iid, ledger_cache)
     try:
-        check_overridable(ledger, instrument_id)
+        check_overridable(ledger, iid)
     except ClassOverrideError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    clear_user_override(conn, instrument_id)
-    return _classification_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+    clear_user_override(conn, iid)
+    return _classification_response(_classification_ledger(conn, iid, ledger_cache), iid)
 
 
 @instrument_router.get(
@@ -313,8 +324,9 @@ def get_instrument_fmv_2018(
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
-    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
-    return _fmv_response(ledger, instrument_id)
+    iid = _canonical_instrument(conn, instrument_id)
+    ledger = _classification_ledger(conn, iid, ledger_cache)
+    return _fmv_response(ledger, iid)
 
 
 @instrument_router.put(
@@ -332,8 +344,9 @@ def put_instrument_fmv_2018(
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
-    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
-    allowed, reason = fmv_2018_value_allowed(ledger, instrument_id)
+    iid = _canonical_instrument(conn, instrument_id)
+    ledger = _classification_ledger(conn, iid, ledger_cache)
+    allowed, reason = fmv_2018_value_allowed(ledger, iid)
     if not allowed:
         raise HTTPException(status_code=400, detail=reason)
     try:
@@ -345,8 +358,8 @@ def put_instrument_fmv_2018(
             status_code=400,
             detail="The 31-Jan-2018 value must be at least 0.01 (it cannot round to ₹0.00).",
         )
-    set_user_fmv_2018(conn, instrument_id, value)
-    return _fmv_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+    set_user_fmv_2018(conn, iid, value)
+    return _fmv_response(_classification_ledger(conn, iid, ledger_cache), iid)
 
 
 @instrument_router.delete(
@@ -361,9 +374,10 @@ def delete_instrument_fmv_2018(
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
-    _classification_ledger(conn, instrument_id, ledger_cache)
-    clear_user_fmv_2018(conn, instrument_id)
-    return _fmv_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+    iid = _canonical_instrument(conn, instrument_id)
+    _classification_ledger(conn, iid, ledger_cache)
+    clear_user_fmv_2018(conn, iid)
+    return _fmv_response(_classification_ledger(conn, iid, ledger_cache), iid)
 
 
 @router.get("/api/tax-labels", response_model=TaxLabelsResponse, tags=["tax"])
