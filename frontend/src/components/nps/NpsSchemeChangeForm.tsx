@@ -144,7 +144,6 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
           trade_date: form.trade_date,
           units_out: form.units_out,
           units_in: form.units_in,
-          quantity: form.units_out,
           to_scheme_code: form.to_scheme_code,
           to_pension_fund_manager: form.to_pension_fund_manager,
           to_asset_class: form.to_asset_class,

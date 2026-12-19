@@ -958,6 +958,28 @@ def build_data_health(
     reconcile_rows = compute_reconcile(ledger, pan=pan, bucket=bucket)
     left = returns_left_out(ledger, rep, pan=pan, bucket=bucket)
     breakdowns = event_reason_breakdowns(ledger, rep, pan=pan, bucket=bucket)
+    incomplete_nps_in_events: dict[int, set[int]] = defaultdict(set)
+    for mv in rep.matched_moves:
+        if (
+            getattr(mv, "kind", None) == "nps_scheme_change"
+            and not (mv.cost_known and getattr(mv, "acquired_known", False))
+        ):
+            incomplete_nps_in_events[int(mv.in_instrument_id)].add(int(mv.in_event_id))
+    suppress_unknown_cost_date: set[int] = set()
+    for inst_id, in_ids in incomplete_nps_in_events.items():
+        unknown_lots = [
+            lot
+            for lot in rep.open_lots
+            if lot.instrument_id == inst_id
+            and lot.remaining_units > ZERO
+            and (not lot.cost_known or not lot.acquired_known)
+        ]
+        if unknown_lots and all(
+            getattr(lot, "origin_event_id", None) in in_ids
+            or "own_account_transfer" in getattr(lot, "transfer_rule_ids", ())
+            for lot in unknown_lots
+        ):
+            suppress_unknown_cost_date.add(inst_id)
 
     sources, source_items = _statement_sources(
         ledger, pan=pan, limits=limits, today=today, pan_id=pan_id
@@ -1066,6 +1088,11 @@ def build_data_health(
         if empty:
             continue
         for reason in q.reasons:
+            if (
+                reason.code in (COST_UNKNOWN, PURCHASE_DATE_UNKNOWN)
+                and h.instrument_id in suppress_unknown_cost_date
+            ):
+                continue
             # Units sold earlier can have had an unknown cost while the ones still held are known.
             about_held = h.instrument_id in held_with_unknown.get(reason.code, {h.instrument_id})
             add_reason(
@@ -1204,7 +1231,9 @@ def build_data_health(
             inst = ledger.instruments.get(ev.instrument_id)
             if inst is None or not inst.matches_bucket(bucket):
                 continue
-            qev = event_quality(ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan))
+            qev = event_quality(
+                ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan), replay=rep
+            )
             if not qev.reasons:
                 continue
             person_key = holding_person_by_inst.get(

@@ -2573,17 +2573,11 @@ class NpsSchemeChangeRequest(BaseModel):
     pran: str | None = None
     from_instrument_id: SqliteId
     trade_date: str = Field(description="YYYY-MM-DD, not after today in IST.")
-    quantity: str | None = Field(
-        default=None, description="Alias of units_out: units that left the source scheme."
+    units_out: str = Field(
+        description="Units that left the source scheme, plain decimal > 0."
     )
-    units_out: str | None = Field(
-        default=None, description="Units that left the source scheme, plain decimal > 0."
-    )
-    to_quantity: str | None = Field(
-        default=None, description="Alias of units_in: units that arrived in the new scheme."
-    )
-    units_in: str | None = Field(
-        default=None, description="Units that arrived in the new scheme, plain decimal > 0."
+    units_in: str = Field(
+        description="Units that arrived in the new scheme, plain decimal > 0."
     )
     to_scheme_code: str
     to_pension_fund_manager: str

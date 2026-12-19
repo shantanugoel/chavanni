@@ -709,7 +709,6 @@ def record_nps_scheme_change(
     return {
         "from_event_id": out_event_id,
         "to_event_id": in_event_id,
-        "to_event_ids": [in_event_id],
         "from_instrument_id": int(source_row["id"]),
         "to_instrument_id": dest_instrument_id,
         "account_id": dest_account_id,
@@ -901,20 +900,6 @@ def validate_nps_scheme_change_events(rows: list[Mapping[str, object]]) -> None:
             raise ValueError(
                 "An NPS scheme change row is missing its change_id. Enter it from Holdings -> NPS -> "
                 "Scheme change or import the full ledger archive."
-            )
-        forbidden = {
-            "source_event_ids",
-            "protected_charge_ids",
-            "source_lot_index",
-            "original_acq_date",
-            "cost_known",
-            "acquired_known",
-        }
-        present = sorted(forbidden.intersection(detail))
-        if present:
-            raise ValueError(
-                "An NPS scheme change stores no cost or source-lot copy "
-                f"({', '.join(present)} found)."
             )
         for col in ("price", "amount", "fees"):
             raw = row.get(col)

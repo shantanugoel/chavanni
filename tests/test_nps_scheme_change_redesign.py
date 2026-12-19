@@ -116,7 +116,6 @@ def _change(
             "trade_date": day,
             "units_out": units_out,
             "units_in": units_in,
-            "quantity": units_out,
             "to_scheme_code": to_scheme_code,
             "to_pension_fund_manager": to_manager,
             "to_asset_class": to_asset_class,

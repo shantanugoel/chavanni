@@ -129,7 +129,6 @@ def _scheme_change(
             "pran": pran,
             "from_instrument_id": from_instrument_id,
             "trade_date": day,
-            "quantity": qty,
             "units_out": qty,
             "units_in": units_in if units_in is not None else qty,
             "to_scheme_code": to_scheme_code,

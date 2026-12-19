@@ -3410,9 +3410,11 @@ def _replay_core(
                     if ev.id in matched_out_ids:
                         carried_slices[matches.out_to_in[ev.id]] = []
                     charge_event = is_nps_charge(ev.detail)
+                    nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
                     charge_carry_cost = ZERO
                     charge_carry_fees = ZERO
                     charge_carry_adj = ZERO
+                    charge_carry_unknown = False
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
                             break
@@ -3433,6 +3435,8 @@ def _replay_core(
                                     charge_carry_cost += lot.remaining_cost
                                     charge_carry_fees += lot.remaining_fees
                                     charge_carry_adj += lot.bonus_stripping_adjustment
+                                    if not lot.cost_known:
+                                        charge_carry_unknown = True
                                     lot.remaining_units = ZERO
                                     lot.remaining_cost = ZERO
                                     lot.remaining_fees = ZERO
@@ -3459,6 +3463,20 @@ def _replay_core(
                                 cost_amt = lot.remaining_cost * frac
                                 acq_fee = lot.remaining_fees * frac
                                 adj_amt = lot.bonus_stripping_adjustment * frac
+                                if nps_change_out:
+                                    # NPS scheme changes carry cost in paise. Rounding each
+                                    # partial slice to paise and subtracting that exact amount
+                                    # keeps source + destination cost equal to what was paid,
+                                    # with no sub-paise dust left on the source lot.
+                                    cost_amt = cost_amt.quantize(PAISE)
+                                    acq_fee = acq_fee.quantize(PAISE)
+                                    adj_amt = adj_amt.quantize(PAISE)
+                                    if cost_amt > lot.remaining_cost:
+                                        cost_amt = lot.remaining_cost
+                                    if acq_fee > lot.remaining_fees:
+                                        acq_fee = lot.remaining_fees
+                                    if adj_amt > lot.bonus_stripping_adjustment:
+                                        adj_amt = lot.bonus_stripping_adjustment
                                 lot.remaining_units -= take
                                 lot.remaining_cost -= cost_amt
                                 lot.remaining_fees -= acq_fee
@@ -3548,6 +3566,7 @@ def _replay_core(
                         charge_carry_cost != ZERO
                         or charge_carry_fees != ZERO
                         or charge_carry_adj != ZERO
+                        or charge_carry_unknown
                     ):
                         survivor = next(
                             (
@@ -3562,6 +3581,8 @@ def _replay_core(
                             survivor.remaining_cost += charge_carry_cost
                             survivor.remaining_fees += charge_carry_fees
                             survivor.bonus_stripping_adjustment += charge_carry_adj
+                            if charge_carry_unknown:
+                                survivor.cost_known = False
                             survivor.unit_cost = (
                                 survivor.remaining_cost / survivor.remaining_units
                             )

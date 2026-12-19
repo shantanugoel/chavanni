@@ -11,7 +11,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal, localcontext
+from decimal import ROUND_DOWN, Decimal, localcontext
 
 from chavanni.core.ledger.models import (
     ZERO,
@@ -56,6 +56,43 @@ def _split_value(total: Decimal, slice_units: Sequence[Decimal]) -> list[Decimal
         out.append(part)
         allocated += part
     out.append(total - allocated)
+    return out
+
+
+# Quantities are kept to 8 decimal places (the app's event quantity precision).  Splitting
+# arriving units at this precision and giving the last slice the exact remainder makes the sum
+# of the lots equal to the arriving quantity exactly under the replay's Decimal arithmetic, so no
+# sub-precision dust is left to look like an unknown purchase.
+_UNIT_QUANTUM = Decimal("0.00000001")
+
+
+def _split_units(total: Decimal, weights: Sequence[Decimal]) -> list[Decimal]:
+    """Split ``total`` units in proportion to ``weights``, rounded down to 8 decimals.
+
+    The last slice takes the exact remaining quantity, so the parts always add up to ``total``.
+    """
+    if not weights:
+        return []
+    if len(weights) == 1:
+        return [total]
+    weight_total = sum(weights, ZERO)
+    if weight_total <= ZERO:
+        return [total, *([ZERO] * (len(weights) - 1))]
+    out: list[Decimal] = []
+    remaining = total
+    with localcontext() as ctx:
+        ctx.prec = 60
+        for weight in weights[:-1]:
+            part = (total * weight / weight_total).quantize(
+                _UNIT_QUANTUM, rounding=ROUND_DOWN
+            )
+            if part < ZERO:
+                part = ZERO
+            if part > remaining:
+                part = remaining
+            out.append(part)
+            remaining -= part
+    out.append(remaining)
     return out
 
 
@@ -208,9 +245,6 @@ def match_own_transfers(ledger: Ledger, cutoff: date | None = None) -> EventPair
         if inst is None or inst.kind in _CASH_KINDS or inst.kind == "nps":
             continue
         if _match_quantity(ev) <= ZERO:
-            continue
-        detail = ev.detail if isinstance(ev.detail, dict) else {}
-        if detail.get("nps_scheme_change") or detail.get("nps_charge"):
             continue
         if ev.event_type == "TRANSFER_OUT" and not _move_row_blocked(ev):
             outs.append((ev, acc))
@@ -607,34 +641,19 @@ def carried_incoming_lots(
             )
         ]
 
-    effective_out_qty = out_qty if out_qty > ZERO else sum((s.source_units for s in slices), ZERO)
-    has_remainder = sum((s.source_units for s in slices), ZERO) < effective_out_qty
-    target_units: list[Decimal] = []
-    remaining_units = qty
-    with localcontext() as ctx:
-        ctx.prec = 60
-        for idx, sl in enumerate(slices):
-            if has_remainder or idx < len(slices) - 1:
-                target = (
-                    qty * sl.source_units / effective_out_qty
-                    if effective_out_qty > ZERO
-                    else ZERO
-                )
-            else:
-                target = remaining_units
-            target_units.append(target)
-            remaining_units -= target
-        if has_remainder and remaining_units > ZERO:
-            target_units.append(remaining_units)
-            remaining_units = ZERO
-    # Keep allocations exact: any rounding remainder goes to the last lot.
-    if target_units and remaining_units != ZERO:
-        target_units[-1] += remaining_units
+    slice_units = [sl.source_units for sl in slices]
+    consumed_units = sum(slice_units, ZERO)
+    effective_out_qty = out_qty if out_qty > ZERO else consumed_units
+    has_remainder = consumed_units < effective_out_qty
+    weights = list(slice_units)
+    if has_remainder:
+        weights.append(effective_out_qty - consumed_units)
+    target_units = _split_units(qty, weights)
     entries: list[tuple[CarriedSlice | None, Decimal]] = []
     for idx, sl in enumerate(slices):
         if idx < len(target_units) and target_units[idx] > ZERO:
             entries.append((sl, target_units[idx]))
-    if len(target_units) > len(slices):
+    if has_remainder and len(target_units) > len(slices):
         rem = target_units[len(slices)]
         if rem > ZERO:
             entries.append((None, rem))
@@ -838,7 +857,7 @@ def build_matched_moves(
     carried_slices: Mapping[int, list[CarriedSlice]],
     carry_moves: bool,
 ) -> tuple[MatchedMove, ...]:
-    """ReplayResult.matched_moves: dates/units/kind and whether all units carried known cost."""
+    """ReplayResult.matched_moves: dates/units/kind, covered units and known cost/date flags."""
     out: list[MatchedMove] = []
     for out_id, in_id in matches.out_to_in.items():
         out_ev, in_ev = events_by_id.get(out_id), events_by_id.get(in_id)
@@ -846,12 +865,10 @@ def build_matched_moves(
             continue
         slices = carried_slices.get(in_id, [])
         out_qty = abs(out_ev.quantity)
-        known = (
-            carry_moves
-            and bool(slices)
-            and sum((sl.source_units for sl in slices), ZERO) == out_qty
-            and all(sl.cost_known for sl in slices)
-        )
+        covered_units = sum((sl.source_units for sl in slices), ZERO)
+        complete = carry_moves and bool(slices) and covered_units == out_qty
+        known = complete and all(sl.cost_known for sl in slices)
+        date_known = complete and all(sl.acquired_known for sl in slices)
         out.append(
             MatchedMove(
                 out_event_id=out_id,
@@ -864,6 +881,8 @@ def build_matched_moves(
                 out_units=out_qty,
                 in_units=abs(in_ev.quantity),
                 cost_known=known,
+                acquired_known=date_known,
+                covered_units=covered_units,
             )
         )
     out.sort(key=lambda m: (m.out_date, m.in_date, m.out_event_id, m.in_event_id))

@@ -165,7 +165,7 @@ export const HoldingDetailTransactions: React.FC<{
                         </td>
                         <td>
                           <span className="inline-flex items-center gap-1.5">
-                            {needsCostOrDate(ev) && (
+                            {needsCostOrDate(ev) && !ev.nps_scheme_change && (
                               <button
                                 type="button"
                                 onClick={() => {

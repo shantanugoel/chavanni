@@ -259,8 +259,8 @@ def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: 
             conn, pan, body.account_id, body.pran
         )
         trade_d = parse_event_date(body.trade_date)
-        out_text = (body.units_out or body.quantity or "").strip()
-        in_text = (body.units_in or body.to_quantity or "").strip()
+        out_text = body.units_out.strip()
+        in_text = body.units_in.strip()
         if not out_text or not in_text:
             raise HTTPException(
                 status_code=400,
@@ -268,8 +268,6 @@ def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: 
             )
         units_out = parse_event_decimal("units_out", out_text)
         units_in = parse_event_decimal("units_in", in_text)
-    except HTTPException:
-        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     now = datetime.now(UTC).isoformat()

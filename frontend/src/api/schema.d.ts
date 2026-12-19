@@ -4105,25 +4105,15 @@ export interface components {
              */
             trade_date: string;
             /**
-             * Quantity
-             * @description Alias of units_out: units that left the source scheme.
-             */
-            quantity?: string | null;
-            /**
              * Units Out
              * @description Units that left the source scheme, plain decimal > 0.
              */
-            units_out?: string | null;
-            /**
-             * To Quantity
-             * @description Alias of units_in: units that arrived in the new scheme.
-             */
-            to_quantity?: string | null;
+            units_out: string;
             /**
              * Units In
              * @description Units that arrived in the new scheme, plain decimal > 0.
              */
-            units_in?: string | null;
+            units_in: string;
             /** To Scheme Code */
             to_scheme_code: string;
             /** To Pension Fund Manager */

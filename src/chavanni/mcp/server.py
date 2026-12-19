@@ -38,7 +38,6 @@ from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
     compute_unmatched_sales,
-    event_facts,
     fy_bounds,
     has_scope_events,
     held_instrument_ids,
@@ -54,6 +53,7 @@ from chavanni.core.ledger.quality import (
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
     UNITS_MISMATCH,
+    event_facts_with_replay,
     event_quality,
     figure_quality,
     gains_report_quality,
@@ -1283,7 +1283,11 @@ def create_mcp_server(
                     ),
                     "fees": f"{ev.fees:.2f}",
                     "source_kind": ev.source_kind,
-                    "quality_reasons": list(event_facts(ledger, ev).reasons),
+                    "quality_reasons": (
+                        []
+                        if (ev.detail if isinstance(ev.detail, dict) else {}).get("nps_scheme_change")
+                        else list(event_facts_with_replay(ledger, ev).reasons)
+                    ),
                     "quality": quality_payload(
                         event_quality(ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan)),
                         pan_id=_pan_id_for(ledger, acc.owner_pan),

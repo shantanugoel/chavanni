@@ -492,15 +492,6 @@ def _pair_and_validate_nps_transfers(
             raise IngestionError(f"Chavanni CSV: an NPS scheme change is missing its change_id. {how}")
         detail["nps_scheme_change"] = True
         detail["change_id"] = str(cid)
-        for key in (
-            "original_acq_date",
-            "cost_known",
-            "acquired_known",
-            "source_event_ids",
-            "protected_charge_ids",
-            "source_lot_index",
-        ):
-            detail.pop(key, None)
 
 
 NAME = "chavanni_csv"

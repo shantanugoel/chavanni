@@ -556,11 +556,11 @@ class ClosedLotMatch:
 
 @dataclass(frozen=True, slots=True)
 class MatchedMove:
-    """A matched own-account transfer or fund merger and whether all its units carried known cost."""
+    """A matched own-account transfer, fund merger or NPS scheme change and its carried facts."""
 
     out_event_id: int
     in_event_id: int
-    kind: str  # own_transfer | fund_merger
+    kind: str  # own_transfer | fund_merger | nps_scheme_change
     out_date: date
     in_date: date
     out_instrument_id: int
@@ -568,6 +568,8 @@ class MatchedMove:
     out_units: Decimal
     in_units: Decimal
     cost_known: bool
+    acquired_known: bool = False
+    covered_units: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)

@@ -903,25 +903,6 @@ def _apply_replay(
                 moved.add(sid)
     stale = [(r, "import_undone") for queue in spare.values() for r, rev in queue if rev is None]
     stale += [(by_id[same[sid]], "reordered") for sid in moved]
-    # One NPS scheme change is one thing: if undo reverses any of its rows, reverse every active
-    # leg of that change in the same transaction.
-    stale_change_ids: set[str] = set()
-    for r, _reason in stale:
-        detail = _detail_dict(r["detail"])
-        if detail.get("nps_scheme_change") and detail.get("change_id"):
-            stale_change_ids.add(str(detail["change_id"]))
-    if stale_change_ids:
-        already_stale = {int(r["id"]) for r, _reason in stale}
-        for r, rev in live:
-            if rev is not None or int(r["id"]) in already_stale:
-                continue
-            detail = _detail_dict(r["detail"])
-            if (
-                detail.get("nps_scheme_change")
-                and str(detail.get("change_id") or "") in stale_change_ids
-            ):
-                stale.append((r, "import_undone"))
-                already_stale.add(int(r["id"]))
 
     reversed_count = 0
     for r, reason in stale:
@@ -1088,6 +1069,105 @@ def reverse_import(conn: sqlite3.Connection, import_file_id: int) -> ReverseImpo
         return _reverse_import(conn, import_file_id, write_tx)
 
 
+def _linked_change_scope(conn: sqlite3.Connection, scope: set[int]) -> set[int]:
+    """Add every instrument reachable through a linked NPS scheme change, repeatedly.
+
+    A change is two rows sharing a change_id on two schemes.  Undoing a file that touches one
+    scheme must replay the other scheme of every linked change too, so a chain E→C→G is brought
+    in whole whichever file is undone first.  Both active ledger rows and the rows saved in the
+    committed imports that a replay can bring back are considered.
+    """
+    adjacency: dict[int, set[int]] = defaultdict(set)
+
+    def connect(ids: set[int]) -> None:
+        if len(ids) < 2:
+            return
+        first = next(iter(ids))
+        for other in ids:
+            if other != first:
+                adjacency[first].add(other)
+                adjacency[other].add(first)
+
+    def change_groups_from_rows(
+        rows: list[tuple[object, object]], instrument_for
+    ) -> None:
+        groups: dict[str, set[int]] = defaultdict(set)
+        for instrument_id, raw_detail in rows:
+            try:
+                detail = (
+                    raw_detail
+                    if isinstance(raw_detail, Mapping)
+                    else json.loads(str(raw_detail or "{}"))
+                )
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(detail, Mapping):
+                continue
+            if not detail.get("nps_scheme_change") or detail.get("nps_charge"):
+                continue
+            cid = str(detail.get("change_id") or "").strip()
+            if not cid:
+                continue
+            iid = instrument_for(instrument_id)
+            if iid is not None:
+                groups[cid].add(int(iid))
+        for ids in groups.values():
+            connect(ids)
+
+    active_rows = [
+        (int(r["instrument_id"]), r["detail"])
+        for r in conn.execute(
+            """
+            SELECT le.instrument_id, le.detail
+            FROM ledger_events le
+            WHERE le.event_type != 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+              AND le.detail LIKE '%nps_scheme_change%'
+            """
+        )
+    ]
+    change_groups_from_rows(active_rows, lambda iid: int(iid) if iid is not None else None)
+
+    for r in conn.execute(
+        """
+        SELECT c.content
+        FROM import_commits c JOIN import_files f ON f.id = c.import_file_id
+        WHERE f.status = 'committed'
+        ORDER BY c.seq
+        """
+    ):
+        try:
+            content = json.loads(r["content"])
+            statement = content.get("statement") or {}
+            instrument_ids = content.get("instrument_ids") or {}
+            events = statement.get("events") or []
+        except (TypeError, ValueError, AttributeError):
+            continue
+        rows = []
+        for ev in events:
+            if not isinstance(ev, Mapping):
+                continue
+            key = ev.get("instrument_key")
+            iid = instrument_ids.get(key) if key is not None else None
+            if iid is None:
+                continue
+            rows.append((int(iid), ev.get("detail") or {}))
+        change_groups_from_rows(rows, lambda iid: int(iid) if iid is not None else None)
+
+    result = set(scope)
+    queue = list(result)
+    while queue:
+        current = queue.pop()
+        for other in adjacency.get(current, ()):
+            if other not in result:
+                result.add(other)
+                queue.append(other)
+    return result
+
+
 def _reverse_import(
     conn: sqlite3.Connection, import_file_id: int, tx: Any
 ) -> ReverseImportResult:
@@ -1133,6 +1213,7 @@ def _reverse_import(
             )
             for r in conn.execute(q, (import_file_id,))
         }
+        scope = _linked_change_scope(conn, scope)
         ids = sorted(scope)
         saved = {int(c["import_file_id"]) for c in commits}
         # A file with no rows at all (every row was a duplicate) is on no instrument to look at,

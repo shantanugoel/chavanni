@@ -1041,8 +1041,20 @@ def _validate_archive_nps(tables: dict[str, list[dict[str, Any]]]) -> None:
             raise IngestionError(
                 f"prices.csv: NPS NAV date {row['as_of']} is in the future."
             )
+    reversed_ids = {
+        int(row["related_event_id"])
+        for row in tables["ledger_events"]
+        if str(row.get("event_type") or "") == "REVERSAL"
+        and row.get("related_event_id") is not None
+    }
     rows: list[dict[str, object]] = []
     for row in tables["ledger_events"]:
+        if str(row.get("event_type") or "") == "REVERSAL":
+            continue
+        if int(row["id"]) in reversed_ids:
+            # The archive carries every historical row and its reversal.  A reversed row is not an
+            # active part of a scheme change; a change whose rows are both reversed is fully gone.
+            continue
         iid = int(row["instrument_id"])
         aid = int(row["account_id"])
         if inst_kind.get(iid) != "nps" and acc_kind.get(aid) != "nps":
