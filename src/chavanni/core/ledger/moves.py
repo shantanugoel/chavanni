@@ -62,7 +62,8 @@ def _split_value(total: Decimal, slice_units: Sequence[Decimal]) -> list[Decimal
 OWN_TRANSFER_MATCH_DAYS = 3
 FUND_MERGER_MATCH_DAYS = 3
 _MERGER_TEXT_RE = re.compile(
-    r"\b(?:merger|mergers|amalgamation|amalgamated|amalgamating)\b", re.IGNORECASE
+    r"\b(?:merger|mergers|merged|merging|amalgamation|amalgamate|amalgamated|amalgamating)\b",
+    re.IGNORECASE,
 )
 _MOVE_BLOCKED_WORDS_RE = re.compile(
     r"\b(?:settlement|settle|pledge|bonus|merger|mergers|amalgamation|amalgamated|"
@@ -165,7 +166,7 @@ def _counterparty_ok(lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Ac
     for ev, other in ((lev, racc), (rev, lacc)):
         detail = ev.detail if isinstance(ev.detail, dict) else {}
         raw = detail.get("counter_bo_id")
-        if raw:
+        if raw is not None and str(raw).strip():
             other_no = normalize_demat_id(other.external_id)
             if not other_no or normalize_demat_id(str(raw)) != other_no:
                 return False

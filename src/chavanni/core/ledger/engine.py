@@ -3421,7 +3421,10 @@ def _replay_core(
             open_lots.extend(lots)
 
     matched_moves = build_matched_moves(matches, events_by_id, carried_slices, carry_moves)
-    ledger.memo[("matched_moves", cutoff)] = matched_moves
+    if carry_moves:
+        ledger.memo[("matched_moves", cutoff)] = matched_moves
+    else:
+        ledger.memo.pop(("matched_moves", cutoff), None)
     return (
         ReplayResult(
             open_lots=open_lots,
