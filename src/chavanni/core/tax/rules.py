@@ -1251,12 +1251,15 @@ def classify_disposal(
         hold_rule = "holding_12m"
     elif listed_unit:
         if post_budget_24:
-            # Held more than 24 months: the result does not depend on the Supported 12-month
-            # reading for listed non-equity units, so cite the general 24-month rule instead.
+            # Only 12-24 months turn on the Supported 12-month reading for listed non-equity
+            # units. Up to 12 months both readings are short-term, and over 24 months both are
+            # long-term, so those results cite the general 24-month rule instead.
+            over_12 = sell_date > add_months(acq_date, 12)
+            over_24 = sell_date > add_months(acq_date, 24)
             hold_rule = (
-                "holding_unlisted_from_2024"
-                if sell_date > add_months(acq_date, 24)
-                else "holding_listed_unit_from_2024"
+                "holding_listed_unit_from_2024"
+                if over_12 and not over_24
+                else "holding_unlisted_from_2024"
             )
         else:
             hold_rule = "holding_listed_unit_pre_2024"

@@ -941,9 +941,9 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
                 "holding_listed_unit_pre_2024"
                 if d < date(2024, 7, 23)
                 else (
-                    "holding_unlisted_from_2024"
-                    if d > add_months(acq, 24)
-                    else "holding_listed_unit_from_2024"
+                    "holding_listed_unit_from_2024"
+                    if d > add_months(acq, 12) and d <= add_months(acq, 24)
+                    else "holding_unlisted_from_2024"
                 )
             ),
             {"holding_listed_unit_pre_2024": 36, "holding_listed_unit_from_2024": 12},
@@ -1521,14 +1521,18 @@ def test_explain_table_all_asset_classes_dates_exchange_and_rule_dates_in_force(
                 # Every taxable SGB row is unverified (listed / certificate reading is not settled).
                 if kind == "sgb" and d.term != "EXEMPT":
                     assert d.rule_evidence == "unverified", (name, sell, d.rule_ids)
-                # Listed non-equity units after 23 Jul 2024 are Supported (12-month reading).
+                # Listed non-equity units after 23 Jul 2024: the Supported 12-month reading is
+                # cited only when 12-24 months; up to 12 or over 24 months the general 24-month
+                # rule is cited and the result is Verified.
                 if name == "gold-etf" and sell >= date(2024, 7, 23):
-                    assert (
-                        "holding_listed_unit_from_2024" in d.rule_ids
-                        or d.rule_ids == ("before_fy2017_18_unchecked",)
-                    )
-                    if "holding_listed_unit_from_2024" in d.rule_ids:
+                    over_12 = sell > add_months(acq, 12)
+                    over_24 = sell > add_months(acq, 24)
+                    if over_12 and not over_24:
+                        assert "holding_listed_unit_from_2024" in d.rule_ids
                         assert d.rule_evidence == "supported"
+                    else:
+                        assert "holding_unlisted_from_2024" in d.rule_ids
+                        assert d.rule_evidence == "verified"
 
 
 @pytest.mark.parametrize("sell", [date(2017, 4, 3), date(2017, 11, 1), date(2018, 1, 31), date(2018, 3, 28)])
