@@ -42,6 +42,9 @@ PRICE_MISSING = "price_missing"
 NPS_TAX_UNSUPPORTED = "nps_tax_unsupported"
 # A scheme's own XIRR after a move between NPS schemes (the person/family totals count both sides).
 NPS_SCHEME_CHANGE = "nps_scheme_change"
+# A CAS merger row could not be linked to its old fund, and the app cannot tell whether the old
+# fund's purchase is already counted (several possible old funds).
+FUND_MERGER_UNLINKED = "fund_merger_unlinked"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -201,11 +204,18 @@ RETURN_LEFT_OUT_LABELS = {
     PRICE_MISSING: "a holding has no known price",
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
     NPS_SCHEME_CHANGE: "units moved between NPS schemes",
+    FUND_MERGER_UNLINKED: "a fund merger is not linked to its old fund",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
 TWR_LEFT_OUT_REASONS = frozenset(
-    {SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN, PRICE_MISSING, UNMATCHED_DISPOSAL}
+    {
+        SALE_PRICE_UNKNOWN,
+        DISPOSAL_VALUE_UNKNOWN,
+        PRICE_MISSING,
+        UNMATCHED_DISPOSAL,
+        FUND_MERGER_UNLINKED,
+    }
 )
 
 def left_out_note(reasons: Collection[str]) -> str | None:
@@ -429,6 +439,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         UNKNOWN,
         "/inbox",
         "Import tradebook",
+    ),
+    FUND_MERGER_UNLINKED: ReasonSpec(
+        FUND_MERGER_UNLINKED,
+        "Merger not linked",
+        "The statement lists fund merger units whose old fund could not be linked to this one, "
+        "and more than one old fund could be the source. Returns leave this holding out rather "
+        "than guess which purchase already counts.",
+        UNKNOWN,
+        None,
+        None,
     ),
     DISPOSAL_VALUE_UNKNOWN: ReasonSpec(
         DISPOSAL_VALUE_UNKNOWN,
@@ -663,6 +683,7 @@ REASON_ORDER: tuple[str, ...] = (
     DISPOSAL_VALUE_UNKNOWN,
     PRICE_MISSING,
     UNMATCHED_DISPOSAL,
+    FUND_MERGER_UNLINKED,
     NPS_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
     UNITS_MISMATCH,
@@ -1460,12 +1481,23 @@ def _nps_change_cause_reason(ledger, ev, mv, replay=None) -> QualityReason | Non
         ]
         events_by_id = {e.id: e for e in ledger.events}
         if unknown_matches:
-            def _from_scheme_change(match) -> bool:
-                origin = events_by_id.get(getattr(match, "origin_event_id", None))
-                detail = origin.detail if origin is not None and isinstance(origin.detail, dict) else {}
-                return bool(detail.get("nps_scheme_change"))
+            from chavanni.core.ledger.engine import ACQUISITION_EVENTS, event_facts
 
-            if all(_from_scheme_change(m) for m in unknown_matches):
+            def _already_explained(match) -> bool:
+                origin = events_by_id.get(getattr(match, "origin_event_id", None))
+                if origin is None:
+                    return False
+                detail = origin.detail if isinstance(origin.detail, dict) else {}
+                if detail.get("nps_scheme_change"):
+                    return True
+                # A charge can make a known contribution's units unknown; its own cost and date
+                # are entered, so asking for them here would ask for a cost that is already there.
+                if origin.event_type in ACQUISITION_EVENTS:
+                    facts = event_facts(ledger, origin)
+                    return bool(facts.cost_known and facts.acquired_known)
+                return False
+
+            if all(_already_explained(m) for m in unknown_matches):
                 return None
     if covered < out_units:
         missing = out_units - covered
@@ -1567,7 +1599,10 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
                 )
             )
     if not reasons:
-        return exact_quality(note="This transaction has all its inputs.")
+        from chavanni.core.ledger.engine import provident_valuation_note
+
+        note = provident_valuation_note(ledger, ev)
+        return exact_quality(note=note or "This transaction has all its inputs.")
     return build_quality(
         reasons,
         pan_id=pan_id,
@@ -1775,6 +1810,12 @@ def event_reason_breakdowns(
             item[UNMATCHED_DISPOSAL] = make_reason(
                 UNMATCHED_DISPOSAL,
                 count=max(1, len(unmatched_ids.get(inst_id, ()))),
+                value=None,
+            )
+        if FUND_MERGER_UNLINKED in code_set:
+            item[FUND_MERGER_UNLINKED] = make_reason(
+                FUND_MERGER_UNLINKED,
+                count=1,
                 value=None,
             )
         if COST_UNKNOWN in code_set and cost_ids.get(inst_id):
@@ -2047,6 +2088,8 @@ def holding_quality(
         elif code == DISPOSAL_VALUE_UNKNOWN and code in event_details:
             reasons.append(event_details[code])
         elif code == UNMATCHED_DISPOSAL and code in event_details:
+            reasons.append(event_details[code])
+        elif code == FUND_MERGER_UNLINKED and code in event_details:
             reasons.append(event_details[code])
         elif code == PRICE_MISSING:
             reasons.append(make_reason(PRICE_MISSING))

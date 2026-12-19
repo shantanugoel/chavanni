@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+from chavanni.core.account_labels import account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.db import migrate as migrations
 from chavanni.core.db.connect import write_tx
@@ -600,6 +601,11 @@ class _Replay:
             },
         )
         resolutions: dict[int, str] = {}
+        promoted_joint = [
+            u
+            for u in preview.unconfirmed_accounts
+            if u.account_key in c.joint_copies and not u.is_secondary_joint_copy
+        ]
         # (row or group, what was done given the units still added, its preview rows, other rows of
         # the replay it is about)
         pending: list[tuple[str, str, Callable[[Decimal], UndoDecision], tuple[int, ...], list[int]]] = []
@@ -662,6 +668,55 @@ class _Replay:
                             [],
                         )
                     )
+        joint_pending: list[
+            tuple[str, str, Callable[[Decimal], UndoDecision], tuple[int, ...]]
+        ] = []
+        if promoted_joint:
+            for u in promoted_joint:
+                label = account_label(u.institution, u.external_id, u.kind)
+                by_inst: dict[str, list[int]] = defaultdict(list)
+                for d in preview.diff_events:
+                    if (
+                        d.account_key == u.account_key
+                        and d.status in ("new", "conflict")
+                    ):
+                        by_inst[d.instrument_key].append(d.row_index)
+                for inst_key, row_indices in by_inst.items():
+                    inst_obj = preview.instruments.get(inst_key)
+                    inst_name = inst_obj.name if inst_obj is not None else inst_key
+
+                    def _joint_decision(
+                        left: Decimal,
+                        *,
+                        filename: str = file_row["filename"],
+                        name: str = inst_name,
+                        account: str = label,
+                    ) -> UndoDecision:
+                        units = f"{_plain(left)} units of " if left > 0 else ""
+                        return UndoDecision(
+                            import_file_id=c.import_file_id,
+                            filename=filename,
+                            instrument=name,
+                            kind="joint_copy",
+                            what_was_done=(
+                                f"{filename}: {units}{name} stay counted from this "
+                                f"joint-holder copy, in the joint account {account}, because the "
+                                "file that first supplied them was undone."
+                            ),
+                            if_wrong=(
+                                "If these units are not right, import the first holder's statement "
+                                "again or delete the rows in Holdings → Ledger events."
+                            ),
+                        )
+
+                    joint_pending.append(
+                        (
+                            f"joint:{u.account_key}:{inst_key}",
+                            "joint_copy",
+                            _joint_decision,
+                            tuple(row_indices),
+                        )
+                    )
         answers = {g.group_key: c.answers.get(g.group_key, "add") for g in preview.depository_groups}
         try:
             with write_tx(self.db):
@@ -691,6 +746,10 @@ class _Replay:
             made = [outcome.inserted_event_ids[i] for i in rows if i in outcome.inserted_event_ids]
             self._decided.append((c.import_file_id, key, decision, made, others))
             self.defaults.append((c.seq, key, answer))
+        for key, _kind, decision, rows in joint_pending:
+            made = [outcome.inserted_event_ids[i] for i in rows if i in outcome.inserted_event_ids]
+            if made:
+                self._decided.append((c.import_file_id, key, decision, made, []))
 
     def finish(self) -> None:
         """Keep the decisions that still stand once every commit and action has been replayed.

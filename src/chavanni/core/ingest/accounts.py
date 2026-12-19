@@ -17,7 +17,11 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     UnconfirmedAccount,
 )
-from chavanni.core.ledger.quality import folio_parts, normalize_demat_id
+from chavanni.core.ledger.quality import (
+    folio_parts,
+    normalize_demat_id,
+    normalize_folio_key,
+)
 from chavanni.core.secrets import mask_pan
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
@@ -56,6 +60,35 @@ def normalize_reported_account(kind: str, external_id: str) -> str:
     if kind == "demat" and sum(ch.isdigit() for ch in external_id) >= 8:
         return normalize_demat_id(external_id)
     return external_id
+
+
+def _lookup_number_key(kind: str, value: str) -> str | None:
+    """Compare a typed account number the same way for a folio and a broker account.
+
+    Spaces, dashes, slashes and case are ignored, and leading zeros are dropped from the number
+    (both parts of a folio), as the folio helpers do.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if kind == "mf_folio":
+        parts = folio_parts(normalize_folio(text))
+        if parts is None:
+            return None
+        return f"{parts[0]}/{parts[1]}" if parts[1] else parts[0]
+    compact = normalize_demat_id(text)
+    if not compact:
+        return None
+    if compact[:1].isdigit():
+        compact = compact.lstrip("0") or "0"
+    return compact
+
+
+def _number_is_exact(kind: str, own: str, typed: str) -> bool:
+    """Whether a typed number is exactly the stored one (not only equal after dropping zeros)."""
+    if kind == "mf_folio":
+        return normalize_folio_key(own) == normalize_folio_key(typed)
+    return normalize_demat_id(own) == normalize_demat_id(typed)
 
 
 def broker_external_id(client_id: str | None, *, prefix: str, fallback: str) -> str:
@@ -145,38 +178,58 @@ def _own_manual_account_by_name(
 ) -> object | None:
     """This person's only account with this name or folio number, whatever its institution.
 
-    Of several, the only one that holds funds of the entry's fund house is meant; otherwise the
-    user has to pick one.
+    Leading zeros are compared the same way for a broker account and a folio; a match that is
+    not exact asks the user to pick one. Of several accounts, the only one that holds funds of
+    the entry's fund house is meant; a folio is never used for another fund house's ISIN.
     """
-    parts = folio_parts(normalize_folio(name))
-    # A non-folio account is stored without the separators of a number.
-    names = {name.casefold(), normalize_reported_account("demat", name).casefold()}
-
-    def matches(row: object) -> bool:
-        own_name = str(row["external_id"] or "").strip()
-        if row["kind"] == "mf_folio" and parts is not None:
-            return folio_parts(own_name) == parts
-        return own_name.casefold() in names
-
-    found = [
-        row
-        for kind in _manual_account_kinds(inst_kind)
-        for row in _active_rows(conn, kind)
-        if str(row["owner_pan"] or "").strip().upper() == pan and matches(row)
-    ]
-    if len(found) > 1 and inst_kind.strip().lower() == "mutual_fund":
-        same_house = [row for row in found if _same_fund_house(conn, row, _fund_prefixes(isins))]
+    typed = " ".join(str(name or "").split())
+    found: list[tuple[object, bool]] = []
+    for kind in _manual_account_kinds(inst_kind):
+        for row in _active_rows(conn, kind):
+            if str(row["owner_pan"] or "").strip().upper() != pan:
+                continue
+            own = str(row["external_id"] or "").strip()
+            row_kind = str(row["kind"])
+            if _lookup_number_key(row_kind, own) != _lookup_number_key(row_kind, typed):
+                continue
+            found.append((row, _number_is_exact(row_kind, own, typed)))
+    if any(not exact for _row, exact in found):
+        labels = ", ".join(
+            account_label(row["institution"], row["external_id"], row["kind"])
+            for row, _exact in found
+        )
+        raise IngestionError(
+            f"PAN {mask_pan(pan)} has an account with a similar number ({labels}). "
+            "Pick the right one from the list of accounts, or type its exact number."
+        )
+    rows = [row for row, _exact in found]
+    is_mf = inst_kind.strip().lower() == "mutual_fund"
+    prefixes = _fund_prefixes(isins)
+    if len(rows) > 1 and is_mf:
+        same_house = [row for row in rows if _same_fund_house(conn, row, prefixes)]
         if len(same_house) == 1:
             return same_house[0]
-    if len(found) > 1:
+    if len(rows) > 1:
         labels = ", ".join(
-            account_label(row["institution"], row["external_id"], row["kind"]) for row in found
+            account_label(row["institution"], row["external_id"], row["kind"]) for row in rows
         )
         raise IngestionError(
             f"PAN {mask_pan(pan)} has more than one account called {name} ({labels}). "
             "Pick the right one from the list of accounts."
         )
-    return found[0] if found else None
+    if not rows:
+        return None
+    row = rows[0]
+    if (
+        is_mf
+        and row["kind"] == "mf_folio"
+        and prefixes
+        and (account_prefixes := _account_fund_prefixes(conn, row))
+        and not (account_prefixes & prefixes)
+    ):
+        # This folio belongs to another fund house: do not put this ISIN in it.
+        return None
+    return row
 
 
 def resolve_manual_account(
@@ -243,22 +296,21 @@ def resolve_manual_account(
         acc.kind == "demat"
         and inst_kind.strip().lower() == "mutual_fund"
         and external_id
+        and not (
+            acc.institution in ("CDSL", "NSDL")
+            or DEPOSITORY_NUMBER_RE.match(normalize_demat_id(acc.external_id))
+        )
     ):
+        # A fund entry with a typed account number is a folio, even before its CAS arrives.
         folio_ext = normalize_folio(external_id)
         fund_house = institution.strip() or "Mutual Fund"
-        folio = ParsedAccount(
+        acc = ParsedAccount(
             account_key=f"{account_key('mf_folio', fund_house, folio_ext)}@{clean_pan}",
             kind="mf_folio",
             institution=fund_house,
             external_id=folio_ext,
             detected_pan=clean_pan,
         )
-        any_owner = replace(folio, detected_pan=None)
-        if (
-            find_existing_account(conn, any_owner, person_pan=None, file_isins=None)
-            is not None
-        ):
-            acc = folio
     if acc.kind == "demat" and acc.institution not in ("CDSL", "NSDL"):
         by_number = replace(acc, institution="CDSL")
         if DEPOSITORY_NUMBER_RE.match(normalize_demat_id(acc.external_id)):
@@ -494,6 +546,7 @@ def _find_folio_account(
     person_pan: str | None,
     file_isins: object,
     planned_accounts: list[dict[str, object]] | None,
+    manual: bool = False,
 ) -> object | None:
     parts = folio_parts(acc.external_id)
     amc_tok = amc_first_token(acc.institution)
@@ -515,6 +568,16 @@ def _find_folio_account(
         owner = cand["owner_pan"]
         owner_up = str(owner).strip().upper() if owner else None
         if (
+            manual
+            and wanted_pan
+            and owner_up == wanted_pan
+            and file_prefixes
+            and (cand_prefixes := _account_fund_prefixes(conn, cand))
+            and not (cand_prefixes & file_prefixes)
+        ):
+            # A person's own folio is only used for an ISIN of its fund house.
+            continue
+        if (
             wanted_pan
             and owner_up
             and owner_up != wanted_pan
@@ -526,6 +589,10 @@ def _find_folio_account(
             # The same folio number at two fund houses is a different folio.
             continue
         eligible.append(cand)
+    if len(eligible) > 1 and file_prefixes:
+        same_house = [cand for cand in eligible if _same_fund_house(conn, cand, file_prefixes)]
+        if same_house:
+            eligible = same_house
     return _prefer_owner(eligible, wanted_pan)
 
 
@@ -536,6 +603,7 @@ def find_existing_account(
     person_pan: str | None = None,
     file_isins: object = None,
     planned_accounts: list[dict[str, object]] | None = None,
+    manual: bool = False,
 ) -> object | None:
     """The active account with this kind, institution and number/name, whoever owns it.
 
@@ -548,24 +616,38 @@ def find_existing_account(
             person_pan=person_pan,
             file_isins=file_isins,
             planned_accounts=planned_accounts,
+            manual=manual,
         )
 
     row = _find_exact_account(conn, acc, planned_accounts)
     if row is not None:
         return row
 
-    if acc.kind in ("demat", "broker") and acc.institution in ("CDSL", "NSDL"):
+    if acc.kind in ("demat", "broker"):
         wanted = normalize_demat_id(acc.external_id)
-        if wanted:
+        if wanted and DEPOSITORY_NUMBER_RE.match(wanted):
+            # A depository number is a real account number whatever institution it was kept
+            # under (for example "Zerodha · 1208..." from a CSV).
             matches = [
                 cand
-                for cand in _active_rows(conn, acc.kind, planned_accounts)
-                if cand["institution"] in ("CDSL", "NSDL")
-                and normalize_demat_id(str(cand["external_id"] or "")) == wanted
+                for kind in ("demat", "broker")
+                for cand in _active_rows(conn, kind, planned_accounts)
+                if normalize_demat_id(str(cand["external_id"] or "")) == wanted
             ]
             found = _prefer_owner(matches, person_pan or acc.detected_pan)
             if found is not None:
                 return found
+        elif acc.institution in ("CDSL", "NSDL"):
+            if wanted:
+                matches = [
+                    cand
+                    for cand in _active_rows(conn, acc.kind, planned_accounts)
+                    if cand["institution"] in ("CDSL", "NSDL")
+                    and normalize_demat_id(str(cand["external_id"] or "")) == wanted
+                ]
+                found = _prefer_owner(matches, person_pan or acc.detected_pan)
+                if found is not None:
+                    return found
     return None
 
 
@@ -839,6 +921,7 @@ def resolve_account(
         person_pan=person_pan,
         file_isins=file_isins,
         planned_accounts=planned_accounts,
+        manual=manual,
     )
     if row is not None and row["owner_pan"] and person_pan:
         owner_pan = str(row["owner_pan"]).strip().upper()
@@ -919,6 +1002,27 @@ def _statement_account_isins(parsed: ParsedStatement) -> dict[str, set[str]]:
         if inst is not None and inst.isin:
             out.setdefault(snap.account_key, set()).add(inst.isin)
     return out
+
+
+def _joint_account_has_rows(conn: sqlite3.Connection, account_id: int) -> bool:
+    """Whether another live statement already supplies this joint account's rows or balances."""
+    if conn.execute(
+        """
+        SELECT 1 FROM ledger_events le
+        WHERE le.account_id = ? AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events r
+              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+          )
+        LIMIT 1
+        """,
+        (int(account_id),),
+    ).fetchone() is not None:
+        return True
+    return conn.execute(
+        "SELECT 1 FROM statement_snapshots WHERE account_id = ? LIMIT 1",
+        (int(account_id),),
+    ).fetchone() is not None
 
 
 def match_accounts(
@@ -1054,7 +1158,12 @@ def match_accounts(
             and existing_pan
             and acc.detected_pan
             and existing_pan != acc.detected_pan
+            and real_row is not None
+            and _joint_account_has_rows(conn, int(real_row["id"]))
         ):
+            # The first holder's statement already supplies this joint account; a second
+            # holder's copy adds nothing while it is there. With no rows left, the copy is the
+            # only statement and takes over.
             is_secondary = True
             secondary_joint_keys.add(key)
 
