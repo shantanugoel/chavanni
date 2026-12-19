@@ -30,12 +30,9 @@ from casparser.types import (
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
-from chavanni.core.ingest.pipeline import (
-    _insert_row_copy,
-    commit_import,
-    preview_import,
-    reverse_import,
-)
+from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
+from chavanni.core.ingest.pipeline.common import _cross_source_conflicts
+from chavanni.core.ingest.pipeline.undo import _insert_row_copy
 from chavanni.core.ledger.engine import (
     _event_sort_key,
     compute_holdings,
@@ -777,8 +774,6 @@ def test_cross_source_conflict_candidates_come_nearest_day_first(tmp_path: Path)
     """Found by the random search: candidates came in id order, and an undo appends a restored row
     after rows of files committed later, so the partner a conflict named differed from a fresh run."""
     from types import SimpleNamespace
-
-    from chavanni.core.ingest.pipeline import _cross_source_conflicts
 
     _, conn = _setup(tmp_path)
     now = "2026-01-01T00:00:00+00:00"

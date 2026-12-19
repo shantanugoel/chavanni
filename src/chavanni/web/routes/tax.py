@@ -1,0 +1,848 @@
+"""Tax, gains, harvesting, classification and income routes."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from decimal import Decimal
+
+from fastapi import (
+    APIRouter,
+    HTTPException,
+    Query,
+    Request,
+)
+from fastapi.responses import PlainTextResponse
+
+from chavanni.core.analytics.income import compute_income, export_income_csv
+from chavanni.core.clock import current_fy_label
+from chavanni.core.ledger.cache import LedgerCache
+from chavanni.core.ledger.engine import (
+    ACQUISITION_EVENTS,
+    automatic_fund_class,
+    load_ledger,
+)
+from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
+from chavanni.core.ledger.fmv_2018 import (
+    clear_user_fmv_2018,
+    fmv_2018_source_label,
+    fmv_2018_value_allowed,
+    format_fmv_value,
+    set_user_fmv_2018,
+)
+from chavanni.core.ledger.models import (
+    Ledger,
+)
+from chavanni.core.ledger.mutations import (
+    parse_event_decimal,
+)
+from chavanni.core.ledger.quality import (
+    gains_report_quality,
+    harvest_suggestion_quality,
+    incomplete_row_quality,
+    realized_row_quality,
+)
+from chavanni.core.pans import pan_ids
+from chavanni.core.tax.class_override import (
+    ClassOverrideError,
+    check_overridable,
+    clear_user_override,
+    preview_override,
+    set_user_override,
+    user_override,
+)
+from chavanni.core.tax.fund_class import BASES
+from chavanni.core.tax.gains import (
+    LOSS_SET_OFF_RULE_REF,
+    LOSS_SET_OFF_RULE_STATUS,
+    SPECULATIVE_NOTE,
+    SPECULATIVE_RULE_REF,
+    SPECULATIVE_RULE_STATUS,
+    export_schedule_112a_csv,
+    harvest_decimal_text,
+    loss_set_off_note,
+    realized_gains,
+    tax_harvesting,
+)
+from chavanni.core.tax.rules import (
+    RULES_DISCLAIMER,
+    fy_tax_labels,
+    rules_payload,
+)
+from chavanni.web.auth import (
+    require_full_session,
+)
+from chavanni.web.presenters import (
+    _event_dto,
+    _pan_file_part,
+    _pan_id_for,
+    _quality_dto,
+    _s,
+    _safe_filename_part,
+    _scope_pan,
+    _staleness_limits,
+    _validate_fy_param,
+)
+from chavanni.web.routes.common import (
+    DbDep,
+    get_config,
+    get_ledger_cache,
+)
+from chavanni.web.schemas import (
+    ChangedSaleDto,
+    ChangedYearDto,
+    ClassPreviewResponse,
+    Fmv2018Request,
+    Fmv2018Response,
+    GainsResponse,
+    HarvestLeftOutDto,
+    HarvestReasonDto,
+    HarvestSuggestionDto,
+    HarvestWarningDto,
+    IncomeEventDto,
+    IncomeResponse,
+    IncomeRuleNoteDto,
+    IncompleteGainRowDto,
+    InstrumentClassificationResponse,
+    InstrumentIncomeDto,
+    MonthlyIncomePointDto,
+    RealizedGainRowDto,
+    SpeculativeGainRowDto,
+    SqliteId,
+    TaxClassChoiceRequest,
+    TaxClassPeriodDto,
+    TaxHarvestResponse,
+    TaxLabelsResponse,
+    TaxRuleDto,
+)
+
+log = logging.getLogger(__name__)
+
+
+instrument_router = APIRouter()
+router = APIRouter()
+income_router = APIRouter()
+
+def _classification_response(ledger: Ledger, instrument_id: int) -> InstrumentClassificationResponse:
+    inst = ledger.instruments[instrument_id]
+    auto = automatic_fund_class(ledger, instrument_id)
+    chosen = user_override(ledger, instrument_id)
+    effective = chosen or (auto.before, auto.from_fy2025)
+    return InstrumentClassificationResponse(
+        instrument_id=instrument_id,
+        can_override=inst.effective_kind in ("mutual_fund", "etf"),
+        automatic=TaxClassPeriodDto(before_fy2025_26=auto.before, from_fy2025_26=auto.from_fy2025),
+        automatic_sources=TaxClassPeriodDto(
+            before_fy2025_26=auto.before_source,
+            from_fy2025_26=auto.from_fy2025_source,
+        ),
+        automatic_note=auto.note,
+        user_override=(
+            TaxClassPeriodDto(before_fy2025_26=chosen[0], from_fy2025_26=chosen[1]) if chosen else None
+        ),
+        effective=TaxClassPeriodDto(before_fy2025_26=effective[0], from_fy2025_26=effective[1]),
+        effective_sources=TaxClassPeriodDto(
+            before_fy2025_26="user" if chosen else auto.before_source,
+            from_fy2025_26="user" if chosen else auto.from_fy2025_source,
+        ),
+        classes=list(BASES),
+    )
+
+
+def _classification_ledger(
+    conn: sqlite3.Connection, instrument_id: int, ledger_cache: LedgerCache
+) -> Ledger:
+    ledger = ledger_cache.get()
+    if instrument_id not in ledger.instruments:
+        exists = conn.execute(
+            "SELECT 1 FROM instruments WHERE id = ?", (instrument_id,)
+        ).fetchone()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="Instrument not found.")
+        # #29 keeps only instruments that matter out of the cached ledger; a class can still be
+        # read or set for an unheld instrument the catalogue knows.
+        return load_ledger(conn, as_of=ledger.as_of, instrument_ids=[instrument_id])
+    return ledger
+
+
+def _fmv_response(ledger: Ledger, instrument_id: int) -> Fmv2018Response:
+    fmv = ledger.nav_2018.get(instrument_id)
+    source = ledger.nav_2018_source.get(instrument_id) if fmv is not None else None
+    return Fmv2018Response(
+        instrument_id=instrument_id,
+        fmv=format_fmv_value(fmv) if fmv is not None else None,
+        source=source,
+        source_label=fmv_2018_source_label(source),
+        entered_by_user=source == FMV_USER_SOURCE,
+    )
+
+
+@instrument_router.get(
+    "/api/instruments/{instrument_id}/classification",
+    response_model=InstrumentClassificationResponse,
+    tags=["tax"],
+)
+def get_instrument_classification(
+    instrument_id: SqliteId, request: Request, conn: DbDep
+) -> InstrumentClassificationResponse:
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    return _classification_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+
+
+@instrument_router.post(
+    "/api/instruments/{instrument_id}/classification/preview",
+    response_model=ClassPreviewResponse,
+    tags=["tax"],
+)
+def preview_instrument_classification(
+    instrument_id: SqliteId,
+    request: Request,
+    conn: DbDep,
+    pan_id: str | None = Query(default=None),
+    body: TaxClassChoiceRequest | None = None,
+) -> ClassPreviewResponse:
+    """Which sales change, and by how much, if this choice were saved (no body: back to automatic)."""
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    pan = _scope_pan(conn, pan_id)
+    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
+    try:
+        preview = preview_override(
+            ledger,
+            instrument_id,
+            (body.before_fy2025_26, body.from_fy2025_26) if body else None,
+            pan=pan,
+        )
+    except ClassOverrideError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ids = pan_ids(conn)
+    return ClassPreviewResponse(
+        instrument_id=instrument_id,
+        unchanged_sales=preview.unchanged_sales,
+        other_changed_sales=preview.other_changed_sales,
+        sales=[
+            ChangedSaleDto(
+                pan_id=ids.get(c.pan, ""),
+                fy=c.fy,
+                sell_event_id=c.sell_event_id,
+                lot_id=c.lot_id,
+                sell_date=c.sell_date.isoformat(),
+                acq_date=c.acq_date.isoformat(),
+                units=f"{c.units:.4f}",
+                gain=_s(c.gain) or "0.00",
+                after_gain=_s(c.after_gain) or "0.00",
+                before_class=c.before_class,
+                after_class=c.after_class,
+                before_term=c.before_term,
+                after_term=c.after_term,
+                before_section=c.before_section,
+                after_section=c.after_section,
+                before_tax_rate_pct=_s(c.before_rate_pct, 1),
+                after_tax_rate_pct=_s(c.after_rate_pct, 1),
+            )
+            for c in preview.sales
+        ],
+        years=[
+            ChangedYearDto(
+                pan_id=ids.get(y.pan, ""),
+                fy=y.fy,
+                changed_sales=y.changed_sales,
+                estimated_tax_before=_s(y.estimated_tax_before) or "0.00",
+                estimated_tax_after=_s(y.estimated_tax_after) or "0.00",
+                slab_gain_before=_s(y.slab_gain_before) or "0.00",
+                slab_gain_after=_s(y.slab_gain_after) or "0.00",
+            )
+            for y in preview.years
+        ],
+    )
+
+
+@instrument_router.put(
+    "/api/instruments/{instrument_id}/classification",
+    response_model=InstrumentClassificationResponse,
+    tags=["tax"],
+)
+def put_instrument_classification(
+    instrument_id: SqliteId, body: TaxClassChoiceRequest, request: Request, conn: DbDep
+) -> InstrumentClassificationResponse:
+    """Set your own tax class for a fund. It wins over the automatic class and every price sync."""
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
+    try:
+        check_overridable(ledger, instrument_id)
+        set_user_override(conn, instrument_id, body.before_fy2025_26, body.from_fy2025_26)
+    except ClassOverrideError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _classification_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+
+
+@instrument_router.delete(
+    "/api/instruments/{instrument_id}/classification",
+    response_model=InstrumentClassificationResponse,
+    tags=["tax"],
+)
+def delete_instrument_classification(
+    instrument_id: SqliteId, request: Request, conn: DbDep
+) -> InstrumentClassificationResponse:
+    """Go back to the automatic class."""
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
+    try:
+        check_overridable(ledger, instrument_id)
+    except ClassOverrideError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    clear_user_override(conn, instrument_id)
+    return _classification_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+
+
+@instrument_router.get(
+    "/api/instruments/{instrument_id}/fmv-2018",
+    response_model=Fmv2018Response,
+    tags=["tax"],
+)
+def get_instrument_fmv_2018(
+    instrument_id: SqliteId, request: Request, conn: DbDep
+) -> Fmv2018Response:
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
+    return _fmv_response(ledger, instrument_id)
+
+
+@instrument_router.put(
+    "/api/instruments/{instrument_id}/fmv-2018",
+    response_model=Fmv2018Response,
+    tags=["tax"],
+)
+def put_instrument_fmv_2018(
+    instrument_id: SqliteId,
+    body: Fmv2018Request,
+    request: Request,
+    conn: DbDep,
+) -> Fmv2018Response:
+    """Enter or change your own 31-Jan-2018 value; it survives price syncs and imports."""
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    ledger = _classification_ledger(conn, instrument_id, ledger_cache)
+    allowed, reason = fmv_2018_value_allowed(ledger, instrument_id)
+    if not allowed:
+        raise HTTPException(status_code=400, detail=reason)
+    try:
+        value = parse_event_decimal("31-Jan-2018 value", body.fmv)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if value < Decimal("0.01"):
+        raise HTTPException(
+            status_code=400,
+            detail="The 31-Jan-2018 value must be at least 0.01 (it cannot round to ₹0.00).",
+        )
+    set_user_fmv_2018(conn, instrument_id, value)
+    return _fmv_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+
+
+@instrument_router.delete(
+    "/api/instruments/{instrument_id}/fmv-2018",
+    response_model=Fmv2018Response,
+    tags=["tax"],
+)
+def delete_instrument_fmv_2018(
+    instrument_id: SqliteId, request: Request, conn: DbDep
+) -> Fmv2018Response:
+    """Remove the value you entered, falling back to any stored or official value."""
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    _classification_ledger(conn, instrument_id, ledger_cache)
+    clear_user_fmv_2018(conn, instrument_id)
+    return _fmv_response(_classification_ledger(conn, instrument_id, ledger_cache), instrument_id)
+
+
+@router.get("/api/tax-labels", response_model=TaxLabelsResponse, tags=["tax"])
+def get_tax_labels(
+    request: Request,
+    conn: DbDep,
+    fy: str = Query(default_factory=current_fy_label),
+) -> TaxLabelsResponse:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    clean_fy = _validate_fy_param(fy)
+    labels = fy_tax_labels(clean_fy)
+    return TaxLabelsResponse(
+        fy=labels.fy,
+        rule_version=labels.rule_version,
+        status=labels.status,
+        rule_ref=labels.rule_ref,
+        rules_disclaimer=RULES_DISCLAIMER,
+        stcg_111a_label=labels.stcg_111a_label,
+        stcg_111a_rate_label=labels.stcg_111a_rate_label,
+        stcg_111a_note=labels.stcg_111a_note,
+        ltcg_112a_label=labels.ltcg_112a_label,
+        ltcg_112a_rate_label=labels.ltcg_112a_rate_label,
+        ltcg_112a_exemption_label=labels.ltcg_112a_exemption_label,
+        ltcg_112a_note=labels.ltcg_112a_note,
+        ltcg_112_label=labels.ltcg_112_label,
+        ltcg_112_rate_label=labels.ltcg_112_rate_label,
+        ltcg_112_note=labels.ltcg_112_note,
+        debt_50aa_label=labels.debt_50aa_label,
+        debt_50aa_note=labels.debt_50aa_note,
+    )
+
+
+@router.get("/api/gains", response_model=GainsResponse, tags=["tax"])
+def get_gains(
+    request: Request,
+    conn: DbDep,
+    fy: str = Query(default_factory=current_fy_label),
+    pan_id: str | None = Query(default=None),
+    bucket: str = Query(default="all"),
+) -> GainsResponse:
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    pan = _scope_pan(conn, pan_id, required=True)
+    clean_fy = _validate_fy_param(fy)
+    ledger = ledger_cache.get()
+    rep = realized_gains(ledger, clean_fy, pan, bucket=bucket)
+    full_rep = rep if rep.rows_filter == "all" else realized_gains(ledger, clean_fy, pan)
+    g_pan_id = _pan_id_for(ledger, pan)
+    lot_events = (
+        {
+            ev.id: ledger.settlement_remainders.get(ev.id, ev)
+            for ev in ledger.events
+            if ev.event_type in ACQUISITION_EVENTS
+        }
+        if rep.incomplete_rows
+        else {}
+    )
+    return GainsResponse(
+        fy=rep.fy,
+        pan=rep.pan,
+        rows=[
+            RealizedGainRowDto(
+                sell_event_id=r.sell_event_id,
+                lot_id=r.lot_id,
+                account_label=r.account_label,
+                instrument_id=r.instrument_id,
+                instrument_name=r.instrument_name,
+                isin=r.isin,
+                kind=r.kind,
+                scheme_basis=r.scheme_basis,
+                scheme_basis_source=r.basis_source,
+                acq_date=r.acq_date.isoformat(),
+                sell_date=r.sell_date.isoformat(),
+                holding_days=r.holding_days,
+                holding_from=r.holding_from.isoformat(),
+                units=f"{r.units:.4f}",
+                actual_cost=_s(r.actual_cost) or "0.00",
+                fmv_2018_total=_s(r.fmv_2018_total),
+                grandfathered=r.grandfathered,
+                cost_of_acquisition=_s(r.cost_of_acquisition) or "0.00",
+                sale_consideration=_s(r.sale_consideration) or "0.00",
+                transfer_expenses=_s(r.transfer_expenses) or "0.00",
+                stt=_s(r.stt) or "0.00",
+                gain=_s(r.gain) or "0.00",
+                term=r.term,
+                section=r.section,
+                tax_rate_pct=_s(r.tax_rate_pct, 1),
+                rule_version=r.rule_version,
+                rule_ids=list(r.rule_ids),
+                section_label=r.section_label or r.section,
+                rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                cost_source=r.cost_source,
+                assumptions=list(r.assumptions),
+                rule_evidence=r.rule_evidence,
+                unsupported=r.unsupported,
+                upper_limit=r.upper_limit,
+                unsupported_note=r.unsupported_note,
+                loss_not_set_off=r.loss_not_set_off,
+                rule_note=r.rule_note,
+                fmv_2018_source=r.fmv_2018_source,
+                bonus_stripping_loss_ignored=_s(r.bonus_stripping_loss_ignored) or "0.00",
+                bonus_stripping_cost_adjustment=_s(r.bonus_stripping_cost_adjustment) or "0.00",
+                bonus_stripping_unallocated_loss=(
+                    _s(r.bonus_stripping_unallocated_loss) or "0.00"
+                ),
+                bonus_stripping_note=r.bonus_stripping_note,
+                quality=_quality_dto(
+                    realized_row_quality(ledger, r, pan_id=g_pan_id),
+                    pan_id=g_pan_id,
+                    instrument_id=r.instrument_id,
+                ),
+            )
+            for r in rep.rows
+        ],
+        incomplete_rows=[
+            IncompleteGainRowDto(
+                sell_event_id=r.sell_event_id,
+                lot_id=r.lot_id,
+                event_id=r.lot_id if r.lot_id is not None and r.lot_id > 0 else None,
+                account_label=r.account_label,
+                instrument_id=r.instrument_id,
+                instrument_name=r.instrument_name,
+                isin=r.isin,
+                kind=r.kind,
+                scheme_basis=r.scheme_basis,
+                scheme_basis_source=r.basis_source,
+                acq_date=r.acq_date.isoformat() if r.acq_date else None,
+                sell_date=r.sell_date.isoformat(),
+                holding_days=r.holding_days,
+                units=f"{r.units:.4f}",
+                actual_cost=_s(r.actual_cost),
+                sale_consideration=_s(r.sale_consideration),
+                transfer_expenses=_s(r.transfer_expenses) or "0.00",
+                stt=_s(r.stt) or "0.00",
+                term=r.term,
+                section=r.section,
+                status=r.status,
+                quality_reasons=list(r.reasons),
+                quality_note=r.note,
+                rule_ids=list(r.rule_ids),
+                section_label=r.section_label,
+                rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                cost_source=r.cost_source,
+                assumptions=list(r.assumptions),
+                rule_evidence=r.rule_evidence,
+                unsupported=r.unsupported,
+                upper_limit=r.upper_limit,
+                unsupported_note=r.unsupported_note,
+                lot_event=(
+                    _event_dto(ledger, lot_events[r.lot_id])
+                    if r.lot_id is not None and r.lot_id in lot_events
+                    else None
+                ),
+                quality=_quality_dto(
+                    incomplete_row_quality(r, pan_id=g_pan_id),
+                    pan_id=g_pan_id,
+                    instrument_id=r.instrument_id,
+                ),
+            )
+            for r in rep.incomplete_rows
+        ],
+        speculative_rows=[
+            SpeculativeGainRowDto(
+                buy_event_id=r.buy_event_id,
+                sell_event_id=r.sell_event_id,
+                account_label=r.account_label,
+                instrument_id=r.instrument_id,
+                instrument_name=r.instrument_name,
+                isin=r.isin,
+                kind=r.kind,
+                scheme_basis=r.scheme_basis,
+                scheme_basis_source=r.basis_source,
+                buy_date=r.buy_date.isoformat(),
+                sell_date=r.sell_date.isoformat(),
+                units=f"{r.units:.4f}",
+                buy_amount=_s(r.buy_amount) or "0.00",
+                buy_fees=_s(r.buy_fees) or "0.00",
+                buy_stt=_s(r.buy_stt) or "0.00",
+                sale_amount=_s(r.sale_amount) or "0.00",
+                sale_fees=_s(r.sale_fees) or "0.00",
+                sale_stt=_s(r.sale_stt) or "0.00",
+                gain=_s(r.gain) or "0.00",
+                rule_ids=list(r.rule_ids),
+                section_label=r.section_label,
+                rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                cost_source=r.cost_source,
+                assumptions=list(r.assumptions),
+                rule_evidence=r.rule_evidence,
+            )
+            for r in rep.speculative_rows
+        ],
+        speculative_gain=_s(rep.speculative_gain) or "0.00",
+        speculative_rows_count=rep.speculative_rows_count,
+        speculative_rule_status=SPECULATIVE_RULE_STATUS,
+        speculative_rule_ref=SPECULATIVE_RULE_REF,
+        speculative_note=SPECULATIVE_NOTE,
+        loss_set_off_rule_status=LOSS_SET_OFF_RULE_STATUS,
+        loss_set_off_rule_ref=LOSS_SET_OFF_RULE_REF,
+        loss_set_off_note=loss_set_off_note(rep.fy),
+        excluded_sales_count=rep.excluded_sales_count,
+        totals_complete=rep.totals_complete,
+        guessed_class_count=rep.guessed_class_count,
+        stcg_111a_gain=_s(rep.stcg_111a_gain) or "0.00",
+        stcg_slab_gain=_s(rep.stcg_slab_gain) or "0.00",
+        ltcg_112a_gain=_s(rep.ltcg_112a_gain) or "0.00",
+        ltcg_112_gain=_s(rep.ltcg_112_gain) or "0.00",
+        exempt_gain=_s(rep.exempt_gain) or "0.00",
+        ltcg_112a_exemption_limit=_s(rep.ltcg_112a_exemption_limit) or "125000.00",
+        ltcg_112a_exemption_used=_s(rep.ltcg_112a_exemption_used) or "0.00",
+        ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
+        ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
+        estimate_note=rep.estimate_note,
+        estimate_leaves_out=list(rep.estimate_leaves_out),
+        rules_disclaimer=RULES_DISCLAIMER,
+        estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
+        estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
+        estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
+        rows_filter=rep.rows_filter,
+        gains_quality=_quality_dto(
+            gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=False),
+            pan_id=g_pan_id,
+        ),
+        tax_quality=_quality_dto(
+            gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=True),
+            pan_id=g_pan_id,
+        ),
+    )
+
+
+@router.get("/api/gains/schedule-112a.csv", tags=["tax"])
+def get_schedule_112a_csv(
+    request: Request,
+    conn: DbDep,
+    fy: str = Query(default_factory=current_fy_label),
+    pan_id: str | None = Query(default=None),
+) -> PlainTextResponse:
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    pan = _scope_pan(conn, pan_id, required=True)
+    clean_fy = _validate_fy_param(fy)
+    ledger = ledger_cache.get()
+    rep = realized_gains(ledger, clean_fy, pan)
+    csv_text = export_schedule_112a_csv(rep)
+    safe_pan = _pan_file_part(conn, pan)
+    safe_fy = _safe_filename_part(clean_fy)
+    return PlainTextResponse(
+        content=csv_text,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="schedule_112a_{safe_pan}_{safe_fy}.csv"',
+            # Sales left out of the totals because a cost or purchase date is unknown.
+            "X-Chavanni-Excluded-Sales": str(rep.excluded_sales_count),
+        },
+    )
+
+
+@router.get("/api/gains/harvest", response_model=TaxHarvestResponse, tags=["tax"])
+def get_tax_harvest(
+    request: Request,
+    conn: DbDep,
+    fy: str = Query(default_factory=current_fy_label),
+    pan_id: str | None = Query(default=None),
+    bucket: str = Query(default="all"),
+) -> TaxHarvestResponse:
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    pan = _scope_pan(conn, pan_id, required=True)
+    clean_fy = _validate_fy_param(fy)
+    ledger = ledger_cache.get()
+    res = tax_harvesting(ledger, clean_fy, pan, bucket=bucket)
+    h_pan_id = _pan_id_for(ledger, pan)
+    h_gains = realized_gains(ledger, clean_fy, pan)
+    staleness = _staleness_limits(conn, cfg)
+
+    def _map_suggestion(c) -> HarvestSuggestionDto:
+        return HarvestSuggestionDto(
+            account_id=c.account_id,
+            account_label=c.account_label,
+            instrument_id=c.instrument_id,
+            instrument_name=c.instrument_name,
+            isin=c.isin,
+            kind=c.kind,
+            scheme_basis=c.scheme_basis,
+            scheme_basis_source=c.scheme_basis_source,
+            sale_date=c.sale_date.isoformat(),
+            price=harvest_decimal_text(c.price, 2),
+            price_date=c.price_date.isoformat(),
+            sale_amount=f"{c.sale_amount:.2f}",
+            units=harvest_decimal_text(c.units, 4),
+            short_term_gain=f"{c.short_term_gain:.2f}",
+            long_term_gain=f"{c.long_term_gain:.2f}",
+            total_gain=f"{c.total_gain:.2f}",
+            bonus_stripping_adjustment=f"{c.bonus_stripping_adjustment:.2f}",
+            bonus_stripping_note=c.bonus_stripping_note,
+            warnings=[
+                HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings
+            ],
+            rule_notes=list(c.rule_notes),
+            rule_ids=list(c.rule_ids),
+            rules=[TaxRuleDto(**item) for item in rules_payload(c.rule_ids, res.fy)],
+            rule_evidence=c.rule_evidence,
+            assumptions=list(c.assumptions),
+            section_labels=list(c.section_labels),
+            quality=_quality_dto(
+                harvest_suggestion_quality(
+                    ledger, c, pan_id=h_pan_id, staleness_days=staleness
+                ),
+                pan_id=h_pan_id,
+                instrument_id=c.instrument_id,
+            ),
+        )
+
+    def _map_left_out(e) -> HarvestLeftOutDto:
+        return HarvestLeftOutDto(
+            account_id=e.account_id,
+            account_label=e.account_label,
+            instrument_id=e.instrument_id,
+            instrument_name=e.instrument_name,
+            isin=e.isin,
+            kind=e.kind,
+            units=harvest_decimal_text(e.units, 4),
+            reasons=[
+                HarvestReasonDto(code=r.code, message=r.message) for r in e.reasons
+            ],
+            locked_units=harvest_decimal_text(e.locked_units, 4),
+            unlocks_on=e.unlocks_on.isoformat() if e.unlocks_on else None,
+            unlocks_last_on=(
+                e.unlocks_last_on.isoformat() if e.unlocks_last_on else None
+            ),
+        )
+
+    return TaxHarvestResponse(
+        fy=res.fy,
+        pan=res.pan,
+        ltcg_112a_realized=_s(res.ltcg_112a_realized) or "0.00",
+        ltcg_112a_limit=_s(res.ltcg_112a_limit) or "125000.00",
+        ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
+        estimate_note=res.estimate_note,
+        estimate_leaves_out=list(res.estimate_leaves_out),
+        rules_disclaimer=RULES_DISCLAIMER,
+        stcg_realized=_s(res.stcg_realized) or "0.00",
+        excluded_sales_count=res.excluded_sales_count,
+        totals_complete=res.totals_complete,
+        headroom_note=res.headroom_note,
+        gain_suggestions=[_map_suggestion(c) for c in res.gain_suggestions],
+        loss_suggestions=[_map_suggestion(c) for c in res.loss_suggestions],
+        left_out=[_map_left_out(e) for e in res.left_out],
+        loss_offset_note=res.loss_offset_note,
+        option_note=res.option_note,
+        separate_lists_note=res.separate_lists_note,
+        year_note=res.year_note,
+        rows_filter=res.rows_filter,
+        quality=_quality_dto(
+            gains_report_quality(
+                ledger, h_gains, pan_id=h_pan_id, tax=True, figure="harvesting"
+            ),
+            pan_id=h_pan_id,
+        ),
+    )
+
+
+@income_router.get("/api/income", response_model=IncomeResponse, tags=["tax"])
+def get_income(
+    request: Request,
+    conn: DbDep,
+    fy: str = Query(default_factory=current_fy_label),
+    pan_id: str | None = Query(default=None),
+    bucket: str = Query(default="all"),
+) -> IncomeResponse:
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    pan = _scope_pan(conn, pan_id)
+    clean_fy = _validate_fy_param(fy)
+    ledger = ledger_cache.get()
+    rep = compute_income(ledger, clean_fy, pan=pan or None, bucket=bucket)
+    return IncomeResponse(
+        fy=rep.fy,
+        pan=rep.pan,
+        total_income=_s(rep.total_income) or "0.00",
+        taxable_dividend=_s(rep.taxable_dividend) or "0.00",
+        exempt_dividend=_s(rep.exempt_dividend) or "0.00",
+        taxable_interest=_s(rep.taxable_interest),
+        exempt_interest=_s(rep.exempt_interest),
+        not_verified=rep.not_verified,
+        dividend_115bbda_taxable=_s(rep.dividend_115bbda_taxable) or "0.00",
+        rule_notes=[
+            IncomeRuleNoteDto(
+                section=n.section,
+                status=n.status,
+                note=n.note,
+                rule_ids=list(n.rule_ids),
+                rules=[TaxRuleDto(**item) for item in rules_payload(n.rule_ids, rep.fy)],
+            )
+            for n in rep.rule_notes
+        ],
+        monthly_series=[
+            MonthlyIncomePointDto(
+                month_key=m.month_key,
+                label=m.label,
+                taxable_dividend=_s(m.taxable_dividend) or "0.00",
+                exempt_dividend=_s(m.exempt_dividend) or "0.00",
+                taxable_interest=_s(m.taxable_interest),
+                exempt_interest=_s(m.exempt_interest),
+                total=_s(m.total) or "0.00",
+                unknown_interest=_s(m.unknown_interest) or "0.00",
+            )
+            for m in rep.monthly_series
+        ],
+        by_instrument=[
+            InstrumentIncomeDto(
+                instrument_id=r.instrument_id,
+                instrument_name=r.instrument_name,
+                isin=r.isin,
+                kind=r.kind,
+                events_count=r.events_count,
+                total_amount=_s(r.total_amount) or "0.00",
+                taxable_amount=_s(r.taxable_amount),
+                exempt_amount=_s(r.exempt_amount),
+                quality=_quality_dto(r.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+                unknown_interest=_s(r.unknown_interest) or "0.00",
+            )
+            for r in rep.by_instrument
+        ],
+        events=[
+            IncomeEventDto(
+                event_id=e.event_id,
+                trade_date=e.trade_date.isoformat(),
+                event_type=e.event_type,
+                instrument_id=e.instrument_id,
+                instrument_name=e.instrument_name,
+                isin=e.isin,
+                kind=e.kind,
+                account_label=e.account_label,
+                owner_pan=e.owner_pan,
+                amount=_s(e.amount) or "0.00",
+                taxable_amount=_s(e.taxable_amount),
+                exempt_amount=_s(e.exempt_amount),
+                tax_bucket=e.tax_bucket,
+                rule_section=e.rule_section,
+                rule_status=e.rule_status,
+                rule_ids=list(e.rule_ids),
+                rule_evidence=e.rule_evidence,
+                rules=[TaxRuleDto(**item) for item in rules_payload(e.rule_ids, rep.fy)],
+                assumptions=list(e.assumptions),
+                quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+            )
+            for e in rep.events
+        ],
+        quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+        unknown_interest=_s(rep.unknown_interest) or "0.00",
+        rules_disclaimer=RULES_DISCLAIMER,
+    )
+
+
+@income_router.get("/api/income.csv", tags=["tax"])
+def get_income_csv(
+    request: Request,
+    conn: DbDep,
+    fy: str = Query(default_factory=current_fy_label),
+    pan_id: str | None = Query(default=None),
+) -> PlainTextResponse:
+    cfg = get_config(request)
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, cfg)
+    pan = _scope_pan(conn, pan_id)
+    clean_fy = _validate_fy_param(fy)
+    ledger = ledger_cache.get()
+    rep = compute_income(ledger, clean_fy, pan=pan or None)
+    safe_pan = _pan_file_part(conn, pan or None)
+    safe_fy = _safe_filename_part(clean_fy)
+    return PlainTextResponse(
+        content=export_income_csv(rep),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="income_{safe_pan}_{safe_fy}.csv"'
+        },
+    )

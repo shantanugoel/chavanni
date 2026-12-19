@@ -11,9 +11,9 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.seed_demo import seed_demo_data
-from chavanni.web import app as app_mod
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from chavanni.web.routes import spa as spa_mod
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     (static / "index.html").write_text("<!doctype html><title>x</title><div id=root></div>")
     (static / "assets" / "app.js").write_text("console.log(1)")
     (static / "assets" / "app.css").write_text("body{color:red}")
-    monkeypatch.setattr(app_mod, "STATIC_DIR", static)
+    monkeypatch.setattr(spa_mod, "STATIC_DIR", static)
     cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
     cfg.ensure_dirs()
     migrate(cfg.db_path)
@@ -136,7 +136,7 @@ def test_missing_assets_without_a_built_assets_folder_are_still_404(
     static = tmp_path / "static"
     static.mkdir()
     (static / "index.html").write_text("<!doctype html><title>x</title><div id=root></div>")
-    monkeypatch.setattr(app_mod, "STATIC_DIR", static)
+    monkeypatch.setattr(spa_mod, "STATIC_DIR", static)
     cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
     c = TestClient(create_app(cfg), base_url="https://localhost")
     assert c.get("/").status_code == 200
