@@ -538,7 +538,9 @@ def reread_import_preview(
         saved_event_keys: set[tuple[str, str]] = set()
         for commit in saved_commits:
             for key, pack in commit.account_ids.items():
-                saved_account_ids[str(key)] = int(pack)
+                # A second holder's copy of a joint statement added no rows: match it afresh.
+                if str(key) not in commit.joint_copies:
+                    saved_account_ids[str(key)] = int(pack)
             for acc in commit.statement.accounts:
                 if acc.detected_pan:
                     saved_detected_pans[str(acc.account_key)] = acc.detected_pan.strip().upper()

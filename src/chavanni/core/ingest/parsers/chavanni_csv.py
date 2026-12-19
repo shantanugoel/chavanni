@@ -141,10 +141,14 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 pran = row.get("pran") or ""
             else:
                 pran = row.get("account") or ""
-            return ("nps", "pran", str(pran).strip().upper())
-        institution = (row.get("institution") or "").strip()
-        account = " ".join((row.get("account") or "").split())
-        return (kind, institution, account)
+            return ("nps", "pran", str(pran).replace(" ", "").upper())
+        # The account these rows are filed under, so differently written cells are one account.
+        return manual_account_identity(
+            pan=None,
+            account=row.get("account") or "",
+            inst_kind=kind,
+            institution=row.get("institution") or "",
+        )
 
     group_pans: dict[tuple[str, str, str], list[tuple[int, str | None]]] = defaultdict(list)
     for row_num, row in parsed_rows:
@@ -203,7 +207,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 if group_key[0] == "nps":
                     label = account_label("NPS", group_key[2], "nps")
                 else:
-                    label = f"{group_key[0]} account {group_key[2] or '(no account name)'}"
+                    label = f"{inst_kind} account {row.get('account') or '(no account name)'}"
                 raise IngestionError(
                     f"Chavanni CSV row {row_num}: {label} has rows for more than one PAN; "
                     "add the PAN to this row."

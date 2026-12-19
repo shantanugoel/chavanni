@@ -55,6 +55,7 @@ from chavanni.core.ingest.pipeline.commit import (
     _import_transaction,
 )
 from chavanni.core.ingest.pipeline.common import (
+    CHAVANNI_CSV_SOURCE,
     MAX_UPLOAD_BYTES,
     ZERO_DEC,
     _active_events_for_dedup,
@@ -65,6 +66,7 @@ from chavanni.core.ingest.pipeline.common import (
     _RunOutcome,
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
+    number_repeated_rows,
 )
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
@@ -320,6 +322,11 @@ def preview_statement(
     account_pans = matching.account_pans
     secondary_joint_keys = matching.secondary_joint_keys
     warnings.extend(redact_text(w) for w in matching.account_warnings)
+    if parsed.source_kind == CHAVANNI_CSV_SOURCE:
+        parsed = dataclasses.replace(
+            parsed,
+            events=number_repeated_rows(parsed.events, {**account_identities, **existing_acc_ids}),
+        )
 
     if parsed.source_kind == "zerodha_tradebook" and parsed.instruments:
         demat_overlap_names: list[str] = []

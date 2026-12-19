@@ -312,6 +312,7 @@ def _cache_preview_response(
                 ),
                 confirmed_pan=u.confirmed_pan,
                 linked_account_without_pan=u.linked_account_without_pan,
+                owner_conflict=u.owner_conflict is not None,
             )
             for u in prev.unconfirmed_accounts
         ],
