@@ -805,7 +805,7 @@ def test_r8_nb2_account_order_independent_of_creation_order(env) -> None:
 
 
 def test_r8_anb1_inbox_diff_filter_bar_wraps_cleanly() -> None:
-    source = Path("frontend/src/pages/InboxPage.tsx").read_text(encoding="utf-8")
+    source = Path("frontend/src/components/inbox/InboxPreviewItem.tsx").read_text(encoding="utf-8")
     idx = source.index('["all",')
     block = source[idx - 400 : idx + 2200]
     assert "flex-wrap" in block

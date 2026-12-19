@@ -1,0 +1,300 @@
+import React, { useMemo } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
+import type { components } from "../../api/schema";
+import { InfoTip } from "../common/InfoTip";
+import { LedgerTable } from "../common/LedgerTable";
+import { QualityBadge } from "../common/QualityBadge";
+import { Money } from "../money/Money";
+import { SaleExpandButton } from "./RuleDetails";
+import { RuleDetails } from "./RuleDetails";
+import { TaxSpeculativeSection } from "./TaxSpeculativeSection";
+import { TaxIncompleteSection } from "./TaxIncompleteSection";
+import { evidenceLabel, evidencePillClass } from "../../lib/tax";
+import type { EventEditPayload } from "../../lib/eventEdit";
+
+type GainsResponse = components["schemas"]["GainsResponse"];
+type RealizedGainRowDto = components["schemas"]["RealizedGainRowDto"];
+
+export const TaxRealizedTab: React.FC<{
+  gains: GainsResponse;
+  privacy: boolean;
+  selectedFy: string;
+  scopeName: string;
+  expandedSaleKey: string | null;
+  rowsFiltered: boolean;
+  expandedSpecKey: string | null;
+  setExpandedSpecKey: React.Dispatch<React.SetStateAction<string | null>>;
+  costEntryKey: string | null;
+  setCostEntryKey: React.Dispatch<React.SetStateAction<string | null>>;
+  costEntryBusy: boolean;
+  setCostEntryBusy: React.Dispatch<React.SetStateAction<boolean>>;
+  onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
+  onOpenTaxClass: (instrumentId: number) => void;
+}> = ({
+  gains,
+  privacy,
+  selectedFy,
+  scopeName,
+  expandedSaleKey,
+  rowsFiltered,
+  expandedSpecKey,
+  setExpandedSpecKey,
+  costEntryKey,
+  setCostEntryKey,
+  costEntryBusy,
+  setCostEntryBusy,
+  onEditEvent,
+  onOpenTaxClass,
+}) => {
+  const realizedColumns = useMemo<ColumnDef<RealizedGainRowDto, unknown>[]>(
+    () => [
+      {
+        accessorKey: "sell_date",
+        header: "Sell date",
+        cell: ({ row }) => {
+          const r = row.original;
+          const rowKey = `${r.sell_event_id}-${r.lot_id}`;
+          return (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <SaleExpandButton
+                rowKey={rowKey}
+                instrumentName={r.instrument_name}
+                sellDate={r.sell_date}
+              />
+              <span className="font-mono-code text-[12px]">{r.sell_date}</span>
+            </span>
+          );
+        },
+      },
+      {
+        accessorKey: "acq_date",
+        header: "Acq date",
+        cell: ({ row }) => (
+          <span className="font-mono-code text-[12px] whitespace-nowrap">
+            {row.original.acq_date}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "instrument_name",
+        header: "Instrument",
+        cell: ({ row }) => {
+          const r = row.original;
+          return (
+            <div>
+              <div className="font-semibold">{r.instrument_name}</div>
+              {(r.kind === "mutual_fund" || r.kind === "etf" || (r.isin ?? "").startsWith("INF")) && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTaxClass(r.instrument_id)}
+                  className="mt-0.5 text-[10.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+                  aria-label={`Tax class for ${r.instrument_name}`}
+                >
+                  Tax class…
+                </button>
+              )}
+              <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
+                <span>
+                  {r.holding_days}d · {r.term}
+                  {r.holding_from !== r.acq_date && <> · from {r.holding_from}</>}
+                </span>
+                <QualityBadge quality={r.quality} subject={`Sale of ${r.instrument_name} on ${r.sell_date}`} compact />
+                {r.scheme_basis_source === "user" && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] text-[10px] font-semibold">
+                    Class set by you
+                  </span>
+                )}
+                {r.bonus_stripping_loss_ignored !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Loss ignored{" "}
+                    <Money value={r.bonus_stripping_loss_ignored} privacy={privacy} decimals={2} />
+                  </span>
+                )}
+                {r.bonus_stripping_cost_adjustment !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Bonus cost +{" "}
+                    <Money value={r.bonus_stripping_cost_adjustment} privacy={privacy} decimals={2} />
+                  </span>
+                )}
+                {r.bonus_stripping_unallocated_loss !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Loss ignored, not added to a lot — check cost by hand (
+                    <Money
+                      value={r.bonus_stripping_unallocated_loss}
+                      privacy={privacy}
+                      decimals={2}
+                    />
+                    )
+                  </span>
+                )}
+                {r.grandfathered && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
+                    2018 Grandfathered
+                    <InfoTip term="GRANDFATHERING" />
+                  </span>
+                )}
+                {(r.fmv_2018_source === "user" ||
+                  (r.rule_note ?? "").toLowerCase().includes("entered by you")) && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
+                    2018 value entered by you
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        accessorKey: "section",
+        header: "Section",
+        cell: ({ row }) => {
+          const r = row.original;
+          return (
+            <div className="flex flex-col items-start gap-1">
+              <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] whitespace-nowrap">
+                {r.section_label ?? r.section}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border whitespace-nowrap ${evidencePillClass(
+                  r.rule_evidence,
+                  r.unsupported
+                )}`}
+              >
+                {evidenceLabel(r.rule_evidence, r.unsupported)}
+              </span>
+            </div>
+          );
+        },
+      },
+      {
+        id: "units",
+        accessorFn: (r) => Number(r.units),
+        header: "Units",
+        cell: ({ row }) => Number(row.original.units).toFixed(3),
+      },
+      {
+        id: "cost_of_acquisition",
+        accessorFn: (r) => Number(r.cost_of_acquisition),
+        header: "Cost (₹)",
+        cell: ({ row }) => (
+          <Money value={row.original.cost_of_acquisition} privacy={privacy} decimals={2} />
+        ),
+      },
+      {
+        id: "sale_consideration",
+        accessorFn: (r) => Number(r.sale_consideration),
+        header: "Proceeds (₹)",
+        cell: ({ row }) => (
+          <Money value={row.original.sale_consideration} privacy={privacy} decimals={2} />
+        ),
+      },
+      {
+        id: "gain",
+        accessorFn: (r) => Number(r.gain),
+        header: "Gain (₹)",
+        cell: ({ row }) => (
+          <div className="flex flex-col items-end gap-0.5">
+            <span className="font-semibold">
+              <Money value={row.original.gain} privacy={privacy} decimals={2} signed showArrow />
+            </span>
+            {row.original.unsupported && (
+              <span className="text-[10px] font-semibold text-[var(--cv-warning)] whitespace-nowrap">
+                Unsupported{row.original.upper_limit ? " · upper limit" : ""}
+              </span>
+            )}
+          </div>
+        ),
+      },
+    ],
+    [privacy, onOpenTaxClass]
+  );
+
+  const incompleteRows = gains?.incomplete_rows ?? [];
+  return (
+    <>
+        <LedgerTable
+          data={gains.rows}
+          columns={realizedColumns}
+          searchPlaceholder="Filter realized disposals…"
+          emptyMessage={`No realized disposals for ${scopeName} in FY ${selectedFy}.`}
+          numericColumnIds={["units", "cost_of_acquisition", "sale_consideration", "gain"]}
+          getRowId={(r) => `${r.sell_event_id}-${r.lot_id}`}
+          isRowExpanded={(r) => expandedSaleKey === `${r.sell_event_id}-${r.lot_id}`}
+          renderExpandedRow={(r) => {
+            const rowKey = `${r.sell_event_id}-${r.lot_id}`;
+            return (
+              <div id={`sale-details-${rowKey}`}>
+                <RuleDetails
+                  rules={r.rules}
+                  assumptions={r.assumptions}
+                  ruleVersion={r.rule_version}
+                  costSource={r.cost_source}
+                  unsupported={r.unsupported}
+                  upperLimit={r.upper_limit}
+                  unsupportedNote={r.unsupported_note}
+                  ruleNote={r.rule_note}
+                  quality={r.quality}
+                  privacy={privacy}
+                />
+              </div>
+            );
+          }}
+          footerRow={
+            gains.rows.length > 0 ? (
+              <tr>
+                <td>Total ({gains.rows.length})</td>
+                <td />
+                <td />
+                <td />
+                <td className="num">—</td>
+                <td className="num">
+                  <Money
+                    value={gains.rows.reduce((s, r) => s + Number(r.cost_of_acquisition), 0)}
+                    privacy={privacy}
+                    decimals={2}
+                  />
+                </td>
+                <td className="num">
+                  <Money
+                    value={gains.rows.reduce((s, r) => s + Number(r.sale_consideration), 0)}
+                    privacy={privacy}
+                    decimals={2}
+                  />
+                </td>
+                <td className="num">
+                  <Money
+                    value={gains.rows.reduce((s, r) => s + Number(r.gain), 0)}
+                    privacy={privacy}
+                    decimals={2}
+                    signed
+                    showArrow
+                  />
+                </td>
+              </tr>
+            ) : undefined
+          }
+        />
+
+      {gains.speculative_rows_count > 0 && (
+        <TaxSpeculativeSection
+          gains={gains}
+          privacy={privacy}
+          rowsFiltered={rowsFiltered}
+          expandedSpecKey={expandedSpecKey}
+          setExpandedSpecKey={setExpandedSpecKey}
+        />
+      )}
+      {incompleteRows.length > 0 && (
+        <TaxIncompleteSection
+          incompleteRows={incompleteRows}
+          privacy={privacy}
+          costEntryKey={costEntryKey}
+          setCostEntryKey={setCostEntryKey}
+          costEntryBusy={costEntryBusy}
+          setCostEntryBusy={setCostEntryBusy}
+          onEditEvent={onEditEvent}
+        />
+      )}
+    </>
+  );
+};

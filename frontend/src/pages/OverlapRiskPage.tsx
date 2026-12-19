@@ -1,49 +1,23 @@
-import type { ColumnDef } from "@tanstack/react-table";
-import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
 import { InfoTip } from "../components/common/InfoTip";
-import { LedgerTable } from "../components/common/LedgerTable";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
+import { FundLookThroughTable } from "../components/overlap/FundLookThroughTable";
+import { OverlapMatrix } from "../components/overlap/OverlapMatrix";
+import { PlanAuditTable } from "../components/overlap/PlanAuditTable";
+import { UncoveredHoldingsTable } from "../components/overlap/UncoveredHoldingsTable";
+import { UnderlyingStocksTable } from "../components/overlap/UnderlyingStocksTable";
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
-type UnderlyingStockDto = components["schemas"]["UnderlyingStockDto"];
-type UncoveredHoldingDto = components["schemas"]["UncoveredHoldingDto"];
-type FundLookThroughDto = components["schemas"]["FundLookThroughDto"];
 
 export interface OverlapRiskPageProps {
   data: LookThroughResponse;
   privacy: boolean;
   themeKey: string;
   onRunJob?: (jobName: string) => Promise<void>;
-}
-
-function overlapCellStyle(pct: number, isSelf: boolean): string {
-  if (isSelf) {
-    return "bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]";
-  }
-  if (pct >= 40) {
-    return "font-semibold text-[var(--cv-loss)] bg-[var(--cv-loss-soft)]";
-  }
-  if (pct >= 20) {
-    return "font-semibold text-[var(--cv-warning)] bg-[var(--cv-warning-soft)]";
-  }
-  if (pct > 0) {
-    return "text-[var(--cv-accent)] bg-[var(--cv-accent-soft)]/50";
-  }
-  return "text-[var(--cv-ink-muted)]";
-}
-
-function statusClass(status: string): string {
-  if (status === "covered") {
-    return "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]";
-  }
-  if (status === "partial") {
-    return "border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)]";
-  }
-  return "border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
 }
 
 export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
@@ -122,29 +96,6 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
     [data.market_cap_allocation]
   );
 
-  const overlapLookup = useMemo(() => {
-    const map = new Map<string, { pct: string; common: number }>();
-    for (const c of data.overlap_matrix) {
-      map.set(`${c.scheme_a_id}:${c.scheme_b_id}`, {
-        pct: c.overlap_pct,
-        common: c.common_stocks,
-      });
-    }
-    return map;
-  }, [data.overlap_matrix]);
-
-  // Unique schemes in the overlap matrix, in a stable order.
-  const schemes = useMemo(() => {
-    const found = new Map<number, string>();
-    for (const c of data.overlap_matrix) {
-      if (!found.has(c.scheme_a_id)) found.set(c.scheme_a_id, c.scheme_a_name);
-      if (!found.has(c.scheme_b_id)) found.set(c.scheme_b_id, c.scheme_b_name);
-    }
-    return Array.from(found.entries())
-      .map(([instrument_id, name]) => ({ instrument_id, name }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [data.overlap_matrix]);
-
   const effNum = data.effective_stocks ? Number(data.effective_stocks) : null;
   const effHealth =
     effNum === null
@@ -162,269 +113,6 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   const unpricedUncovered = data.uncovered_holdings.filter((u) => u.value === null).length;
   const mfNoDisclosure = data.uncovered_holdings.filter(
     (u) => u.kind === "mutual_fund" && u.reason_code === "no_disclosure"
-  );
-
-  const stockColumns = useMemo<ColumnDef<UnderlyingStockDto, unknown>[]>(
-    () => [
-      {
-        accessorKey: "name",
-        header: "Company",
-        cell: ({ row }) => (
-          <div>
-            <div className="font-semibold">{row.original.name}</div>
-            <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
-              {row.original.isin ?? "No ISIN"}
-            </div>
-            {row.original.note && (
-              <div className="text-[10.5px] text-[var(--cv-warning)] leading-snug max-w-[260px]">
-                {row.original.note}
-              </div>
-            )}
-          </div>
-        ),
-      },
-      {
-        id: "sector_cap",
-        accessorFn: (r) => `${r.sector} · ${r.market_cap}`,
-        header: "Sector / Cap",
-        cell: ({ row }) => (
-          <span className="text-[12px] text-[var(--cv-ink-muted)]">
-            {row.original.sector} · {row.original.market_cap}
-          </span>
-        ),
-      },
-      {
-        id: "direct_pct",
-        accessorFn: (r) => Number(r.direct_pct),
-        header: "Direct %",
-        cell: ({ row }) => `${row.original.direct_pct}%`,
-      },
-      {
-        id: "fund_pct",
-        accessorFn: (r) => Number(r.fund_pct),
-        header: "Via funds & ETFs %",
-        cell: ({ row }) => `${row.original.fund_pct}%`,
-      },
-      {
-        id: "total_pct",
-        accessorFn: (r) => Number(r.total_pct),
-        header: "Total % of companies",
-        cell: ({ row }) => {
-          const dPct = Number(row.original.direct_pct || 0);
-          const fPct = Number(row.original.fund_pct || 0);
-          const tot = Math.max(0.1, dPct + fPct);
-          return (
-            <div className="inline-flex items-center justify-end gap-2">
-              <div
-                className="w-12 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden hidden sm:flex"
-                title={`Direct ${dPct}% · Via funds & ETFs ${fPct}%`}
-              >
-                <div
-                  style={{ width: `${(dPct / tot) * 100}%`, backgroundColor: "var(--cv-accent)" }}
-                />
-                <div
-                  style={{ width: `${(fPct / tot) * 100}%`, backgroundColor: "var(--cv-gold)" }}
-                />
-              </div>
-              <span className="font-semibold">{row.original.total_pct}%</span>
-            </div>
-          );
-        },
-      },
-      {
-        id: "total_value",
-        accessorFn: (r) => Number(r.total_value),
-        header: "Total Value",
-        cell: ({ row }) => <Money value={row.original.total_value} privacy={privacy} />,
-      },
-      {
-        id: "via_names",
-        accessorFn: (r) => (r.via_names.length > 0 ? r.via_names.join(", ") : "Direct only"),
-        header: "Held via funds / ETFs",
-        cell: ({ row }) => {
-          const text =
-            row.original.via_names.length > 0 ? row.original.via_names.join(", ") : "Direct only";
-          return (
-            <span
-              title={text}
-              className="text-[11px] text-[var(--cv-ink-muted)] max-w-[240px] truncate block"
-            >
-              {text}
-            </span>
-          );
-        },
-      },
-    ],
-    [privacy]
-  );
-
-  const uncoveredColumns = useMemo<ColumnDef<UncoveredHoldingDto, unknown>[]>(
-    () => [
-      {
-        accessorKey: "name",
-        header: "Holding",
-        cell: ({ row }) => (
-          <div>
-            <div className="font-semibold">{row.original.name}</div>
-            <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
-              {row.original.isin ?? "No ISIN"} · {row.original.kind}
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: "asset_class",
-        header: "Class",
-        cell: ({ row }) => (
-          <span className="text-[12px] text-[var(--cv-ink-muted)]">{row.original.asset_class}</span>
-        ),
-      },
-      {
-        id: "value",
-        accessorFn: (r) => (r.value === null ? -1 : Number(r.value)),
-        header: "Value",
-        cell: ({ row }) => <Money value={row.original.value} privacy={privacy} decimals={2} />,
-      },
-      {
-        accessorKey: "reason_label",
-        header: "Reason",
-        cell: ({ row }) => (
-          <div>
-            <div className="font-semibold">{row.original.reason_label}</div>
-            {row.original.reason_detail && (
-              <div className="text-[11px] text-[var(--cv-ink-muted)] leading-snug max-w-[360px]">
-                {row.original.reason_detail}
-              </div>
-            )}
-          </div>
-        ),
-      },
-      {
-        accessorKey: "disclosure_month",
-        header: "Disclosure",
-        cell: ({ row }) => (
-          <span className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
-            {row.original.disclosure_month ?? "—"}
-          </span>
-        ),
-      },
-    ],
-    [privacy]
-  );
-
-  const fundColumns = useMemo<ColumnDef<FundLookThroughDto, unknown>[]>(
-    () => [
-      {
-        accessorKey: "name",
-        header: "Fund / ETF",
-        cell: ({ row }) => (
-          <div>
-            <div className="font-semibold">{row.original.name}</div>
-            <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
-              {row.original.isin ?? "No ISIN"} · {row.original.kind}
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: "asset_class",
-        header: "Class",
-        cell: ({ row }) => (
-          <span className="text-[12px]">{row.original.asset_class}</span>
-        ),
-      },
-      {
-        id: "market_value",
-        accessorFn: (r) => (r.market_value === null ? -1 : Number(r.market_value)),
-        header: "Market Value",
-        cell: ({ row }) => (
-          <Money value={row.original.market_value} privacy={privacy} decimals={2} />
-        ),
-      },
-      {
-        accessorKey: "status",
-        header: "Looks through",
-        cell: ({ row }) => (
-          <div className="space-y-0.5">
-            <span
-              className={`inline-flex px-1.5 py-0.5 rounded-[4px] border text-[10.5px] font-semibold ${statusClass(
-                row.original.status
-              )}`}
-            >
-              {row.original.status === "covered"
-                ? "Covered"
-                : row.original.status === "partial"
-                ? "Partial"
-                : "Uncovered"}
-            </span>
-            {row.original.status !== "covered" && row.original.reason_label && (
-              <div className="text-[11px] text-[var(--cv-ink-muted)] max-w-[240px] leading-snug">
-                {row.original.reason_label}
-                {row.original.reason_detail ? ` — ${row.original.reason_detail}` : ""}
-              </div>
-            )}
-          </div>
-        ),
-      },
-      {
-        accessorKey: "disclosure_month",
-        header: "Disclosure",
-        cell: ({ row }) => (
-          <span className="font-mono-code text-[11px]">
-            {row.original.disclosure_month ?? "—"}
-          </span>
-        ),
-      },
-      {
-        id: "listed_weight_pct",
-        accessorFn: (r) => (r.listed_weight_pct === null ? -1 : Number(r.listed_weight_pct)),
-        header: "Listed %",
-        cell: ({ row }) => (
-          <span>{row.original.listed_weight_pct !== null ? `${row.original.listed_weight_pct}%` : "—"}</span>
-        ),
-      },
-      {
-        id: "share_weight_pct",
-        accessorFn: (r) => (r.share_weight_pct === null ? -1 : Number(r.share_weight_pct)),
-        header: "Shares %",
-        cell: ({ row }) => (
-          <span>{row.original.share_weight_pct !== null ? `${row.original.share_weight_pct}%` : "—"}</span>
-        ),
-      },
-      {
-        id: "not_in_shares",
-        accessorFn: (r) =>
-          r.not_in_shares_value === null ? -1 : Number(r.not_in_shares_value),
-        header: "Not in shares (listed)",
-        cell: ({ row }) => (
-          <div className="text-right">
-            {row.original.not_in_shares_value !== null ? (
-              <>
-                <Money value={row.original.not_in_shares_value} privacy={privacy} decimals={2} />
-                <div className="text-[10.5px] text-[var(--cv-ink-muted)]">
-                  {row.original.not_in_shares_weight_pct}% of the fund
-                </div>
-                {row.original.trust_units_value !== null &&
-                  Number(row.original.trust_units_value) > 0 && (
-                    <div className="text-[10.5px] text-[var(--cv-ink-muted)]">
-                      incl. trust units{" "}
-                      <Money
-                        value={row.original.trust_units_value}
-                        privacy={privacy}
-                        decimals={2}
-                      />{" "}
-                      ({row.original.trust_units_weight_pct}%)
-                    </div>
-                  )}
-              </>
-            ) : (
-              "—"
-            )}
-          </div>
-        ),
-      },
-    ],
-    [privacy]
   );
 
   return (
@@ -599,54 +287,9 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
         </div>
       </div>
 
-      {/* Uncovered holdings: every one with its value and reason */}
-      <section className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[15px] font-semibold">
-            Uncovered holdings ({data.uncovered_holdings.length})
-          </h2>
-          <span className="text-[11px] text-[var(--cv-ink-muted)]">
-            Left out of covered value; still in the total base
-          </span>
-        </div>
-        {data.uncovered_holdings.length > 0 ? (
-          <LedgerTable
-            data={data.uncovered_holdings}
-            columns={uncoveredColumns}
-            searchPlaceholder="Search uncovered holdings, reasons, or disclosure month…"
-            numericColumnIds={["value"]}
-          />
-        ) : (
-          <div className="cv-card p-4 text-[12px] text-[var(--cv-ink-muted)]">
-            All priced holdings in the base are covered.
-          </div>
-        )}
-      </section>
+      <UncoveredHoldingsTable data={data} privacy={privacy} />
 
-      {/* Fund and ETF disclosure table, including each fund's "not in shares" part */}
-      {data.funds.length > 0 && (
-        <section className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[15px] font-semibold">
-              Fund &amp; ETF look-through ({data.funds.length})
-            </h2>
-            <span className="text-[11px] text-[var(--cv-ink-muted)]">
-              Disclosure month per fund and the rest not in shares
-            </span>
-          </div>
-          <LedgerTable
-            data={data.funds}
-            columns={fundColumns}
-            searchPlaceholder="Search fund, class, disclosure month or reason…"
-            numericColumnIds={[
-              "market_value",
-              "listed_weight_pct",
-              "share_weight_pct",
-              "not_in_shares",
-            ]}
-          />
-        </section>
-      )}
+      {data.funds.length > 0 && <FundLookThroughTable data={data} privacy={privacy} />}
 
       {/* Sector & Market-Cap Horizontal Bars */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -722,169 +365,11 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
         </div>
       )}
 
-      {/* SEBI Feb-2026 Pairwise Overlap Matrix Heatmap */}
-      {schemes.length > 0 && (
-        <section className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
-              <span>Mutual Fund Pairwise Overlap Matrix (SEBI Σ min(wA, wB))</span>
-              <InfoTip term="SEBI_OVERLAP" />
-            </h2>
-            <div className="flex items-center gap-2 text-[11px] text-[var(--cv-ink-muted)]">
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-[2px] bg-[var(--cv-accent-soft)] border border-[var(--cv-rule)]" />
-                &lt;20%
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-[2px] bg-[var(--cv-warning-soft)] border border-[var(--cv-warning)]/40" />
-                20–39%
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-[2px] bg-[var(--cv-loss-soft)] border border-[var(--cv-loss)]/40" />
-                ≥40% high
-              </span>
-            </div>
-          </div>
+      <OverlapMatrix data={data} />
 
-          <div className="cv-card overflow-x-auto">
-            <table className="cv-ledger-table">
-              <thead>
-                <tr>
-                  <th>Scheme</th>
-                  {schemes.map((s) => (
-                    <th
-                      key={s.instrument_id}
-                      title={s.name}
-                      className="num max-w-[150px] truncate"
-                    >
-                      {s.name.split(" - ")[0]}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {schemes.map((sa) => (
-                  <tr key={sa.instrument_id}>
-                    <td className="font-semibold max-w-[230px] truncate" title={sa.name}>
-                      {sa.name}
-                    </td>
-                    {schemes.map((sb) => {
-                      const cell = overlapLookup.get(`${sa.instrument_id}:${sb.instrument_id}`);
-                      const pctNum = cell ? Number(cell.pct) : 0;
-                      const isSelf = sa.instrument_id === sb.instrument_id;
-                      return (
-                        <td
-                          key={sb.instrument_id}
-                          className={`num transition-colors ${overlapCellStyle(pctNum, isSelf)}`}
-                          title={
-                            isSelf
-                              ? `Disclosed equity holdings sum: ${cell?.pct || "0"}%`
-                              : cell
-                              ? `${cell.common} common stocks (${cell.pct}% overlap)`
-                              : undefined
-                          }
-                        >
-                          {isSelf ? (
-                            <span className="text-[11px]">Self ({cell?.pct ?? "100"}%)</span>
-                          ) : cell ? (
-                            `${cell.pct}%`
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+      <UnderlyingStocksTable data={data} privacy={privacy} />
 
-      {/* Searchable Look-through Underlying Companies */}
-      <section className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[15px] font-semibold">
-            True Underlying Company Exposure ({data.underlying_stocks.length} companies)
-          </h2>
-          <div className="flex items-center gap-3 text-[11px] text-[var(--cv-ink-muted)]">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2 rounded-[2px] bg-[var(--cv-accent)]" /> Direct
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2 rounded-[2px] bg-[var(--cv-gold)]" /> Via funds &amp; ETFs
-            </span>
-            <span>% of {data.stock_pct_base}</span>
-          </div>
-        </div>
-
-        <LedgerTable
-          data={data.underlying_stocks}
-          columns={stockColumns}
-          searchPlaceholder="Search company, ISIN, sector, or fund…"
-          numericColumnIds={["direct_pct", "fund_pct", "total_pct", "total_value"]}
-        />
-      </section>
-
-      {/* Regular vs Direct Plan Audit */}
-      <section className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[15px] font-semibold">Direct vs Regular Plan Audit</h2>
-          {feeDragNum > 0 && (
-            <span className="text-[12px] text-[var(--cv-warning)] font-semibold">
-              Estimated 10-yr compounded drag: ~
-              <Money value={Math.round(feeDragNum * 14)} privacy={privacy} />
-            </span>
-          )}
-        </div>
-        <div className="cv-card overflow-x-auto">
-          <table className="cv-ledger-table">
-            <thead>
-              <tr>
-                <th>Plan</th>
-                <th>Mutual Fund Scheme</th>
-                <th className="num">Market Value</th>
-                <th className="num">TER %</th>
-                <th className="num">Est. Annual Drag</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.plan_audit.map((p) => (
-                <tr key={p.instrument_id}>
-                  <td>
-                    {p.plan_type === "regular" ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[11px] font-semibold">
-                        <AlertTriangle className="w-3 h-3" />
-                        Regular
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[11px] font-semibold">
-                        <CheckCircle2 className="w-3 h-3" />
-                        Direct
-                      </span>
-                    )}
-                  </td>
-                  <td className="font-semibold">{p.scheme_name}</td>
-                  <td className="num">
-                    <Money value={p.market_value} privacy={privacy} />
-                  </td>
-                  <td className="num">{p.ter ? `${p.ter}%` : "—"}</td>
-                  <td className="num">
-                    {p.estimated_annual_drag ? (
-                      <span className="text-[var(--cv-warning)] font-semibold">
-                        <Money value={p.estimated_annual_drag} privacy={privacy} />
-                      </span>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <PlanAuditTable data={data} privacy={privacy} />
     </div>
   );
 };
