@@ -55,6 +55,7 @@ export function useInboxImport({
   // A PAN found in a statement (or typed) stays masked until revealed; privacy mode always masks.
   const [revealedPanInputs, setRevealedPanInputs] = useState<Record<string, boolean>>({});
   const [accountOverrides, setAccountOverrides] = useState<Record<string, number>>({});
+  const [panBeforeLink, setPanBeforeLink] = useState<Record<string, string>>({});
   const [commitResult, setCommitResult] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [committing, setCommitting] = useState(false);
@@ -92,7 +93,7 @@ export function useInboxImport({
         }
         const pw = item.rereadImportId != null ? item.rereadPassword ?? password : password;
         if (pw) fd.append("password", pw);
-        if (sourceKind) fd.append("source_kind", sourceKind);
+        if (sourceKind && item.rereadImportId == null) fd.append("source_kind", sourceKind);
         const confs: Record<string, string> = {};
         for (const acc of current.unconfirmed_accounts) {
           const val = (nextPanMap[acc.account_key] || "").trim().toUpperCase();
@@ -174,6 +175,34 @@ export function useInboxImport({
     }
   };
 
+  // A PAN the user picks also counts after a link is taken back.
+  const choosePan = (accountKey: string, pan: string) => {
+    const nextMap = { ...panMap, [accountKey]: pan };
+    setPanMap(nextMap);
+    if (accountKey in panBeforeLink) setPanBeforeLink({ ...panBeforeLink, [accountKey]: pan });
+    return nextMap;
+  };
+
+  // Linking uses the PAN of the linked account's owner. Going back to "Auto" brings back the PAN
+  // the file or the user gave, so a tried link never moves the file to somebody else.
+  const linkAccount = (accountKey: string, account: { id: number; owner_pan?: string | null } | null) => {
+    const ownPan = accountKey in panBeforeLink ? panBeforeLink[accountKey] : panMap[accountKey] ?? "";
+    const nextOverrides = { ...accountOverrides };
+    const nextBefore = { ...panBeforeLink };
+    if (account) {
+      nextOverrides[accountKey] = account.id;
+      nextBefore[accountKey] = ownPan;
+    } else {
+      delete nextOverrides[accountKey];
+      delete nextBefore[accountKey];
+    }
+    const nextMap = { ...panMap, [accountKey]: account?.owner_pan || ownPan };
+    setPanBeforeLink(nextBefore);
+    setAccountOverrides(nextOverrides);
+    setPanMap(nextMap);
+    void repreviewWithPanMap(nextMap, nextOverrides);
+  };
+
   // A re-read shows the units before and after, which depend on every answer: work them out again.
   const setAnswers = (
     itemId: string,
@@ -215,6 +244,7 @@ export function useInboxImport({
     setError(null);
     setCommitResult(null);
     setAccountOverrides({});
+    setPanBeforeLink({});
     setConfirmLostEdits(false);
     setStepText(null);
   };
@@ -238,6 +268,7 @@ export function useInboxImport({
     setPanMap({});
     setCustomPanAccounts({});
     setAccountOverrides({});
+    setPanBeforeLink({});
     setConfirmLostEdits(false);
     setError(null);
     setCommitResult(null);
@@ -323,6 +354,7 @@ export function useInboxImport({
       setCustomPanAccounts(nextCustomPan);
       setExpandedIds(nextExpanded);
       setAccountOverrides({});
+      setPanBeforeLink({});
       setConfirmLostEdits(false);
       const ready = results.filter((r) => r.preview !== null).length;
       const failed = results.length - ready;
@@ -390,6 +422,7 @@ export function useInboxImport({
       setPanMap(nextPanMap);
       setCustomPanAccounts(nextCustomPan);
       setAccountOverrides({ ...(res.reread?.starting_account_overrides ?? {}) });
+      setPanBeforeLink({});
       setConfirmLostEdits(false);
       setDiffFilter({});
       setStepText("Ready to review (1 file)");
@@ -479,6 +512,7 @@ export function useInboxImport({
         setBatchItems([]);
         setExpandedIds({});
         setAccountOverrides({});
+        setPanBeforeLink({});
         setConfirmLostEdits(false);
       }
       setStepText(null);
@@ -604,6 +638,8 @@ export function useInboxImport({
     rereadHasChanges,
     repreviewWithPanMap,
     setAnswers,
+    choosePan,
+    linkAccount,
     addFiles,
     removeFile,
     clearAllFiles,

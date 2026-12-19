@@ -12,8 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -35,6 +35,7 @@ from chavanni.core.ingest.pipeline.common import VALID_QUESTION_ANSWERS
 from chavanni.core.ingest.pipeline.preview import preview_import_with_auto_unlock
 from chavanni.core.ingest.pipeline.undo import (
     _load_commit,
+    _StoredCommit,
     reverse_import_in_transaction,
 )
 from chavanni.core.ledger.engine import load_ledger, replay_lots
@@ -230,11 +231,6 @@ def _account_instrument_text(
     return instrument, account
 
 
-# (instrument, event type, trade date) of a row: enough to notice that a deleted row comes back,
-# also when the parser now reads its units, price or details differently.
-_DeletedKey = tuple[int, str, str]
-
-
 def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
     effects: dict[int, LostEdit] = {}
     for action in conn.execute(
@@ -266,9 +262,28 @@ def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
     return effects
 
 
-def _deleted_rows(conn: sqlite3.Connection) -> dict[_DeletedKey, list[LostEdit]]:
-    """Rows the user deleted, one by one or by removing the whole holding."""
-    deleted: dict[_DeletedKey, list[LostEdit]] = defaultdict(list)
+def _deletions_at_risk(
+    conn: sqlite3.Connection, commits: Sequence[_StoredCommit]
+) -> tuple[LostEdit, ...]:
+    """Rows deleted by hand (one by one or with the whole holding) that the file can bring back.
+
+    A row keeps its origin: `c<commit>:<row>` from a file, `e<n>` after an edit. Each deleted row
+    is followed through its edits to the row it was at first. The file can bring it back when that
+    is a row of this import, or the row for which a conflicting row of this import was skipped.
+    (A deleted row of another file with the same contents stays deleted: it is a duplicate.)
+    """
+    edited_from = {
+        f"e{r['seq']}": r["origin"]
+        for r in conn.execute(
+            "SELECT seq, json_extract(content, '$.origin') AS origin FROM user_actions "
+            "WHERE kind = 'edit'"
+        )
+    }
+    own = {f"c{c.seq}" for c in commits}
+    kept_instead = {
+        origin for c in commits for row, origin in c.partners.items() if c.resolutions.get(row) == "skip"
+    }
+    found: dict[str, LostEdit] = {}
     for row in conn.execute(
         """
         SELECT le.* FROM ledger_events le
@@ -277,31 +292,28 @@ def _deleted_rows(conn: sqlite3.Connection) -> dict[_DeletedKey, list[LostEdit]]
         ORDER BY le.id
         """
     ):
+        origin, seen = row["origin"], set()
+        while origin is not None and origin not in seen:
+            if origin.split(":")[0] in own or origin in kept_instead:
+                break
+            seen.add(origin)
+            origin = edited_from.get(origin)
+        else:
+            continue
         instrument, account = _account_instrument_text(
             conn, int(row["account_id"]), int(row["instrument_id"])
         )
-        key = (int(row["instrument_id"]), str(row["event_type"]), str(row["trade_date"]))
-        deleted[key].append(
-            LostEdit(
-                kind="delete",
-                instrument=instrument,
-                account=account,
-                message=(
-                    f"You deleted {instrument} in {account} on {row['trade_date']} "
-                    f"(quantity {plain_units(Decimal(str(row['quantity'])))}). "
-                    "Reading the file again adds it back."
-                ),
-            )
+        found[origin] = LostEdit(
+            kind="delete",
+            instrument=instrument,
+            account=account,
+            message=(
+                f"You deleted {instrument} in {account} on {row['trade_date']} "
+                f"(quantity {plain_units(Decimal(str(row['quantity'])))}). "
+                "Reading the file again can bring it back."
+            ),
         )
-    return deleted
-
-
-def _active_row_counts(view: _LedgerView) -> Counter[_DeletedKey]:
-    counts: Counter[_DeletedKey] = Counter()
-    for (_account_id, instrument_id), rows in view.events.items():
-        for row in rows:
-            counts[(instrument_id, str(row[0]), str(row[1]))] += 1
-    return counts
+    return tuple(found.values())
 
 
 def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingChange, ...]:
@@ -344,24 +356,9 @@ def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingCh
     return tuple(changes)
 
 
-def _lost_after_compare(
-    conn: sqlite3.Connection,
-    before_edit: Mapping[int, LostEdit],
-    before_deleted: Mapping[_DeletedKey, list[LostEdit]],
-    before_view: _LedgerView,
-    after_view: _LedgerView,
-) -> tuple[LostEdit, ...]:
-    after_edit = _edit_effects(conn)
-    lost: list[LostEdit] = [
-        value for seq, value in sorted(before_edit.items()) if seq not in after_edit
-    ]
-    before_counts = _active_row_counts(before_view)
-    after_counts = _active_row_counts(after_view)
-    for key, edits in before_deleted.items():
-        came_back = after_counts[key] - before_counts[key]
-        if came_back > 0:
-            lost.extend(edits[:came_back])
-    return tuple(lost)
+def _lost_edits(conn: sqlite3.Connection, before: Mapping[int, LostEdit]) -> tuple[LostEdit, ...]:
+    after = _edit_effects(conn)
+    return tuple(value for seq, value in sorted(before.items()) if seq not in after)
 
 
 def _saved_commit_rows(conn: sqlite3.Connection, import_file_id: int) -> list[sqlite3.Row]:
@@ -520,7 +517,7 @@ def reread_import_preview(
 
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
-        before_deleted = _deleted_rows(conn)
+        deletions = _deletions_at_risk(conn, saved_commits)
         undo_result = reverse_import_in_transaction(conn, import_file_id, now=now)
 
         preview = preview_import_with_auto_unlock(
@@ -578,9 +575,7 @@ def reread_import_preview(
                     record=True,
                 )
             after_view = _ledger_view(conn)
-            lost_edits = _lost_after_compare(
-                conn, before_edit, before_deleted, before_view, after_view
-            )
+            lost_edits = _lost_edits(conn, before_edit) + deletions
             holding_changes = _holding_changes(before_view, after_view)
             nothing_changes = before_view.semantic() == after_view.semantic()
         except BaseException:
@@ -666,7 +661,10 @@ def commit_reread_import(
             )
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
-        before_deleted = _deleted_rows(conn)
+        deletions = _deletions_at_risk(
+            conn,
+            [_load_commit(conn, r) for r in _saved_commit_rows(conn, context.import_file_id)],
+        )
         reverse_import_in_transaction(conn, context.import_file_id, now=now)
         outcome = _import_transaction(
             conn,
@@ -685,7 +683,7 @@ def commit_reread_import(
                 "Commit refused: with these answers the units would differ from the preview. "
                 "Preview the file again with the same answers."
             )
-        lost = _lost_after_compare(conn, before_edit, before_deleted, before_view, after_view)
+        lost = _lost_edits(conn, before_edit) + deletions
         if lost and not confirm_lost_edits:
             points = " ".join(edit.message for edit in lost)
             raise IngestionError(

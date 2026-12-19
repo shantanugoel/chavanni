@@ -12,7 +12,7 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountOverrides, batchItems, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAccountOverrides, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setPanMap, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
   return (
             <div className="cv-card p-4 sm:p-5 space-y-4 border-[var(--cv-rule-strong)]">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--cv-rule)]">
@@ -158,19 +158,14 @@ export const InboxPreview: React.FC<{
                                       ...p,
                                       [acc.account_key]: true,
                                     }));
-                                    const nextMap = { ...panMap, [acc.account_key]: "" };
-                                    setPanMap(nextMap);
-                                    void repreviewWithPanMap(nextMap);
+                                    void repreviewWithPanMap(choosePan(acc.account_key, ""));
                                   } else {
                                     const chosen = pans.find(
                                       (p) => p.pan_id === e.target.value
                                     );
-                                    const nextMap = {
-                                      ...panMap,
-                                      [acc.account_key]: chosen?.pan ?? "",
-                                    };
-                                    setPanMap(nextMap);
-                                    void repreviewWithPanMap(nextMap);
+                                    void repreviewWithPanMap(
+                                      choosePan(acc.account_key, chosen?.pan ?? "")
+                                    );
                                   }
                                 }}
                                 className="max-w-[165px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
@@ -195,10 +190,7 @@ export const InboxPreview: React.FC<{
                                   autoComplete="off"
                                   value={panMap[acc.account_key] || ""}
                                   onChange={(e) =>
-                                    setPanMap({
-                                      ...panMap,
-                                      [acc.account_key]: e.target.value.toUpperCase(),
-                                    })
+                                    choosePan(acc.account_key, e.target.value.toUpperCase())
                                   }
                                   onBlur={() => void repreviewWithPanMap(panMap)}
                                   placeholder="ABCDE1234F"
@@ -259,33 +251,12 @@ export const InboxPreview: React.FC<{
                               <span>Link to existing account</span>
                               <select
                                 value={accountOverrides[acc.account_key] ?? ""}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  if (!val) {
-                                    const next = { ...accountOverrides };
-                                    delete next[acc.account_key];
-                                    setAccountOverrides(next);
-                                    void repreviewWithPanMap(panMap, next);
-                                    return;
-                                  }
-                                  const id = Number(val);
-                                  const nextOverrides = {
-                                    ...accountOverrides,
-                                    [acc.account_key]: id,
-                                  };
-                                  setAccountOverrides(nextOverrides);
-                                  const matched = accounts.find((a) => a.id === id);
-                                  if (matched?.owner_pan) {
-                                    const nextMap = {
-                                      ...panMap,
-                                      [acc.account_key]: matched.owner_pan,
-                                    };
-                                    setPanMap(nextMap);
-                                    void repreviewWithPanMap(nextMap, nextOverrides);
-                                  } else {
-                                    void repreviewWithPanMap(panMap, nextOverrides);
-                                  }
-                                }}
+                                onChange={(e) =>
+                                  linkAccount(
+                                    acc.account_key,
+                                    accounts.find((a) => a.id === Number(e.target.value)) ?? null
+                                  )
+                                }
                                 className="max-w-[210px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
                               >
                                 <option value="">Auto (create or match)</option>

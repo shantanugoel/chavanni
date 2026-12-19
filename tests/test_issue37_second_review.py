@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import random
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from chavanni.core.ingest.file_guidance import inspect_file
-from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
-from chavanni.core.ledger.mutations import delete_events, remove_instrument_events
+from chavanni.core.ingest.pipeline import (
+    commit_import,
+    preview_import,
+    reread_import_preview,
+    reverse_import,
+)
+from chavanni.core.ledger.mutations import delete_events, edit_event, remove_instrument_events
 from test_issue37_import_guidance import (
     HDFC,
     ORIGIN,
@@ -28,6 +35,7 @@ from test_issue37_review_fixes import (
     _file_rows,
     commit_preview_api,
     import_with_statement,
+    mutate_event,
     old_statement,
     reread_api,
 )
@@ -302,3 +310,139 @@ def test_statements_with_and_without_a_value_can_be_read_again(tmp_path: Path) -
     conn.commit()
     with client_for(cfg, conn) as client:
         assert reread_api(client, done.import_file_id).status_code == 200
+
+
+# --------------------------------------------------------------------------------------
+# Third review: a deletion is followed to the row of the file it was made on
+# --------------------------------------------------------------------------------------
+
+
+def _id_of(conn, quantity: str) -> int:
+    return int(
+        conn.execute(
+            "SELECT MAX(id) FROM ledger_events WHERE quantity = ? AND event_type != 'REVERSAL'",
+            (quantity,),
+        ).fetchone()[0]
+    )
+
+
+def _expect_tick(conn, cfg, import_id: int, before: str, after: str, **answers) -> None:
+    """The re-read lists one lost deletion, is refused without the tick and gives `after` with it."""
+    assert units(conn, HDFC) == Decimal(before)
+    form = {k: json.dumps(v) for k, v in answers.items()}
+    with client_for(cfg, conn) as client:
+        body = reread_api(client, import_id, **form).json()
+        assert [e["kind"] for e in body["reread"]["lost_edits"]] == ["delete"]
+        refused = commit_preview_api(client, body, **answers)
+        assert refused.status_code == 400, refused.text
+        assert units(conn, HDFC) == Decimal(before)
+        ok = commit_preview_api(client, body, confirm_lost_edits=True, **answers)
+        assert ok.status_code == 200, ok.text
+        assert units(conn, HDFC) == Decimal(after)
+        # The deletion is gone now, so it isn't asked about a second time.
+        again = reread_api(client, import_id, **form).json()
+        assert again["reread"]["lost_edits"] == []
+
+
+@pytest.mark.parametrize("whole_holding", [False, True])
+def test_row_edited_and_then_deleted_is_listed(tmp_path: Path, whole_holding: bool) -> None:
+    cfg, conn = setup(tmp_path)
+    raw = _file_rows(("2025-05-01", "10", "100.00"), ("2025-05-05", "30", "100.00"))
+    done = _import(conn, cfg, raw, "f.csv")
+    edit_event(conn, _id_of(conn, "30"), trade_date="2025-05-06")
+    if whole_holding:
+        delete_events(conn, [_id_of(conn, "10")])
+        instrument = int(conn.execute("SELECT id FROM instruments").fetchone()[0])
+        remove_instrument_events(conn, instrument, ignore_future_imports=False)
+        with client_for(cfg, conn) as client:
+            body = reread_api(client, done.import_file_id).json()
+            assert len(body["reread"]["lost_edits"]) == 2
+            assert commit_preview_api(client, body).status_code == 400
+        assert units(conn, HDFC) == 0
+        return
+    delete_events(conn, [_id_of(conn, "30")])
+    _expect_tick(conn, cfg, done.import_file_id, "10", "40")
+
+
+def test_deleted_row_is_listed_when_an_answer_takes_another_row_away(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    _import(conn, cfg, _file_rows(("2026-04-10", "12", "100.00")), "first.csv")
+    raw = _file_rows(("2026-04-10", "12", "110.00"), ("2026-04-10", "30", "100.00"))
+    prev = preview_import(conn, raw, "second.csv")
+    assert [d.status for d in prev.diff_events] == ["conflict", "conflict"]
+    both = {0: "keep_both", 1: "keep_both"}
+    done = _import(conn, cfg, raw, "second.csv", conflict_resolutions=both)
+    delete_events(conn, [_id_of(conn, "30")])
+    _expect_tick(
+        conn, cfg, done.import_file_id, "24", "42", conflict_resolutions={"0": "skip"}
+    )
+
+
+def test_deleted_row_is_listed_when_the_parser_now_reads_another_date(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    raw = _file_rows(("2026-04-10", "10", "100.00"), ("2026-04-11", "30", "100.00"))
+
+    def wrong_date(events):
+        return [events[0], mutate_event(events[1], trade_date=date(2026, 11, 4))]
+
+    import_with_statement(conn, cfg, raw, "f.csv", old_statement(raw, "f.csv", wrong_date))
+    delete_events(conn, [_id_of(conn, "30")])
+    _expect_tick(conn, cfg, 1, "10", "40")
+
+
+def test_deleted_row_of_another_file_stays_deleted_unless_this_file_skipped_its_own_for_it(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = setup(tmp_path)
+    _import(conn, cfg, _file_rows(("2026-04-10", "10", "100.00")), "first.csv")
+    same = _file_rows(("2026-04-10", "10", "100.00"), ("2026-04-20", "5", "100.00"))
+    other = _file_rows(("2026-04-10", "10", "110.00"), ("2026-04-25", "3", "100.00"))
+    same_id = _import(conn, cfg, same, "same.csv").import_file_id
+    other_id = _import(conn, cfg, other, "other.csv").import_file_id  # its 10 is skipped
+    assert units(conn, HDFC) == 18
+    delete_events(conn, [_id_of(conn, "10")])
+    with client_for(cfg, conn) as client:
+        body = reread_api(client, same_id).json()
+        assert body["reread"]["lost_edits"] == []
+        assert body["reread"]["nothing_changes"] is True
+    _expect_tick(conn, cfg, other_id, "8", "18")
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_no_deleted_row_comes_back_without_being_listed(tmp_path: Path, seed: int) -> None:
+    """Random edits and deletions on two overlapping files; the test follows each row itself."""
+    rng = random.Random(seed)
+    cfg, conn = setup(tmp_path)
+    pool = [(f"2026-04-{d:02d}", str(q), "100.00") for d, q in ((1, 7), (1, 11), (2, 13), (3, 17))]
+    imports = []
+    for name in ("a.csv", "b.csv"):
+        rows = [(d, q, rng.choice([p, "110.00"])) for d, q, p in rng.sample(pool, rng.randint(2, 4))]
+        imports.append(_import(conn, cfg, _file_rows(*rows), name).import_file_id)
+    live = {
+        int(r["id"]): (r["trade_date"], r["quantity"])
+        for r in conn.execute("SELECT * FROM ledger_events")
+    }
+    deleted = set()
+    for _ in range(rng.randint(1, 5)):
+        if not live:
+            break
+        event_id = rng.choice(sorted(live))
+        first = live.pop(event_id)
+        if rng.random() < 0.5:
+            day, price = rng.randint(1, 9), str(rng.randint(200, 10**6))
+            edit_event(conn, event_id, trade_date=f"2026-04-{day:02d}", price=price)
+            newest = "SELECT MAX(id) FROM ledger_events WHERE event_type = 'BUY'"
+            live[int(conn.execute(newest).fetchone()[0])] = first
+        else:
+            delete_events(conn, [event_id])
+            deleted.add(first)
+    prev, _raw, context = reread_import_preview(conn, cfg, rng.choice(imports))
+    comes_back = {
+        (d.event.trade_date.isoformat(), str(d.event.quantity))
+        for d in prev.diff_events
+        if d.status == "new"
+    } & deleted
+    listed = [e for e in context.lost_edits if e.kind == "delete"]
+    assert len(listed) >= len(comes_back), (seed, comes_back, listed)
+    if not deleted:
+        assert listed == []
