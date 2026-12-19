@@ -1551,6 +1551,11 @@ def create_mcp_server(
                 headroom_known=all(r.totals_complete for r in reps),
             ),
         )
+        if any(q.state == "unknown" for q in rep_tax_q.values()):
+            # One person's unused exemption isn't known, so the family's isn't either.
+            out["ltcg_112a_exemption_left"] = None
+            if "ltcg_112a_exemption_left" not in out["unknown_figures"]:
+                out["unknown_figures"].append("ltcg_112a_exemption_left")
         if not out["totals_complete"]:
             out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
         if include_rows:

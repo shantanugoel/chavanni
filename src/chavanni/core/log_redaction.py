@@ -19,6 +19,9 @@ import logging
 import re
 import string
 import unicodedata
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 # A PAN in any case. The compact form is matched anywhere, also glued to other letters or digits
@@ -442,32 +445,42 @@ def _separator_pan_spans(text: str) -> list[tuple[int, int, str]]:
     return out
 
 
-# The shape of a PAN typed with one kind of separator. `redact_text` knows space, plus and dash.
-_JOINED_PAN = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z]{5}([_./])[0-9]{4}\1([A-Za-z])(?![A-Za-z0-9])"
-)
+# A PAN that stands on its own. Inside a longer word (some gold bond names) it is not one.
+_PAN_WORD = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{5}[0-9]{4}[A-Za-z](?![A-Za-z0-9])")
+
+_KNOWN_PANS: ContextVar[tuple[str, ...]] = ContextVar("known_pans", default=())
+
+
+@contextmanager
+def masking_known_pans(pans: Iterable[str]) -> Iterator[None]:
+    """Inside this block `mask_pans_in_text` finds these PANs however they are spelled."""
+    token = _KNOWN_PANS.set(tuple(p for p in pans if _PAN_COMPACT_RE.fullmatch(p)))
+    try:
+        yield
+    finally:
+        _KNOWN_PANS.reset(token)
 
 
 def mask_pans_in_text(value: object) -> str:
-    """The PAN masker for texts in a file: names, account numbers, rule sentences and dates.
+    """The PAN masker for texts in a file: names, rule sentences and dates.
 
-    It masks only what is written like a PAN. "April 2030 - Direct" and "Top 1000 Fund" are
-    ordinary words, so nothing is joined across them.
+    It masks the family's own PANs in any spelling, and any other PAN written as one word.
+    "Before 1 April 2026 a gold bond" and "Kotak Nifty 1000 G" are ordinary words, so nothing
+    else is joined across spaces.
     """
     text = unicodedata.normalize("NFKC", "" if value is None else str(value))
-
-    def mask(match: re.Match[str]) -> str:
-        joined = match.group(0).replace(match.group(1), "")
-        return "******" + joined[-4:].upper()
-
-    return _JOINED_PAN.sub(mask, redact_text(text))
+    for pan in _KNOWN_PANS.get():
+        spelled = r"[^A-Za-z0-9]{0,3}".join(pan)
+        text = re.sub(spelled, "******" + pan[-4:].upper(), text, flags=re.IGNORECASE)
+    text = _PAN_WORD.sub(lambda m: "******" + m.group(0)[-4:].upper(), text)
+    return redact_prans(redact_secrets(text))
 
 
 def mask_pans_in_label(value: object) -> str:
-    """The stricter masker for a person's label, which also becomes part of a file name.
+    """The stricter masker for a person's label (part of a file name) and an account number.
 
     Every run that gives a PAN once spaces and separators are gone is masked. That can hit
-    ordinary words, so it is only for labels.
+    ordinary words, so it is never used for names of shares or for the app's own texts.
     """
     text = mask_pans_in_text(value)
     parts: list[str] = []

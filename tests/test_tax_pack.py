@@ -746,12 +746,55 @@ def test_formula_cells_are_protected_in_pack_csvs(tmp_path: Path) -> None:
         "BHARAT Bond FOF - April 2030 - Direct",
         "16 December 2025 to 15 March 2026",
         "received on or after 1 April 2020 are taxable at slab rates",
+        "From 1 April 2026 a redemption is taxable",
+        "2.50%GOLDBONDS2028SR-VIII",  # privacy-scan: allow
+        "BHARAT Bond ETF April 2032 G",
+        "Kotak Nifty 1000 G",
+        "Nippon India FMP March 2029 D",
     ],
 )
 def test_ordinary_names_and_dates_are_not_masked(text: str) -> None:
     from chavanni.core.log_redaction import mask_pans_in_text
 
     assert mask_pans_in_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "spelled",
+    [
+        "AAAPZ5454Q",
+        "aaapz5454q",
+        "AAAPZ 5454Q",
+        "AAAPZ - 5454 - Q",
+        "AAAPZ\u20135454\u2013Q",
+        "A A A P Z 5 4 5 4 Q",
+        "AAAPZ\u200b5454Q",
+        "ＡＡＡＰＺ５４５４Ｑ",
+    ],
+)
+def test_the_familys_pans_are_masked_in_every_spelling(spelled: str) -> None:
+    from chavanni.core.log_redaction import mask_pans_in_text, masking_known_pans
+
+    with masking_known_pans(["AAAPZ5454Q"]):
+        assert mask_pans_in_text(f"Acc {spelled} Ltd") == "Acc ******454Q Ltd"
+
+
+def test_the_app_s_own_texts_are_never_masked() -> None:
+    import ast
+
+    from chavanni.core.log_redaction import mask_pans_in_text, masking_known_pans
+
+    core = Path(__file__).resolve().parents[1] / "src" / "chavanni" / "core"
+    texts = {
+        node.value
+        for path in core.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text("utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and " " in node.value
+    }
+    assert any(text.startswith("From 1 April 2026 a redemption") for text in texts)
+    with masking_known_pans([PAN_A]):
+        changed = {t for t in texts if mask_pans_in_text(t).count("*") > t.count("*")}
+    assert [t for t in changed if "ABCDE1234F" not in t and "PRAN" not in t] == []
 
 
 def test_summary_keeps_names_periods_and_rule_dates(tmp_path: Path) -> None:

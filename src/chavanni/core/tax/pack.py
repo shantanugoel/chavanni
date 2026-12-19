@@ -14,13 +14,14 @@ every file carries an "Incomplete" line (the printable page on every printed pag
 from __future__ import annotations
 
 import csv
+import functools
 import html
 import io
 import json
 import re
 import unicodedata
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -43,6 +44,7 @@ from chavanni.core.log_redaction import (
     contains_pan_like,
     mask_pans_in_label,
     mask_pans_in_text,
+    masking_known_pans,
 )
 from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan
@@ -195,6 +197,20 @@ def _status_label_for_row(row: Any) -> str:
     return _STATUS_LABELS.get(row.status, row.status)
 
 
+def _masks_family_pans[**P, R](build: Callable[P, R]) -> Callable[P, R]:
+    """Mask every PAN of the ledger, however it is spelled, in what `build` writes."""
+
+    @functools.wraps(build)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        ledger = kwargs.get("ledger", args[0] if args else None)
+        assert isinstance(ledger, Ledger)
+        with masking_known_pans(ledger.pans):
+            return build(*args, **kwargs)
+
+    return wrapper
+
+
+@_masks_family_pans
 def missing_items(
     ledger: Ledger,
     gains: GainsReport,
@@ -565,10 +581,10 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
         covs = [c for c in ledger.import_coverage if c.account_id == acc.id]
         snaps = [s for s in ledger.snapshots if s.account_id == acc.id]
         kinds = sorted({c.source_kind for c in covs} | {s.source_kind for s in snaps})
-        label = mask_pans_in_text(
-            format_account_label(acc.institution, acc.external_id, acc.kind)
-        )
         institution = mask_pans_in_text(acc.institution)
+        label = format_account_label(
+            institution, mask_pans_in_label(acc.external_id), acc.kind
+        )
         if not kinds:
             rows.append(
                 {
@@ -2331,6 +2347,7 @@ def _summary_html(
     )
 
 
+@_masks_family_pans
 def build_tax_pack(
     *,
     ledger: Ledger,
