@@ -424,7 +424,9 @@ def test_missing_purchase_import_shows_unmatched_units_on_tax_and_mcp(env) -> No
     assert mg["totals_complete"] is False and mg["ltcg_112a_headroom"] is None
     assert "headroom_note" in mg
     assert mg["excluded_sales_count"] == 1
-    assert mg["stcg_111a_gain"] == "0.00" and mg["ltcg_112a_gain"] == "0.00"
+    # Its gains are unknown, so they are never sent as 0.00.
+    assert mg["stcg_111a_gain"] is None and mg["ltcg_112a_gain"] is None
+    assert {"stcg_111a_gain", "ltcg_112a_gain"} <= set(mg["unknown_figures"])
     (mir,) = mg["incomplete_rows"]
     assert mir["status"] == "needs_earlier_purchase"
     assert mir["instrument_name"] == "Infosys Ltd"

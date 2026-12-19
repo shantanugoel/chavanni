@@ -376,6 +376,18 @@ def _name_text(value: object) -> str:
     return _csv_safe(mask_pans_in_text("" if value is None else value))
 
 
+def _masked_account(label: str) -> str:
+    """"Institution · number": the number gets the stricter masker, as in the accounts list."""
+    institution, dot, number = label.partition(" · ")
+    if not dot:
+        return mask_pans_in_label(label)
+    return f"{mask_pans_in_text(institution)} · {mask_pans_in_label(number)}"
+
+
+def _account_text(value: str) -> str:
+    return _csv_safe(_masked_account(value))
+
+
 def _rate(value: Decimal | None) -> str:
     if value is None:
         return "unknown"
@@ -582,8 +594,8 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
         snaps = [s for s in ledger.snapshots if s.account_id == acc.id]
         kinds = sorted({c.source_kind for c in covs} | {s.source_kind for s in snaps})
         institution = mask_pans_in_text(acc.institution)
-        label = format_account_label(
-            institution, mask_pans_in_label(acc.external_id), acc.kind
+        label = _masked_account(
+            format_account_label(acc.institution, acc.external_id, acc.kind)
         )
         if not kinds:
             rows.append(
@@ -897,7 +909,7 @@ def _build_same_day_trades_csv(gains: GainsReport, complete: bool, missing_count
             [
                 _text(gains.pan),
                 _text(gains.fy),
-                _name_text(r.account_label),
+                _account_text(r.account_label),
                 _name_text(r.instrument_name),
                 _text(r.isin or ""),
                 _text(r.kind),
@@ -962,7 +974,7 @@ def _income_event_rows(
                 str(e.event_id),
                 _text(e.trade_date.isoformat()),
                 _text(e.event_type),
-                _name_text(e.account_label),
+                _account_text(e.account_label),
                 _name_text(e.instrument_name),
                 _text(e.isin or ""),
                 _text(e.kind),
@@ -1393,7 +1405,7 @@ def _build_sales_left_out_csv(gains: GainsReport, complete: bool, missing_count:
                 _text(gains.pan),
                 _text(gains.fy),
                 _text(r.sell_date.isoformat()),
-                _name_text(r.account_label),
+                _account_text(r.account_label),
                 str(r.sell_event_id),
                 _text("" if r.lot_id is None else r.lot_id),
                 _name_text(r.instrument_name),
@@ -2492,7 +2504,7 @@ def _build_capital_gains_csv_with_status(
             [
                 _text(gains.pan),
                 _text(gains.fy),
-                _name_text(r.account_label),
+                _account_text(r.account_label),
                 str(r.sell_event_id),
                 str(r.lot_id),
                 _name_text(r.instrument_name),

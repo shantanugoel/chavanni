@@ -779,6 +779,35 @@ def test_the_familys_pans_are_masked_in_every_spelling(spelled: str) -> None:
         assert mask_pans_in_text(f"Acc {spelled} Ltd") == "Acc ******454Q Ltd"
 
 
+@pytest.mark.parametrize("number", ["AAAPZ_9999_Q", "AAAPZ 9999 Q", "AAAPZ-9999Q"])
+def test_a_strangers_pan_in_an_account_number_is_masked_in_every_file(
+    tmp_path: Path, number: str
+) -> None:
+    from ca_world import PAN_A as WORLD_PAN
+    from ca_world import World
+    from chavanni.core.ledger.engine import replay_lots
+
+    world = World(tmp_path)
+    try:
+        with write_tx(world.conn):
+            world.conn.execute(
+                "UPDATE accounts SET external_id = ? WHERE id = ?", (number, world.acc_a)
+            )
+        inst = world.instrument(kind="equity", name="Plain Ltd", isin="INE000A01078")
+        world.buy(world.acc_a, inst, "2024-05-01", "10", "1000")
+        world.sell(world.acc_a, inst, "2025-06-01", "15", "1500")
+        ledger = load_ledger(world.conn, as_of=date(2026, 12, 18))
+        rep = replay_lots(ledger)
+        gains = realized_gains(ledger, "2025-26", WORLD_PAN, replay=rep)
+        income = compute_income(ledger, "2025-26", pan=WORLD_PAN, replay=rep)
+        zf = _open_zip(build_tax_pack(ledger=ledger, gains=gains, income=income).zip_bytes)
+    finally:
+        world.conn.close()
+    for name in PACK_FILES:
+        assert number not in zf.read(name).decode("utf-8"), name
+    assert "******999Q" in zf.read("capital_gains.csv").decode("utf-8")
+
+
 def test_the_app_s_own_texts_are_never_masked() -> None:
     import ast
 
