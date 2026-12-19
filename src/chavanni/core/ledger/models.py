@@ -449,6 +449,8 @@ class OpenLot:
     # the instrument's nav_2018 row is not used. Transfers keep these fields unchanged.
     fmv_2018_per_unit: Decimal | None = None
     fmv_2018_carried: bool = False
+    # Old fund whose 31-Jan-2018 value is used by a carried lot (None = this lot's instrument).
+    fmv_2018_source_instrument_id: int | None = None
     # Event that opened the original lot (for cost_source across transfers/mergers), and the
     # tax rules that carried its cost/date (own-account transfer, scheme merger, gift/inheritance).
     origin_event_id: int | None = None
@@ -532,6 +534,7 @@ class ClosedLotMatch:
     # 31-Jan-2018 value facts of the closed lot (see OpenLot), original opening event and transfer rules.
     fmv_2018_per_unit: Decimal | None = None
     fmv_2018_carried: bool = False
+    fmv_2018_source_instrument_id: int | None = None
     origin_event_id: int | None = None
     transfer_rule_ids: tuple[str, ...] = ()
     # The statement bonus credit this slice came from, when it is a statement bonus lot (#125).

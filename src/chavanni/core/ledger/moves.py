@@ -173,42 +173,24 @@ def _counterparty_ok(lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Ac
     return True
 
 
-def _mutual_nearest(
+def _mutual_unique(
     outs: list[tuple[LedgerEvent, Account]],
     ins: list[tuple[LedgerEvent, Account]],
     accepts,
 ) -> dict[int, int]:
-    """Pairs that are each other's unique best candidate; ties or non-reciprocal stay unmatched."""
-    best_out: dict[int, int] = {}
-    for lev, lacc in outs:
-        candidates: list[tuple[object, int]] = []
-        for rev, racc in ins:
-            score = accepts(lev, lacc, rev, racc)
-            if score is not None:
-                candidates.append((score, rev.id))
-        if not candidates:
-            continue
-        top = min(score for score, _ in candidates)
-        winners = [rid for score, rid in candidates if score == top]
-        if len(winners) == 1:
-            best_out[lev.id] = winners[0]
-    best_in: dict[int, int] = {}
-    for rev, racc in ins:
-        candidates = []
-        for lev, lacc in outs:
-            score = accepts(lev, lacc, rev, racc)
-            if score is not None:
-                candidates.append((score, lev.id))
-        if not candidates:
-            continue
-        top = min(score for score, _ in candidates)
-        winners = [lid for score, lid in candidates if score == top]
-        if len(winners) == 1:
-            best_in[rev.id] = winners[0]
+    """A pair links only when each row is the other's only acceptable candidate."""
+    out_candidates = {
+        lev.id: [rev.id for rev, racc in ins if accepts(lev, lacc, rev, racc)]
+        for lev, lacc in outs
+    }
+    in_candidates = {
+        rev.id: [lev.id for lev, lacc in outs if accepts(lev, lacc, rev, racc)]
+        for rev, racc in ins
+    }
     return {
-        out_id: in_id
-        for out_id, in_id in best_out.items()
-        if best_in.get(in_id) == out_id
+        out_id: candidates[0]
+        for out_id, candidates in out_candidates.items()
+        if len(candidates) == 1 and in_candidates.get(candidates[0]) == [out_id]
     }
 
 
@@ -234,25 +216,24 @@ def match_own_transfers(ledger: Ledger, cutoff: date | None = None) -> EventPair
 
     def accepts(
         lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account
-    ) -> int | None:
+    ) -> bool:
         if not lacc.owner_pan or lacc.owner_pan != racc.owner_pan:
-            return None
+            return False
         if lev.account_id == rev.account_id or lev.instrument_id != rev.instrument_id:
-            return None
+            return False
         if _match_quantity(lev) != _match_quantity(rev):
-            return None
+            return False
         if lev.trade_date > rev.trade_date:
-            return None
-        days = (rev.trade_date - lev.trade_date).days
-        if days > OWN_TRANSFER_MATCH_DAYS:
-            return None
+            return False
+        if (rev.trade_date - lev.trade_date).days > OWN_TRANSFER_MATCH_DAYS:
+            return False
         if not _counterparty_ok(lev, lacc, rev, racc):
-            return None
+            return False
         if _corporate_action_between(ledger, (lev.instrument_id,), lev.trade_date, rev.trade_date):
-            return None
-        return days
+            return False
+        return True
 
-    pairs = _mutual_nearest(outs, ins, accepts)
+    pairs = _mutual_unique(outs, ins, accepts)
     result = EventPairMatches(
         out_to_in=pairs,
         in_to_out={in_id: out_id for out_id, in_id in pairs.items()},
@@ -267,7 +248,7 @@ def _is_merger_out(ev: LedgerEvent, ledger: Ledger) -> bool:
     if inst is None or inst.effective_kind != "mutual_fund":
         return False
     if ev.event_type == "SWITCH_OUT_MERGER":
-        return not _merger_row_blocked(ev)
+        return True
     if ev.event_type != "TRANSFER_OUT" or _merger_row_blocked(ev):
         return False
     detail = ev.detail if isinstance(ev.detail, dict) else {}
@@ -285,7 +266,7 @@ def _is_merger_in(ev: LedgerEvent, ledger: Ledger) -> bool:
     if inst is None or inst.effective_kind != "mutual_fund":
         return False
     if ev.event_type == "SWITCH_IN_MERGER":
-        return not _merger_row_blocked(ev)
+        return True
     if ev.event_type != "TRANSFER_IN" or _merger_row_blocked(ev):
         return False
     return (
@@ -351,26 +332,28 @@ def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairM
 
     def accepts(
         lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account
-    ) -> tuple[int, int] | None:
+    ) -> bool:
         if not lacc.owner_pan or lacc.owner_pan != racc.owner_pan:
-            return None
+            return False
         if lev.instrument_id == rev.instrument_id:
-            return None
+            return False
         if lev.trade_date > rev.trade_date:
-            return None
-        days = (rev.trade_date - lev.trade_date).days
-        if days > FUND_MERGER_MATCH_DAYS:
-            return None
+            return False
+        if (rev.trade_date - lev.trade_date).days > FUND_MERGER_MATCH_DAYS:
+            return False
         if _corporate_action_between(
             ledger,
             (lev.instrument_id, rev.instrument_id),
             lev.trade_date,
             rev.trade_date,
         ):
-            return None
-        return (0 if lev.account_id == rev.account_id else 1, days)
+            return False
+        a, b = abs(lev.amount), abs(rev.amount)
+        if a > ZERO and b > ZERO and abs(a - b) > max(a, b) * Decimal("0.01"):
+            return False
+        return True
 
-    pairs = _mutual_nearest(outs, ins, accepts)
+    pairs = _mutual_unique(outs, ins, accepts)
     pairs = _drop_cycle_mergers(pairs, events_by_id)
     result = EventPairMatches(
         out_to_in=pairs,
@@ -447,6 +430,7 @@ class CarriedSlice:
     bonus_stripping_note: str | None
     fmv_2018_per_unit: Decimal | None
     fmv_2018_carried: bool
+    fmv_2018_source_instrument_id: int | None
     origin_event_id: int
     transfer_rule_ids: tuple[str, ...]
     statement_bonus_credit_id: int | None
@@ -480,6 +464,7 @@ class CarriedSlice:
             bonus_stripping_note=m.bonus_stripping_note,
             fmv_2018_per_unit=m.fmv_2018_per_unit,
             fmv_2018_carried=m.fmv_2018_carried,
+            fmv_2018_source_instrument_id=m.fmv_2018_source_instrument_id,
             origin_event_id=m.origin_event_id if m.origin_event_id is not None else m.lot_id,
             transfer_rule_ids=m.transfer_rule_ids,
             statement_bonus_credit_id=m.statement_bonus_credit_id,
@@ -502,6 +487,7 @@ def incoming_main_lot(
     transfer_rule_ids: tuple[str, ...],
     statement_bonus_credit_id: int | None,
     recorded_on: date | None = None,
+    queue_by_credit: bool = True,
 ) -> OpenLot:
     return OpenLot(
         lot_id=lot_id,
@@ -526,7 +512,7 @@ def incoming_main_lot(
         statement_bonus_credit_id=statement_bonus_credit_id,
         queue_date=(
             ev.trade_date
-            if ev.event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER")
+            if queue_by_credit and ev.event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER")
             else None
         ),
     )
@@ -692,12 +678,19 @@ def carried_incoming_lots(
                     ctx.prec = 60
                     fmv_unit = old_fmv * effective_out_qty / qty if qty > ZERO else None
             fmv_carried = True
+            fmv_source = (
+                sl.fmv_2018_source_instrument_id
+                if sl.fmv_2018_carried and sl.fmv_2018_source_instrument_id is not None
+                else out_ev.instrument_id
+            )
         elif sl is not None:
             fmv_unit = sl.fmv_2018_per_unit
             fmv_carried = sl.fmv_2018_carried
+            fmv_source = sl.fmv_2018_source_instrument_id
         else:
             fmv_unit = None
             fmv_carried = False
+            fmv_source = None
 
         rules = tuple(
             dict.fromkeys((*(sl.transfer_rule_ids if sl is not None else ()), *base_rules))
@@ -732,6 +725,7 @@ def carried_incoming_lots(
                 bonus_stripping_note=bonus_note,
                 fmv_2018_per_unit=fmv_unit,
                 fmv_2018_carried=fmv_carried,
+                fmv_2018_source_instrument_id=fmv_source,
                 origin_event_id=origin_event_id,
                 transfer_rule_ids=rules,
                 statement_bonus_credit_id=(

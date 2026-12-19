@@ -142,6 +142,7 @@ class RealizedGainRow:
     # Carried 31-Jan-2018 value facts (set across a fund merger; see OpenLot).
     fmv_2018_per_unit: Decimal | None = None
     fmv_2018_carried: bool = False
+    fmv_2018_source_instrument_id: int | None = None
 
 
 def _note_with_guess(note: str | None, source: str) -> str | None:
@@ -365,8 +366,8 @@ class HarvestSuggestion:
     rule_notes: tuple[str, ...] = ()
     bonus_stripping_adjustment: Decimal = ZERO
     bonus_stripping_note: str | None = None
-    # (acquisition date, latest split date, carried FMV/unit, carried flag) of the sold lots.
-    sold_lots: tuple[tuple[date, date | None, Decimal | None, bool], ...] = ()
+    # (acquisition date, split date, carried FMV/unit, carried flag, source fund) of sold lots.
+    sold_lots: tuple[tuple[date, date | None, Decimal | None, bool, int | None], ...] = ()
     rule_ids: tuple[str, ...] = ()
     rule_evidence: str | None = None
     assumptions: tuple[str, ...] = ()
@@ -1409,6 +1410,9 @@ def realized_gains(
                 fmv_2018_source=fmv_source if fmv_total is not None else None,
                 fmv_2018_per_unit=getattr(m, "fmv_2018_per_unit", None),
                 fmv_2018_carried=getattr(m, "fmv_2018_carried", False),
+                fmv_2018_source_instrument_id=getattr(
+                    m, "fmv_2018_source_instrument_id", None
+                ),
             )
         )
 
@@ -3582,6 +3586,7 @@ def tax_harvesting(
                     r.split_date if r.split_date is not None else split_by_lot.get(r.lot_id),
                     r.fmv_2018_per_unit,
                     r.fmv_2018_carried,
+                    r.fmv_2018_source_instrument_id,
                 )
                 for r in rows
             ),

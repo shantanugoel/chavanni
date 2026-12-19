@@ -1460,7 +1460,11 @@ def lot_quality(
     ):
         reasons.append(
             make_reason(
-                FMV_2018_MISSING, value=value, link_path=fmv_2018_fix_link(lot.instrument_id)
+                FMV_2018_MISSING,
+                value=value,
+                link_path=fmv_2018_fix_link(
+                    getattr(lot, "fmv_2018_source_instrument_id", None) or lot.instrument_id
+                ),
             )
         )
     guessed = classification_guessed or _is_guessed(lot)
@@ -1710,7 +1714,10 @@ def holding_quality(
                     FMV_2018_MISSING,
                     count=len(fmv_lots),
                     value=units * unit_price if unit_price is not None else None,
-                    link_path=fmv_2018_fix_link(h.instrument_id),
+                    link_path=fmv_2018_fix_link(
+                        getattr(fmv_lots[0], "fmv_2018_source_instrument_id", None)
+                        or h.instrument_id
+                    ),
                 )
             )
         from chavanni.core.ledger.engine import open_lot_tax_context
@@ -1913,7 +1920,9 @@ def realized_row_quality(
             make_reason(
                 FMV_2018_MISSING,
                 value=value,
-                link_path=fmv_2018_fix_link(row.instrument_id),
+                link_path=fmv_2018_fix_link(
+                    getattr(row, "fmv_2018_source_instrument_id", None) or row.instrument_id
+                ),
             )
         )
     link_path = link_label = None
@@ -2156,7 +2165,9 @@ def harvest_candidate_quality(
             make_reason(
                 FMV_2018_MISSING,
                 value=value,
-                link_path=fmv_2018_fix_link(cand.instrument_id),
+                link_path=fmv_2018_fix_link(
+                    getattr(cand, "fmv_2018_source_instrument_id", None) or cand.instrument_id
+                ),
             )
         )
     return build_quality(
@@ -2204,10 +2215,12 @@ def harvest_suggestion_quality(
         )
     sold_lots = list(getattr(suggestion, "sold_lots", ()) or ())
     missing_fmv = 0
+    missing_source: int | None = None
     for slot in sold_lots:
         acq_date, split_date = slot[0], slot[1]
         carried_fmv = slot[2] if len(slot) > 2 else None
         carried_flag = bool(slot[3]) if len(slot) > 3 else False
+        source_inst = slot[4] if len(slot) > 4 else None
         if fmv_2018_missing(
             ledger,
             suggestion.instrument_id,
@@ -2217,13 +2230,15 @@ def harvest_suggestion_quality(
             fmv_2018_carried=carried_flag,
         ):
             missing_fmv += 1
+            if missing_source is None:
+                missing_source = source_inst
     if missing_fmv:
         reasons.append(
             make_reason(
                 FMV_2018_MISSING,
                 count=missing_fmv,
                 value=value,
-                link_path=fmv_2018_fix_link(suggestion.instrument_id),
+                link_path=fmv_2018_fix_link(missing_source or suggestion.instrument_id),
             )
         )
     rule_ids = tuple(getattr(suggestion, "rule_ids", ()) or ())

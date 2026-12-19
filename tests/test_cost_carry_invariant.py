@@ -15,6 +15,7 @@ from chavanni.core.ledger.engine import (
     replay_checkpoints,
     replay_lots,
 )
+from chavanni.core.ledger.moves import move_matches
 from chavanni.core.ledger.models import (
     Account,
     CorporateAction,
@@ -417,19 +418,39 @@ def _known_paid_cost(rep) -> Decimal:
     return total
 
 
+def _has_same_day_pair(ledger: Ledger) -> bool:
+    moves = move_matches(ledger)
+    by_id = {ev.id: ev for ev in ledger.events}
+    return any(
+        by_id[out_id].trade_date == by_id[in_id].trade_date
+        for out_id, in_id in moves.out_to_in.items()
+        if out_id in by_id and in_id in by_id
+    )
+
+
 @pytest.mark.parametrize("seed", range(1, 301))
 def test_carrying_facts_never_changes_units_matches_unmatched_or_reconcile(seed: int) -> None:
     ledger, paid = _random_ledger(seed)
     dates = sorted(
         {ev.trade_date for ev in ledger.events}
         | {ca.ex_date for actions in ledger.corporate_actions.values() for ca in actions}
+        | {ledger.as_of}
     )
     on = _units_by_key(ledger, dates, True)
     off = _units_by_key(ledger, dates, False)
-    assert on[0] == off[0], f"units changed at seed {seed}"
-    assert on[1] == off[1], f"closed-match units changed at seed {seed}"
-    assert on[2] == off[2], f"unmatched disposals changed at seed {seed}"
-    assert on[3] == off[3], f"Reconcile changed at seed {seed}"
+    if not _has_same_day_pair(ledger):
+        # carry_moves=False is main: without a same-day pair everything must match main.
+        assert on[0] == off[0], f"units changed at seed {seed}"
+        assert on[1] == off[1], f"closed-match units changed at seed {seed}"
+        assert on[2] == off[2], f"unmatched disposals changed at seed {seed}"
+        assert on[3] == off[3], f"Reconcile changed at seed {seed}"
+    else:
+        # With a same-day pair, units may differ, but the person's total units must never be
+        # lower than main's at any date.
+        for idx in range(len(dates)):
+            on_total = sum((series[idx] for series in on[0].values()), D(0))
+            off_total = sum((series[idx] for series in off[0].values()), D(0))
+            assert on_total >= off_total, f"units lower than main at seed {seed} date {dates[idx]}"
     paid_q = paid.quantize(Decimal("0.01"))
     known_q = _known_paid_cost(on[4]).quantize(Decimal("0.01"))
     assert known_q <= paid_q, f"known cost exceeds paid at seed {seed}"

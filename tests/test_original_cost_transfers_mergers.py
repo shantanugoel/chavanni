@@ -11,6 +11,7 @@ from collections import defaultdict
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,14 +19,17 @@ from fastapi.testclient import TestClient
 from chavanni.core import clock
 from chavanni.core.analytics.returns import (
     portfolio_cashflows,
+    portfolio_totals,
     returns_left_out,
     twr_and_series,
+    xirr_for_instrument,
 )
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import (
+    compute_holdings,
     compute_reconcile,
     load_ledger,
     match_fund_mergers,
@@ -44,6 +48,11 @@ from chavanni.core.ledger.models import (
     StatementSnapshot,
 )
 from chavanni.core.ledger.mutations import edit_event
+from chavanni.core.ledger.quality import (
+    holding_quality,
+    instrument_fmv_2018_applicable,
+    realized_row_quality,
+)
 from chavanni.core.ledger_export import export_ledger_archive
 from chavanni.core.tax.gains import realized_gains
 from chavanni.web.app import create_app
@@ -474,8 +483,9 @@ def test_corporate_action_between_transfer_rows_keeps_the_transfer_unknown(kind:
     assert not a2_lot.cost_known and not a2_lot.acquired_known
 
 
-def test_same_day_statement_balance_does_not_add_units_explained_by_a_matched_move() -> None:
-    # Binding #79/#86 rule: a statement balance only adds units that no file explains.
+def test_same_day_statement_balance_keeps_main_order_and_does_not_carry() -> None:
+    # Decision 2: with a statement opening on the same day, keep main's order and do not carry;
+    # cost and date stay unknown as on main.
     b = LedgerBook()
     a1 = b.account("A1", institution="CDSL")
     a2 = b.account("A2", institution="CDSL")
@@ -496,7 +506,8 @@ def test_same_day_statement_balance_does_not_add_units_explained_by_a_matched_mo
     assert match_own_transfers(ledger).out_to_in
     rep = replay_lots(ledger)
     assert [(lot.account_id, lot.remaining_units, lot.remaining_cost, lot.cost_known)
-            for lot in rep.open_lots] == [(a2, D(100), D("10000"), True)]
+            for lot in rep.open_lots] == [(a2, D(100), D(0), False)]
+    assert not rep.open_lots[0].acquired_known
 
 
 def test_receiving_account_sells_by_credit_date_and_keeps_original_term() -> None:
@@ -817,8 +828,8 @@ def test_merger_into_existing_fund_statement_balance_matches_main_units() -> Non
     ]
 
 
-def test_two_folios_or_funds_merging_same_day_stay_unknown_unless_clear() -> None:
-    # Clear same-folio pairs on one day link by same-account preference.
+def test_two_folios_or_funds_merging_same_day_stay_unknown_when_ambiguous() -> None:
+    # Decision 1: several possible partners on each side means no link.
     b = LedgerBook()
     f1 = b.account("F1", kind="mf_folio", institution="CAMS")
     f2 = b.account("F2", kind="mf_folio", institution="CAMS")
@@ -832,8 +843,7 @@ def test_two_folios_or_funds_merging_same_day_stay_unknown_unless_clear() -> Non
         b.event("SWITCH_IN_MERGER", "2025-06-15", "20", "0", acc=folio, inst=new,
                 detail={"cost_known": False, "acquired_known": False})
     pairs = match_fund_mergers(b.ledger())
-    assert len(pairs.out_to_in) == 2
-    assert set(pairs.out_to_in.values()) == {3, 6}
+    assert pairs.out_to_in == {}
 
 
 def test_same_day_chain_runs_in_chain_order() -> None:
@@ -859,8 +869,8 @@ def test_same_day_chain_runs_in_chain_order() -> None:
     assert all("own_account_transfer" in lot.transfer_rule_ids for lot in [*a2_lots, *a3_lots])
 
 
-def test_merger_prefers_same_folio_and_ambiguous_ties_stay_unknown() -> None:
-    # Prefer the same folio over another folio of the same PAN.
+def test_merger_multiple_possible_partners_stay_unknown() -> None:
+    # Decision 1: same-folio preference no longer picks one when two incoming candidates fit.
     b = LedgerBook()
     f1 = b.account("F1", kind="mf_folio", institution="CAMS")
     f2 = b.account("F2", kind="mf_folio", institution="CAMS")
@@ -874,8 +884,7 @@ def test_merger_prefers_same_folio_and_ambiguous_ties_stay_unknown() -> None:
     b.event("SWITCH_IN_MERGER", "2025-06-15", "10", "0", acc=f2, inst=n2,
             detail={"cost_known": False, "acquired_known": False})
     pairs = match_fund_mergers(b.ledger())
-    assert list(pairs.out_to_in.values()) == [3]  # the incoming row in f1
-    assert 4 not in pairs.in_to_out
+    assert pairs.out_to_in == {}
 
     # Two funds merging into one on the same day in one folio are ambiguous -> no match.
     b2 = LedgerBook()
@@ -1233,6 +1242,21 @@ def _import_tradebook(conn, cfg, raw: bytes, name: str = "tradebook-ZB001.csv") 
     )
 
 
+def _import_demat_cas(conn, cfg, model, name: str = "cas.pdf"):
+    from fix122c_helpers import demat_cas_model  # noqa: F401  (re-exported for tests)
+
+    raw = f"%PDF-1.4 {name}".encode()
+    with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
+        prev = preview_import(conn, raw, name)
+        return commit_import(
+            conn,
+            cfg,
+            prev,
+            raw,
+            pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        )
+
+
 def _cdsl_udiff(
     bo_id: str,
     pan: str,
@@ -1547,3 +1571,413 @@ def test_archive_export_and_import_keeps_transfer_and_merger_cost_and_date(tmp_p
     assert merger_row.acq_date == _d("2017-01-01") and merger_row.actual_cost == D("500.00")
     assert "fund_scheme_merger" in merger_row.rule_ids
     dconn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Review round 2 (PR #130): unique links, main replay order, returns scope, small notes
+
+
+def _csv_header() -> str:
+    return (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,"
+        "amount,fees,institution\n"
+    )
+
+
+def _csv_row(
+    account: str,
+    kind: str,
+    isin: str,
+    ticker: str,
+    name: str,
+    event_type: str,
+    day: str,
+    qty: str,
+    price: str,
+    amount: str,
+    fees: str = "0",
+    pan: str = PAN,
+) -> str:
+    return (
+        f"{account},{pan},{kind},{isin},{ticker},{name},{event_type},{day},{qty},"
+        f"{price},{amount},{fees},CDSL\n"
+    )
+
+
+def _two_cdsl_accounts(cfg, conn) -> tuple[str, str]:
+    a = "1208160011111111"
+    b = "1208160022222222"
+    _direct_account(conn, "demat", "CDSL", a)
+    _direct_account(conn, "demat", "CDSL", b)
+    return a, b
+
+
+def test_unique_partner_rule_equal_cdsl_moves_do_not_link_nearest(tmp_path: Path) -> None:
+    # Review A finding 1 story 1: two equal debits and two equal credits close together; no link.
+    cfg, conn = _db(tmp_path, "unique_cdsl")
+    _seed_pan(conn)
+    a, b = _two_cdsl_accounts(cfg, conn)
+    isin = "INE000T09201"
+    _direct_instrument(conn, "equity", isin, "Equal Move Ltd")
+    _import_chavanni(
+        conn, cfg,
+        (_csv_header()
+         + _csv_row(a, "equity", isin, "EQUALMOVE", "Equal Move Ltd", "BUY", "2019-01-01", "10", "100", "1000")
+         + _csv_row(a, "equity", isin, "EQUALMOVE", "Equal Move Ltd", "BUY", "2025-03-01", "10", "900", "9000")
+         ).encode(),
+        "buys.csv",
+    )
+    out_raw = _cdsl_udiff(a, PAN, [
+        ("10-06-2025", "S1", isin, "EQUAL MOVE LTD EQ", "DR", "10.000", "10.000", b, "Off Market Transfer"),
+        ("11-06-2025", "S2", isin, "EQUAL MOVE LTD EQ", "DR", "10.000", "0.000", b, "Off Market Transfer"),
+    ])
+    in_raw = _cdsl_udiff(b, PAN, [
+        ("11-06-2025", "S3", isin, "EQUAL MOVE LTD EQ", "CR", "10.000", "10.000", a, "Off Market Transfer"),
+        ("12-06-2025", "S4", isin, "EQUAL MOVE LTD EQ", "CR", "10.000", "20.000", a, "Off Market Transfer"),
+    ])
+    _import_cdsl(conn, cfg, out_raw, "out.csv")
+    _import_cdsl(conn, cfg, in_raw, "in.csv")
+    _import_chavanni(
+        conn, cfg,
+        (_csv_header()
+         + _csv_row(b, "equity", isin, "EQUALMOVE", "Equal Move Ltd", "SELL", "2025-07-01", "10", "950", "9500")
+         ).encode(),
+        "sell.csv",
+    )
+    ledger = load_ledger(conn)
+    assert match_own_transfers(ledger).out_to_in == {}
+    rep = realized_gains(ledger, "2025-26", PAN)
+    assert rep.rows == []
+    assert rep.incomplete_rows and any("cost_unknown" in r.reasons for r in rep.incomplete_rows)
+    b_acc = next(i for i, acc in ledger.accounts.items() if acc.external_id == b)
+    open_b = [lot for lot in replay_lots(ledger).open_lots if lot.account_id == b_acc]
+    assert sum((lot.remaining_units for lot in open_b), D(0)) == D(10)
+    assert all(not lot.cost_known and not lot.acquired_known for lot in open_b)
+    conn.close()
+
+
+def test_unique_partner_rule_equal_csv_moves_stay_unknown(tmp_path: Path) -> None:
+    # Review A finding 1 story 2: same moves through the app CSV; nearest must not win.
+    cfg, conn = _db(tmp_path, "unique_csv")
+    _seed_pan(conn)
+    a, b = _two_cdsl_accounts(cfg, conn)
+    isin = "INE000T09202"
+    _direct_instrument(conn, "equity", isin, "Equal Csv Move Ltd")
+    raw = "".join(
+        [
+            _csv_header(),
+            _csv_row(a, "equity", isin, "EQCSV", "Equal Csv Move Ltd", "BUY", "2019-01-01", "10", "100", "1000"),
+            _csv_row(a, "equity", isin, "EQCSV", "Equal Csv Move Ltd", "BUY", "2025-03-01", "10", "900", "9000"),
+            _csv_row(a, "equity", isin, "EQCSV", "Equal Csv Move Ltd", "TRANSFER_OUT", "2025-06-10", "10", "0", "0"),
+            _csv_row(a, "equity", isin, "EQCSV", "Equal Csv Move Ltd", "TRANSFER_OUT", "2025-06-11", "10", "0", "0"),
+            _csv_row(b, "equity", isin, "EQCSV", "Equal Csv Move Ltd", "TRANSFER_IN", "2025-06-11", "10", "0", "0"),
+            _csv_row(b, "equity", isin, "EQCSV", "Equal Csv Move Ltd", "TRANSFER_IN", "2025-06-12", "10", "0", "0"),
+            _csv_row(b, "equity", isin, "EQCSV", "Equal Csv Move Ltd", "SELL", "2025-07-01", "10", "950", "9500"),
+        ]
+    ).encode()
+    _import_chavanni(conn, cfg, raw, "equal.csv")
+    ledger = load_ledger(conn)
+    assert match_own_transfers(ledger).out_to_in == {}
+    rep = realized_gains(ledger, "2025-26", PAN)
+    assert rep.rows == [] and rep.incomplete_rows
+    assert any("cost_unknown" in r.reasons for r in rep.incomplete_rows)
+    conn.close()
+
+
+def test_unique_partner_rule_one_matching_credit_and_other_person_move_stay_unknown(
+    tmp_path: Path,
+) -> None:
+    # Review A finding 1 story 3: A sends one lot to B and one to someone else; B's credit has two
+    # possible outgoing rows (nearest must not win) and stays unknown.
+    cfg, conn = _db(tmp_path, "unique_stranger")
+    _seed_pan(conn)
+    a, b = _two_cdsl_accounts(cfg, conn)
+    isin = "INE000T09203"
+    _direct_instrument(conn, "equity", isin, "Other Person Move Ltd")
+    _import_chavanni(
+        conn, cfg,
+        (_csv_header()
+         + _csv_row(a, "equity", isin, "OTHERMV", "Other Person Move Ltd", "BUY", "2019-01-01", "10", "100", "1000")
+         + _csv_row(a, "equity", isin, "OTHERMV", "Other Person Move Ltd", "BUY", "2025-03-01", "10", "900", "9000")
+         + _csv_row(a, "equity", isin, "OTHERMV", "Other Person Move Ltd", "TRANSFER_OUT", "2025-06-10", "10", "0", "0")
+         + _csv_row(a, "equity", isin, "OTHERMV", "Other Person Move Ltd", "TRANSFER_OUT", "2025-06-11", "10", "0", "0")
+         + _csv_row(b, "equity", isin, "OTHERMV", "Other Person Move Ltd", "TRANSFER_IN", "2025-06-12", "10", "0", "0")
+         + _csv_row(b, "equity", isin, "OTHERMV", "Other Person Move Ltd", "SELL", "2025-07-01", "10", "950", "9500")
+         ).encode(),
+        "stranger.csv",
+    )
+    ledger = load_ledger(conn)
+    assert match_own_transfers(ledger).out_to_in == {}
+    rep = realized_gains(ledger, "2025-26", PAN)
+    assert rep.rows == [] and rep.incomplete_rows
+    conn.close()
+
+
+def test_unique_partner_rule_two_days_apart_fund_mergers_stay_unknown() -> None:
+    # Review A finding 1 story 4: two mergers one day apart in one folio; no nearest link.
+    b = LedgerBook()
+    folio = b.account("F1", kind="mf_folio", institution="CAMS")
+    old1 = b.instrument("mutual_fund", "Old One", "INF000T09211")
+    new1 = b.instrument("mutual_fund", "New One", "INF000T09212")
+    old2 = b.instrument("mutual_fund", "Old Two", "INF000T09213")
+    new2 = b.instrument("mutual_fund", "New Two", "INF000T09214")
+    b.event("BUY", "2019-01-01", "10", "1000", acc=folio, inst=old1)
+    b.event("BUY", "2025-01-01", "10", "9000", acc=folio, inst=old2)
+    b.event("TRANSFER_OUT", "2025-06-10", "10", "0", acc=folio, inst=old1, detail={"merger": True})
+    b.event("SWITCH_IN_MERGER", "2025-06-11", "10", "0", acc=folio, inst=new1,
+            detail={"cost_known": False, "acquired_known": False})
+    b.event("TRANSFER_OUT", "2025-06-11", "10", "0", acc=folio, inst=old2, detail={"merger": True})
+    b.event("SWITCH_IN_MERGER", "2025-06-12", "10", "0", acc=folio, inst=new2,
+            detail={"cost_known": False, "acquired_known": False})
+    b.event("SELL", "2025-07-01", "10", "10000", acc=folio, inst=new1, price="1000")
+    ledger = b.ledger()
+    assert match_fund_mergers(ledger).out_to_in == {}
+    rep = realized_gains(ledger, "2025-26", PAN)
+    assert rep.rows == [] and rep.incomplete_rows
+    assert any("cost_unknown" in r.reasons for r in rep.incomplete_rows)
+
+
+@pytest.mark.parametrize(
+    ("out_day", "expected_status", "expected_computed"),
+    [("2025-01-24", "match", D("10")), ("2025-01-26", "mismatch", D("20"))],
+)
+def test_statement_balance_day_matches_main_units_and_reconcile(
+    tmp_path: Path, out_day: str, expected_status: str, expected_computed: Decimal
+) -> None:
+    # Review A finding 2: main's results for both out dates (20 units in B; Reconcile 10/10 for
+    # 24 Jan and 10/20 mismatch for 26 Jan).
+    from fix122c_helpers import demat_cas_model
+
+    cfg, conn = _db(tmp_path, f"stmt_main_{out_day}")
+    _seed_pan(conn)
+    a, b = _two_cdsl_accounts(cfg, conn)
+    isin = "INE000T09221"
+    inst = _direct_instrument(conn, "equity", isin, "Statement Day Ltd")
+    _import_chavanni(
+        conn, cfg,
+        (_csv_header()
+         + _csv_row(a, "equity", isin, "STMDAY", "Statement Day Ltd", "BUY", "2025-01-16", "10", "90", "900")
+         + _csv_row(a, "equity", isin, "STMDAY", "Statement Day Ltd", "TRANSFER_OUT", out_day, "10", "0", "0")
+         + _csv_row(b, "equity", isin, "STMDAY", "Statement Day Ltd", "TRANSFER_IN", "2025-01-26", "10", "0", "0")
+         ).encode(),
+        "transfers.csv",
+    )
+    cas = demat_cas_model(
+        "2025-01-26",
+        [{"dp_id": "12081600", "client_id": "22222222",
+          "equities": [(isin, "Statement Day Ltd", 10, 100)]}],
+        pan=PAN,
+    )
+    _import_demat_cas(conn, cfg, cas, "statement.pdf")
+    ledger = load_ledger(conn, as_of=date(2025, 2, 1))
+    units_b = sum(
+        (lot.remaining_units for lot in replay_lots(ledger).open_lots
+         if ledger.accounts[lot.account_id].external_id == b),
+        D(0),
+    )
+    assert units_b == D(20)
+    recon = [r for r in compute_reconcile(ledger, pan=PAN) if r.instrument_id == inst]
+    assert recon and recon[0].status == expected_status
+    assert recon[0].reported_units == D(10)
+    assert recon[0].computed_units == expected_computed
+    conn.close()
+
+
+def test_main_order_different_day_pair_gives_55_units_match_and_45_unmatched(tmp_path: Path) -> None:
+    # Review B finding 2: buyer in B on the outgoing day keeps its units; exact 55/55 match and 45
+    # unmatched transfer.
+    cfg, conn = _db(tmp_path, "b2_order")
+    _seed_pan(conn)
+    a, b = _two_cdsl_accounts(cfg, conn)
+    isin = "INE000T09231"
+    inst = _direct_instrument(conn, "equity", isin, "Order Test Ltd")
+    _import_chavanni(
+        conn, cfg,
+        (_csv_header()
+         + _csv_row(b, "equity", isin, "ORDERT", "Order Test Ltd", "BUY", "2025-01-22", "10", "100", "1000")
+         ).encode(),
+        "buy_b.csv",
+    )
+    out_raw = _cdsl_udiff(a, PAN, [
+        ("22-01-2025", "S1", isin, "ORDER TEST LTD EQ", "DR", "45.000", "0.000", b, "OFF MARKET TRANSFER"),
+    ], period="01-01-2025 to 31-01-2025")
+    in_raw = _cdsl_udiff(b, PAN, [
+        ("23-01-2025", "S2", isin, "ORDER TEST LTD EQ", "CR", "45.000", "55.000", a, "OFF MARKET TRANSFER"),
+    ], holding=f"{isin}|ORDER TEST LTD EQ|55.000", period="01-01-2025 to 31-01-2025")
+    _import_cdsl(conn, cfg, out_raw, "a-out.csv")
+    _import_cdsl(conn, cfg, in_raw, "b-in.csv")
+    ledger = load_ledger(conn, as_of=date(2025, 2, 1))
+    rep = replay_lots(ledger)
+    b_acc = next(i for i, acc in ledger.accounts.items() if acc.external_id == b)
+    units_b = sum((lot.remaining_units for lot in rep.open_lots if lot.account_id == b_acc), D(0))
+    assert units_b == D(55)
+    unmatched = [u for u in rep.unmatched_disposals if u.instrument_id == inst]
+    assert sum((u.units for u in unmatched), D(0)) == D(45)
+    recon = [r for r in compute_reconcile(ledger, pan=PAN) if r.instrument_id == inst]
+    assert recon and all(r.status == "match" for r in recon)
+    conn.close()
+
+
+def test_merger_returns_only_internal_when_both_funds_counted(tmp_path: Path) -> None:
+    # Review B finding 1 story 1: holding N's own XIRR must not count merged units as free money;
+    # result is main's unknown with cost_unknown reason.
+    cfg, conn = _db(tmp_path, "b1_holding")
+    _seed_pan(conn)
+    a, _ = _two_cdsl_accounts(cfg, conn)
+    old_isin = "INF000T09301"
+    new_isin = "INF000T09302"
+    _direct_instrument(conn, "mutual_fund", old_isin, "Old Fund Direct Growth")
+    new = _direct_instrument(conn, "mutual_fund", new_isin, "New Fund Direct Growth")
+    _import_chavanni(
+        conn, cfg,
+        (_csv_header()
+         + _csv_row(a, "mutual_fund", old_isin, "OLDFUND", "Old Fund Direct Growth", "BUY", "2024-01-01", "200", "10", "2000")
+         + _csv_row(a, "mutual_fund", new_isin, "NEWFUND", "New Fund Direct Growth", "BUY", "2024-01-01", "50", "20", "1000")
+         ).encode(),
+        "buys.csv",
+    )
+    merger_raw = _cdsl_udiff(a, PAN, [
+        ("03-06-2024", "S1", old_isin, "OLD FUND", "DR", "200.000", "0.000", "", "SCHEME MERGER"),
+        ("03-06-2024", "S2", new_isin, "NEW FUND", "CR", "100.000", "100.000", "", "SCHEME MERGER"),
+    ], period="01-06-2024 to 30-06-2024")
+    _import_cdsl(conn, cfg, merger_raw, "merger.csv")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2026-12-10', 'amfi_nav', '30')",
+            (new,),
+        )
+    ledger = load_ledger(conn)
+    holding = next(h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == new)
+    assert holding.units == D(150)
+    assert holding.xirr_pct is None
+    assert "cost_unknown" in holding.xirr_left_out_reasons
+    assert xirr_for_instrument(ledger, new, pan=PAN, current_value=D("4500")).rate_pct is None
+    # When both funds are counted (overview scope), the merger legs are internal: 14.6% or unknown,
+    # and main's numbers for the both-counted case are not made worse.
+    totals = portfolio_totals(ledger, compute_holdings(ledger, pan=PAN), pan=PAN)
+    if totals.xirr.rate_pct is not None:
+        assert totals.xirr.rate_pct in (D("14.5"), D("14.6"), D("14.8"))
+    conn.close()
+
+
+def test_merger_overview_when_old_fund_left_out_is_main_unknown_and_twr(tmp_path: Path) -> None:
+    # Review B finding 1 story 2: old fund left out for a gift; overview XIRR unknown with
+    # cost_unknown reason, TWR same as main 14.6%.
+    cfg, conn = _db(tmp_path, "b1_overview")
+    _seed_pan(conn)
+    a, _ = _two_cdsl_accounts(cfg, conn)
+    old_isin = "INF000T09311"
+    new_isin = "INF000T09312"
+    _direct_instrument(conn, "mutual_fund", old_isin, "Old Gift Fund Direct Growth")
+    new = _direct_instrument(conn, "mutual_fund", new_isin, "New Gift Fund Direct Growth")
+    _import_chavanni(
+        conn, cfg,
+        (_csv_header()
+         + _csv_row(a, "mutual_fund", old_isin, "OLDGIFT", "Old Gift Fund Direct Growth", "BUY", "2024-01-01", "300", "10", "3000")
+         + _csv_row(a, "mutual_fund", old_isin, "OLDGIFT", "Old Gift Fund Direct Growth", "TRANSFER_OUT", "2024-03-01", "100", "0", "0")
+         + _csv_row(a, "mutual_fund", new_isin, "NEWGIFT", "New Gift Fund Direct Growth", "BUY", "2024-01-01", "50", "20", "1000")
+         ).encode(),
+        "buys.csv",
+    )
+    merger_raw = _cdsl_udiff(a, PAN, [
+        ("03-06-2024", "S1", old_isin, "OLD GIFT FUND", "DR", "200.000", "0.000", "", "SCHEME MERGER"),
+        ("03-06-2024", "S2", new_isin, "NEW GIFT FUND", "CR", "100.000", "100.000", "", "SCHEME MERGER"),
+    ], period="01-06-2024 to 30-06-2024")
+    _import_cdsl(conn, cfg, merger_raw, "merger.csv")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2026-12-19', 'amfi_nav', '30')",
+            (new,),
+        )
+    ledger = load_ledger(conn, as_of=date(2026, 12, 19))
+    holdings = compute_holdings(ledger, pan=PAN)
+    totals = portfolio_totals(ledger, holdings, pan=PAN)
+    assert totals.xirr.rate_pct is None
+    left = returns_left_out(ledger, pan=PAN)
+    assert "cost_unknown" in left.reasons.get(new, ())
+    twr = twr_and_series(ledger, date(2024, 1, 1), date(2026, 12, 19), pan=PAN)
+    assert twr.twr_pct == D("14.6")
+    conn.close()
+
+
+def test_cas_switch_in_merger_returns_follow_same_scope_rule() -> None:
+    # Review B finding 1 notes the CAS SWITCH_IN_MERGER path is an old fault too; fix it here.
+    b = LedgerBook(as_of="2026-12-19")
+    acc = b.account("A1", institution="CDSL")
+    old = b.instrument("mutual_fund", "Old Fund", "INF000T09321")
+    new = b.instrument("mutual_fund", "New Fund", "INF000T09322")
+    b.event("BUY", "2024-01-01", "200", "2000", acc=acc, inst=old, price="10")
+    b.event("BUY", "2024-01-01", "50", "1000", acc=acc, inst=new, price="20")
+    b.event("TRANSFER_OUT", "2024-06-03", "200", "0", acc=acc, inst=old, detail={"merger": True})
+    b.event("SWITCH_IN_MERGER", "2024-06-03", "100", "0", acc=acc, inst=new,
+            detail={"cost_known": False, "acquired_known": False})
+    b.price(new, "2026-12-19", "30")
+    ledger = b.ledger()
+    holding = next(h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == new)
+    assert holding.xirr_pct is None and "cost_unknown" in holding.xirr_left_out_reasons
+    assert xirr_for_instrument(ledger, new, pan=PAN, current_value=D("4500")).rate_pct is None
+
+
+def test_fmv_2018_prompt_after_merger_opens_old_fund_where_value_is_used() -> None:
+    # Review B note 1: the missing 2018 value on a merged lot must point at the old fund.
+    b = LedgerBook(as_of="2026-12-19")
+    folio = b.account("F1", kind="mf_folio", institution="CAMS")
+    old = b.instrument("mutual_fund", "Old Fund", "INF000T09331")
+    new = b.instrument("mutual_fund", "New Fund", "INF000T09332")
+    b.event("BUY", "2017-01-01", "10", "500", acc=folio, inst=old, price="50")
+    b.event("TRANSFER_OUT", "2025-06-15", "10", "0", acc=folio, inst=old, detail={"merger": True})
+    b.event("SWITCH_IN_MERGER", "2025-06-15", "20", "0", acc=folio, inst=new,
+            detail={"cost_known": False, "acquired_known": False})
+    b.event("SELL", "2025-07-01", "10", "2000", acc=folio, inst=new, price="200")
+    ledger = b.ledger()
+    rep = replay_lots(ledger)
+    new_hold = next(h for h in compute_holdings(ledger, replay=rep, pan=PAN) if h.instrument_id == new)
+    hq = holding_quality(ledger, new_hold, replay=rep, pan=PAN)
+    reasons = [r for r in hq.reasons if r.code == "fmv_2018_missing"]
+    assert reasons and f"instrument={old}" in (reasons[0].link_path or "")
+    gains = realized_gains(ledger, "2025-26", PAN)
+    assert gains.rows
+    rq = realized_row_quality(ledger, gains.rows[0])
+    row_reason = next(r for r in rq.reasons if r.code == "fmv_2018_missing")
+    assert f"instrument={old}" in (row_reason.link_path or "")
+    assert instrument_fmv_2018_applicable(ledger, rep, old)
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Switch-In - Merger from Old Fund - IDCW Payout",
+        "Bonus Option merger allotment",
+    ],
+)
+def test_typed_merger_rows_are_not_blocked_by_words(description: str) -> None:
+    # Review B note 2: statement-typed SWITCH_IN_MERGER / SWITCH_OUT_MERGER rows are trusted
+    # even when their description has words like Payout or Bonus.
+    b = LedgerBook()
+    folio = b.account("F1", kind="mf_folio", institution="CAMS")
+    old = b.instrument("mutual_fund", "Old Fund", "INF000T09341")
+    new = b.instrument("mutual_fund", "New Fund", "INF000T09342")
+    b.event("BUY", "2019-01-01", "10", "1000", acc=folio, inst=old)
+    b.event("SWITCH_OUT_MERGER", "2025-06-10", "10", "0", acc=folio, inst=old,
+            detail={"description": description})
+    b.event("SWITCH_IN_MERGER", "2025-06-11", "20", "0", acc=folio, inst=new,
+            detail={"cost_known": False, "acquired_known": False, "description": description})
+    assert match_fund_mergers(b.ledger()).out_to_in
+
+
+def test_merger_amounts_both_present_must_be_within_one_percent() -> None:
+    # Review B note 3: two one-sided amounts far apart must not link; within 1% may link.
+    def pairs(in_amount: str):
+        b = LedgerBook()
+        f1 = b.account("F1", kind="mf_folio", institution="CAMS")
+        f9 = b.account("F9", kind="mf_folio", institution="CAMS")
+        old = b.instrument("mutual_fund", "Old Fund", "INF000T09351")
+        new = b.instrument("mutual_fund", "New Fund", "INF000T09352")
+        b.event("BUY", "2019-01-01", "10", "2600", acc=f1, inst=old)
+        b.event("TRANSFER_OUT", "2025-06-10", "10", "2600", acc=f1, inst=old, detail={"merger": True})
+        b.event("SWITCH_IN_MERGER", "2025-06-12", "10", in_amount, acc=f9, inst=new,
+                detail={"cost_known": False, "acquired_known": False})
+        return match_fund_mergers(b.ledger()).out_to_in
+
+    assert pairs("9000") == {}
+    assert pairs("2626")

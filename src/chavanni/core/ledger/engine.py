@@ -1668,27 +1668,39 @@ def _event_day_category(ledger: Ledger, ev: LedgerEvent) -> int:
 
 
 def _reorder_matched_day(
-    day_events: list[LedgerEvent], matches: EventPairMatches
+    day_events: list[LedgerEvent],
+    matches: EventPairMatches,
+    same_day_ids: set[int],
 ) -> list[LedgerEvent]:
-    """Run matched rows after the day's other acquisitions and before other disposals.
+    """Move only same-day matched rows so each outgoing row runs before its incoming one.
 
-    Only matched rows move. Each matched out row runs before its matched in row; same-day chains
-    (A to B to C) run in chain order. Other rows keep their order.
+    Non-matched rows keep main's order. An outgoing row runs after its own account's purchases
+    that day; chains (A to B to C) run out -> in -> next out.
     """
-    matched_ids = matches.matched_event_ids
-    if not any(ev.id in matched_ids for ev in day_events):
+    day_ids = {ev.id for ev in day_events}
+    out_ids = {
+        out_id
+        for out_id in matches.out_to_in
+        if out_id in day_ids and out_id in same_day_ids
+    }
+    if not out_ids:
+        return day_events
+    moving = set(out_ids)
+    for out_id in out_ids:
+        in_id = matches.out_to_in[out_id]
+        if in_id in day_ids:
+            moving.add(in_id)
+    if not moving:
         return day_events
     original_pos = {ev.id: i for i, ev in enumerate(day_events)}
-    matched = [ev for ev in day_events if ev.id in matched_ids]
-    remaining = [ev for ev in day_events if ev.id not in matched_ids]
-    matched_id_set = {ev.id for ev in matched}
+    by_id = {ev.id: ev for ev in day_events}
+    rest = [ev for ev in day_events if ev.id not in moving]
     adj: dict[int, list[int]] = defaultdict(list)
-    indeg = {ev.id: 0 for ev in matched}
+    indeg = {ev.id: 0 for ev in day_events}
 
     def add_edge(u: int, v: int) -> None:
         if u == v or v in adj.get(u, ()):
             return
-        # Do not create a cycle (for example A->B and B->A on the same day).
         seen = {v}
         stack = [v]
         while stack:
@@ -1702,14 +1714,18 @@ def _reorder_matched_day(
         adj[u].append(v)
         indeg[v] += 1
 
-    for out_id, in_id in matches.out_to_in.items():
-        if out_id in matched_id_set and in_id in matched_id_set:
+    for a, b in zip(rest, rest[1:], strict=False):
+        add_edge(a.id, b.id)
+    for out_id in out_ids:
+        in_id = matches.out_to_in[out_id]
+        if in_id in moving:
             add_edge(out_id, in_id)
-    # An incoming matched row credits an account before a matched outgoing row of the same account
-    # takes units out again (a same-day chain).
+    # Same-day chains: an incoming row credits an account before a matched outgoing row there.
     incoming_by_account: dict[int, list[int]] = defaultdict(list)
     outgoing_by_account: dict[int, list[int]] = defaultdict(list)
-    for ev in matched:
+    for ev in day_events:
+        if ev.id not in moving or ev.id not in same_day_ids:
+            continue
         if ev.id in matches.in_to_out:
             incoming_by_account[ev.account_id].append(ev.id)
         elif ev.id in matches.out_to_in:
@@ -1718,50 +1734,41 @@ def _reorder_matched_day(
         for in_id in ins:
             for out_id in outgoing_by_account.get(aid, ()):
                 add_edge(in_id, out_id)
+    # The outgoing row comes after the day's purchases in its own account (never the receiver's),
+    # and the matched block runs before the day's other disposals.
+    for out_id in out_ids:
+        out_acc = by_id[out_id].account_id
+        for ev in rest:
+            if (
+                ev.account_id == out_acc
+                and ev.event_type in ACQUISITION_EVENTS
+                and not _is_statement_opening(ev)
+            ):
+                add_edge(ev.id, out_id)
+    for ev in rest:
+        if ev.event_type in DISPOSAL_EVENTS:
+            for moved_id in moving:
+                add_edge(moved_id, ev.id)
 
-    ready = sorted([eid for eid, deg in indeg.items() if deg == 0], key=lambda x: original_pos[x])
-    ordered_ids: list[int] = []
+    ready = sorted([eid for eid, deg in indeg.items() if deg == 0], key=original_pos.__getitem__)
+    ordered: list[int] = []
     while ready:
         eid = ready.pop(0)
-        ordered_ids.append(eid)
+        ordered.append(eid)
         for nxt in adj.get(eid, ()):
             indeg[nxt] -= 1
             if indeg[nxt] == 0:
                 ready.append(nxt)
-                ready.sort(key=lambda x: original_pos[x])
-    ordered_ids.extend(ev.id for ev in matched if ev.id not in set(ordered_ids))
-    by_id = {ev.id: ev for ev in matched}
-    ordered_matched = [by_id[eid] for eid in ordered_ids]
-
-    first_disposal = next(
-        (i for i, ev in enumerate(remaining) if ev.event_type in DISPOSAL_EVENTS), None
-    )
-    boundary = first_disposal if first_disposal is not None else len(remaining)
-    # Place the matched block after the day's other acquisitions (BUY, other transfer-ins, ...)
-    # and before other disposals (sales). A statement balance is a balance fact, not a trade:
-    # keep the matched rows before it so a statement balance never adds units the transfer
-    # already explains (the #79/#86 rule).
-    last_non_statement_acq = max(
-        (
-            i
-            for i, ev in enumerate(remaining[:boundary])
-            if ev.event_type in ACQUISITION_EVENTS and not _is_statement_opening(ev)
-        ),
-        default=None,
-    )
-    insert_at = last_non_statement_acq + 1 if last_non_statement_acq is not None else 0
-    first_statement_opening = next(
-        (i for i, ev in enumerate(remaining) if _is_statement_opening(ev)), None
-    )
-    if first_statement_opening is not None and first_statement_opening < insert_at:
-        insert_at = first_statement_opening
-    return remaining[:insert_at] + ordered_matched + remaining[insert_at:]
+                ready.sort(key=original_pos.__getitem__)
+    ordered.extend(ev.id for ev in day_events if ev.id not in set(ordered))
+    return [by_id[eid] for eid in ordered]
 
 
 def _ordered_replay_events(
     ledger: Ledger,
     events_all: list[LedgerEvent],
     matches: EventPairMatches | None = None,
+    same_day_ids: set[int] | None = None,
 ) -> list[LedgerEvent]:
     by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
     for ev in events_all:
@@ -1788,8 +1795,8 @@ def _ordered_replay_events(
         day_events: list[LedgerEvent] = []
         for cat in (0, 1, 2, 3):
             day_events.extend(cats[cat])
-        if matches is not None:
-            day_events = _reorder_matched_day(day_events, matches)
+        if matches is not None and same_day_ids:
+            day_events = _reorder_matched_day(day_events, matches, same_day_ids)
         out.extend(day_events)
     return out
 
@@ -2449,6 +2456,90 @@ def _insert_lots(
         lots_by_acc[aid] = deque(sorted([*lots, *new_lots], key=key))
 
 
+def _group_statement_opening_days(
+    ledger: Ledger,
+    instrument_id: int,
+    account_ids: list[int],
+    cutoff: date,
+    gkey: tuple,
+    schedule: Mapping[tuple[object, date], date] | None,
+) -> set[date]:
+    """Statement opening-balance dates a replay group sees (after its cut-point date shifts)."""
+    aids = set(account_ids)
+    group_events = [
+        ev
+        for ev in ledger.events
+        if ev.instrument_id == instrument_id
+        and ev.account_id in aids
+        and ev.trade_date <= cutoff
+    ]
+    existing = {
+        (ev.account_id, instrument_id, ev.trade_date)
+        for ev in group_events
+        if _is_statement_opening(ev)
+    }
+    found: list[tuple[date, int, dict]] = [
+        (ev.trade_date, ev.account_id, ev.detail if isinstance(ev.detail, dict) else {})
+        for ev in group_events
+        if _is_statement_opening(ev)
+    ]
+    seen: set[tuple[int, date]] = set()
+    for snap in ledger.snapshots:
+        if snap.instrument_id != instrument_id or snap.account_id not in aids or snap.as_of > cutoff:
+            continue
+        acc = ledger.accounts.get(snap.account_id)
+        if acc is None or _account_role(acc) not in ("numbered_folio", "unnumbered_folio"):
+            continue
+        key = (snap.account_id, snap.as_of)
+        if (snap.account_id, instrument_id, snap.as_of) in existing or key in seen:
+            continue
+        seen.add(key)
+        found.append(
+            (
+                snap.as_of,
+                snap.account_id,
+                {"opening_balance_only": True, "replay_snapshot_balance": True},
+            )
+        )
+    for listed in ledger.statement_account_lists:
+        if (
+            not listed.complete
+            or listed.as_of > cutoff
+            or listed.source_kind not in ("cas_cdsl", "cas_nsdl")
+            or listed.account_id not in aids
+        ):
+            continue
+        acc = ledger.accounts.get(listed.account_id)
+        if acc is None or _account_role(acc) != "demat":
+            continue
+        if (listed.account_id, instrument_id, listed.as_of) in existing:
+            continue
+        found.append(
+            (
+                listed.as_of,
+                listed.account_id,
+                {
+                    "opening_balance_only": True,
+                    "demat_opening_balance": True,
+                    "listed_zero": True,
+                },
+            )
+        )
+    days: set[date] = set()
+    for day, aid, detail in found:
+        if detail.get("replay_snapshot_balance"):
+            continue
+        effective = day
+        if (
+            schedule
+            and _account_role(ledger.accounts[aid]) == "demat"
+            and (cut := schedule.get((gkey, day))) is not None
+        ):
+            effective = cut
+        days.add(effective)
+    return days
+
+
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -2497,10 +2588,8 @@ def _replay_core(
     cash_balances: dict[tuple[int, int], CashBalanceState] = {}
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[UnmatchedDisposal] = []
-    matches = move_matches(ledger, cutoff)
+    matches = move_matches(ledger, cutoff) if carry_moves else EventPairMatches()
     events_by_id = {ev.id: ev for ev in ledger.events}
-    matched_out_ids = set(matches.out_to_in)
-    matched_in_ids = set(matches.in_to_out)
     carried_slices: dict[int, list[CarriedSlice]] = defaultdict(list)
 
     # All accounts of one PAN and instrument are replayed on one timeline, so a statement
@@ -2688,6 +2777,65 @@ def _replay_core(
         gkey = (instrument_id, owner) if owner else (instrument_id, f"account:{keys[0][0]}")
         pool_groups[gkey].append((pkey, keys))
 
+    if matches.out_to_in:
+        gkey_for_pair: dict[tuple[int, int], tuple] = {}
+        opening_days_by_group: dict[tuple, set[date]] = {}
+        for gk, entries in pool_groups.items():
+            group_accounts = [aid for _pkey, keys in entries for aid, _iid in keys]
+            for _pkey, keys in entries:
+                for aid, iid in keys:
+                    gkey_for_pair[(aid, iid)] = gk
+            opening_days_by_group[gk] = _group_statement_opening_days(
+                ledger,
+                gk[0],
+                group_accounts,
+                cutoff,
+                gk,
+                schedule,
+            )
+        blocked: set[int] = set()
+        for out_id, in_id in matches.out_to_in.items():
+            out_ev = events_by_id.get(out_id)
+            in_ev = events_by_id.get(in_id)
+            if (
+                out_ev is None
+                or in_ev is None
+                or out_ev.trade_date != in_ev.trade_date
+            ):
+                continue
+            day = out_ev.trade_date
+            out_gk = gkey_for_pair.get((out_ev.account_id, out_ev.instrument_id))
+            in_gk = gkey_for_pair.get((in_ev.account_id, in_ev.instrument_id))
+            if (
+                day in opening_days_by_group.get(out_gk, set())
+                or day in opening_days_by_group.get(in_gk, set())
+            ):
+                blocked.add(out_id)
+        if blocked:
+            pairs = {
+                out_id: in_id
+                for out_id, in_id in matches.out_to_in.items()
+                if out_id not in blocked
+            }
+            matches = EventPairMatches(
+                out_to_in=pairs,
+                in_to_out={in_id: out_id for out_id, in_id in pairs.items()},
+                kinds={
+                    out_id: matches.kinds.get(out_id, "own_transfer") for out_id in pairs
+                },
+            )
+    matched_out_ids = set(matches.out_to_in)
+    matched_in_ids = set(matches.in_to_out)
+    same_day_ids: set[int] = set()
+    same_day_receivers: dict[int, int] = {}
+    for out_id, in_id in matches.out_to_in.items():
+        out_ev = events_by_id.get(out_id)
+        in_ev = events_by_id.get(in_id)
+        if out_ev is None or in_ev is None or out_ev.trade_date != in_ev.trade_date:
+            continue
+        same_day_ids.update((out_id, in_id))
+        if matches.kinds.get(out_id) == "own_transfer":
+            same_day_receivers[out_id] = in_ev.account_id
     ordered_gkeys = order_replay_groups(pool_groups, matches, events_by_id)
     for gkey in ordered_gkeys:
         pool_entries = pool_groups[gkey]
@@ -2880,7 +3028,7 @@ def _replay_core(
                         )
                 transformed.append(ev)
             events_all = transformed
-        events_all = _ordered_replay_events(ledger, events_all, matches)
+        events_all = _ordered_replay_events(ledger, events_all, matches, same_day_ids)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]
@@ -3155,6 +3303,7 @@ def _replay_core(
                                     ev.id if is_statement_bonus else None
                                 ),
                                 recorded_on=statement_original_date,
+                                queue_by_credit=carry_moves,
                             )
                         ]
                     pooled_flag, _pool_aids, has_dep = pool_by_account[aid]
@@ -3191,8 +3340,22 @@ def _replay_core(
                     sell_fees_rem = total_sell_fees
                     stt_rem = total_stt
                     source_aids = [aid]
+                    receiver_aid = same_day_receivers.get(ev.id)
+                    same_day_own_move = receiver_aid is not None
                     pooled_flag, pool_account_ids, _has_dep = pool_by_account[aid]
-                    if pooled_flag and (
+                    if same_day_own_move:
+                        # A same-day own move takes units from the sender, and broker lots that
+                        # main's own pooled disposal path would include for a depository row,
+                        # but never from the receiving account or another demat.
+                        if pooled_flag and is_depository_row(ev):
+                            source_aids.extend(
+                                other
+                                for other in pool_account_ids
+                                if other != aid
+                                and other != receiver_aid
+                                and _account_role(ledger.accounts[other]) == "broker"
+                            )
+                    elif pooled_flag and (
                         ev.event_type in ("SELL", "REDEMPTION") or is_depository_row(ev)
                     ):
                         source_aids.extend(
@@ -3312,6 +3475,7 @@ def _replay_core(
                                 statement_bonus_credit_id=lot.statement_bonus_credit_id,
                                 fmv_2018_per_unit=lot.fmv_2018_per_unit,
                                 fmv_2018_carried=lot.fmv_2018_carried,
+                                fmv_2018_source_instrument_id=lot.fmv_2018_source_instrument_id,
                                 origin_event_id=(
                                     lot.origin_event_id
                                     if lot.origin_event_id is not None
@@ -3874,7 +4038,6 @@ def compute_holdings(
     from chavanni.core.analytics.returns import XirrResult, returns_left_out, xirr_for_instrument
 
     rep = replay or replay_lots(ledger)
-    left_out = returns_left_out(ledger, rep, pan=pan, bucket=bucket).reasons
     lots_by_inst: dict[int, list[OpenLot]] = defaultdict(list)
     for lot in rep.open_lots:
         if pan and lot.owner_pan != pan:
@@ -3919,6 +4082,9 @@ def compute_holdings(
             whole_units=inst.effective_kind in BONUS_WHOLE_UNIT_KINDS,
         ) if pending_units > ZERO else None
 
+        own_left = returns_left_out(
+            ledger, rep, pan=pan, bucket=bucket, instrument_id=inst_id
+        ).reasons.get(inst_id, ())
         if inst_id in cash_by_inst:
             states = cash_by_inst[inst_id]
             total_val = sum((s.balance for s in states), ZERO)
@@ -3927,7 +4093,7 @@ def compute_holdings(
             gain_pct = (gain / cost * HUNDRED) if cost > ZERO else None
             xirr_res = (
                 XirrResult(rate_pct=None, annualised=True)
-                if inst_id in left_out
+                if own_left
                 else xirr_for_instrument(ledger, inst_id, pan=pan, current_value=total_val)
             )
             results.append(
@@ -3971,7 +4137,7 @@ def compute_holdings(
                     pending_bonus_units=pending_units,
                     pending_bonus_due_on=pending_due_on,
                     pending_bonus_note=pending_note,
-                    xirr_left_out_reasons=left_out.get(inst_id, ()),
+                    xirr_left_out_reasons=own_left,
                 )
             )
             continue
@@ -4103,7 +4269,7 @@ def compute_holdings(
         # known price for every sale (`returns_left_out`).
         xirr_res = (
             xirr_for_instrument(ledger, inst_id, pan=pan, current_value=market_val)
-            if market_val is not None and inst_id not in left_out
+            if market_val is not None and not own_left
             else None
         )
 
@@ -4162,7 +4328,7 @@ def compute_holdings(
                 pending_bonus_units=pending_units,
                 pending_bonus_due_on=pending_due_on,
                 pending_bonus_note=pending_note,
-                xirr_left_out_reasons=left_out.get(inst_id, ()),
+                xirr_left_out_reasons=own_left,
                 bonus_stripping_adjustment=bonus_adjustment,
                 tax_cost_basis=tax_cost_basis,
                 paid_avg_cost=paid_avg_cost,
