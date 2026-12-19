@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { components } from "../../api/schema";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
+import { UnknownFileGuidance } from "./UnknownFileGuidance";
 
 type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 
@@ -60,7 +61,7 @@ describe("InboxPreviewItem privacy", () => {
       <InboxPreviewItem
         item={batchItem(reason)}
         privacy
-        setBatchItems={noop}
+        setAnswers={noop}
         setDiffFilter={setDiffFilter}
         diffFilter={{}}
       />
@@ -78,11 +79,43 @@ describe("InboxPreviewItem privacy", () => {
       <InboxPreviewItem
         item={batchItem(reason)}
         privacy={false}
-        setBatchItems={noop}
+        setAnswers={noop}
         setDiffFilter={setDiffFilter}
         diffFilter={{}}
       />
     );
     expect(container.textContent).toContain(reason);
+  });
+});
+
+
+describe("UnknownFileGuidance", () => {
+  it("shows the file kind, masked columns and what to download instead", () => {
+    const { container } = render(
+      <UnknownFileGuidance
+        info={{
+          code: "unknown_file",
+          message: "This looks like a Groww export.",
+          file_kind: "csv",
+          file_kind_label: "CSV file",
+          brand: "Groww",
+          columns: ["Order Date", "Account ******234F"],
+          other_columns: 2,
+          supported_formats: [
+            { name: "Chavanni CSV", format: "CSV", download: "Download the template" },
+          ],
+          recommended_downloads: [
+            { name: "Chavanni CSV", format: "CSV", download: "Download the template" },
+          ],
+        }}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("Groww");
+    expect(text).toContain("Order Date");
+    expect(text).toContain("Account ******234F");
+    expect(text).toContain("and 2 others");
+    expect(text).toContain("Chavanni CSV");
+    expect(text).toContain("Download the template");
   });
 });

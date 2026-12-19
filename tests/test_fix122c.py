@@ -422,8 +422,9 @@ def test_demat_number_normalisation_one_account_and_link_after_cas(tmp_path: Pat
         conn.execute("SELECT id FROM accounts WHERE external_id = '1208160012345678'").fetchone()[0]
     )
     cdsl_raw = udiff_credit_file("1208160012345678", "10-04-2025", 5, "Off-Market Transfer")
-    prev = preview_import(conn, cdsl_raw, "link.csv")
-    overrides = {prev.accounts[0].account_key: demat_id}
+    probe = preview_import(conn, cdsl_raw, "link.csv")
+    overrides = {probe.accounts[0].account_key: demat_id}
+    prev = preview_import(conn, cdsl_raw, "link.csv", account_overrides=overrides)
     answers = {g.group_key: "add" for g in prev.depository_groups if g.needs_answer}
     res = commit_import(
         conn,

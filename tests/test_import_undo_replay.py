@@ -664,8 +664,9 @@ def _zerodha(*rows: tuple[str, str, str, str, str]) -> bytes:
 
 
 def _import_as(conn, cfg, raw: bytes, name: str, pan: str | None = PAN, *, link_to: int | None = None):
-    prev = preview_import(conn, raw, name)
-    overrides = {u.account_key: link_to for u in prev.unconfirmed_accounts} if link_to else None
+    probe = preview_import(conn, raw, name)
+    overrides = {u.account_key: link_to for u in probe.unconfirmed_accounts} if link_to else None
+    prev = preview_import(conn, raw, name, account_overrides=overrides)
     res = commit_import(
         conn,
         cfg,

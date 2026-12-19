@@ -729,9 +729,11 @@ def test_undo_restores_a_user_entered_cost(tmp_path: Path) -> None:
         b"symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
         b"INFY,INE009A01021,2026-01-11,NSE,EQ,buy,5,1500.00,Z-2\n"
     )
-    prev = preview_import(conn, zerodha, "z.csv")
+    probe = preview_import(conn, zerodha, "z.csv")
+    overrides = {probe.unconfirmed_accounts[0].account_key: demat_acc}
+    prev = preview_import(conn, zerodha, "z.csv", account_overrides=overrides)
     res = commit_import(
-        conn, cfg, prev, zerodha, account_overrides={prev.unconfirmed_accounts[0].account_key: demat_acc}
+        conn, cfg, prev, zerodha, account_overrides=overrides
     )
     undo = reverse_import(conn, res.import_file_id)
     # The broker trade is after the statement date, so the edited opening balance was never

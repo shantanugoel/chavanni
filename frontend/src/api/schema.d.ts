@@ -627,6 +627,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/imports/{import_file_id}/reread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Reread Import */
+        post: operations["api_reread_import_api_imports__import_file_id__reread_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/imports/commit": {
         parameters: {
             query?: never;
@@ -1381,6 +1398,28 @@ export interface components {
             force_reparse: boolean;
             /** Pan Confirmations */
             pan_confirmations?: string | null;
+            /** Account Overrides */
+            account_overrides?: string | null;
+        };
+        /** Body_api_reread_import_api_imports__import_file_id__reread_post */
+        Body_api_reread_import_api_imports__import_file_id__reread_post: {
+            /** Password */
+            password?: string | null;
+            /** Source Kind */
+            source_kind?: string | null;
+            /** Pan Confirmations */
+            pan_confirmations?: string | null;
+            /** Account Overrides */
+            account_overrides?: string | null;
+            /** Conflict Resolutions */
+            conflict_resolutions?: string | null;
+            /** Depository Answers */
+            depository_answers?: string | null;
+            /**
+             * Use Saved Choices
+             * @default true
+             */
+            use_saved_choices: boolean;
         };
         /**
          * BonusCreditPrefillDto
@@ -1544,6 +1583,16 @@ export interface components {
              */
             other_changed_sales: number;
         };
+        /**
+         * CommitBlockedDto
+         * @description Commit refused because required PANs or answers are missing (issue #37).
+         */
+        CommitBlockedDto: {
+            /** Message */
+            message: string;
+            /** Missing */
+            missing: string[];
+        };
         /** CommitImportRequest */
         CommitImportRequest: {
             /** Preview Token */
@@ -1572,6 +1621,12 @@ export interface components {
             account_overrides?: {
                 [key: string]: number;
             };
+            /**
+             * Confirm Lost Edits
+             * @description True confirms that hand edits/deletions listed by a re-read preview may be lost.
+             * @default false
+             */
+            confirm_lost_edits: boolean;
         };
         /** CorporateActionDto */
         CorporateActionDto: {
@@ -2187,6 +2242,11 @@ export interface components {
              * @default false
              */
             has_broker_trades: boolean;
+            /**
+             * Question Prompt
+             * @description The exact missing-point sentence when this group still needs an answer.
+             */
+            question_prompt?: string | null;
         };
         /** DiffEventDto */
         DiffEventDto: {
@@ -2249,6 +2309,12 @@ export interface components {
              * @description Units of a statement balance already in the records at its date.
              */
             statement_explained?: string | null;
+            /**
+             * Skipped Before
+             * @description A conflict remembered as skipped before with unchanged row fingerprints.
+             * @default false
+             */
+            skipped_before: boolean;
         };
         /**
          * EventUpdateRequest
@@ -2742,6 +2808,22 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** HoldingChangeDto */
+        HoldingChangeDto: {
+            /**
+             * Person
+             * @description Person label and masked PAN, or No PAN.
+             */
+            person: string;
+            /** Account */
+            account: string;
+            /** Name */
+            name: string;
+            /** Units Before */
+            units_before: string;
+            /** Units After */
+            units_after: string;
+        };
         /** HoldingDetailResponse */
         HoldingDetailResponse: {
             holding: components["schemas"]["HoldingDto"];
@@ -3024,6 +3106,11 @@ export interface components {
             /** Event Count */
             event_count: number;
         };
+        /** ImportPreviewErrorResponse */
+        ImportPreviewErrorResponse: {
+            /** Detail */
+            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"];
+        };
         /** ImportPreviewResponse */
         ImportPreviewResponse: {
             /** Preview Token */
@@ -3046,6 +3133,12 @@ export interface components {
             duplicate_count: number;
             /** Conflict Count */
             conflict_count: number;
+            /**
+             * Skipped Before Count
+             * @description Conflict rows remembered as skipped before, with unchanged fingerprints.
+             * @default 0
+             */
+            skipped_before_count: number;
             /**
              * Settles Count
              * @description Depository rows that existing broker trades settle: no units are added.
@@ -3076,6 +3169,8 @@ export interface components {
             settled_depository?: components["schemas"]["SettledDepositoryRowDto"][];
             /** Warnings */
             warnings: string[];
+            /** @description Set by Read this file again: what undo+import shows and the saved starting choices. */
+            reread?: components["schemas"]["RereadPreviewDto"] | null;
         };
         /** IncomeEventDto */
         IncomeEventDto: {
@@ -3446,6 +3541,20 @@ export interface components {
             regular_plan_value: string;
             /** Estimated Annual Commission Drag */
             estimated_annual_commission_drag: string;
+        };
+        /** LostEditDto */
+        LostEditDto: {
+            /**
+             * Kind
+             * @description edit | delete
+             */
+            kind: string;
+            /** Instrument */
+            instrument: string;
+            /** Account */
+            account: string;
+            /** Message */
+            message: string;
         };
         /** LotDto */
         LotDto: {
@@ -4559,6 +4668,43 @@ export interface components {
             ignored: boolean;
         };
         /**
+         * RereadPreviewDto
+         * @description What Read this file again will do (undo this import, then import the saved file).
+         */
+        RereadPreviewDto: {
+            /** Import File Id */
+            import_file_id: number;
+            /** Undo Decisions */
+            undo_decisions: components["schemas"]["UndoDecisionDto"][];
+            /** Lost Edits */
+            lost_edits: components["schemas"]["LostEditDto"][];
+            /** Holding Changes */
+            holding_changes: components["schemas"]["HoldingChangeDto"][];
+            /** Nothing Changes */
+            nothing_changes: boolean;
+            /**
+             * Unanswered
+             * @description A question has no answer yet: the units after the re-read aren't known.
+             */
+            unanswered: boolean;
+            /** Starting Pan Confirmations */
+            starting_pan_confirmations: {
+                [key: string]: string;
+            };
+            /** Starting Account Overrides */
+            starting_account_overrides: {
+                [key: string]: number;
+            };
+            /** Starting Conflict Resolutions */
+            starting_conflict_resolutions: {
+                [key: string]: string;
+            };
+            /** Starting Depository Answers */
+            starting_depository_answers: {
+                [key: string]: string;
+            };
+        };
+        /**
          * ReturnsLeftOutDto
          * @description One reason XIRR (and, when `twr` is true, TWR) leaves instruments out, with how many (issue #84).
          */
@@ -4921,6 +5067,15 @@ export interface components {
             /** Rule Evidence */
             rule_evidence?: string | null;
         };
+        /** SupportedFormatDto */
+        SupportedFormatDto: {
+            /** Name */
+            name: string;
+            /** Format */
+            format: string;
+            /** Download */
+            download: string;
+        };
         /**
          * TaxClassChoiceRequest
          * @description A fund's tax class for sales in each of the two periods of the s.50AA definition.
@@ -5153,6 +5308,28 @@ export interface components {
             needs_confirmation: boolean;
             /** Is Secondary Joint Copy */
             is_secondary_joint_copy: boolean;
+            /**
+             * Pan Required
+             * @description True when commit still needs a PAN confirmation for this account.
+             * @default false
+             */
+            pan_required: boolean;
+            /**
+             * Pan Required Message
+             * @description The exact missing-point sentence shown next to Commit and returned by the API.
+             */
+            pan_required_message?: string | null;
+            /**
+             * Confirmed Pan
+             * @description The PAN already chosen for this account in the preview (saved starting choice on a re-read).
+             */
+            confirmed_pan?: string | null;
+            /**
+             * Linked Account Without Pan
+             * @description True when the linked account has no PAN yet, so a PAN confirmation is required.
+             * @default false
+             */
+            linked_account_without_pan: boolean;
         };
         /** UncoveredHoldingDto */
         UncoveredHoldingDto: {
@@ -5236,6 +5413,46 @@ export interface components {
             what_was_done: string;
             /** If Wrong */
             if_wrong: string;
+        };
+        /**
+         * UnknownFileDto
+         * @description Structured answer when no parser fits a file (issue #37).
+         */
+        UnknownFileDto: {
+            /**
+             * Code
+             * @default unknown_file
+             */
+            code: string;
+            /** Message */
+            message: string;
+            /**
+             * File Kind
+             * @description csv | excel | pdf | locked_pdf | other
+             */
+            file_kind: string;
+            /** File Kind Label */
+            file_kind_label: string;
+            /**
+             * Brand
+             * @description Broker named in the file itself, or null when it does not say.
+             */
+            brand: string | null;
+            /**
+             * Columns
+             * @description Column heading words found; never row values.
+             */
+            columns: string[];
+            /**
+             * Other Columns
+             * @description Count of other cells in the header row, whose text is never shown.
+             * @default 0
+             */
+            other_columns: number;
+            /** Supported Formats */
+            supported_formats: components["schemas"]["SupportedFormatDto"][];
+            /** Recommended Downloads */
+            recommended_downloads: components["schemas"]["SupportedFormatDto"][];
         };
         /**
          * UnmatchedSaleDto
@@ -6510,6 +6727,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportPreviewResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreviewErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_reread_import_api_imports__import_file_id__reread_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_file_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/x-www-form-urlencoded": components["schemas"]["Body_api_reread_import_api_imports__import_file_id__reread_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreviewResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreviewErrorResponse"];
                 };
             };
             /** @description Validation Error */

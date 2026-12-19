@@ -282,7 +282,7 @@ def import_file(
 
         cm = contextlib.nullcontext()
     with cm:
-        prev = preview_import(conn, raw, name, force_reparse=force_reparse)
+        prev = preview_import(conn, raw, name, force_reparse=force_reparse, account_overrides=account_overrides)
         confirmations = {u.account_key: spec.get("pan", PAN) for u in prev.unconfirmed_accounts}
         answers = {
             g.group_key: spec.get("answer", "add")
