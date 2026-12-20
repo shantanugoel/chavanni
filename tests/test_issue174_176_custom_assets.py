@@ -799,7 +799,7 @@ def test_custom_isin_shares_price_within_person_not_across_people_and_gift_inher
         r = client.post(
             "/api/manual-events",
             json={
-                "pan": pan, "kind": "custom", "isin": BOND_ISIN, "name": BOND_NAME,
+                "pan": pan, "kind": "custom", "isin": "INE134E07AB6", "name": BOND_NAME,
                 "event_type": "BUY", "trade_date": "2025-01-01", "quantity": "10",
                 "price": price, "amount": str(D("10") * D(price)),
             },
@@ -817,15 +817,15 @@ def test_custom_isin_shares_price_within_person_not_across_people_and_gift_inher
     # Same person's two accounts share an ISIN price (a valuation in one values both).
     cfg2, client2 = _api(tmp_path / "isin_accounts")
     _manual(
-        client2, name=BOND_NAME, isin=BOND_ISIN, account_external_id="B1",
+        client2, name=BOND_NAME, isin="INE134E07AB6", account_external_id="B1",
         event_type="BUY", trade_date="2025-01-01", quantity="2", price="100", amount="200",
     )
     _manual(
-        client2, name=BOND_NAME, isin=BOND_ISIN, account_external_id="B2",
+        client2, name=BOND_NAME, isin="INE134E07AB6", account_external_id="B2",
         event_type="BUY", trade_date="2025-02-01", quantity="2", price="200", amount="400",
     )
     _manual(
-        client2, name=BOND_NAME, isin=BOND_ISIN, account_external_id="B2",
+        client2, name=BOND_NAME, isin="INE134E07AB6", account_external_id="B2",
         event_type="VALUATION", trade_date="2025-04-01", quantity="4", amount="4000",
     )
     assert client2.get("/api/holdings").json()[0]["market_value"] == "4000.00"
