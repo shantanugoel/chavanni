@@ -1199,27 +1199,28 @@ def test_family_cashflow_counts_a_gift_between_two_people_once(world: World) -> 
     assert _cashflow_in(world, PAN_B)["2026-06"] == "10000.00"
 
 
-def test_family_cashflow_keeps_a_gift_whose_first_purchase_is_not_counted(world: World) -> None:
+def test_family_cashflow_matches_a_gift_whose_first_purchase_is_not_counted(world: World) -> None:
     inst = world.instrument()
     world.event(
         world.acc_a, inst, "OPENING_LOT", "2026-02-10", "100", "0", detail={"cost_known": False}
     )
     _gift_of_100(world, inst)
-    assert _cashflow_in(world)["2026-06"] == "10000.00"
+    # Cost plays no part in matching: the equal 100-unit gift is inside the family.
+    assert _cashflow_in(world)["2026-06"] == "0.00"
 
 
-def test_family_cashflow_keeps_a_gift_of_units_without_a_purchase_on_record(world: World) -> None:
+def test_family_cashflow_matches_a_gift_of_units_without_a_purchase_on_record(world: World) -> None:
     missing = world.instrument(name="Missing Ltd", isin="INE000A01012")
     _gift_of_100(world, missing)
-    assert _cashflow_in(world)["2026-06"] == "10000.00"
+    assert _cashflow_in(world)["2026-06"] == "0.00"
 
 
-def test_family_cashflow_keeps_a_gift_with_only_part_of_its_purchase_on_record(world: World) -> None:
+def test_family_cashflow_matches_a_gift_with_only_part_of_its_purchase_on_record(world: World) -> None:
     inst = world.instrument()
     world.buy(world.acc_a, inst, "2026-02-10", "40", "4000")
     _gift_of_100(world, inst)
     family = _cashflow_in(world)
-    assert (family["2026-02"], family["2026-06"]) == ("4000.00", "10000.00")
+    assert (family["2026-02"], family["2026-06"]) == ("4000.00", "0.00")
 
 
 def test_family_cashflow_does_not_take_an_own_transfer_for_a_gift(world: World) -> None:
@@ -1234,9 +1235,9 @@ def test_family_cashflow_does_not_take_an_own_transfer_for_a_gift(world: World) 
     assert (family["2026-02"], family["2026-06"]) == ("10000.00", "10000.00")
 
 
-def test_family_cashflow_keeps_a_gift_when_another_transfer_out_also_fits(world: World) -> None:
-    # A sends 100 units outside the family; on the same day C, whose purchase isn't on record,
-    # gives 100 to B. Which one B received can't be told, so nothing is left out.
+def test_family_cashflow_pairs_one_equal_gift_when_another_transfer_out_also_fits(world: World) -> None:
+    # The equal 100-unit credit pairs clearly with one of the two 100-unit debits; the other
+    # debit is a clear outside flow (amount nil).
     pan_c = "ZZZZZ9999Z"
     inst = world.instrument()
     with write_tx(world.conn):
@@ -1248,16 +1249,17 @@ def test_family_cashflow_keeps_a_gift_when_another_transfer_out_also_fits(world:
     world.event(world.account(pan_c, "C1"), inst, "TRANSFER_OUT", "2026-06-10", "100", "0")
     _gift_of_100(world, inst)
     family = _cashflow_in(world)
-    assert (family["2026-02"], family["2026-06"]) == ("10000.00", "10000.00")
+    assert (family["2026-02"], family["2026-06"]) == ("10000.00", "0.00")
 
 
-def test_family_cashflow_keeps_the_money_of_gifts_that_go_round_in_a_circle(world: World) -> None:
+def test_family_cashflow_treats_a_gift_and_its_return_as_inside(world: World) -> None:
     inst = world.instrument()
     entered = {"cost_known": True, "acquired_known": True}
     world.event(world.acc_a, inst, "TRANSFER_IN", "2026-06-10", "100", "10000", detail=entered)
     _gift_of_100(world, inst)
     world.event(world.acc_b, inst, "TRANSFER_OUT", "2026-06-10", "100", "0")
-    assert D(_cashflow_in(world)["2026-06"]) >= D("10000")
+    # Two equal pairs on one day: both legs are inside the family, nothing is a flow.
+    assert _cashflow_in(world)["2026-06"] == "0.00"
 
 
 def test_cashflow_keeps_the_cost_entered_on_an_own_transfer_of_undated_units(world: World) -> None:

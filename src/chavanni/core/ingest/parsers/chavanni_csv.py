@@ -192,6 +192,15 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 f"Chavanni CSV row {row_num}: EPF and PPF accounts don't support transfers. "
                 "Enter a WITHDRAWAL or an OPENING_LOT balance instead."
             )
+        if inst_kind in ("epf", "ppf") and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: EPF and PPF accounts don't support dividends. "
+                "Enter INTEREST or a CONTRIBUTION instead."
+            )
+        if ev_type == "VALUATION" and inst_kind not in ("epf", "ppf", "custom"):
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: VALUATION is only for EPF, PPF and custom assets."
+            )
 
         isin = row.get("isin", "").upper() or None
         ticker = row.get("ticker", "").upper() or None

@@ -102,6 +102,7 @@ describe("InboxPreviewItem privacy", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("already imported");
     expect(text).toContain("Remove holding");
+    expect(text).toContain("every import that holds those rows");
     expect(text).toContain("Import history");
     expect(text).toContain("by hand");
   });

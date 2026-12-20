@@ -4313,10 +4313,28 @@ def _replay_core(
 
     for key in cash_keys:
         account_id, instrument_id = key
-        evs = grouped_events[key]
+        raw_evs = grouped_events[key]
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
+        # Two or more stated balances on one day: decide once here which counts (the last entered
+        # or imported) and replay only that one everywhere (value, invested, gain, returns, split).
+        val_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
+        for v in raw_evs:
+            if v.event_type == "VALUATION":
+                val_by_day[v.trade_date].append(v)
+        if inst.kind in CASH_LEDGER_KINDS:
+            winner_by_day = {
+                day: max(rows, key=lambda e: e.id) for day, rows in val_by_day.items()
+            }
+            evs = [
+                ev
+                for ev in raw_evs
+                if ev.event_type != "VALUATION"
+                or winner_by_day[ev.trade_date].id == ev.id
+            ]
+        else:
+            evs = list(raw_evs)
         if inst.kind in ("epf", "ppf"):
             # Interest credited on the day of a withdrawal was in the balance that was withdrawn.
             evs.sort(key=lambda ev: _epf_local_order_key(ledger, ev))
@@ -4337,11 +4355,8 @@ def _replay_core(
         # EPF: a stated balance that rows do not explain has unknown composition, so later
         # interest cannot be split into taxable and exempt.
         epf_composition_unknown = False
-        # Two or more stated balances on one day: say which one counts.
-        val_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
-        for v in evs:
-            if v.event_type == "VALUATION":
-                val_by_day[v.trade_date].append(v)
+        # Two or more stated balances on one day: say which one counts (ignored rows are not
+        # replayed, so they have no effect on any figure).
         val_notes = [
             _provident_same_day_note(day, rows)
             for day, rows in sorted(val_by_day.items())
@@ -4485,12 +4500,17 @@ def _replay_core(
                 # and rows entered later with an earlier date are behind this baseline.
                 state.valuation_offset = ev.amount - state.row_balance
                 state.valuation_date = ev.trade_date
-                if inst.kind in ("epf", "ppf"):
-                    # A stated balance is known for invested only when the rows before it add up
-                    # exactly to it. A difference (higher or lower) is money of unknown origin (or
-                    # missing): invested, gain, XIRR and TWR stay unknown, and later interest only
-                    # raises the balance, never explaining the old difference (issue #175 review).
-                    if state.valuation_offset != ZERO:
+                if inst.kind in CASH_LEDGER_KINDS:
+                    # EPF/PPF: a stated balance is known for invested only when the rows before it
+                    # add up exactly to it; a difference (higher or lower) is money of unknown
+                    # origin (or missing). Custom assets have no price: a value with no purchase
+                    # cost behind it (invested still zero) is unknown, while a purchase followed
+                    # by a stated value keeps its known cost and gain (issue #175 / #138).
+                    if inst.kind in ("epf", "ppf"):
+                        mismatch = state.valuation_offset != ZERO
+                    else:
+                        mismatch = state.invested <= ZERO
+                    if mismatch:
                         state.invested_known = False
                         state.returns_unknown = True
                         state.valuation_mismatch = True
@@ -7551,9 +7571,17 @@ def compute_holdings(
                         UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None,
                         (
                             (
-                                "A stated balance does not match the rows, so invested and gain are unknown. Enter the missing interest or correct the stated balance."
+                                (
+                                    "This stated value has no purchase cost behind it, so invested and gain are unknown. Enter the purchase cost or correct the stated value."
+                                    if inst.kind == "custom"
+                                    else "A stated balance does not match the rows, so invested and gain are unknown. Enter the missing interest or correct the stated balance."
+                                )
                                 if any(s.valuation_mismatch for s in states)
-                                else "A withdrawal is more than the balance on its date, so invested and gain are unknown. Enter the missing interest or correct the balance."
+                                else (
+                                    "A withdrawal is more than the value on its date, so invested and gain are unknown. Correct the withdrawal or the value."
+                                    if inst.kind == "custom"
+                                    else "A withdrawal is more than the balance on its date, so invested and gain are unknown. Enter the missing interest or correct the balance."
+                                )
                             )
                             if not cost_known
                             else None

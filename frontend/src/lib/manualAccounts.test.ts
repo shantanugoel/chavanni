@@ -57,9 +57,16 @@ describe("event types offered in the manual entry form", () => {
     expect(eventTypesForKind("ppf")).toContain("WITHDRAWAL");
     expect(eventTypesForKind("ppf")).toContain("VALUATION");
     expect(eventTypesForKind("ppf")).not.toContain("TRANSFER_IN");
-    expect(eventTypesForKind("custom")).toEqual(["BUY", "SELL", "VALUATION"]);
+    expect(eventTypesForKind("custom")).toEqual([
+      "BUY",
+      "SELL",
+      "OPENING_LOT",
+      "DIVIDEND",
+      "VALUATION",
+    ]);
     expect(editEventTypesForKind("equity", "BUY")).not.toContain("VALUATION");
     expect(editEventTypesForKind("epf", "VALUATION")).toContain("VALUATION");
+    expect(editEventTypesForKind("epf", "BUY")).not.toContain("DIVIDEND");
     expect(editEventTypesForKind("custom", "BUY")).not.toContain("TRANSFER_IN");
     expect(editEventTypesForKind("epf", "TRANSFER_OUT")).toContain("TRANSFER_OUT");
     expect(eventTypesForKind("equity")).toContain("TRANSFER_IN");
@@ -67,6 +74,6 @@ describe("event types offered in the manual entry form", () => {
     expect(eventTypesForKind("equity")).not.toContain("VALUATION");
     expect(eventTypeForKind("custom", "BUY")).toBe("BUY");
     expect(eventTypeForKind("custom", "VALUATION")).toBe("VALUATION");
-    expect(eventTypeForKind("custom", "DIVIDEND")).toBe("BUY");
+    expect(eventTypeForKind("custom", "DIVIDEND")).toBe("DIVIDEND");
   });
 });

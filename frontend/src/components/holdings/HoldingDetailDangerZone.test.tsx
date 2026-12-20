@@ -33,6 +33,7 @@ describe("HoldingDetailDangerZone", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("Already imported");
     expect(text).toContain("do not come back");
+    expect(text).toContain("every import that holds these rows");
     expect(text).toContain("Import history");
     expect(text).toContain("by hand");
   });
@@ -41,6 +42,6 @@ describe("HoldingDetailDangerZone", () => {
     const { container } = renderZone(true);
     const text = container.textContent ?? "";
     expect(text).toContain("Ignored Instruments");
-    expect(text).toContain("import the file again");
+    expect(text).toContain("import the files again");
   });
 });

@@ -422,6 +422,14 @@ class MonthlyCashflowDto(BaseModel):
     inflow: str
     outflow: str
     net: str
+    unclear: bool = Field(
+        default=False,
+        description="True when unmatched transfers between family members in this month are left out.",
+    )
+    note: str | None = Field(
+        default=None,
+        description="Plain note shown with an unclear month's cashflows.",
+    )
 
 
 class ReturnsLeftOutDto(BaseModel):

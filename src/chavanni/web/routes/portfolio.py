@@ -1198,6 +1198,11 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 "EPF and PPF accounts don't support transfers. Enter a WITHDRAWAL or an "
                 "OPENING_LOT balance instead."
             )
+        if kind in ("epf", "ppf") and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
+            raise ValueError(
+                "EPF and PPF accounts don't support dividends. Enter INTEREST or a "
+                "CONTRIBUTION instead."
+            )
         qty_d = parse_event_decimal("quantity", body.quantity)
         costly_acq = ev_type in {
             "OPENING_LOT",

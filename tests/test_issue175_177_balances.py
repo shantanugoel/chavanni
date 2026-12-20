@@ -439,6 +439,107 @@ def test_issue175_over_withdrawal_does_not_make_later_deposit_smaller(tmp_path: 
         conn.close()
 
 
+@pytest.mark.parametrize("kind", ["epf", "ppf"])
+def test_issue175_same_day_valuations_ignore_the_earlier_typo(
+    tmp_path: Path, kind: str
+) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        kind,
+        [
+            ("CONTRIBUTION", "2022-04-10", 100000,
+             {"employee_amount": "50000", "employer_amount": "50000"}),
+            ("VALUATION", "2024-03-31", 1000000),
+            ("VALUATION", "2024-03-31", 100000),
+            ("INTEREST", "2025-03-31", 8000),
+        ],
+    )
+    try:
+        with ig.client_for(cfg, conn) as client:
+            h = next(
+                x for x in client.get("/api/holdings").json() if x["instrument_id"] == inst
+            )
+            assert D(h["market_value"]) == D("108000")
+            assert D(h["cost_basis"]) == D("100000")
+            assert D(h["unrealized_gain"]) == D("8000")
+            assert h["cost_known"] is True
+            assert h["xirr_pct"] is not None
+            assert h["quality"]["state"] != "unknown"
+            if kind == "epf":
+                pid = client.get("/api/meta").json()["pans"][0]["pan_id"]
+                inc = client.get(f"/api/income?fy=2024-25&pan_id={pid}").json()
+                assert D(inc["taxable_interest"]) == D("0")
+                assert D(inc["exempt_interest"]) == D("8000")
+                assert D(inc["unknown_interest"]) == D("0")
+    finally:
+        conn.close()
+
+
+def test_issue175_income_api_handles_an_existing_epf_dividend_row(tmp_path: Path) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        "epf",
+        [
+            ("CONTRIBUTION", "2024-04-10", 50000,
+             {"employee_amount": "50000", "employer_amount": "0"}),
+            ("DIVIDEND", "2024-06-01", 1000),
+            ("INTEREST", "2025-03-31", 4000),
+        ],
+    )
+    try:
+        with ig.client_for(cfg, conn) as client:
+            pid = client.get("/api/meta").json()["pans"][0]["pan_id"]
+            r = client.get(f"/api/income?fy=2024-25&pan_id={pid}")
+            assert r.status_code == 200, r.text
+            inc = r.json()
+            assert D(inc["exempt_interest"]) == D("4000")
+    finally:
+        conn.close()
+
+
+def test_custom_stated_value_without_a_purchase_is_unknown(tmp_path: Path) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path, "custom", [("VALUATION", "2024-03-31", 2000000)]
+    )
+    try:
+        with ig.client_for(cfg, conn) as client:
+            h = next(
+                x for x in client.get("/api/holdings").json() if x["instrument_id"] == inst
+            )
+            assert D(h["market_value"]) == D("2000000")
+            assert h["cost_basis"] is None and h["unrealized_gain"] is None
+            assert h["cost_known"] is False
+            assert h["xirr_pct"] is None
+            assert h["quality"]["state"] != "exact"
+            assert "cost_unknown" in h["quality_reasons"]
+            ov = client.get("/api/overview").json()
+            assert ov["total_gain"] is None
+    finally:
+        conn.close()
+
+
+def test_custom_purchase_then_stated_value_keeps_cost_and_gain(tmp_path: Path) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        "custom",
+        [
+            ("BUY", "2024-03-01", 1000000),
+            ("VALUATION", "2024-03-31", 1600000),
+        ],
+    )
+    try:
+        with ig.client_for(cfg, conn) as client:
+            h = next(
+                x for x in client.get("/api/holdings").json() if x["instrument_id"] == inst
+            )
+            assert D(h["market_value"]) == D("1600000")
+            assert D(h["cost_basis"]) == D("1000000")
+            assert D(h["unrealized_gain"]) == D("600000")
+            assert h["cost_known"] is True
+    finally:
+        conn.close()
+
+
 # ----------------------------------------------------------------------------------------------
 # #177: gifts between two people inside the family view are not cash flows
 # ----------------------------------------------------------------------------------------------
@@ -812,22 +913,34 @@ def test_issue177_gift_back_and_receiver_sale_stay_consistent(tmp_path: Path) ->
         w.conn.close()
 
 
-def test_issue177_ambiguous_partial_gift_is_not_exact_and_leaves_return_out(tmp_path: Path) -> None:
+def test_issue177_several_debits_and_credits_with_unequal_totals_are_unclear(
+    tmp_path: Path,
+) -> None:
     w = World(tmp_path)
     try:
         acc_c = _add_third_person(w)
         inst = w.instrument()
-        w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
-        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
-        _transfer_in(w, w.acc_b, inst, "2024-01-10", "60", "60000")
-        _transfer_in(w, acc_c, inst, "2024-01-10", "60", "60000")
+        w.buy(w.acc_a, inst, "2025-01-10", "200", "200000")
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2026-03-10", "120", "240000")
+        w.event(w.acc_b, inst, "TRANSFER_OUT", "2026-03-10", "80", "160000")
+        _transfer_in(w, w.acc_b, inst, "2026-03-10", "100", "100000")
+        _transfer_in(w, acc_c, inst, "2026-03-10", "70", "70000")
         w.price(inst, "2200", on=TODAY.isoformat())
         ledger = load_ledger(w.conn, as_of=TODAY)
-        assert inst in returns_left_out(ledger).xirr_ids
-        assert "gift_match_ambiguous" in returns_left_out(ledger).reasons[inst]
+        left = returns_left_out(ledger)
+        assert inst in left.xirr_ids and inst in left.twr_ids
+        assert "gift_match_ambiguous" in left.reasons[inst]
+        match = family_gift_match(ledger, TODAY)
+        assert inst in match.ambiguous_instruments
+        assert len(match.unclear_event_ids) == 4
         with w.client() as client:
             h = next(x for x in client.get("/api/holdings").json() if x["instrument_id"] == inst)
             assert h["quality"]["state"] != "exact"
+            ov = client.get("/api/overview").json()
+            month = next(m for m in ov["monthly_cashflows"] if m["month_key"] == "2026-03")
+            assert month["unclear"] is True
+            assert "could not be matched" in (month["note"] or "")
+            assert (month["inflow"], month["outflow"]) == ("0.00", "0.00")
     finally:
         w.conn.close()
 

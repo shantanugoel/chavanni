@@ -931,8 +931,9 @@ def _run_command(
             if prev.already_imported:
                 print(
                     "This file is already imported. Importing it again does not bring back rows "
-                    "removed with Remove holding; to bring them back, undo this import in Inbox → "
-                    "Import history and import the file again, or enter the transactions by hand."
+                    "removed with Remove holding; to bring them back, undo every import that "
+                    "holds those rows in Inbox → Import history and import the files again, or "
+                    "enter the transactions by hand. A holding entered by hand has no import to undo."
                 )
             for g in prev.depository_groups:
                 group_label = (

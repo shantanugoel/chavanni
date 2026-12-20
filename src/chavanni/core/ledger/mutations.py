@@ -1050,6 +1050,11 @@ def edit_event(
             "EPF and PPF accounts don't support transfers. Enter a WITHDRAWAL or an "
             "OPENING_LOT balance instead."
         )
+    if edit_instrument_kind in ("epf", "ppf") and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
+        raise ValueError(
+            "EPF and PPF accounts don't support dividends. Enter INTEREST or a "
+            "CONTRIBUTION instead."
+        )
     type_changed = ev_type != stored_event_type
 
     if trade_date is not None:

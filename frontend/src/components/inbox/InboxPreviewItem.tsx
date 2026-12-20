@@ -134,8 +134,9 @@ export const InboxPreviewItem: React.FC<{
                               <div className="font-semibold">This file is already imported.</div>
                               <p className="text-[var(--cv-ink-muted)] leading-snug">
                                 Importing it again does not bring back rows removed with Remove
-                                holding. To bring them back, undo this import in Inbox → Import
-                                history and import the file again, or enter the transactions by hand.
+                                holding. To bring them back, undo every import that holds those rows
+                                in Inbox → Import history and import the files again, or enter the
+                                transactions by hand. A holding entered by hand has no import to undo.
                               </p>
                             </div>
                           )}

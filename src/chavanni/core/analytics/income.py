@@ -367,6 +367,7 @@ def _compute_income(
         rule_section: str | None = None
         rule_status: str | None = None
         rule_ids: tuple[str, ...] = ()
+        event_reasons: list[QualityReason] = []
 
         if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
             # See docs/tax-rules.md#dividends-and-interest

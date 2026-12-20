@@ -240,7 +240,7 @@ RETURN_LEFT_OUT_LABELS = {
     CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
     NPS_SCHEME_CHANGE: "units moved between NPS schemes",
     PROVIDENT_INVESTED_UNKNOWN: "a provident fund stated balance does not match its rows",
-    GIFT_MATCH_AMBIGUOUS: "a transfer between family members matches more than one other transfer",
+    GIFT_MATCH_AMBIGUOUS: "a transfer between family members could not be matched clearly",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
@@ -801,9 +801,9 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     GIFT_MATCH_AMBIGUOUS: ReasonSpec(
         GIFT_MATCH_AMBIGUOUS,
         "Gift match unclear",
-        "Transfers between family members fit more than one matching, so the return cannot be "
-        "worked out without guessing which units went to whom. Check the transfer dates and units "
-        "from Holdings.",
+        "Transfers between family members could not be matched clearly, so the return cannot be "
+        "worked out without guessing which units stayed in the family. Check the transfer dates "
+        "and units from Holdings.",
         UNKNOWN,
         "/holdings",
         "Open holding",

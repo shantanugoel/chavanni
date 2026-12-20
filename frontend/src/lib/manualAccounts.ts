@@ -35,7 +35,7 @@ const EVENT_TYPES_BY_KIND: Record<string, string[]> = {
   equity: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
   etf: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
   mutual_fund: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
-  custom: ["BUY", "SELL", "VALUATION"],
+  custom: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "VALUATION"],
   sgb: ["SGB_ISSUE", "BUY", "SELL", "OPENING_LOT", "INTEREST", "TRANSFER_IN", "TRANSFER_OUT"],
   epf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT", "WITHDRAWAL"],
   ppf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT", "WITHDRAWAL"],
@@ -85,8 +85,11 @@ export function editEventTypesForKind(
   const k = (kind ?? "").toLowerCase();
   const usesValuation = ["epf", "ppf", "custom"].includes(k);
   const cash = ["epf", "ppf", "custom"].includes(k);
+  const provident = k === "epf" || k === "ppf";
   const types = baseTypes.filter(
-    (t) => !(cash && (t === "TRANSFER_IN" || t === "TRANSFER_OUT"))
+    (t) =>
+      !(cash && (t === "TRANSFER_IN" || t === "TRANSFER_OUT")) &&
+      !(provident && (t === "DIVIDEND" || t === "DIVIDEND_REINVEST"))
   );
   if (usesValuation) types.push("VALUATION");
   if (current && !types.includes(current)) types.push(current);

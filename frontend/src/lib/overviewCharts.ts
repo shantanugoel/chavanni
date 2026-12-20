@@ -204,7 +204,7 @@ export function buildMonthlyCashflowOption(
   grid: { left: 62, right: 12, top: 28, bottom: 24 },
   xAxis: {
     type: "category" as const,
-    data: monthlyCfs.map((m) => m.label),
+    data: monthlyCfs.map((m) => (m.unclear ? `${m.label} *` : m.label)),
     axisLine: { lineStyle: { color: tokens.rule } },
     axisLabel: { color: tokens.inkMuted, fontSize: 10 },
   },

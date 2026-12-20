@@ -114,6 +114,39 @@ def test_manual_form_server_accepts_stated_balance_withdrawal_and_refuses_provid
             assert r.status_code == 400
             detail = r.json()["detail"]
             assert "WITHDRAWAL" in detail and "OPENING_LOT" in detail
+        for kind in ("epf", "ppf"):
+            r = client.post(
+                "/api/manual-events",
+                json={
+                    **base,
+                    "kind": kind,
+                    "name": f"{kind} dividend",
+                    "event_type": "DIVIDEND",
+                    "trade_date": "2024-04-10",
+                    "amount": "500",
+                },
+                headers=ORIGIN,
+            )
+            assert r.status_code == 400
+            detail = r.json()["detail"]
+            assert "INTEREST" in detail and "CONTRIBUTION" in detail
+        # Custom transfers stay accepted on the server for the future custom-units PR.
+        for ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
+            r = client.post(
+                "/api/manual-events",
+                json={
+                    **base,
+                    "kind": "custom",
+                    "name": "Custom Asset",
+                    "event_type": ev_type,
+                    "trade_date": "2024-04-10",
+                    "quantity": "5",
+                    "amount": "500",
+                    "price": "100",
+                },
+                headers=ORIGIN,
+            )
+            assert r.status_code == 200, (ev_type, r.text)
         bad = client.post(
             "/api/manual-events",
             json={
@@ -131,16 +164,29 @@ def test_manual_form_server_accepts_stated_balance_withdrawal_and_refuses_provid
     conn.close()
 
 
-def test_chavanni_csv_refuses_provident_transfer_with_plain_message(tmp_path: Path) -> None:
+def test_chavanni_csv_refuses_provident_transfer_and_dividend_with_plain_message(
+    tmp_path: Path,
+) -> None:
     cfg, conn = ig.setup(tmp_path)
-    raw = (
-        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
-        f"ACC-1,{PAN},epf,,,EPF,TRANSFER_IN,2025-04-10,500,1,500,0\n"
-    ).encode()
+    header = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+    raw = (header + f"ACC-1,{PAN},epf,,,EPF,TRANSFER_IN,2025-04-10,500,1,500,0\n").encode()
     with pytest.raises(ValueError) as excinfo:
         preview_import(conn, raw, "epf.csv")
     text = str(excinfo.value)
     assert "WITHDRAWAL" in text and "OPENING_LOT" in text
+    raw_div = (
+        header + f"ACC-1,{PAN},ppf,,,PPF,DIVIDEND,2025-04-10,1,500,500,0\n"
+    ).encode()
+    with pytest.raises(ValueError) as excinfo2:
+        preview_import(conn, raw_div, "ppf.csv")
+    text2 = str(excinfo2.value)
+    assert "INTEREST" in text2 and "CONTRIBUTION" in text2
+    raw_val = (
+        header + f"ACC-1,{PAN},equity,INE002A01018,RELIANCE,Reliance,VALUATION,2025-04-10,1,500,500,0\n"
+    ).encode()
+    with pytest.raises(ValueError) as excinfo3:
+        preview_import(conn, raw_val, "share.csv")
+    assert "VALUATION" in str(excinfo3.value)
     conn.close()
 
 
@@ -182,6 +228,11 @@ def test_event_edit_accepts_valuation_for_ppf_and_refuses_it_for_a_share(tmp_pat
             (share_acc, share),
         ).lastrowid
     with ig.client_for(cfg, conn) as client:
+        r_div = client.patch(
+            f"/api/events/{ev}", json={"event_type": "DIVIDEND"}, headers=ORIGIN
+        )
+        assert r_div.status_code == 400
+        assert "INTEREST" in r_div.json()["detail"]
         r = client.patch(f"/api/events/{ev}", json={"amount": "1500"}, headers=ORIGIN)
         assert r.status_code == 200, r.text
         r2 = client.patch(
@@ -299,7 +350,8 @@ def test_removed_holding_reimport_says_already_imported_with_get_back_message(
     cli_main(["import", str(path), "--pan", PAN])
     out = capsys.readouterr().out
     assert "already imported" in out.lower()
-    assert "Remove holding" in out and "Import history" in out and "by hand" in out
+    assert "Remove holding" in out and "every import that holds those rows" in out
+    assert "Import history" in out and "by hand" in out
     conn.close()
 
 

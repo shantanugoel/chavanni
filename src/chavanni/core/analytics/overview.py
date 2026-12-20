@@ -95,6 +95,8 @@ class MonthlyCashflowData:
     inflow: str
     outflow: str
     net: str
+    unclear: bool = False
+    note: str | None = None
 
 
 @dataclass(slots=True)
@@ -497,7 +499,7 @@ def compute_overview(
         lead += (
             f" XIRR and TWR also leave out {n_gift_ambiguous} instrument"
             f"{'s' if n_gift_ambiguous != 1 else ''} whose transfers between family members "
-            "fit more than one matching."
+            "could not be matched clearly."
         )
     if n_price_missing > 0:
         lead += (
@@ -781,9 +783,25 @@ def compute_overview(
     internal_ids = internal_return_event_ids(
         ledger, today, pan=pan, bucket=bucket
     ) - own_moves_with_uncounted_money(ledger, today)
-    gift_inside = family_gift_match(ledger, today).inside_units if pan is None else {}
+    gift_match = family_gift_match(ledger, today) if pan is None else None
+    gift_inside = gift_match.inside_units if gift_match is not None else {}
+    gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
+    unclear_months: set[str] = set()
     for ev in ledger.events:
         if ev.id in internal_ids:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded":
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments[ev.instrument_id]
+        if not inst.matches_bucket(bucket):
+            continue
+        if ev.id in gift_unclear:
+            mk_unclear = f"{ev.trade_date.year:04d}-{ev.trade_date.month:02d}"
+            if mk_unclear in cf_map:
+                unclear_months.add(mk_unclear)
             continue
         inflow_details = event_facts(ledger, ev) if ev.event_type in INFLOW_TYPES else None
         if inflow_details is not None:
@@ -794,14 +812,6 @@ def compute_overview(
         else:
             flow_date = ev.trade_date
         if flow_date < first_month_start or flow_date > today:
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded":
-            continue
-        if pan and acc.owner_pan != pan:
-            continue
-        inst = ledger.instruments[ev.instrument_id]
-        if not inst.matches_bucket(bucket):
             continue
         mk = f"{flow_date.year:04d}-{flow_date.month:02d}"
         if mk not in cf_map:
@@ -829,6 +839,12 @@ def compute_overview(
             inflow=_s(cf_map[mk]["in"]) or "0.00",
             outflow=_s(cf_map[mk]["out"]) or "0.00",
             net=_s(cf_map[mk]["in"] - cf_map[mk]["out"]) or "0.00",
+            unclear=mk in unclear_months,
+            note=(
+                "Transfers between family members in this month could not be matched; their amounts are left out."
+                if mk in unclear_months
+                else None
+            ),
         )
         for _, _, mk, lbl in month_keys
     ]

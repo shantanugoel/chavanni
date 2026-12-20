@@ -87,8 +87,8 @@ export const HoldingDetailDangerZone: React.FC<{
                   </label>
                   <p className="text-[11px] text-[var(--cv-ink-muted)] leading-snug">
                     {ignoreOnImport
-                      ? "Future imports will skip this holding. To get it back, restore it in Settings → System & Backups → Ignored Instruments, then undo the import that brought it in (Inbox → Import history) and import the file again, or enter the transactions by hand."
-                      : "Importing the same file again will say Already imported; these rows do not come back. To get them back, undo the import that brought them in (Inbox → Import history) and import the file again, or enter the transactions by hand."}
+                      ? "Future imports will skip this holding. To get it back, restore it in Settings → System & Backups → Ignored Instruments, then undo every import that holds these rows (Inbox → Import history) and import the files again, or enter the transactions by hand. A holding entered by hand has no import to undo."
+                      : "Importing the same file again will say Already imported; these rows do not come back. To get them back, undo every import that holds these rows (Inbox → Import history) and import the files again, or enter the transactions by hand. A holding entered by hand has no import to undo."}
                   </p>
                   <div className="flex items-center gap-2">
                     <button
