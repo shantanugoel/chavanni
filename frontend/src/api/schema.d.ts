@@ -1540,11 +1540,47 @@ export interface components {
             proven_link_account_id?: number | null;
             /** Proven Link Label */
             proven_link_label?: string | null;
+            /**
+             * Folio Links
+             * @description For a broker account: per mutual fund, the linked fund folio choice (issue #138).
+             */
+            folio_links?: components["schemas"]["AccountFolioLinkDto"][];
+        };
+        /** AccountFolioLinkDto */
+        AccountFolioLinkDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Folio Choices */
+            folio_choices?: components["schemas"]["AccountDematChoiceDto"][];
+            /** Settles Into Folio Account Id */
+            settles_into_folio_account_id?: number | null;
+            /** Settles Into Folio Label */
+            settles_into_folio_label?: string | null;
+            /** Stored Folio Account Id */
+            stored_folio_account_id?: number | null;
+            /**
+             * Separate Units
+             * @default false
+             */
+            separate_units: boolean;
+            /**
+             * Blocked
+             * @default false
+             */
+            blocked: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
         };
         /** AccountLinkResponse */
         AccountLinkResponse: {
             /** Account Id */
             account_id: number;
+            /** Target Kind */
+            target_kind?: string | null;
+            /** Instrument Id */
+            instrument_id?: number | null;
             /** Holds In Account Id */
             holds_in_account_id: number | null;
             /** Outside Demat */
@@ -1556,7 +1592,7 @@ export interface components {
         AccountLinkUpdateRequest: {
             /**
              * Holds In Account Id
-             * @description Demat account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.
+             * @description Demat or fund folio account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.
              */
             holds_in_account_id?: number | "outside" | null;
             /**
@@ -1565,6 +1601,16 @@ export interface components {
              * @default false
              */
             outside_demat: boolean;
+            /**
+             * Target Kind
+             * @description Demat link, per-fund folio link, or the 'these are separate units' answer; inferred from the target account otherwise.
+             */
+            target_kind?: ("demat" | "folio" | "separate") | null;
+            /**
+             * Instrument Id
+             * @description For a fund folio link: the mutual fund instrument id.
+             */
+            instrument_id?: number | null;
         };
         /** AllocationRowDto */
         AllocationRowDto: {

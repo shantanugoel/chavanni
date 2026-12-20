@@ -186,6 +186,19 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
             for k, v in ledger.account_links.items()
             if k in accounts and (v is None or v in accounts)
         },
+        folio_links={
+            k: v
+            for k, v in ledger.folio_links.items()
+            if k[0] in accounts and v in accounts
+        },
+        folio_separate={
+            (k) for k in ledger.folio_separate if k[0] in accounts
+        },
+        skipped_folio_purchases=tuple(
+            item
+            for item in ledger.skipped_folio_purchases
+            if item[1] in accounts
+        ),
         source_events={
             eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts
         },
@@ -919,6 +932,40 @@ def create_mcp_server(
                                         if (proven := links.proven_demat(a.id)) is not None
                                         else None
                                     ),
+                                    "folio_links": [
+                                        {
+                                            "instrument_id": iid,
+                                            "instrument_name": (
+                                                ledger.instruments[iid].name
+                                                if iid in ledger.instruments
+                                                else str(iid)
+                                            ),
+                                            "folio_choices": [
+                                                {"account_id": fid, "label": links.label(fid)}
+                                                for fid in folio_ids
+                                            ],
+                                            "settles_into_folio_account_id": links.folio_of(
+                                                a.id, iid
+                                            ),
+                                            "settles_into_folio_label": (
+                                                links.label(active)
+                                                if (
+                                                    active := links.folio_of(a.id, iid)
+                                                )
+                                                is not None
+                                                else None
+                                            ),
+                                            "stored_folio_account_id": links.stored_folio(
+                                                a.id, iid
+                                            ),
+                                            "separate_units": links.folio_separate(a.id, iid),
+                                            "blocked": links.folio_choice_blocked(a.id, iid),
+                                            "blocked_reason": links.folio_choice_block_reason(
+                                                a.id, iid
+                                            ),
+                                        }
+                                        for iid, folio_ids in links.folio_pairs(a.id)
+                                    ],
                                 }
                                 if account_role(a) == "broker"
                                 else {}

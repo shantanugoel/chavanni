@@ -981,21 +981,27 @@ def test_huge_heading_is_safe_and_does_not_store_row_contents(tmp_path: Path) ->
     conn.close()
 
 
-def test_20000_rows_in_under_a_few_seconds(tmp_path: Path) -> None:
+def test_20000_rows_take_no_more_time_per_row_than_a_small_file(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
-    lines = ["Date,Ticker,Type,Qty,Price"]
-    for i in range(20000):
-        lines.append(f"2026-04-{10 + (i % 10):02d},MADEUP,Buy,1,100")
-    raw = ("\n".join(lines) + "\n").encode()
-    start = time.monotonic()
-    plan = plan_file(conn, raw, "big.csv")
-    mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
-    prev = preview_mapped(conn, raw, "big.csv", mapping)
-    elapsed = time.monotonic() - start
-    assert prev.new_count == 20000
-    assert elapsed < 12.0
+
+    def seconds(rows: int) -> float:
+        lines = ["Date,Ticker,Type,Qty,Price"]
+        lines += [f"2026-04-{10 + (i % 10):02d},MADEUP,Buy,1,100" for i in range(rows)]
+        raw = ("\n".join(lines) + "\n").encode()
+        start = time.process_time()
+        plan = plan_file(conn, raw, "big.csv")
+        mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
+        mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
+        prev = preview_mapped(conn, raw, "big.csv", mapping)
+        assert prev.new_count == rows
+        return time.process_time() - start
+
+    # Compared with a smaller file on the same computer, so a busy one doesn't fail it: 8 times
+    # the rows take about 8 times as long, and would take 64 times if each row read all others.
+    small, big = seconds(2_500), seconds(20_000)
+    assert big < 16 * small
+    assert big < 40
     conn.close()
 
 

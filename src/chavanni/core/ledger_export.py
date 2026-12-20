@@ -77,7 +77,7 @@ _ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
 _TABLE_ORDER: dict[str, str] = {
     "pans": "pan",
     "accounts": "id",
-    "account_links": "account_id",
+    "account_links": "account_id, target_kind, instrument_id, id",
     "instruments": "id",
     "import_files": "id",
     "import_file_coverage": "import_file_id, account_id",
@@ -710,9 +710,31 @@ def _convert_table(
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             }
         elif table == "account_links":
+            kind = str(row["target_kind"] or "")
+            if kind not in ("demat", "folio", "separate"):
+                raise IngestionError(
+                    f"{file} line {index}: target_kind must be 'demat', 'folio' or 'separate'."
+                )
+            inst_id = i("instrument_id", nullable=True)
+            holds_id = i("holds_in_account_id", nullable=True)
+            if kind in ("folio", "separate") and inst_id is None:
+                raise IngestionError(
+                    f"{file} line {index}: a folio link or separate-units answer must name its mutual fund instrument."
+                )
+            if kind == "demat" and inst_id is not None:
+                raise IngestionError(
+                    f"{file} line {index}: a demat link must not name an instrument."
+                )
+            if kind == "separate" and holds_id is not None:
+                raise IngestionError(
+                    f"{file} line {index}: a separate-units answer must not name a fund folio account."
+                )
             rec = {
+                "id": i("id"),
                 "account_id": i("account_id"),
-                "holds_in_account_id": i("holds_in_account_id", nullable=True),
+                "target_kind": kind,
+                "instrument_id": inst_id,
+                "holds_in_account_id": holds_id,
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             }
         elif table == "instruments":
@@ -1315,19 +1337,61 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                 "The ledger archive is damaged: an account names an unknown superseded_by."
             )
     account_rows = {r["id"]: r for r in tables["accounts"]}
+    instrument_rows = {r["id"]: r for r in tables["instruments"]}
     seen_links: set[int] = set()
+    seen_fund_links: set[tuple[int, int]] = set()
+    seen_link_ids: set[int] = set()
     for link in tables["account_links"]:
+        link_id = link["id"]
+        if link_id in seen_link_ids:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link id is repeated."
+            )
+        seen_link_ids.add(link_id)
         broker = link["account_id"]
-        demat = link["holds_in_account_id"]
+        target = link["holds_in_account_id"]
+        kind = str(link.get("target_kind") or "demat")
+        inst_id = link.get("instrument_id")
         if broker not in accounts:
             raise IngestionError(
                 "The ledger archive is damaged: an account link names an unknown broker account."
             )
-        if broker in seen_links:
+        if kind == "demat":
+            if broker in seen_links:
+                raise IngestionError(
+                    "The ledger archive is damaged: a broker account has more than one link."
+                )
+            seen_links.add(broker)
+        if kind in ("folio", "separate"):
+            if target is None and kind == "folio":
+                raise IngestionError(
+                    "The ledger archive is damaged: a folio link must name a fund folio account."
+                )
+            if target is not None and kind == "separate":
+                raise IngestionError(
+                    "The ledger archive is damaged: a separate-units answer must not name a folio account."
+                )
+            if inst_id is None:
+                raise IngestionError(
+                    "The ledger archive is damaged: a folio link or separate-units answer must name its mutual fund instrument."
+                )
+            if (broker, inst_id) in seen_fund_links:
+                raise IngestionError(
+                    "The ledger archive is damaged: a broker account links the same fund twice (a folio or separate-units answer)."
+                )
+            seen_fund_links.add((broker, inst_id))
+            if inst_id not in instruments or str(instrument_rows[inst_id]["kind"]) != "mutual_fund":
+                raise IngestionError(
+                    "The ledger archive is damaged: a folio link or separate-units answer must name a mutual fund instrument."
+                )
+        elif kind == "demat" and inst_id is not None:
             raise IngestionError(
-                "The ledger archive is damaged: a broker account has more than one link."
+                "The ledger archive is damaged: a demat link must not name an instrument."
             )
-        seen_links.add(broker)
+        elif kind != "demat":
+            raise IngestionError(
+                "The ledger archive is damaged: unknown account link kind."
+            )
         b_row = account_rows[broker]
         if account_role_of_fields(b_row["kind"], b_row["institution"], b_row["external_id"]) != "broker":
             raise IngestionError(
@@ -1337,22 +1401,34 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an account link names a superseded or inactive account."
             )
-        if demat is None:
+        if target is None:
+            if kind == "folio":
+                raise IngestionError(
+                    "The ledger archive is damaged: a folio link must name a fund folio account."
+                )
             if not b_row["owner_pan"]:
                 raise IngestionError(
                     "The ledger archive is damaged: an account link must join accounts of the same holder."
                 )
             continue
-        if demat not in accounts:
+        if target not in accounts:
             raise IngestionError(
-                "The ledger archive is damaged: an account link names an unknown demat account."
+                "The ledger archive is damaged: an account link names an unknown demat or fund folio account."
             )
-        d_row = account_rows[demat]
-        if account_role_of_fields(d_row["kind"], d_row["institution"], d_row["external_id"]) != "demat":
+        d_row = account_rows[target]
+        target_role = account_role_of_fields(
+            d_row["kind"], d_row["institution"], d_row["external_id"]
+        )
+        if kind == "folio":
+            if target_role not in ("numbered_folio", "unnumbered_folio"):
+                raise IngestionError(
+                    "The ledger archive is damaged: a fund folio link must point to a fund folio account."
+                )
+        elif target_role != "demat":
             raise IngestionError(
                 "The ledger archive is damaged: an account link must point to a demat account."
             )
-        if broker == demat:
+        if broker == target:
             raise IngestionError(
                 "The ledger archive is damaged: an account link joins an account to itself."
             )
@@ -1381,6 +1457,35 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: a reversal names an unknown related_event_id."
             )
+        raw_detail = ev.get("detail")
+        try:
+            detail_obj = (
+                raw_detail
+                if isinstance(raw_detail, dict)
+                else json.loads(str(raw_detail or "{}"))
+            )
+        except (TypeError, ValueError):
+            detail_obj = {}
+        if isinstance(detail_obj, dict):
+            for key in ("_row_index", "row_index"):
+                if key in detail_obj:
+                    val = detail_obj[key]
+                    ok = False
+                    if isinstance(val, int) and not isinstance(val, bool):
+                        ok = 0 <= val <= 10_000_000
+                    elif isinstance(val, str):
+                        text = val.strip()
+                        ok = (
+                            bool(text)
+                            and text.isascii()
+                            and text.isdigit()
+                            and len(text) <= 9
+                            and int(text) <= 10_000_000
+                        )
+                    if not ok:
+                        raise IngestionError(
+                            "The ledger archive is damaged: a row index must be digits."
+                        )
     for row in tables["skipped_conflicts"]:
         if row["import_file_id"] not in import_files:
             raise IngestionError(
@@ -1959,14 +2064,14 @@ def commit_ledger_export(
                         "UPDATE accounts SET superseded_by = ? WHERE id = ?",
                         (row["superseded_by"], row["id"]),
                     )
+            instruments_rows = [dict(r) for r in tables["instruments"]]
+            _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], instruments_rows)
             _insert_rows(
                 conn,
                 "account_links",
                 TABLE_COLUMNS["account_links.csv"],
                 tables["account_links"],
             )
-            instruments_rows = [dict(r) for r in tables["instruments"]]
-            _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], instruments_rows)
             _insert_rows(conn, "import_files", TABLE_COLUMNS["import_files.csv"], tables["import_files"])
             _insert_rows(
                 conn,

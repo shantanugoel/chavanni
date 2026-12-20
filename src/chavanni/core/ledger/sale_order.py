@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from chavanni.core.ledger.models import ZERO, ClosedLotMatch, CorporateAction, Ledger, OpenLot
-from chavanni.core.ledger.moves import lot_order_key, lot_queue_date
+from chavanni.core.ledger.moves import lot_order_key
 from chavanni.core.ledger.quality import (
     UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
     UNKNOWN_ORDER_NOTE,
@@ -202,10 +202,10 @@ def _part(lot: OpenLot, units: Decimal) -> OpenLot:
 
 
 def _comes_first(lot: OpenLot, own: OpenLot) -> bool:
-    """Whether another account's lot leaves before an own one; on one day `own` goes first."""
-    if lot.fifo_key and own.fifo_key:
-        return lot_order_key(lot) < lot_order_key(own)  # e.g. both came through one merger
-    return lot_queue_date(lot) < lot_queue_date(own)
+    """Whether another account's lot leaves before an own one; on a tie `own` goes first."""
+    from chavanni.core.ledger.moves import lot_sell_order_key
+
+    return lot_sell_order_key(lot, own.account_id) < lot_sell_order_key(own, own.account_id)
 
 
 def put_oldest_first(
@@ -264,9 +264,7 @@ def put_oldest_first(
     own.extendleft(reversed(front))
     if returned:
         other = deque([*other, *returned])
-        # Ordinary purchases of one day stay as they are: row numbers depend on the import order.
-        moved = any(lot.fifo_key for lot in other)
-        other = deque(sorted(other, key=lot_order_key if moved else lot_queue_date))
+        other = deque(sorted(other, key=lot_order_key))
     return own, other
 
 

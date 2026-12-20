@@ -1576,6 +1576,7 @@ def edit_event(
         )
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
+    new_detail.pop("_order_key", None)
     new_detail.pop("save_key", None)
     new_detail.pop("save_fingerprint", None)
     if save_key and save_fingerprint:
