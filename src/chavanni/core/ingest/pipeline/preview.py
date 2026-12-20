@@ -608,6 +608,8 @@ def preview_statement(
         return inst_row_cache[key]
 
     event_partners = parsed_event_partners(parsed.events)
+    same_day_conflict_cache: dict[tuple[object, ...], list[sqlite3.Row]] = {}
+    cross_source_conflict_cache: dict[tuple[object, ...], list[sqlite3.Row]] = {}
     used_conflict_ids: set[int] = set()
     linked_duplicate_rows: dict[int, int] = {}
     linked_group_rows_cache: dict[tuple[int, tuple[int, ...]], list[sqlite3.Row]] = {}
@@ -774,18 +776,47 @@ def preview_statement(
             linked_duplicate_rows[row_idx] = int(linked_dup["id"])
             used_conflict_ids.add(int(linked_dup["id"]))
             continue
-        own_rows = (
-            _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group)
-            if acc_id is not None
-            else []
-        )
-        other_rows = (
-            _cross_source_conflicts(
-                conn, eff_pan, int(inst_row["id"]), acc_id, ev, group_ids=inst_group
+        if acc_id is not None:
+            same_key = (
+                acc_id,
+                int(inst_row["id"]),
+                tuple(inst_group) if inst_group is not None else (),
+                ev.trade_date,
+                ev.event_type,
+                ev.dedup_key,
+                str((ev.detail or {}).get("trade_id") or "").strip(),
             )
-            if eff_pan
-            else []
-        )
+            own_rows = same_day_conflict_cache.get(same_key)
+            if own_rows is None:
+                own_rows = _same_day_conflicts(
+                    conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group
+                )
+                same_day_conflict_cache[same_key] = own_rows
+        else:
+            own_rows = []
+        if eff_pan:
+            cross_key = (
+                eff_pan,
+                int(inst_row["id"]),
+                tuple(inst_group) if inst_group is not None else (),
+                acc_id,
+                ev.trade_date,
+                ev.event_type,
+                abs(ev.quantity),
+                abs(ev.amount),
+                bool(
+                    ev.detail.get("opening_balance_only")
+                    or ev.detail.get("demat_opening_balance")
+                ),
+            )
+            other_rows = cross_source_conflict_cache.get(cross_key)
+            if other_rows is None:
+                other_rows = _cross_source_conflicts(
+                    conn, eff_pan, int(inst_row["id"]), acc_id, ev, group_ids=inst_group
+                )
+                cross_source_conflict_cache[cross_key] = other_rows
+        else:
+            other_rows = []
         if own_rows or other_rows:
             clash_rows[row_idx] = (own_rows, other_rows)
 

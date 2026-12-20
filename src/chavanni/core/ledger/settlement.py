@@ -417,7 +417,7 @@ def parse_trade_time_key(value: object) -> int | None:
     if ":" in text:
         try:
             dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
+        except (ValueError, OverflowError):
             dt = None
         if dt is not None and dt.tzinfo is not None:
             offset = dt.utcoffset()
@@ -425,7 +425,10 @@ def parse_trade_time_key(value: object) -> int | None:
                 dt = None
         if dt is not None:
             if dt.tzinfo is not None:
-                dt = dt.astimezone(_IST)
+                try:
+                    dt = dt.astimezone(_IST)
+                except (ValueError, OverflowError):
+                    return None
             return (
                 (dt.hour * 3600 + dt.minute * 60 + dt.second) * 1_000_000
                 + dt.microsecond

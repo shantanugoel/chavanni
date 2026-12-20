@@ -6,7 +6,7 @@ import dataclasses
 import heapq
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import date, timedelta
 from decimal import Decimal
@@ -514,47 +514,70 @@ def _best_conflict_assignment(
     and type. Maximises the number of matched file rows, then prefers same-date and nearest-date
     matches (and an own-account match on a tie), with stable content tie-breaking. Never depends
     on file row order or database id order except for truly identical stored rows.
+
+    Equal rows are solved together as capacities between groups, so a month of equal daily rows
+    is a small network instead of one shortest-path search per row. Groups contain only rows whose
+    edges have identical costs and candidate relations; the general grouped min-cost flow gives
+    the same matching (and the same deterministic row pairing) as solving every row separately.
     """
     reserved = {int(i) for i in reserved_ids}
-    candidates: dict[int, dict[int, tuple[sqlite3.Row, bool, int, tuple[object, ...]]]] = {}
-    events: dict[int, ParsedEvent] = {}
-    total_edges = 0
-    for row_idx, ev, own_rows, other_rows in entries:
-        found: dict[int, tuple[sqlite3.Row, bool, int, tuple[object, ...]]] = {}
-        events[row_idx] = ev
-        for own_flag, rows in ((True, own_rows), (False, other_rows)):
-            for row in rows:
-                sid = int(row["id"])
-                if sid in reserved:
-                    continue
-                if "trade_date" in set(row.keys()):
-                    try:
-                        day = date.fromisoformat(str(row["trade_date"]))
-                        dist = abs((day - ev.trade_date).days)
-                    except ValueError:
-                        dist = 3
-                else:
-                    dist = 0 if own_flag else 3
-                stable = _conflict_row_stable_key(row)
-                current = found.get(sid)
-                edge = (row, own_flag, dist, stable)
-                if current is None or (dist, not own_flag, stable) < (
-                    current[2],
-                    not current[1],
-                    current[3],
-                ):
-                    found[sid] = edge
-        if found:
-            candidates[row_idx] = found
-            events[row_idx] = ev
-            total_edges += len(found)
-    if not candidates:
+    if not entries:
         return {}
-    # Deterministic left/right ordering, then min-cost max-cardinality bipartite matching.
-    def left_key(row_idx: int) -> tuple[object, ...]:
-        ev = events[row_idx]
+
+    right_meta: dict[int, tuple] = {}
+    right_rows: dict[int, sqlite3.Row] = {}
+
+    def right_info(row: sqlite3.Row) -> tuple[int, tuple]:
+        sid = int(row["id"])
+        meta = right_meta.get(sid)
+        if meta is not None:
+            return sid, meta
+        keys = set(row.keys())
+
+        def text(name: str) -> str:
+            if name not in keys:
+                return ""
+            value = row[name]
+            return "" if value is None else str(value)
+
+        date_text = text("trade_date")
+        has_date = "trade_date" in keys
+        day = None
+        if has_date:
+            try:
+                day = date.fromisoformat(date_text)
+            except ValueError:
+                day = None
         try:
-            detail_text = json.dumps(ev.detail, sort_keys=True, separators=(",", ":"), default=str)
+            qty_abs: Decimal | None = abs(Decimal(text("quantity")))
+        except Exception:  # noqa: BLE001
+            qty_abs = None
+        detail_raw = text("detail")
+        try:
+            detail = json.loads(detail_raw or "{}")
+        except (TypeError, ValueError):
+            detail = {}
+        trade_id = (
+            str(detail.get("trade_id") or "").strip() if isinstance(detail, dict) else ""
+        )
+        stable = _conflict_row_stable_key(row)
+        meta = (
+            text("event_type"),
+            day,
+            has_date,
+            qty_abs,
+            trade_id,
+            stable,
+        )
+        right_meta[sid] = meta
+        right_rows[sid] = row
+        return sid, meta
+
+    def left_key_of(row_idx: int, ev: ParsedEvent) -> tuple[object, ...]:
+        try:
+            detail_text = json.dumps(
+                ev.detail, sort_keys=True, separators=(",", ":"), default=str
+            )
         except (TypeError, ValueError):
             detail_text = str(ev.detail)
         return (
@@ -572,25 +595,176 @@ def _best_conflict_assignment(
             row_idx,
         )
 
-    left_ids = sorted(candidates, key=left_key)
-    right_rows: dict[int, sqlite3.Row] = {}
-    for row_idx in left_ids:
-        for sid, (row, _own, _dist, _stable) in candidates[row_idx].items():
-            right_rows[sid] = row
-    # Components keep the flow tiny for the usual one-to-two row conflicts.
-    adjacency: dict[tuple[str, int], set[tuple[str, int]]] = {}
-    for row_idx in left_ids:
-        node = ("l", row_idx)
-        adjacency.setdefault(node, set())
-        for sid in candidates[row_idx]:
-            right_node = ("r", sid)
-            adjacency[node].add(right_node)
-            adjacency.setdefault(right_node, set()).add(node)
-    seen: set[tuple[str, int]] = set()
-    result: dict[int, tuple[sqlite3.Row, bool]] = {}
+    # Very small inputs keep one node per row, which is exactly the old solver's node order and
+    # path choices. Larger inputs group identical rows and solve capacities, which is much faster
+    # for many equal rows while giving the same optimal matching.
+    group_rows = len(entries) > 64
+    # Group identical file rows before touching their candidate lists. Preview caches each
+    # candidate list by row signature, so equal rows share the same list objects.
+    groups_map: dict[tuple[object, ...], dict[str, object]] = {}
+    for row_idx, ev, own_rows, other_rows in entries:
+        if not own_rows and not other_rows:
+            continue
+        trade_id = str((ev.detail or {}).get("trade_id") or "").strip()
+        group_key = (
+            ev.trade_date,
+            ev.event_type,
+            abs(ev.quantity),
+            trade_id,
+            id(own_rows) if own_rows else 0,
+            id(other_rows) if other_rows else 0,
+            row_idx if not group_rows else 0,
+        )
+        rec = groups_map.get(group_key)
+        if rec is None:
+            rec = {
+                "own": own_rows,
+                "other": other_rows,
+                "items": [],
+                "key": group_key,
+            }
+            groups_map[group_key] = rec
+        rec["items"].append((row_idx, ev, left_key_of(row_idx, ev)))
+
+    active_groups: list[dict[str, object]] = []
+    total_edges = 0
+    for rec in groups_map.values():
+        items = rec["items"]
+        ev = items[0][1]  # type: ignore[index]
+        own_rows = rec["own"]
+        other_rows = rec["other"]
+        found: dict[int, tuple[sqlite3.Row, bool, int, tuple[int, int, int, int, int]]] = {}
+        left_tid = str((ev.detail or {}).get("trade_id") or "").strip()
+        for own_flag, rows in ((True, own_rows), (False, other_rows)):
+            for row in rows:  # type: ignore[union-attr]
+                sid, meta = right_info(row)
+                if sid in reserved:
+                    continue
+                right_type, day, has_date, qty_abs, right_tid, stable = meta
+                if has_date:
+                    dist = abs((day - ev.trade_date).days) if day is not None else 3
+                else:
+                    dist = 0 if own_flag else 3
+                current = found.get(sid)
+                if current is not None:
+                    cur_row, cur_own, cur_dist, _cur_attr = current
+                    if not (dist, not own_flag, stable) < (
+                        cur_dist,
+                        not cur_own,
+                        right_meta[sid][5],
+                    ):
+                        continue
+                source_rank = 0 if own_flag else 1
+                units_rank = 0 if qty_abs is None or qty_abs == abs(ev.quantity) else 1
+                type_rank = 0 if right_type == ev.event_type else 1
+                trade_rank = 0 if (left_tid and right_tid and left_tid == right_tid) else 1
+                found[sid] = (
+                    row,
+                    own_flag,
+                    dist,
+                    (dist, source_rank, units_rank, type_rank, trade_rank),
+                )
+        if not found:
+            continue
+        count = len(items)  # type: ignore[arg-type]
+        total_edges += len(found) * count
+        min_left_key = min(item[2] for item in items)  # type: ignore[union-attr]
+        active_groups.append(
+            {
+                "items": items,
+                "found": found,
+                "count": count,
+                "min_left_key": min_left_key,
+            }
+        )
+    if not active_groups:
+        return {}
+    active_groups.sort(key=lambda rec: rec["min_left_key"])  # type: ignore[arg-type,return-value]
+    for lg_idx, rec in enumerate(active_groups):
+        rec["index"] = lg_idx
+
+    # Group stored rows that have identical candidate relations and edge costs to every file
+    # group. Different ids/details can share a group; the stable key is used when pairing back.
+    right_incidence: dict[int, list[tuple[int, tuple[int, int, int, int, int]]]] = defaultdict(list)
+    for rec in active_groups:
+        lg_idx = rec["index"]
+        for sid, (_row, _own, _dist, attr) in rec["found"].items():  # type: ignore[union-attr]
+            right_incidence[sid].append((lg_idx, attr))
+    right_groups: list[dict[str, object]] = []
+    if group_rows:
+        right_groups_map: dict[tuple[object, ...], list[int]] = {}
+        for sid, inc in right_incidence.items():
+            inc.sort(key=lambda pair: pair[0])
+            signature = tuple(inc)
+            meta = right_meta[sid]
+            rkey = (signature, meta[5][:9])
+            right_groups_map.setdefault(rkey, []).append(sid)
+        for sids in right_groups_map.values():
+            sids.sort(key=lambda sid: right_meta[sid][5])
+            right_groups.append(
+                {
+                    "sids": sids,
+                    "count": len(sids),
+                    "min_stable": min(right_meta[sid][5] for sid in sids),
+                }
+            )
+    else:
+        for sid in right_incidence:
+            right_groups.append(
+                {
+                    "sids": [sid],
+                    "count": 1,
+                    "min_stable": right_meta[sid][5],
+                }
+            )
+    right_groups.sort(key=lambda rec: rec["min_stable"])  # type: ignore[arg-type,return-value]
+    for rg_idx, rec in enumerate(right_groups):
+        rec["index"] = rg_idx
+    sid_to_rg = {
+        sid: int(rec["index"]) for rec in right_groups for sid in rec["sids"]  # type: ignore[union-attr]
+    }
+
     tie_base = max(1, 15 * max(1, total_edges) + 1)
     card_base = max(1, (2 * max(1, total_edges) * tie_base) + 1)
-    for start in sorted(adjacency, key=lambda n: (n[0], n[1])):
+
+    edges_by_left: dict[int, list[tuple[int, int, tuple[object, ...], bool]]] = {}
+    left_neighbors: dict[int, set[int]] = defaultdict(set)
+    right_neighbors: dict[int, set[int]] = defaultdict(set)
+    for rec in active_groups:
+        lg_idx = int(rec["index"])
+        by_rg: dict[int, tuple[tuple[int, int, int, int, int], bool]] = {}
+        for sid, (_row, own, _dist, attr) in rec["found"].items():  # type: ignore[union-attr]
+            rg_idx = sid_to_rg[sid]
+            prev_edge = by_rg.get(rg_idx)
+            if prev_edge is None:
+                by_rg[rg_idx] = (attr, own)
+        edges: list[tuple[int, int, tuple[object, ...], bool]] = []
+        for rg_idx, (attr, own) in by_rg.items():
+            dist, source_rank, units_rank, type_rank, trade_rank = attr
+            tie = (
+                (((source_rank * 2 + units_rank) * 2 + type_rank) * 2) + trade_rank
+            )
+            same_date_cost = 0 if dist == 0 else card_base
+            cost = same_date_cost + dist * tie_base + tie
+            priority = (dist, right_groups[rg_idx]["min_stable"])
+            edges.append((rg_idx, cost, priority, own))
+            left_neighbors[lg_idx].add(rg_idx)
+            right_neighbors[rg_idx].add(lg_idx)
+        edges.sort(key=lambda item: (item[2], item[0]))
+        edges_by_left[lg_idx] = edges
+
+    # Components keep each flow graph small.
+    adjacency: dict[tuple[str, int], set[tuple[str, int]]] = {}
+    for lg_idx, rgs in left_neighbors.items():
+        node = ("l", lg_idx)
+        adjacency.setdefault(node, set())
+        for rg_idx in rgs:
+            rnode = ("r", rg_idx)
+            adjacency[node].add(rnode)
+            adjacency.setdefault(rnode, set()).add(node)
+    seen: set[tuple[str, int]] = set()
+    result: dict[int, tuple[sqlite3.Row, bool]] = {}
+    for start in sorted(adjacency, key=lambda node: (node[0], node[1])):
         if start in seen:
             continue
         stack = [start]
@@ -603,66 +777,39 @@ def _best_conflict_assignment(
                 if nxt not in seen:
                     seen.add(nxt)
                     stack.append(nxt)
-        comp_left = sorted((n for n in comp if n[0] == "l"), key=lambda n: left_key(n[1]))
-        comp_right = sorted(
-            (n for n in comp if n[0] == "r"),
-            key=lambda n: _conflict_row_stable_key(right_rows[n[1]]),
-        )
+        comp_left = sorted(n[1] for n in comp if n[0] == "l")
+        comp_right = sorted(n[1] for n in comp if n[0] == "r")
         if not comp_left or not comp_right:
             continue
-        # Edges and costs.
-        left_pos = {row_idx: i + 1 for i, (_tag, row_idx) in enumerate(comp_left)}
-        right_pos = {sid: len(comp_left) + i + 1 for i, (_tag, sid) in enumerate(comp_right)}
+        left_pos = {lg: i + 1 for i, lg in enumerate(comp_left)}
+        right_pos = {rg: len(comp_left) + i + 1 for i, rg in enumerate(comp_right)}
         node_count = len(comp_left) + len(comp_right) + 2
         source, sink = 0, node_count - 1
         graph: list[list[list[int]]] = [[] for _ in range(node_count)]
 
-        def add_edge(u: int, v: int, cap: int, cost: int, _graph=graph) -> list[int]:
+        def add_edge(
+            u: int, v: int, cap: int, cost: int, _graph=graph
+        ) -> list[int]:
             forward = [v, len(_graph[v]), cap, cost]
             backward = [u, len(_graph[u]), 0, -cost]
             _graph[u].append(forward)
             _graph[v].append(backward)
             return forward
 
-        for row_idx in (n[1] for n in comp_left):
-            add_edge(source, left_pos[row_idx], 1, 0)
-        for sid in (n[1] for n in comp_right):
-            add_edge(right_pos[sid], sink, 1, 0)
-        edge_refs: list[tuple[int, int, int, list[int]]] = []
-        for row_idx in (n[1] for n in comp_left):
-            ev = events[row_idx]
-            for sid, (row, own_flag, dist, _stable) in sorted(
-                candidates[row_idx].items(),
-                key=lambda item: (
-                    item[1][2],
-                    _conflict_row_stable_key(item[1][0]),
-                ),
-            ):
-                if sid not in right_pos:
+        for lg in comp_left:
+            add_edge(source, left_pos[lg], int(active_groups[lg]["count"]), 0)
+        for rg in comp_right:
+            add_edge(right_pos[rg], sink, int(right_groups[rg]["count"]), 0)
+        edge_refs: list[tuple[int, int, int, list[int], bool]] = []
+        for lg in comp_left:
+            for rg_idx, cost, _priority, own in edges_by_left[lg]:
+                if rg_idx not in right_pos:
                     continue
-                source_rank = 0 if own_flag else 1
-                try:
-                    units = abs(Decimal(str(row["quantity"])))
-                except Exception:  # noqa: BLE001
-                    units = abs(ev.quantity)
-                units_rank = 0 if units == abs(ev.quantity) else 1
-                type_rank = 0 if str(row["event_type"]) == ev.event_type else 1
-                ev_tid = str((ev.detail or {}).get("trade_id") or "").strip()
-                try:
-                    row_detail = json.loads(str(row["detail"] or "{}"))
-                except (TypeError, ValueError):
-                    row_detail = {}
-                row_tid = (
-                    str(row_detail.get("trade_id") or "").strip()
-                    if isinstance(row_detail, dict)
-                    else ""
+                cap = min(
+                    int(active_groups[lg]["count"]), int(right_groups[rg_idx]["count"])
                 )
-                trade_rank = 0 if (ev_tid and row_tid and ev_tid == row_tid) else 1
-                tie = (((source_rank * 2 + units_rank) * 2 + type_rank) * 2) + trade_rank
-                same_date_cost = 0 if dist == 0 else card_base
-                cost = same_date_cost + dist * tie_base + tie
-                edge = add_edge(left_pos[row_idx], right_pos[sid], 1, cost)
-                edge_refs.append((row_idx, sid, 1, edge))
+                edge = add_edge(left_pos[lg], right_pos[rg_idx], cap, cost)
+                edge_refs.append((lg, rg_idx, cap, edge, own))
         potential = [0] * node_count
         inf = 10**18
         while True:
@@ -676,7 +823,7 @@ def _best_conflict_assignment(
                 if d != dist_arr[u]:
                     continue
                 for edge in graph[u]:
-                    v, rev, cap, cost = edge
+                    v, _rev, cap, cost = edge
                     if cap <= 0:
                         continue
                     nd = d + cost + potential[u] - potential[v]
@@ -690,19 +837,131 @@ def _best_conflict_assignment(
             for i in range(node_count):
                 if dist_arr[i] < inf:
                     potential[i] += dist_arr[i]
-            v = sink
-            while v != source:
-                u = prev_node[v]
-                edge = prev_edge[v]
-                assert edge is not None
-                edge[2] -= 1
-                graph[v][edge[1]][2] += 1
-                v = u
-        for row_idx, sid, _orig_cap, edge in edge_refs:
-            if edge[2] == 0:
-                row, own_flag, _dist, _stable = candidates[row_idx][sid]
-                result[row_idx] = (row, own_flag)
-        # Any leftover edge may be a matched left row already recorded once; set only once.
+            if not group_rows:
+                aug = inf
+                v = sink
+                while v != source:
+                    edge = prev_edge[v]
+                    assert edge is not None
+                    if edge[2] < aug:
+                        aug = edge[2]
+                    v = prev_node[v]
+                v = sink
+                while v != source:
+                    u = prev_node[v]
+                    edge = prev_edge[v]
+                    assert edge is not None
+                    edge[2] -= aug
+                    graph[v][edge[1]][2] += aug
+                    v = u
+                continue
+            # Grouped networks send a blocking flow through every zero-reduced-cost shortest
+            # path of this distance level before running Dijkstra again.
+            while True:
+                level = [-1] * node_count
+                level[source] = 0
+                queue = [source]
+                for u in queue:
+                    for edge in graph[u]:
+                        v = edge[0]
+                        if (
+                            edge[2] > 0
+                            and level[v] < 0
+                            and edge[3] + potential[u] - potential[v] == 0
+                        ):
+                            level[v] = level[u] + 1
+                            queue.append(v)
+                if level[sink] < 0:
+                    break
+                it = [0] * node_count
+                while True:
+                    nodes = [source]
+                    path: list[list[int]] = []
+                    pushed = 0
+                    while nodes:
+                        u = nodes[-1]
+                        if u == sink:
+                            aug = inf
+                            for edge in path:
+                                if edge[2] < aug:
+                                    aug = edge[2]
+                            for edge in path:
+                                edge[2] -= aug
+                                graph[edge[0]][edge[1]][2] += aug
+                            pushed = aug
+                            break
+                        advanced = False
+                        while it[u] < len(graph[u]):
+                            edge = graph[u][it[u]]
+                            v = edge[0]
+                            if (
+                                edge[2] > 0
+                                and level[v] == level[u] + 1
+                                and edge[3] + potential[u] - potential[v] == 0
+                            ):
+                                path.append(edge)
+                                nodes.append(v)
+                                advanced = True
+                                break
+                            it[u] += 1
+                        if advanced:
+                            continue
+                        nodes.pop()
+                        if nodes:
+                            path.pop()
+                            it[nodes[-1]] += 1
+                    if pushed == 0:
+                        break
+
+        flow: dict[int, dict[int, int]] = defaultdict(dict)
+        edge_own: dict[tuple[int, int], bool] = {}
+        for lg, rg_idx, orig_cap, edge, own in edge_refs:
+            used = orig_cap - edge[2]
+            if used > 0:
+                flow[lg][rg_idx] = used
+                edge_own[(lg, rg_idx)] = own
+        # Which actual rows are matched: within identical groups the lexicographically first
+        # rows in the old solver's order (left rows by left_key, right rows by stable key).
+        # Pair each group's matched left rows with its right-group flow units in edge-cost order,
+        # then give each right group's rows, by stable key, to its cheapest / earliest consumers.
+        cost_by_edge: dict[tuple[int, int], int] = {}
+        for lg, rgs in edges_by_left.items():
+            for rg_idx, cost, _priority, _own in rgs:
+                cost_by_edge[(lg, rg_idx)] = cost
+        consumers: dict[int, list[tuple[int, tuple[object, ...], tuple[object, ...], int, bool]]] = defaultdict(list)
+        for lg in comp_left:
+            rec = active_groups[lg]
+            total_used = sum(flow.get(lg, {}).values())
+            if total_used <= 0:
+                continue
+            items = sorted(rec["items"], key=lambda item: item[2])  # type: ignore[arg-type,index]
+            units: list[tuple[int, int, bool]] = []
+            for rg_idx, used in flow[lg].items():
+                cost = cost_by_edge[(lg, rg_idx)]
+                own = edge_own[(lg, rg_idx)]
+                for _ in range(used):
+                    units.append((rg_idx, cost, own))
+            units.sort(
+                key=lambda unit: (
+                    unit[1],
+                    right_groups[unit[0]]["min_stable"],  # type: ignore[index]
+                    unit[0],
+                )
+            )
+            for (row_idx, _ev, lkey), (rg_idx, cost, own) in zip(
+                items[:total_used], units, strict=True
+            ):
+                consumers[rg_idx].append(
+                    (lg, lkey, (row_idx, cost, own), cost, own)
+                )
+        # Re-sort each right group's consumers and assign its sorted row ids.
+        for rg_idx, pairs in consumers.items():
+            sids = list(right_groups[rg_idx]["sids"])  # type: ignore[arg-type]
+            pairs.sort(key=lambda p: (p[3], p[1], p[0]))
+            for sid, (_lg, _lkey, (row_idx, _cost, own), _c2, _own2) in zip(
+                sids, pairs, strict=False
+            ):
+                result[row_idx] = (right_rows[sid], own)
     return result
 
 
