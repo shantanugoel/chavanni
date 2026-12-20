@@ -79,6 +79,51 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
           columns={uncoveredColumns}
           searchPlaceholder="Search uncovered holdings, reasons, or disclosure month…"
           numericColumnIds={["value"]}
+          renderCards={(rows) => (
+            <div className="space-y-2" data-testid="uncovered-holdings-cards">
+              {rows.length === 0 ? (
+                <div className="cv-card p-4 text-center text-[12px] text-[var(--cv-ink-muted)]">
+                  No matching records.
+                </div>
+              ) : (
+                rows.map((u) => (
+                  <article
+                    key={`${u.name}-${u.kind}-${u.isin ?? ""}`}
+                    className="cv-card p-3 space-y-1.5 text-[12px]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold break-words">{u.name}</div>
+                        <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)] break-all">
+                          {u.isin ?? "No ISIN"} · {u.kind}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right font-semibold">
+                        <Money value={u.value} privacy={privacy} decimals={2} />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--cv-ink-muted)]">
+                      <span>Class: <span className="text-[var(--cv-ink)]">{u.asset_class}</span></span>
+                      <span>
+                        Disclosure:{" "}
+                        <span className="font-mono-code text-[var(--cv-ink)]">
+                          {u.disclosure_month ?? "—"}
+                        </span>
+                      </span>
+                    </div>
+                    <div>
+                      <div className="font-semibold">{u.reason_label}</div>
+                      {u.reason_detail && (
+                        <div className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug break-words">
+                          {u.reason_detail}
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                ))
+              )}
+            </div>
+          )}
         />
       ) : (
         <div className="cv-card p-4 text-[12px] text-[var(--cv-ink-muted)]">

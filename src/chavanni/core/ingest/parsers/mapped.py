@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 from typing import Any
 
@@ -23,6 +23,7 @@ from chavanni.core.ingest.accounts import (
 )
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
+    MAX_FIELD_CHARS,
     IngestionError,
     ParsedAccount,
     ParsedEvent,
@@ -94,6 +95,20 @@ class MappingParseContext:
     conn: sqlite3.Connection | None = None
     mapping: Mapping[str, Any] | None = None
     saved_mapping: bool = False
+
+
+_CUT_MARK = " (text cut)"
+
+
+def _cut_cell(text: str) -> str:
+    if len(text) <= MAX_FIELD_CHARS:
+        return text
+    if _status_word_known(text):
+        # Only a known status word and blanks or punctuation, as after a stray quotation mark:
+        # it keeps its meaning.
+        return _norm_key(text)
+    # The mark keeps the start of a longer text from passing for a known word such as "Complete".
+    return text[: MAX_FIELD_CHARS - len(_CUT_MARK)] + _CUT_MARK
 
 
 class MappingQuestionsError(IngestionError):
@@ -180,6 +195,21 @@ def _evaluate(
     stt_col = col["stt"]
     txn_col = col["transaction_id"]
     account_col = col["account"]
+
+    # Names and codes are repeated in questions, messages and entries, so cut very long ones before
+    # anything uses them, also in columns without a meaning (an order status is read from those).
+    # A cut cell of a column with a meaning blocks the import below if its row is one to import.
+    cut_cells: dict[int, int] = {}
+    rows: list[RawRow] = []
+    for row in table.rows:
+        long_cols = [idx for idx, text in enumerate(row.cells) if len(text) > MAX_FIELD_CHARS]
+        if long_cols:
+            used = [idx for idx in long_cols if idx < len(fields) and fields[idx] != "ignore"]
+            if used:
+                cut_cells[row.row_number] = used[0]
+            row = replace(row, cells=[_cut_cell(text) for text in row.cells])
+        rows.append(row)
+    table = replace(table, rows=rows)
 
     # Required mappings.
     if date_col is None:
@@ -463,6 +493,13 @@ def _evaluate(
             if type_source is None:
                 continue
             active_rows.append((row, None, None, None))
+
+    for row, _ft, _q, _b in active_rows:
+        if row.row_number in cut_cells:
+            errors.add(
+                f"Row {row.row_number}, {columns[cut_cells[row.row_number]]}: the text has more "
+                f"than {MAX_FIELD_CHARS} characters."
+            )
 
     # Date order resolution uses rows that are not already left out.
     date_rows: list[RawRow] = []

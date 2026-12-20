@@ -125,7 +125,7 @@ def test_pre_april_2020_dividend_and_idcw_are_exempt_with_rules(tmp_path: Path) 
     _cfg, conn = _db(tmp_path)
     with write_tx(conn):
         acc = _account(conn, PAN_A)
-        stock = _instrument(conn, "equity", "Test Ltd", isin="INE111A01011")
+        stock = _instrument(conn, "equity", "Test Ltd", isin="INE111A01017")
         fund = _instrument(conn, "mutual_fund", "Test Equity Fund", isin="INF111A01012")
         _event(conn, acc, stock, "DIVIDEND", "2019-08-10", "5000.00")
         _event(conn, acc, fund, "DIVIDEND", "2019-09-15", "1250.50")
@@ -202,7 +202,7 @@ def test_115bbda_threshold_is_per_pan_exact_and_one_paisa_over(tmp_path: Path) -
     with write_tx(conn):
         acc_a = _account(conn, PAN_A, "ACC-A")
         acc_b = _account(conn, PAN_B, "ACC-B")
-        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01017")
         fund = _instrument(conn, "mutual_fund", "Debt Free Fund", isin="INF111A01012")
         # Exactly 10 lakh: fully exempt, not flagged.
         _event(conn, acc_a, stock, "DIVIDEND", "2019-05-01", "1000000.00")
@@ -272,7 +272,7 @@ def test_threshold_split_is_exact_across_events_and_bucket_filter(tmp_path: Path
     _cfg, conn = _db(tmp_path)
     with write_tx(conn):
         acc = _account(conn, PAN_A)
-        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01017")
         fund = _instrument(conn, "mutual_fund", "Equity Fund", isin="INF111A01012")
         # Chronological allocation: first event uses 6 lakh, second uses the remaining 4 lakh
         # and the 0.01 excess is taxable. Insert out of order to check sorting.
@@ -328,7 +328,7 @@ def test_income_api_csv_and_mcp_agree_on_exempt_and_threshold(tmp_path: Path, mo
     with write_tx(conn):
         acc_a = _account(conn, PAN_A, "ACC-A")
         acc_b = _account(conn, PAN_B, "ACC-B")
-        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01017")
         fund = _instrument(conn, "mutual_fund", "IDCW Fund", isin="INF111A01012")
         _event(conn, acc_a, stock, "DIVIDEND", "2019-05-01", "700000.00")
         _event(conn, acc_a, stock, "DIVIDEND", "2019-06-01", "300000.01")
@@ -417,7 +417,7 @@ def test_manual_edit_chavanni_csv_and_cas_import_all_feed_the_same_rule(
             "account_institution": "Manual",
             "account_external_id": "MAN-A",
             "kind": "equity",
-            "isin": "INE111A01011",
+            "isin": "INE111A01017",
             "ticker": "TESTCO",
             "name": "Test Company Ltd",
             "event_type": "DIVIDEND",
@@ -581,7 +581,7 @@ def test_year_picker_reaches_back_to_the_first_active_transaction(
     assert len(years()) == 5
     with write_tx(conn):
         acc = _account(conn, PAN_A)
-        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01017")
         _event(conn, acc, stock, "DIVIDEND", "2019-08-10", "5000")
         wrong = _event(conn, acc, stock, "DIVIDEND", "1999-01-05", "1")
     assert years()[-1] == "1998-99"
@@ -602,11 +602,11 @@ def test_year_picker_reaches_back_to_the_first_active_transaction(
     [
         # Manual entries and CSV rows store every instrument in INR, so only the ISIN tells.
         ("equity", "US0378331005", "INR", "Foreign Co", "IFOS", "1200000.00", "verified"),
-        ("equity", "INE111A01011", "USD", "Foreign Listing", "IFOS", "1200000.00", "verified"),
+        ("equity", "INE111A01017", "USD", "Foreign Listing", "IFOS", "1200000.00", "verified"),
         ("etf", "US78462F1030", "USD", "Foreign ETF", "IFOS", "1200000.00", "verified"),
         ("equity", None, "INR", "Unknown Co", "IFOS", "1200000.00", "not_verified"),
         ("mutual_fund", None, "INR", "Unknown Fund", "IFOS", "1200000.00", "not_verified"),
-        ("equity", "INE111A01011", "INR", "Company Ltd", "10(34) / 115BBDA", "200000.00", "not_verified"),
+        ("equity", "INE111A01017", "INR", "Company Ltd", "10(34) / 115BBDA", "200000.00", "not_verified"),
         ("equity", "IN9111A01011", "INR", "Company Ltd DVR", "10(34) / 115BBDA", "200000.00", "not_verified"),
         # An Indian ETF stored as equity is still a fund, so s.115BBDA doesn't apply to it.
         ("equity", "INF732E01037", "INR", "Nippon India ETF Liquid BeES", "10(35)", "0.00", "verified"),
@@ -638,7 +638,7 @@ def test_foreign_currency_dividend_event_is_taxable(tmp_path: Path) -> None:
     cfg, conn = _db(tmp_path)
     with write_tx(conn):
         acc = _account(conn, PAN_A)
-        inst = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        inst = _instrument(conn, "equity", "Company Ltd", isin="INE111A01017")
         eid = _event(conn, acc, inst, "DIVIDEND", "2018-09-12", "10000")
         row = dict(conn.execute("SELECT * FROM ledger_events WHERE id = ?", (eid,)).fetchone())
         row.update(id=eid + 1, currency="USD", dedup_key="usd")
@@ -671,7 +671,7 @@ def test_accounts_with_no_pan_get_no_extra_allowance(
 ) -> None:
     cfg, conn = _db(tmp_path)
     with write_tx(conn):
-        inst = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        inst = _instrument(conn, "equity", "Company Ltd", isin="INE111A01017")
         # The dividends with no PAN come first, so the order of dates must not matter.
         for i, amount in enumerate(no_pan):
             acc = _account(conn, PAN_A, f"NOPAN-{i}")

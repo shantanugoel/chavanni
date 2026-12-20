@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { ApiError } from "../lib/api";
+import { maskPanText } from "../lib/pan";
 import {
   PAN_PATTERN,
   batchMissingPoints,
@@ -514,7 +515,7 @@ export function useInboxImport({
     );
     setError(null);
     setCommitResult(null);
-    setStepText(`Reading ${target.fileName ?? target.file.name} & matching folios…`);
+    setStepText(`Reading ${maskPanText(target.fileName ?? target.file.name)} & matching folios…`);
     try {
       // The preview must be made with the PANs and links the commit will use: a changed account
       // name can bring back a choice from earlier or from another file, so ask again with those.
@@ -704,8 +705,8 @@ export function useInboxImport({
         const id = fileId(f);
         setStepText(
           files.length === 1
-            ? `Reading ${f.name} & matching folios…`
-            : `Previewing file ${i + 1} of ${files.length}: ${f.name}…`
+            ? `Reading ${maskPanText(f.name)} & matching folios…`
+            : `Previewing file ${i + 1} of ${files.length}: ${maskPanText(f.name)}…`
         );
         try {
           const fd = new FormData();
@@ -921,8 +922,8 @@ export function useInboxImport({
         }
         setStepText(
           commitTargets.length === 1
-            ? `Committing ${item.fileName ?? item.file.name}…`
-            : `Committing file ${committedFiles + failedCommits + 1} of ${commitTargets.length}: ${item.fileName ?? item.file.name}…`
+            ? `Committing ${maskPanText(item.fileName ?? item.file.name)}…`
+            : `Committing file ${committedFiles + failedCommits + 1} of ${commitTargets.length}: ${maskPanText(item.fileName ?? item.file.name)}…`
         );
         try {
           const res = await onCommit(

@@ -268,7 +268,7 @@ def test_pages_never_500_when_a_later_purchase_pushes_units_past_the_limit(world
                 "account_institution": "Example Broking",
                 "account_external_id": "A1",
                 "kind": "equity",
-                "isin": "INE000A01011",
+                "isin": "INE000A01012",
                 "name": "Alpha Ltd",
                 "event_type": "BUY",
                 "trade_date": "2021-04-01",

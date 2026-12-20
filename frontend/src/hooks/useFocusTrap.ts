@@ -9,6 +9,7 @@ interface TrapEntry {
   id: symbol;
   handler: TrapHandler;
   priority: number;
+  getRoot: () => HTMLElement | null;
 }
 
 // One stack for every open trap, so only the topmost panel or dialog handles Tab and Escape.
@@ -18,6 +19,12 @@ export function hasOpenFocusTrap(): boolean {
   return traps.length > 0;
 }
 
+/** The container of the topmost modal trap, if one is open; focus helpers must stay inside it. */
+export function getTopFocusTrapRoot(): HTMLElement | null {
+  const top = traps[traps.length - 1];
+  return top ? top.getRoot() : null;
+}
+
 function onWindowKey(e: KeyboardEvent): void {
   const top = traps[traps.length - 1];
   if (top) top.handler(e);
@@ -25,11 +32,12 @@ function onWindowKey(e: KeyboardEvent): void {
 
 function registerTrap(
   handler: TrapHandler,
-  priority: number
+  priority: number,
+  getRoot: () => HTMLElement | null
 ): { unregister: () => void; isTop: () => boolean } {
   const id = Symbol("focus-trap");
   if (traps.length === 0) window.addEventListener("keydown", onWindowKey);
-  const entry: TrapEntry = { id, handler, priority };
+  const entry: TrapEntry = { id, handler, priority, getRoot };
   // Higher-priority dialogs (command palette, shortcuts) stay above a panel that finishes
   // mounting later; equal priorities stack in the order they opened (latest on top).
   const at = traps.findIndex((t) => t.priority > priority);
@@ -107,8 +115,10 @@ export function useFocusTrap(
     const onKey = (e: KeyboardEvent) => {
       const root = containerRef.current;
       if (!root) return;
+      // A control that already moved focus deliberately (for example an Explain popover's link
+      // portal) must not be pulled back into the panel by the trap.
+      if (e.defaultPrevented) return;
       if (e.key === "Escape") {
-        if (e.defaultPrevented) return;
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
@@ -135,7 +145,7 @@ export function useFocusTrap(
         first.focus();
       }
     };
-    trap = registerTrap(onKey, priority);
+    trap = registerTrap(onKey, priority, () => containerRef.current);
     if (!nonModalRef.current) {
       // Wait for the dialog/panel to commit and any caller autofocus timer to settle.
       timer = window.setTimeout(() => {

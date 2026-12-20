@@ -50,7 +50,12 @@ from chavanni.core.ingest.pipeline.common import (
 from chavanni.core.ledger.quality import (
     plain_units,
 )
-from chavanni.core.log_redaction import redact_text, redact_text_keep_example
+from chavanni.core.log_redaction import (
+    mask_pans_in_filename,
+    mask_pans_in_filename_keep_example,
+    redact_text,
+    redact_text_keep_example,
+)
 from chavanni.core.permissions import (
     harden_permissions,
 )
@@ -182,10 +187,23 @@ def _public_key_for(internal: str | None) -> str | None:
     return _public_account_key(internal) if _private_account_key(internal) else internal
 
 
-def _preview_error(exc: BaseException) -> HTTPException:
+def _known_pans(conn) -> list[str]:
+    return [str(r["pan"]) for r in conn.execute("SELECT pan FROM pans ORDER BY rowid")]
+
+
+def _file_text(value: object, known_pans: list[str]) -> str:
+    return mask_pans_in_filename(value, known_pans)
+
+
+def _file_error_text(value: object, known_pans: list[str]) -> str:
+    return mask_pans_in_filename_keep_example(value, known_pans)
+
+
+def _preview_error(exc: BaseException, known_pans: list[str] | None = None) -> HTTPException:
+    known = known_pans or []
     if isinstance(exc, UnknownFileError):
         detail = exc.detail()
-        detail["message"] = redact_text_keep_example(str(detail.get("message") or ""))
+        detail["message"] = _file_error_text(str(detail.get("message") or ""), known)
         detail["columns"] = [redact_text(c) for c in detail.get("columns", [])]
         return HTTPException(status_code=400, detail=detail)
     if isinstance(exc, MappingQuestionsError):
@@ -193,8 +211,8 @@ def _preview_error(exc: BaseException) -> HTTPException:
             status_code=400,
             detail={
                 "code": "mapping_questions",
-                "message": redact_text_keep_example(str(exc)),
-                "missing": [redact_text_keep_example(m) for m in exc.missing],
+                "message": _file_error_text(str(exc), known),
+                "missing": [_file_error_text(m, known) for m in exc.missing],
             },
         )
     if isinstance(exc, OwnerConflictError):
@@ -202,10 +220,10 @@ def _preview_error(exc: BaseException) -> HTTPException:
             status_code=400,
             detail=OwnerConflictDto(
                 account_key=_public_key_for(exc.account_key),
-                message=redact_text_keep_example(str(exc)),
+                message=_file_error_text(str(exc), known),
             ).model_dump(),
         )
-    return HTTPException(status_code=400, detail=redact_text_keep_example(str(exc)))
+    return HTTPException(status_code=400, detail=_file_error_text(str(exc), known))
 
 
 def _public_group_key(group_key: str) -> str:
@@ -232,7 +250,9 @@ def _reread_dto(
     context: RereadContext,
     public_by_internal: dict[str, str],
     public_accounts: dict[str, str],
+    known_pans: list[str] | None = None,
 ) -> RereadPreviewDto:
+    known = known_pans or []
     answers = {
         public_by_internal[gkey]: action
         for gkey, action in context.depository_answers.items()
@@ -243,11 +263,11 @@ def _reread_dto(
         undo_decisions=[
             UndoDecisionDto(
                 import_file_id=d.import_file_id,
-                filename=d.filename,
-                instrument=d.instrument,
+                filename=_file_text(d.filename, known),
+                instrument=_file_text(d.instrument, known),
                 kind=d.kind,
-                what_was_done=d.what_was_done,
-                if_wrong=d.if_wrong,
+                what_was_done=_file_text(d.what_was_done, known),
+                if_wrong=_file_text(d.if_wrong, known),
             )
             for d in context.undo_decisions
         ],
@@ -284,8 +304,13 @@ def _reread_dto(
 
 
 def _cache_preview_response(
-    prev: ImportPreview, raw: bytes, request: Request, context: RereadContext | None = None
+    prev: ImportPreview,
+    raw: bytes,
+    request: Request,
+    context: RereadContext | None = None,
+    known_pans: list[str] | None = None,
 ) -> ImportPreviewResponse:
+    known = known_pans or []
     public_by_internal, _internal_by_public = _public_depository_group_keys(prev.depository_groups)
     public_accounts, _internal_accounts = _public_account_keys(list(prev.accounts))
     account_keys = set(public_accounts)
@@ -319,7 +344,7 @@ def _cache_preview_response(
     return ImportPreviewResponse(
         preview_token=token,
         file_sha256=prev.file_sha256,
-        filename=prev.filename,
+        filename=_file_text(prev.filename, known),
         source_kind=prev.source_kind,
         parser_version=prev.parser_version,
         already_imported=prev.already_imported,
@@ -419,11 +444,11 @@ def _cache_preview_response(
             )
             for r in prev.settled_depository
         ],
-        warnings=[redact_text(w) for w in prev.warnings],
+        warnings=[_file_text(w, known) for w in prev.warnings],
         used_saved_mapping=prev.used_saved_mapping,
         column_mapping=prev.column_mapping,
         reread=(
-            _reread_dto(prev, context, public_by_internal, public_accounts)
+            _reread_dto(prev, context, public_by_internal, public_accounts, known)
             if context is not None
             else None
         ),
@@ -481,8 +506,8 @@ def api_import_preview(
                 'Use "Match the columns yourself" in the Inbox to answer them.'
             )
             raise HTTPException(status_code=400, detail=detail) from exc
-        raise _preview_error(exc) from exc
-    return _cache_preview_response(prev, raw, request)
+        raise _preview_error(exc, _known_pans(conn)) from exc
+    return _cache_preview_response(prev, raw, request, known_pans=_known_pans(conn))
 
 
 @router.post(
@@ -517,7 +542,7 @@ def api_mapping_plan(
             mapping=parsed_mapping or None,
         )
     except (IngestionError, ValueError) as exc:
-        raise _preview_error(exc) from exc
+        raise _preview_error(exc, _known_pans(conn)) from exc
     return ColumnMappingPlanDto(**plan)
 
 
@@ -586,8 +611,8 @@ def api_reread_import(
             use_saved_choices=use_saved_choices,
         )
     except (IngestionError, ValueError) as exc:
-        raise _preview_error(exc) from exc
-    return _cache_preview_response(prev, raw, request, context)
+        raise _preview_error(exc, _known_pans(conn)) from exc
+    return _cache_preview_response(prev, raw, request, context, known_pans=_known_pans(conn))
 
 
 @router.post("/api/imports/commit", response_model=ImportCommitResponse, tags=["imports"])
@@ -676,13 +701,17 @@ def api_import_commit(
         raise HTTPException(
             status_code=400,
             detail={
-                "message": redact_text_keep_example(str(exc)),
-                "missing": [redact_text_keep_example(m) for m in exc.missing],
+                "message": _file_error_text(str(exc), _known_pans(conn)),
+                "missing": [
+                    _file_error_text(m, _known_pans(conn))
+                    for m in exc.missing
+                ],
             },
         ) from exc
     except IngestionError as exc:
         raise HTTPException(
-            status_code=400, detail=redact_text_keep_example(str(exc))
+            status_code=400,
+            detail=_file_error_text(str(exc), _known_pans(conn)),
         ) from exc
     # The raw statement was saved under the server's umask; make it private to this user.
     harden_permissions(cfg.imports_dir)
@@ -717,10 +746,11 @@ def list_imports(request: Request, conn: DbDep) -> list[ImportFileDto]:
         ORDER BY f.id DESC
         """
     ).fetchall()
+    known = _known_pans(conn)
     return [
         ImportFileDto(
             id=r["id"],
-            filename=r["filename"],
+            filename=_file_text(r["filename"], known),
             source_kind=r["source_kind"],
             parser_version=r["parser_version"],
             imported_at=r["imported_at"],
@@ -743,9 +773,11 @@ def api_reverse_import(
         res = reverse_import(conn, import_file_id)
     except IngestionError as exc:
         raise HTTPException(
-            status_code=400, detail=redact_text_keep_example(str(exc))
+            status_code=400,
+            detail=_file_error_text(str(exc), _known_pans(conn)),
         ) from exc
     schedule_price_refresh_if_needed(cfg, conn)
+    known = _known_pans(conn)
     return ReverseImportDto(
         import_file_id=import_file_id,
         reversed_events=res.reversed_events,
@@ -753,11 +785,11 @@ def api_reverse_import(
         decisions=[
             UndoDecisionDto(
                 import_file_id=d.import_file_id,
-                filename=d.filename,
-                instrument=d.instrument,
+                filename=_file_text(d.filename, known),
+                instrument=_file_text(d.instrument, known),
                 kind=d.kind,
-                what_was_done=d.what_was_done,
-                if_wrong=d.if_wrong,
+                what_was_done=_file_text(d.what_was_done, known),
+                if_wrong=_file_text(d.if_wrong, known),
             )
             for d in res.decisions
         ],

@@ -28,6 +28,19 @@ def valid_isin_format(value: str) -> bool:
     return bool(ISIN_RE.match(value))
 
 
+def valid_isin_check_digit(value: str) -> bool:
+    """True for a 12-character ISIN with a correct ISO 6166 (Luhn) check digit."""
+    code = (value or "").strip().upper()
+    if not valid_isin_format(code):
+        return False
+    digits = "".join(str(int(ch, 36)) for ch in code)
+    total = 0
+    for pos, ch in enumerate(reversed(digits)):
+        n = int(ch) * (2 if pos % 2 else 1)
+        total += n // 10 + n % 10
+    return total % 10 == 0
+
+
 @dataclass(frozen=True, slots=True)
 class LinkResolution:
     """Active links resolved once for a read: each stored id -> its surviving id and group."""

@@ -1087,7 +1087,7 @@ def test_concentration_alert_from_manual_pan_ticker_or_account_isin_is_dismissab
                 "pan": PAN,
                 "account_external_id": "ACCT-998877",
                 "kind": "equity",
-                "isin": "ACCT-998877",
+                "isin": "INE000A01012",
                 "ticker": "OTHER",
                 "name": "My Other Shares",
                 "event_type": "BUY",

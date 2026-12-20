@@ -23,6 +23,7 @@ from chavanni.core.permissions import (
 )
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.rate_limit import AuthRateLimits
+from chavanni.web.request_limits import RequestLimitsMiddleware
 from chavanni.web.routes import (
     analytics,
     auth,
@@ -192,9 +193,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             request.scope["path"] = "/mcp/"
         return await call_next(request)
 
+    # Authentication and body-size limits run before anything reads the body (#169); a forbidden
+    # PAN query is refused first, before authentication or routing, as before.
+    app.add_middleware(RequestLimitsMiddleware, config=cfg)
     app.add_middleware(RejectPanQueryMiddleware)
-    # Added last so it is outermost: every response gets the headers, including the static files
-    # and the mounted /mcp app.
+    # Added last so it is outermost: every response gets the headers, including the static files,
+    # the mounted /mcp app and refusals from the request-limits middleware.
     app.add_middleware(SecurityHeadersMiddleware, config=cfg)
 
     # --- Routers ---

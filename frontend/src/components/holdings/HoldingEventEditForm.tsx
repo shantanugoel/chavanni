@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import type { components } from "../../api/schema";
 import { ApiError, type Shortfall } from "../../lib/api";
 import {
@@ -11,6 +11,7 @@ import {
 } from "../../lib/eventEdit";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { editEventTypesForKind } from "../../lib/manualAccounts";
+import { makeSaveKey } from "../../lib/saveKey";
 
 const EDIT_EVENT_TYPES = [
   "OPENING_LOT",
@@ -68,6 +69,10 @@ export const HoldingEventEditForm: React.FC<{
   onEditEvent,
   setEditingEvId,
 }) => {
+  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
+  useEffect(() => {
+    setSaveKey(makeSaveKey());
+  }, [editingEvId]);
   if (editingEvId === null) return null;
   const original = detail.events.find((e) => e.id === editingEvId);
   const hint = original ? eventEditHint(eventFormValues(original), evDraft) : null;
@@ -80,10 +85,11 @@ export const HoldingEventEditForm: React.FC<{
                       setMutErr(null);
                       setEditShortfall(null);
                       const payload = original
-                        ? changedEventFields(eventFormValues(original), evDraft)
-                        : evDraft;
+                        ? { ...changedEventFields(eventFormValues(original), evDraft), save_key: saveKey }
+                        : { ...evDraft, save_key: saveKey };
                       try {
                         await onEditEvent(editingEvId, payload);
+                        setSaveKey(makeSaveKey());
                         setEditingEvId(null);
                       } catch (err) {
                         if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
@@ -259,8 +265,9 @@ export const HoldingEventEditForm: React.FC<{
                               ? {
                                   ...changedEventFields(eventFormValues(original), evDraft),
                                   confirm_shortfall: true,
+                                  save_key: saveKey,
                                 }
-                              : { ...evDraft, confirm_shortfall: true };
+                              : { ...evDraft, confirm_shortfall: true, save_key: saveKey };
                             await onEditEvent(editShortfall.eventId, payload);
                             setEditShortfall(null);
                             setEditingEvId(null);

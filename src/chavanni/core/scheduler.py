@@ -174,14 +174,14 @@ def cron_matches(expr: str, dt: datetime) -> bool:
 
 
 def next_run_ist(expr: str, after: datetime | None = None) -> datetime | None:
-    """Compute the next IST run datetime strictly after `after` (within 366 days)."""
+    """Compute the next IST run datetime strictly after `after` (within eight years)."""
     mins, hours, doms, dom_wild, months, dows, dow_wild = _compile_cron(expr)
     sorted_mins = sorted(mins)
     sorted_hours = sorted(hours)
 
     ref = (after or clock.now_ist()).astimezone(IST)
     cur = (ref.replace(second=0, microsecond=0)) + timedelta(minutes=1)
-    limit = cur + timedelta(days=366)
+    limit = cur + timedelta(days=8 * 366 + 2)
 
     while cur <= limit:
         if cur.month not in months:
@@ -348,6 +348,10 @@ def update_job_schedule(
     if spec is None:
         raise KeyError(f"Unknown scheduled job '{job_name}'.")
     norm_cron = validate_cron(cron)
+    if next_run_ist(norm_cron) is None:
+        raise ValueError(
+            "That schedule never runs (no matching date and time in the next eight years); choose another schedule."
+        )
     en_key, cron_key = scheduler_setting_keys(spec)
     set_app_settings(conn, {en_key: "true" if enabled else "false", cron_key: norm_cron})
     for row in get_job_schedules(conn):

@@ -10,10 +10,11 @@ status.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ import httpx
 
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
+from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.feeds.historical_equity import sync_historical_equity_prices
 from chavanni.core.feeds.historical_mf import sync_historical_mf_navs
@@ -187,6 +188,26 @@ def refresh_instruments(
     errors: dict[str, str] = {}
     errored_ids: set[int] = set()
 
+    def _record_feed_run(job_name: str, started_at: str, ok: bool, value: Any, error: str | None) -> None:
+        now = datetime.now(UTC).isoformat()
+        try:
+            with write_tx(conn):
+                if ok:
+                    summary = json.dumps(value if isinstance(value, dict) else {})
+                    conn.execute(
+                        "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
+                        "VALUES (?, 'ok', ?, ?, ?)",
+                        (job_name, started_at, now, summary),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO job_runs (job_name, status, started_at, finished_at, error, summary) "
+                        "VALUES (?, 'failed', ?, ?, ?, '{}')",
+                        (job_name, started_at, now, error or "Sync failed"),
+                    )
+        except Exception:
+            log.warning("Could not record feed run for %s", job_name, exc_info=True)
+
     def _run(key: str, fn: Any) -> tuple[bool, Any]:
         try:
             value = fn()
@@ -197,7 +218,9 @@ def refresh_instruments(
             return False, None
 
     if fund_candidates:
-        ok_nav, _ = _run("sync_nav", lambda: sync_amfi_nav(conn, http=http))
+        nav_started = datetime.now(UTC).isoformat()
+        ok_nav, nav_val = _run("sync_nav", lambda: sync_amfi_nav(conn, http=http))
+        _record_feed_run("sync-nav", nav_started, ok_nav, nav_val, errors.get("sync_nav"))
         if not ok_nav:
             errored_ids.update(fund_candidates)
         # AMFI may fill in an AMFI code from the ISIN; pass every fund candidate so a scheme
@@ -219,10 +242,12 @@ def refresh_instruments(
                 errored_ids.update(hist_errored)
 
     if eq_candidates:
-        ok_bhav, _ = _run(
+        bhav_started = datetime.now(UTC).isoformat()
+        ok_bhav, bhav_val = _run(
             "sync_bhavcopy",
             lambda: sync_nse_bhavcopy(conn, http=http, gap_fill_days=0),
         )
+        _record_feed_run("sync-bhavcopy", bhav_started, ok_bhav, bhav_val, errors.get("sync_bhavcopy"))
         if not ok_bhav:
             errored_ids.update(eq_candidates)
         # Bhavcopy matches by ISIN and can fill in the ticker; ask for history for those now having one.

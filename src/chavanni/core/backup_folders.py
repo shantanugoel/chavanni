@@ -180,28 +180,34 @@ def configure_second_backup_folder(
     now_id = installation_id(config)
     marker = marker_path(path)
     info = read_marker(path)
-    if marker.exists() or marker.is_symlink():
-        if info is None:
+    try:
+        if marker.exists() or marker.is_symlink():
+            if info is None:
+                if not confirm:
+                    raise SecondBackupConfirmRequired(
+                        f"{path} contains {MARKER_FILENAME}, but it is not a valid Chavanni marker. "
+                        "Confirm to mark this folder for this installation."
+                    )
+                write_marker(path, now_id)
+            elif info["installation_id"] != now_id:
+                if not confirm:
+                    raise SecondBackupConfirmRequired(
+                        f"{path} belongs to another Chavanni installation. Its copies will be kept. "
+                        "Choose 'Use this folder for this installation' to mark it for this installation."
+                    )
+                write_marker(path, now_id)
+        else:
             if not confirm:
                 raise SecondBackupConfirmRequired(
-                    f"{path} contains {MARKER_FILENAME}, but it is not a valid Chavanni marker. "
-                    "Confirm to mark this folder for this installation."
+                    f"{path} has no Chavanni marker. Confirm to mark this folder for this installation "
+                    f"(saving the setting again later also marks a new drive)."
                 )
             write_marker(path, now_id)
-        elif info["installation_id"] != now_id:
-            if not confirm:
-                raise SecondBackupConfirmRequired(
-                    f"{path} belongs to another Chavanni installation. Its copies will be kept. "
-                    "Choose 'Use this folder for this installation' to mark it for this installation."
-                )
-            write_marker(path, now_id)
-    else:
-        if not confirm:
-            raise SecondBackupConfirmRequired(
-                f"{path} has no Chavanni marker. Confirm to mark this folder for this installation "
-                f"(saving the setting again later also marks a new drive)."
-            )
-        write_marker(path, now_id)
+    except OSError as exc:
+        raise SecondBackupError(
+            f"Could not write the Chavanni marker file in {path}: {exc.strerror or exc}. "
+            "Check that the folder is writable."
+        ) from exc
     if _folder_on_same_drive(path, config):
         warning = (
             f"The second backup folder {path} is on the same disk/drive as the data folder, so one "

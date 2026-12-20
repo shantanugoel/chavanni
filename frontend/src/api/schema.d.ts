@@ -2331,6 +2331,11 @@ export interface components {
             /** Instrument Id */
             instrument_id: number;
             /**
+             * Save Key
+             * @description Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.
+             */
+            save_key?: string | null;
+            /**
              * Action Kind
              * @description SPLIT, BONUS, DEMERGER, MERGER or ISIN_CHANGE.
              */
@@ -2441,6 +2446,11 @@ export interface components {
             /** Instrument Id */
             instrument_id: number;
             /**
+             * Save Key
+             * @description Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.
+             */
+            save_key?: string | null;
+            /**
              * Action Kind
              * @description SPLIT, BONUS, DEMERGER, MERGER or ISIN_CHANGE.
              */
@@ -2525,6 +2535,11 @@ export interface components {
          * @description The editable values of a saved action. The kind and the instrument cannot change.
          */
         CorporateActionUpdateRequest: {
+            /**
+             * Save Key
+             * @description Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.
+             */
+            save_key?: string | null;
             /** Ex Date */
             ex_date: string;
             /** Record Date */
@@ -3050,6 +3065,11 @@ export interface components {
          *     or changing a BUY's trade date sets acquired_known true and drops any stale original_acq_date.
          */
         EventUpdateRequest: {
+            /**
+             * Save Key
+             * @description Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.
+             */
+            save_key?: string | null;
             /** Event Type */
             event_type?: string | null;
             /**
@@ -4523,6 +4543,11 @@ export interface components {
             /** Pan */
             pan: string;
             /**
+             * Save Key
+             * @description Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.
+             */
+            save_key?: string | null;
+            /**
              * Account Institution
              * @default
              */
@@ -4810,6 +4835,11 @@ export interface components {
         NpsChargeRequest: {
             /** Pan */
             pan: string;
+            /**
+             * Save Key
+             * @description Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.
+             */
+            save_key?: string | null;
             /** Account Id */
             account_id?: number | null;
             /** Pran */
@@ -4837,6 +4867,11 @@ export interface components {
         NpsContributionRequest: {
             /** Pan */
             pan: string;
+            /**
+             * Save Key
+             * @description Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.
+             */
+            save_key?: string | null;
             /** Account Id */
             account_id?: number | null;
             /** Pran */
@@ -4938,6 +4973,11 @@ export interface components {
         NpsSchemeChangeRequest: {
             /** Pan */
             pan: string;
+            /**
+             * Save Key
+             * @description Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.
+             */
+            save_key?: string | null;
             /** Account Id */
             account_id?: number | null;
             /** Pran */
@@ -7335,7 +7375,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                event_id: number;
+                event_id: string;
             };
             cookie?: never;
         };
@@ -7370,7 +7410,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                event_id: number;
+                event_id: string;
             };
             cookie?: never;
         };

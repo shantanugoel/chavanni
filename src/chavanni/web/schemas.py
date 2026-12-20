@@ -2282,6 +2282,10 @@ class ReverseImportDto(BaseModel):
 
 class ManualEventRequest(BaseModel):
     pan: str
+    save_key: str | None = Field(
+        default=None,
+        description="Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.",
+    )
     account_institution: str = ""
     account_external_id: str | None = None
     account_id: SqliteId | None = Field(
@@ -2374,6 +2378,10 @@ class SgbDetailsUpdateRequest(BaseModel):
 
 class CorporateActionRequest(BaseModel):
     instrument_id: SqliteId
+    save_key: str | None = Field(
+        default=None,
+        description="Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.",
+    )
     action_kind: str = Field(
         description="SPLIT, BONUS, DEMERGER, MERGER or ISIN_CHANGE."
     )
@@ -2436,6 +2444,10 @@ class CorporateActionPreviewRequest(CorporateActionRequest):
 
 class CorporateActionUpdateRequest(BaseModel):
     """The editable values of a saved action. The kind and the instrument cannot change."""
+    save_key: str | None = Field(
+        default=None,
+        description="Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.",
+    )
 
     ex_date: str
     record_date: str | None = None
@@ -2793,6 +2805,10 @@ class EventUpdateRequest(BaseModel):
     or changing a BUY's trade date sets acquired_known true and drops any stale original_acq_date.
     """
 
+    save_key: str | None = Field(
+        default=None,
+        description="Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.",
+    )
     event_type: str | None = None
     trade_date: str | None = Field(
         default=None, description="Strict YYYY-MM-DD, not after today in IST."
@@ -3065,6 +3081,10 @@ class NpsAccountDto(BaseModel):
 
 class NpsContributionRequest(BaseModel):
     pan: str
+    save_key: str | None = Field(
+        default=None,
+        description="Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.",
+    )
     account_id: SqliteId | None = None
     pran: str | None = None
     tier: str | None = None
@@ -3084,6 +3104,10 @@ class NpsContributionRequest(BaseModel):
 
 class NpsSchemeChangeRequest(BaseModel):
     pan: str
+    save_key: str | None = Field(
+        default=None,
+        description="Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.",
+    )
     account_id: SqliteId | None = None
     pran: str | None = None
     from_instrument_id: SqliteId
@@ -3110,6 +3134,10 @@ class NpsSchemeChangeRequest(BaseModel):
 
 class NpsChargeRequest(BaseModel):
     pan: str
+    save_key: str | None = Field(
+        default=None,
+        description="Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.",
+    )
     account_id: SqliteId | None = None
     pran: str | None = None
     instrument_id: SqliteId

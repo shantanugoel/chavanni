@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from casparser.exceptions import IncorrectPasswordError
 from fastapi.testclient import TestClient
-from mcp.server.mcpserver.exceptions import UnexpectedToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.analytics.lookthrough import _latest_month_rows, overlap
@@ -576,6 +576,6 @@ def test_security_recovery_single_use_csrf_validation_and_mcp(tmp_path: Path) ->
     mcp = create_mcp_server(cfg)
     _asgi = create_http_mcp_asgi(cfg, mcp)
     tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
-    with pytest.raises(UnexpectedToolError):
+    with pytest.raises(ToolError, match="Invalid ISO date"):
         asyncio.run(mcp.call_tool("get_overview", {"as_of": "not-a-date"}))
     assert "get_overview" in tools

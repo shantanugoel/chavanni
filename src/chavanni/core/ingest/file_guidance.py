@@ -429,16 +429,16 @@ def _xlsx_has_value(cell: ET.Element) -> bool:
 
 
 def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int, int]:
-    """Return (highest row, highest column ref, highest used column, uncached formulas).
+    """Return (highest used row, highest column ref, highest used column, uncached formulas).
 
-    Row and column limits are checked from the references as the XML is read, so a single cell
-    at row 20,000,000 is refused without allocating the rows in between. A row or cell
+    Row and column limits are checked from the references as the XML is read. A row or cell
     reference that is not a plain row/column address (for example 2e7) is refused with a clear
-    message instead of being handed to openpyxl. Cells without an address are counted left to
-    right as the format defines. ``used`` counts only cells that have a value, including
-    formatted inline text runs, so a sheet with a blank styled cell far to the right still reads
-    only its real columns. Invalid XML raises ElementTree.ParseError so the caller can turn it
-    into one plain read error.
+    message. Cells without an address are counted left to right as the format defines. A
+    formatted empty cell in the last spreadsheet row (1,048,576) does not count as a used row;
+    cells with values, formulas or inline text do. ``used_col`` counts only cells that have a
+    value, including formatted inline text runs, so a sheet with a blank styled cell far to the
+    right still reads only its real columns. Invalid XML raises ElementTree.ParseError so the
+    caller can turn it into one plain read error.
     """
     if not sheet_path:
         return 0, 0, 0, 0
@@ -465,7 +465,6 @@ def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int, i
                         current_row = int(ref)
                     else:
                         current_row = row_seen
-                    max_row = max(max_row, current_row)
                     col_cursor = 0
                 continue
             if name == "c":
@@ -480,25 +479,30 @@ def xlsx_sheet_scan(raw_bytes: bytes, sheet_path: str) -> tuple[int, int, int, i
                     letters, digits = match.group(1), match.group(2)
                     col_number = _xlsx_col_number(letters)
                     max_col = max(max_col, col_number)
-                    max_row = max(max_row, int(digits))
                     col_cursor = col_number
+                    cell_row = int(digits)
                 else:
                     col_cursor += 1
                     col_number = col_cursor
                     max_col = max(max_col, col_number)
-                if _xlsx_has_value(elem):
+                    cell_row = current_row
+                has_value = _xlsx_has_value(elem)
+                if has_value:
                     used_col = max(used_col, col_number)
                 has_formula = any(_local(ch.tag) == "f" for ch in elem)
                 if has_formula:
                     values = [ch for ch in elem if _local(ch.tag) == "v"]
                     if not any((ch.text or "").strip() for ch in values):
                         formulas += 1
+                if has_value or has_formula:
+                    max_row = max(max_row, cell_row)
                 elem.clear()
             elif name == "row":
                 elem.clear()
             if max_row > XLSX_MAX_ROWS or max_col > XLSX_MAX_COLUMNS:
                 return max_row, max_col, used_col, formulas
     return max_row, max_col, used_col, formulas
+
 
 def _csv_rows_for(text: str, delimiter: str) -> list[list[str]]:
     rows: list[list[str]] = []
@@ -648,15 +652,38 @@ def _excel_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     )
 
 
+def inspect_in_child(kind: str, raw_bytes: bytes, filename: str) -> FileInspection:
+    """The part of `inspect_file` that opens a PDF or workbook; runs in the limited child."""
+    return _pdf_inspect(raw_bytes, filename) if kind == "pdf" else _excel_inspect(raw_bytes, filename)
+
+
+def _inspect_limited(kind: str, raw_bytes: bytes, filename: str) -> FileInspection:
+    from chavanni.core.ingest.child_jobs import decode_scalar
+    from chavanni.core.ingest.limited_child import PDF_REFUSAL, XLSX_REFUSAL, run_limited_job
+
+    try:
+        value = run_limited_job(
+            "inspect_file",
+            raw_bytes,
+            options={"kind": kind, "filename": filename},
+            refusal_message=PDF_REFUSAL if kind == "pdf" else XLSX_REFUSAL,
+        )
+        return FileInspection(**decode_scalar(value))
+    except (IngestionError, TypeError):
+        # Too large to look into: the kind of file is still known, its columns are not.
+        label = "PDF document" if kind == "pdf" else "Excel workbook"
+        return FileInspection(kind=kind, kind_label=label, brand=_brand_in([filename]))
+
+
 def inspect_file(raw_bytes: bytes, filename: str) -> FileInspection:
     """What the bytes and name look like, using magic/content rather than the extension alone."""
     name = filename or ""
     lower = name.lower()
     head = raw_bytes[:64].lstrip(b"\xef\xbb\xbf \t\r\n")
     if head.startswith(b"%PDF-") or lower.endswith(".pdf"):
-        return _pdf_inspect(raw_bytes, name)
+        return _inspect_limited("pdf", raw_bytes, name)
     if head.startswith(b"PK\x03\x04") or lower.endswith(".xlsx"):
-        return _excel_inspect(raw_bytes, name)
+        return _inspect_limited("excel", raw_bytes, name)
     if head.startswith(b"\xd0\xcf\x11\xe0") or lower.endswith(".xls"):
         return FileInspection(kind="excel", kind_label="Excel workbook")
     if lower.endswith((".csv", ".txt")):
