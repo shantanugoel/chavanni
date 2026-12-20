@@ -67,6 +67,7 @@ from chavanni.core.ingest.pipeline.common import (
     _same_day_conflicts,
     _user_suppressed_count_for_dedup,
     commit_blockers,
+    instrument_has_live_rows,
     number_repeated_rows,
 )
 from chavanni.core.ledger.isin_history import link_resolution
@@ -183,6 +184,15 @@ def _upsert_account(
 def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
     row = _find_existing_instrument(conn, inst)
     if row is not None:
+        if not instrument_has_live_rows(conn, int(row["id"])):
+            # After an undo an instrument row with no live event or statement row has no say:
+            # the next import sets its kind anew (same row id keeps links/actions/choices).
+            wanted_kind = str(inst.kind or "").strip().lower()
+            if wanted_kind and wanted_kind != str(row["kind"] or "").strip().lower():
+                conn.execute(
+                    "UPDATE instruments SET kind = ? WHERE id = ?",
+                    (wanted_kind, int(row["id"])),
+                )
         if inst.kind == "nps":
             from chavanni.core.nps import nps_details_from_metadata
 

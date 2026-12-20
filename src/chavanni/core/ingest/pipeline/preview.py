@@ -71,11 +71,13 @@ from chavanni.core.ingest.pipeline.common import (
     _same_day_conflicts,
     _same_dedup_conflict_from_other_source,
     _user_suppressed_count_for_dedup,
+    instrument_has_live_rows,
     number_repeated_rows,
 )
 from chavanni.core.ledger.action_notes import share_action_statement_notes
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
-from chavanni.core.ledger.isin_history import link_resolution, resolve_isin_row
+from chavanni.core.ledger.isin_history import link_resolution
+from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
@@ -335,6 +337,103 @@ def _conflict_was_skipped(
     return bool(current) and set(current) <= stored
 
 
+_KIND_LABELS = {
+    "custom": "a custom asset",
+    "equity": "a share",
+    "etf": "an ETF",
+    "mutual_fund": "a mutual fund",
+    "sgb": "an SGB",
+    "epf": "EPF",
+    "ppf": "PPF",
+    "nps": "NPS",
+    "benchmark": "a benchmark",
+}
+
+
+def _kind_label(kind: str) -> str:
+    return _KIND_LABELS.get(str(kind or "").strip().lower(), str(kind or ""))
+
+
+def _known_app_kind(conn: sqlite3.Connection, inst: object) -> str | None:
+    """Kind the app's own share/fund lists know for this ISIN, if any."""
+    isin = str(getattr(inst, "isin", "") or "").strip().upper()
+    if not isin:
+        return None
+    name = str(getattr(inst, "name", "") or "")
+    ticker = str(getattr(inst, "ticker", "") or "")
+    etf_like = "ETF" in name.upper() or "BEES" in name.upper()
+    if not etf_like:
+        try:
+            etf_like = bool(
+                is_etf_instrument(
+                    kind="mutual_fund",
+                    name=name,
+                    ticker=ticker,
+                    isin=isin,
+                )
+            )
+        except Exception:
+            etf_like = False
+    if listed_fmv_for_isin(isin) is not None:
+        return "etf" if etf_like else "equity"
+    try:
+        found = conn.execute(
+            "SELECT kind FROM price_feed_candidates WHERE upper(isin) = ? ORDER BY trade_date DESC LIMIT 1",
+            (isin,),
+        ).fetchone()
+    except sqlite3.Error:
+        found = None
+    if found is not None and str(found["kind"] or "").lower() in (
+        "equity",
+        "etf",
+        "mutual_fund",
+    ):
+        return str(found["kind"]).lower()
+    if isin.startswith("INF"):
+        try:
+            from casparser_isin import MFISINDb
+
+            with MFISINDb() as isin_db:
+                if isin_db.direct_isin_lookup(isin):
+                    return "etf" if etf_like else "mutual_fund"
+        except Exception:
+            pass
+    return None
+
+
+def _normalise_file_kinds(
+    conn: sqlite3.Connection,
+    parsed: ParsedStatement,
+    warnings: list[str],
+) -> ParsedStatement:
+    """Keep an existing instrument's kind and give a known new one its list kind, with warnings."""
+    changed: dict[str, object] = {}
+    kind_warnings: dict[str, str] = {}
+    for key, inst in parsed.instruments.items():
+        file_kind = str(inst.kind or "").strip().lower()
+        existing = _find_existing_instrument(conn, inst)
+        if existing is not None and not instrument_has_live_rows(conn, int(existing["id"])):
+            existing = None
+        if existing is not None:
+            chosen = str(existing["kind"] or "").strip().lower() or file_kind
+        else:
+            app_kind = _known_app_kind(conn, inst)
+            chosen = app_kind if app_kind and app_kind != file_kind else file_kind
+        if chosen != file_kind:
+            kind_warnings[key] = (
+                f"The file calls {inst.name} {_kind_label(file_kind)}; "
+                f"the app keeps it as {_kind_label(chosen)}."
+            )
+            changed[key] = dataclasses.replace(inst, kind=chosen)
+        else:
+            changed[key] = inst
+    if kind_warnings:
+        parsed = dataclasses.replace(parsed, instruments=changed)
+        for key in sorted(kind_warnings):
+            warnings.append(redact_text(kind_warnings[key]))
+    return parsed
+
+
 def preview_import(
     conn: sqlite3.Connection,
     raw_bytes: bytes,
@@ -400,6 +499,7 @@ def preview_statement(
     """
     confirmations = clean_confirmations(pan_confirmations)
     warnings = list(parsed.warnings)
+    parsed = _normalise_file_kinds(conn, parsed, warnings)
 
     existing_file = conn.execute(
         """
@@ -475,7 +575,6 @@ def preview_statement(
     ignored_list = list_ignored_instruments(conn)
     ignored_ev_counts: dict[str, int] = {}
     ignored_inst_keys: set[str] = set()
-    problem_inst_keys: set[str] = set()
     link_groups = link_resolution(conn)
     group_cache: dict[int, tuple[int, ...]] = {}
 
@@ -498,65 +597,6 @@ def preview_statement(
             inst_row_cache[key] = _find_existing_instrument(conn, inst)
         return inst_row_cache[key]
 
-    kind_problem_cache: dict[str, str | None] = {}
-
-    def _known_listing_kind(isin: str) -> str | None:
-        code = str(isin or "").strip().upper()
-        if not code:
-            return None
-        if listed_fmv_for_isin(code) is not None:
-            return "listed share"
-        try:
-            found = conn.execute(
-                "SELECT 1 FROM price_feed_candidates WHERE upper(isin) = ? LIMIT 1",
-                (code,),
-            ).fetchone()
-        except sqlite3.Error:
-            found = None
-        if found is not None:
-            return "known security"
-        if code.startswith("INF"):
-            try:
-                from casparser_isin import MFISINDb
-
-                with MFISINDb() as isin_db:
-                    if isin_db.direct_isin_lookup(code):
-                        return "known fund"
-            except Exception:
-                pass
-        return None
-
-    def _kind_problem(inst: object) -> str | None:
-        if str(getattr(inst, "kind", "") or "").lower() != "custom":
-            return None
-        inst_key = str(getattr(inst, "instrument_key", id(inst)))
-        if inst_key in kind_problem_cache:
-            return kind_problem_cache[inst_key]
-        isin = str(getattr(inst, "isin", "") or "").strip().upper()
-        existing = _cached_inst_row(inst)
-        if existing is None and isin:
-            try:
-                existing = resolve_isin_row(conn, isin)
-            except sqlite3.Error:
-                existing = None
-        reason: str | None = None
-        if existing is not None:
-            existing_kind = str(existing["kind"] or "").lower()
-            if existing_kind != "custom":
-                reason = (
-                    f"This row says kind 'custom', but ISIN {isin} is already recorded as "
-                    f"'{existing_kind}' ({existing['name']}). The kind isn't changed; correct "
-                    "this row's kind or use a different ISIN."
-                )
-        if reason is None and existing is None and isin:
-            known = _known_listing_kind(isin)
-            if known is not None:
-                reason = (
-                    f"This row says kind 'custom', but ISIN {isin} is a {known} in the app's "
-                    "known listings. The kind isn't changed; correct this row's kind."
-                )
-        kind_problem_cache[inst_key] = reason
-        return reason
     event_partners = parsed_event_partners(parsed.events)
     used_conflict_ids: set[int] = set()
     linked_duplicate_rows: dict[int, int] = {}
@@ -706,8 +746,6 @@ def preview_statement(
         eff_pan = effective_pan_by_key.get(ev.account_key)
         inst_row = _cached_inst_row(inst)
         inst_group = _group_for(int(inst_row["id"])) if inst_row is not None else None
-        if _kind_problem(inst) is not None:
-            continue
         if ignored_list and (
             match_ignored_instrument(
                 ignored_list,
@@ -817,32 +855,6 @@ def preview_statement(
         else:
             acc_label = format_account_label(acc.institution, acc.external_id, acc.kind)
 
-        kind_problem = _kind_problem(inst)
-        if kind_problem is not None:
-            problem_inst_keys.add(ev.instrument_key)
-            diff_events.append(
-                DiffEvent(
-                    status="problem",
-                    reason=kind_problem,
-                    account_key=ev.account_key,
-                    account_label=acc_label,
-                    instrument_key=ev.instrument_key,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    event_type=ev.event_type,
-                    trade_date=ev.trade_date,
-                    quantity=ev.quantity,
-                    price=ev.price,
-                    amount=ev.amount,
-                    fees=ev.fees,
-                    dedup_key=ev.dedup_key,
-                    occurrence_index=ev.occurrence_index,
-                    event=ev,
-                    row_index=row_idx,
-                    conflicting_event_id=None,
-                )
-            )
-            continue
         if ev.account_key in secondary_joint_keys:
             diff_events.append(
                 DiffEvent(
@@ -1081,8 +1093,6 @@ def preview_statement(
             ignored_snap_count += 1
             if snap_inst:
                 ignored_snap_names.add(snap_inst.name)
-            continue
-        if snap.instrument_key in problem_inst_keys:
             continue
         if ignored_list and snap_inst is not None:
             snap_inst_row = _find_existing_instrument(conn, snap_inst)

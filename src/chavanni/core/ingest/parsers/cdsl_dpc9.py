@@ -101,15 +101,19 @@ _BOND_NAME_RE = re.compile(
 
 
 def _infer_kind(isin: str, name: str) -> tuple[str, str | None]:
+    from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
+
     up = name.upper()
     if isin.startswith("IN0020") or "SGB" in up or "SOVEREIGN GOLD" in up:
         return "sgb", "NSE"
     if "ETF" in up or "BEES" in up:
         return "etf", "NSE"
-    if _BOND_NAME_RE.search(name or ""):
-        return "custom", None
     if isin.startswith("INF"):
         return "mutual_fund", "AMFI"
+    if listed_fmv_for_isin(isin) is not None:
+        return "equity", "NSE"
+    if _BOND_NAME_RE.search(name or ""):
+        return "custom", None
     return "equity", "NSE"
 
 

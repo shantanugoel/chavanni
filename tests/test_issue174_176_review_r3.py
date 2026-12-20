@@ -30,7 +30,7 @@ HDRS = {"Origin": "https://localhost"}
 TODAY = datetime(2026, 12, 20, 6, 0, tzinfo=UTC)
 D = Decimal
 CHAV_HEADER = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
-BOND_ISIN = "INE134E07AB1"
+BOND_ISIN = "INE134E07AB6"
 BOND_NAME = "PFC 8.2% TAX FREE BOND 2031"
 HDFC = "INE040A01034"
 
@@ -105,9 +105,7 @@ def _mutate_archive(archive: bytes, edit_events) -> bytes:
 # ----------------------------------------------------------------------------------------------
 
 
-def test_wrong_custom_row_is_a_preview_problem_and_never_changes_an_existing_share(
-    tmp_path: Path,
-) -> None:
+def test_wrong_custom_row_warns_and_imports_under_the_existing_share_kind(tmp_path: Path) -> None:
     cfg, client = _api(tmp_path)
     _manual(
         client,
@@ -143,12 +141,13 @@ def test_wrong_custom_row_is_a_preview_problem_and_never_changes_an_existing_sha
         ).encode()
         prev = preview_import(conn, wrong, "wrong.csv")
         assert len(prev.diff_events) == 1
-        row = prev.diff_events[0]
-        assert row.status == "problem", row
-        assert "kind" in row.reason.lower()
-        assert "equity" in row.reason.lower()
+        assert prev.diff_events[0].status == "new"
+        kind_warnings = [w for w in prev.warnings if "calls HDFC Bank" in w]
+        assert len(kind_warnings) == 1, prev.warnings
+        assert "custom asset" in kind_warnings[0].lower()
+        assert "share" in kind_warnings[0].lower()
         res = commit_import(conn, cfg, prev, wrong)
-        assert res.inserted_events == 0
+        assert res.inserted_events == 1
         kind = conn.execute(
             "SELECT kind FROM instruments WHERE isin = ?", (HDFC,)
         ).fetchone()["kind"]
@@ -171,7 +170,7 @@ def test_wrong_custom_row_is_a_preview_problem_and_never_changes_an_existing_sha
             + f"B,{PAN_A},equity,{HDFC},,HDFC Bank,BUY,2026-01-01,1,1500,1500,0\n"
         ).encode()
         prev2 = preview_import(conn, correct, "right.csv")
-        assert prev2.diff_events[0].status != "problem"
+        assert not any("calls HDFC Bank" in w for w in prev2.warnings)
         commit_import(conn, cfg, prev2, correct)
         final = realized_gains(load_ledger(conn, as_of=date(2026, 12, 20)), "2025-26", PAN)
         assert [r.gain for r in final.rows] == [D("15000.00")]
@@ -179,21 +178,35 @@ def test_wrong_custom_row_is_a_preview_problem_and_never_changes_an_existing_sha
     finally:
         conn.close()
 
-
-def test_custom_row_for_known_listing_without_an_existing_row_is_a_problem(tmp_path: Path) -> None:
-    cfg, conn = setup(tmp_path)
-    known_fund = "INF879O01027"
+def test_custom_row_for_known_listing_takes_the_list_kind_with_a_warning(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path / "fund")
+    known_fund = "INF179K01XD8"
     raw = (
         CHAV_HEADER
-        + f"B,{PAN_A},custom,{known_fund},,Some Fund,BUY,2026-01-01,1,1500,1500,0\n"
+        + f"B,{PAN_A},custom,{known_fund},,HDFC Corporate Bond Fund,BUY,2026-01-01,1,1500,1500,0\n"
     ).encode()
     prev = preview_import(conn, raw, "known.csv")
-    assert prev.diff_events[0].status == "problem"
-    assert "known" in prev.diff_events[0].reason.lower() or "listed" in prev.diff_events[0].reason.lower()
+    assert prev.diff_events[0].status == "new"
+    warnings = [w for w in prev.warnings if "calls HDFC Corporate Bond Fund" in w]
+    assert len(warnings) == 1 and "mutual fund" in warnings[0].lower() and "custom asset" in warnings[0].lower()
     commit_import(conn, cfg, prev, raw)
     row = conn.execute("SELECT kind FROM instruments WHERE isin = ?", (known_fund,)).fetchone()
-    assert row is None, row
+    assert row is not None and row["kind"] == "mutual_fund"
     conn.close()
+
+    # An ISIN in the shipped share list gets the share kind, with the same warning.
+    cfg2, conn2 = setup(tmp_path / "share")
+    share_isin = "INE001A01036"
+    raw2 = (
+        CHAV_HEADER
+        + f"B,{PAN_A},custom,{share_isin},,Known Share,BUY,2026-01-01,1,1500,1500,0\n"
+    ).encode()
+    prev2 = preview_import(conn2, raw2, "known-share.csv")
+    assert any("Known Share" in w and "share" in w.lower() for w in prev2.warnings)
+    commit_import(conn2, cfg2, prev2, raw2)
+    row2 = conn2.execute("SELECT kind FROM instruments WHERE isin = ?", (share_isin,)).fetchone()
+    assert row2 is not None and row2["kind"] == "equity"
+    conn2.close()
 
 
 # ----------------------------------------------------------------------------------------------
@@ -266,7 +279,9 @@ def test_bad_custom_value_order_in_archive_is_refused(tmp_path: Path, raw: str) 
     conn.close()
 
 
-@pytest.mark.parametrize("raw", ["NaN", "1e999", '"abc"', "[]", "true", "null", "-1"])
+@pytest.mark.parametrize(
+    "raw", ["NaN", "1e999", '"abc"', "[]", "true", "null", "-1", '"1_0"', '"१०"']
+)
 def test_bad_statement_detail_number_in_archive_is_refused(tmp_path: Path, raw: str) -> None:
     cfg0, conn0 = setup(tmp_path / "build")
     import_file(conn0, cfg0, _bond_cas("stmt", "2026-08-31", qty=10, price=1050))
@@ -584,10 +599,11 @@ def test_bond_statement_against_existing_share_is_problem_not_kind_change(tmp_pa
 
         with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
             prev = preview_import(conn, raw, spec["name"])
-        assert any(d.status == "problem" and "kind" in d.reason.lower() for d in prev.diff_events)
+        assert any("calls HDFC BANK LTD" in w and "share" in w.lower() for w in prev.warnings)
+        assert not any(d.status == "problem" for d in prev.diff_events)
         with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
             res = commit_import(conn, cfg, prev, raw)
-        assert res.inserted_events == 0
+        assert res.inserted_events >= 1
         kind = conn.execute("SELECT kind FROM instruments WHERE isin = ?", (HDFC,)).fetchone()["kind"]
         assert kind == "equity"
     finally:
@@ -763,3 +779,406 @@ def test_sale_from_account_without_units_behaves_like_a_share(tmp_path: Path) ->
         finally:
             conn.close()
     assert snapshots[0] == snapshots[1]
+
+
+# ----------------------------------------------------------------------------------------------
+# Round 4: existing instrument kind is kept (with warning), never refused; dead rows reset;
+# CDSL INF priority; statement price may price a kept share.
+# ----------------------------------------------------------------------------------------------
+
+
+def _tradebook_bond_csv() -> bytes:
+    return (
+        "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
+        f"PFC-N5,{BOND_ISIN},2025-01-02,NSE,EQ,buy,10,1000,T1\n"
+    ).encode()
+
+
+def _import_cas_with_model(conn, cfg, raw_id: str, model, name: str):
+    from unittest.mock import patch
+
+    raw = f"%PDF-1.4 {raw_id}".encode()
+    with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
+        prev = preview_import(conn, raw, name)
+        res = commit_import(conn, cfg, prev, raw)
+    return prev, res
+
+
+def test_bond_from_tradebook_keeps_equity_kind_gets_statement_and_statement_price_in_both_orders(
+    tmp_path: Path,
+) -> None:
+    model = demat_cas_model(
+        "2026-10-31",
+        [{"client_id": "12345678", "type": "CDSL Demat Account", "bonds": [(BOND_ISIN, BOND_NAME, 15, 1100)]}],
+        file_type=FileType.CDSL,
+    )
+    for tradebook_first in (True, False):
+        cfg, conn = setup(tmp_path / ("trade-first" if tradebook_first else "stmt-first"))
+        if tradebook_first:
+            import_file(conn, cfg, {"raw": _tradebook_bond_csv(), "name": "tradebook.csv", "pan": PAN})
+            prev, _res = _import_cas_with_model(conn, cfg, "stmt", model, "stmt.pdf")
+            assert any("calls" in w and "custom asset" in w.lower() and "share" in w.lower() for w in prev.warnings)
+        else:
+            _import_cas_with_model(conn, cfg, "stmt", model, "stmt.pdf")
+            import_file(conn, cfg, {"raw": _tradebook_bond_csv(), "name": "tradebook.csv", "pan": PAN})
+            # The warning is produced in the tradebook preview; verify via a fresh preview on the
+            # same file after undo is not needed here: import_file checked commit succeeded.
+            prev = preview_import(conn, _tradebook_bond_csv(), "tradebook2.csv")
+            # A second identical copy is a duplicate but still carries the kind warning.
+            assert any("calls" in w and "share" in w.lower() and "custom asset" in w.lower() for w in prev.warnings)
+        ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+        h = compute_holdings(ledger)[0]
+        assert h.units == D("15")
+        assert h.isin == BOND_ISIN
+        assert h.market_value == D("16500")
+        rec = [r for r in compute_reconcile(ledger) if r.isin == BOND_ISIN]
+        assert rec and rec[0].status == "match" and rec[0].reported_units == rec[0].computed_units == D("15")
+        kind = conn.execute("SELECT kind FROM instruments WHERE isin = ?", (BOND_ISIN,)).fetchone()["kind"]
+        assert kind == ("equity" if tradebook_first else "custom")
+        conn.close()
+
+
+def test_unidentified_bond_credit_then_statement_matches_and_keeps_kind(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    credit = udiff_credit_file(
+        "1208160012345678", "02-01-2025", 10, "Market Buy", isin=BOND_ISIN, name="8.20 PFC 2031"
+    )
+    prev = preview_import(conn, credit, "credit.csv")
+    commit_import(conn, cfg, prev, credit)
+    model = demat_cas_model(
+        "2026-10-31",
+        [{"client_id": "12345678", "type": "CDSL Demat Account", "bonds": [(BOND_ISIN, BOND_NAME, 10, 1100)]}],
+        file_type=FileType.CDSL,
+    )
+    prev, _res = _import_cas_with_model(conn, cfg, "stmt", model, "stmt.pdf")
+    assert any("custom asset" in w.lower() and "share" in w.lower() for w in prev.warnings)
+    ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+    h = compute_holdings(ledger)[0]
+    assert h.units == D("10")
+    rec = [r for r in compute_reconcile(ledger) if r.isin == BOND_ISIN]
+    assert rec and rec[0].status == "match"
+    assert rec[0].reported_units == rec[0].computed_units == D("10")
+    conn.close()
+
+
+def test_debt_fund_cdsl_file_stays_mutual_fund_and_bond_name_never_makes_it_custom(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path / "fund")
+    fund = "INF179K01XD8"
+    name = "HDFC CORPORATE BOND FUND DIRECT GROWTH"
+    credit = udiff_credit_file("1208160012345678", "02-01-2025", 10, "Market Buy", isin=fund, name=name)
+    prev = preview_import(conn, credit, "credit.csv")
+    commit_import(conn, cfg, prev, credit)
+    row = conn.execute("SELECT kind FROM instruments WHERE isin = ?", (fund,)).fetchone()
+    assert row is not None and row["kind"] == "mutual_fund"
+    assert compute_holdings(load_ledger(conn))[0].units == D("10")
+    # A debit file reduces the fund to 6 units.
+    debit = (
+        f'"BO ID","1208160012345678"\n"PAN","{PAN}"\n\n'
+        '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit","Quantity",'
+        '"Current Balance","Counter Party BO ID","Description"\n'
+        f'"02-02-2025","S1","{fund}","{name}","DR","4.000","6.000",'
+        '"1208160000000000","Market Sale"\n'
+    ).encode()
+    prev = preview_import(conn, debit, "debit.csv")
+    commit_import(conn, cfg, prev, debit)
+    assert compute_holdings(load_ledger(conn))[0].units == D("6")
+
+    # A made-up bond fund ISIN not in the fund list is still inferred as mutual_fund from INF.
+    cfg2, conn2 = setup(tmp_path / "bond-fund")
+    made_up = "INF999Z01AA1"
+    raw = udiff_credit_file(
+        "1208160012345678", "02-01-2025", 5, "Market Buy", isin=made_up, name="HDFC BANKING PSU BOND FUND"
+    )
+    prev = preview_import(conn2, raw, "bf.csv")
+    commit_import(conn2, cfg2, prev, raw)
+    row2 = conn2.execute("SELECT kind FROM instruments WHERE isin = ?", (made_up,)).fetchone()
+    assert row2 is not None and row2["kind"] == "mutual_fund"
+    conn.close()
+    conn2.close()
+
+
+def test_dead_instrument_after_undo_takes_new_kind_on_next_import(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    wrong = (
+        CHAV_HEADER
+        + f"Broker,{PAN},equity,{BOND_ISIN},,{BOND_NAME},BUY,2025-01-01,10,1000,10000,0\n"
+    ).encode()
+    prev = preview_import(conn, wrong, "wrong.csv")
+    res = commit_import(conn, cfg, prev, wrong)
+    assert conn.execute("SELECT kind FROM instruments WHERE isin = ?", (BOND_ISIN,)).fetchone()["kind"] == "equity"
+    reverse_import(conn, res.import_file_id)
+    # The old row has no live event or statement row and has no say.
+    right = (
+        CHAV_HEADER
+        + f"Broker,{PAN},custom,{BOND_ISIN},,{BOND_NAME},BUY,2025-01-01,10,1000,10000,0\n"
+    ).encode()
+    prev2 = preview_import(conn, right, "right.csv")
+    assert not any("calls" in w and "share" in w.lower() for w in prev2.warnings)
+    commit_import(conn, cfg, prev2, right)
+    row = conn.execute("SELECT kind FROM instruments WHERE isin = ?", (BOND_ISIN,)).fetchone()
+    assert row["kind"] == "custom"
+    import_file(conn, cfg, _bond_cas("stmt", "2026-10-31", qty=10, price=1100))
+    ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+    h = compute_holdings(ledger)[0]
+    assert (h.units, h.cost_basis, h.market_value) == (D("10"), D("10000"), D("11000"))
+    rec = [r for r in compute_reconcile(ledger) if r.isin == BOND_ISIN]
+    assert rec and rec[0].status == "match"
+    conn.close()
+
+
+def test_web_and_cli_import_warn_and_do_not_change_existing_share_kind(tmp_path: Path, monkeypatch, capsys) -> None:
+    cfg, client = _api(tmp_path / "web")
+    _manual(
+        client,
+        kind="equity",
+        isin=HDFC,
+        name="HDFC Bank",
+        event_type="BUY",
+        trade_date="2020-01-01",
+        quantity="10",
+        price="1000",
+        amount="10000",
+    )
+    wrong = (
+        CHAV_HEADER
+        + f"B,{PAN_A},custom,{HDFC},,HDFC Bank,BUY,2026-01-01,1,1500,1500,0\n"
+    ).encode()
+    prev = client.post(
+        "/api/imports/preview",
+        files={"file": ("wrong.csv", wrong, "text/csv")},
+        headers=HDRS,
+    )
+    assert prev.status_code == 200, prev.text
+    body = prev.json()
+    assert any("calls HDFC Bank" in w and "share" in w.lower() for w in body["warnings"])
+    done = client.post(
+        "/api/imports/commit",
+        json={"preview_token": body["preview_token"]},
+        headers=HDRS,
+    )
+    assert done.status_code == 200, done.text
+    conn = connect_rw(cfg.db_path)
+    assert conn.execute("SELECT kind FROM instruments WHERE isin = ?", (HDFC,)).fetchone()["kind"] == "equity"
+    assert conn.execute("SELECT count(*) FROM ledger_events WHERE event_type != 'REVERSAL'").fetchone()[0] == 2
+    conn.close()
+
+    # CLI uses the same preview warning and keeps the existing share kind.
+    cfg2, client2 = _api(tmp_path / "cli")
+    _manual(
+        client2,
+        kind="equity",
+        isin=HDFC,
+        name="HDFC Bank",
+        event_type="BUY",
+        trade_date="2020-01-01",
+        quantity="10",
+        price="1000",
+        amount="10000",
+    )
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg2.data_dir))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg2.config_dir))
+    monkeypatch.setenv("HOME", str(tmp_path / "cli-home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cli-xdg"))
+    csv_path = tmp_path / "cli-wrong.csv"
+    csv_path.write_bytes(wrong)
+    from chavanni.cli import main as cli_main
+
+    monkeypatch.setattr(cli_main.import_prices, "instruments_needing_prices", lambda _conn: [])
+    try:
+        cli_main.main(["import", str(csv_path), "--commit", "--pan", PAN])
+    except SystemExit as exc:
+        assert exc.code in (None, 0)
+    out = capsys.readouterr().out
+    assert "The file calls HDFC Bank a custom asset; the app keeps it as a share." in out
+    conn2 = connect_rw(cfg2.db_path)
+    assert conn2.execute("SELECT kind FROM instruments WHERE isin = ?", (HDFC,)).fetchone()["kind"] == "equity"
+    conn2.close()
+
+
+def test_archive_roundtrip_keeps_tradebook_share_kind_and_statement_price(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    model = demat_cas_model(
+        "2026-10-31",
+        [{"client_id": "12345678", "type": "CDSL Demat Account", "bonds": [(BOND_ISIN, BOND_NAME, 15, 1100)]}],
+        file_type=FileType.CDSL,
+    )
+    cfg, conn = setup(tmp_path / "source")
+    import_file(conn, cfg, {"raw": _tradebook_bond_csv(), "name": "tradebook.csv", "pan": PAN})
+    raw = b"%PDF-1.4 stmt"
+    with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
+        prev = preview_import(conn, raw, "stmt.pdf")
+        commit_import(conn, cfg, prev, raw)
+    archive = export_ledger_archive(conn)
+    conn.close()
+    cfg2, conn2 = setup(tmp_path / "dest")
+    prev2 = preview_import(conn2, archive, "ledger.zip")
+    commit_import(conn2, cfg2, prev2, archive)
+    row = conn2.execute("SELECT kind FROM instruments WHERE isin = ?", (BOND_ISIN,)).fetchone()
+    assert row["kind"] == "equity"
+    ledger = load_ledger(conn2, as_of=date(2026, 12, 20))
+    h = compute_holdings(ledger)[0]
+    assert h.units == D("15") and h.market_value == D("16500")
+    rec = [r for r in compute_reconcile(ledger) if r.isin == BOND_ISIN]
+    assert rec and rec[0].status == "match"
+    conn2.close()
+
+
+def test_dead_instrument_keeps_user_classification_and_actions_after_kind_reset(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    wrong = (
+        CHAV_HEADER
+        + f"Broker,{PAN},equity,{BOND_ISIN},,{BOND_NAME},BUY,2025-01-01,10,1000,10000,0\n"
+    ).encode()
+    prev = preview_import(conn, wrong, "wrong.csv")
+    res = commit_import(conn, cfg, prev, wrong)
+    iid = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (BOND_ISIN,)).fetchone()["id"])
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, effective_to, basis, source) "
+            "VALUES (?, '2025-04-01', NULL, 'specified_mf', 'user')",
+            (iid,),
+        )
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, detail, source, created_at) "
+            "VALUES (?, 'BONUS', '2025-05-01', '1', '1', '{}', 'manual', '2025-01-01')",
+            (iid,),
+        )
+    reverse_import(conn, res.import_file_id)
+    right = (
+        CHAV_HEADER
+        + f"Broker,{PAN},custom,{BOND_ISIN},,{BOND_NAME},BUY,2025-01-01,10,1000,10000,0\n"
+    ).encode()
+    prev2 = preview_import(conn, right, "right.csv")
+    commit_import(conn, cfg, prev2, right)
+    assert conn.execute("SELECT kind FROM instruments WHERE id = ?", (iid,)).fetchone()["kind"] == "custom"
+    assert conn.execute(
+        "SELECT basis, source FROM scheme_classification WHERE instrument_id = ?", (iid,)
+    ).fetchone() is not None
+    assert conn.execute("SELECT count(*) FROM corporate_actions WHERE instrument_id = ?", (iid,)).fetchone()[0] == 1
+    compute_holdings(load_ledger(conn, as_of=date(2026, 12, 20)))
+    conn.close()
+
+
+def _mixed_source_snapshot(
+    tmp_path: Path,
+    app_kind: str,
+    isin: str,
+    name: str,
+    seed: int,
+    *,
+    canonical: bool,
+) -> tuple[object, ...]:
+    import random
+    from unittest.mock import patch
+
+    rng = random.Random(seed)
+    cfg, conn = setup(tmp_path / f"{('control' if canonical else 'mixed')}-{app_kind}-{seed}")
+    file_kinds = (
+        [app_kind] * 3
+        if canonical
+        else [rng.choice([app_kind, "custom", "equity", "mutual_fund"]) for _ in range(3)]
+    )
+    buy_qty = 6 + seed
+    sell_qty = 2 + seed % 3
+    statement_qty = 5 + seed % 4
+    files: list[tuple[str, str, bytes, object]] = []
+    files.append(
+        (
+            "csv-buy.csv",
+            "csv",
+            (
+                CHAV_HEADER
+                + f"A1,{PAN},{file_kinds[0]},{isin},,{name},BUY,2025-01-01,{buy_qty},1000,{buy_qty * 1000},0\n"
+            ).encode(),
+            None,
+        )
+    )
+    files.append(
+        (
+            "csv-sell.csv",
+            "csv",
+            (
+                CHAV_HEADER
+                + f"A1,{PAN},{file_kinds[1]},{isin},,{name},SELL,2025-03-01,{sell_qty},1200,{sell_qty * 1200},0\n"
+            ).encode(),
+            None,
+        )
+    )
+    credit = udiff_credit_file(
+        "1208160012345678", "02-01-2025", 3, "Market Buy", isin=isin, name=name
+    )
+    files.append(("credit.csv", "csv", credit, None))
+    if app_kind == "equity":
+        cas = demat_cas_model(
+            "2026-08-31",
+            [{"client_id": "12345678", "type": "CDSL Demat Account", "equities": [(isin, name, statement_qty, 1100)]}],
+            file_type=FileType.CDSL,
+        )
+    else:
+        cas = demat_cas_model(
+            "2026-08-31",
+            [
+                {
+                    "client_id": "12345678",
+                    "type": "CDSL Demat Account",
+                    "mutual_funds": [
+                        {"isin": isin, "name": name, "units": statement_qty, "nav": 1100}
+                    ],
+                }
+            ],
+            file_type=FileType.CDSL,
+        )
+    files.append(("stmt.pdf", "cas", b"%PDF-1.4 mixed-stmt", cas))
+    rng.shuffle(files)
+    for fname, ftype, raw, model in files:
+        if ftype == "cas":
+            with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
+                prev = preview_import(conn, raw, fname)
+                answers = {g.group_key: "add" for g in prev.depository_groups if g.needs_answer}
+                confs = {u.account_key: PAN for u in prev.unconfirmed_accounts}
+                commit_import(conn, cfg, prev, raw, pan_confirmations=confs, depository_answers=answers)
+        else:
+            prev = preview_import(conn, raw, fname)
+            answers = {g.group_key: "add" for g in prev.depository_groups if g.needs_answer}
+            confs = {u.account_key: PAN for u in prev.unconfirmed_accounts}
+            commit_import(conn, cfg, prev, raw, pan_confirmations=confs, depository_answers=answers)
+    ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+    holdings = compute_holdings(ledger)
+    h = holdings[0] if holdings else None
+    rec = sorted(
+        (r.as_of, r.status, r.reported_units, r.computed_units)
+        for r in compute_reconcile(ledger)
+    )
+    kinds = sorted(r["kind"] for r in conn.execute("SELECT kind FROM instruments WHERE isin = ?", (isin,)))
+    result = (
+        h.units if h else D("0"),
+        h.cost_basis if h else None,
+        tuple(rec),
+        tuple(kinds),
+    )
+    conn.close()
+    return result
+
+
+def test_random_mixed_source_kinds_keep_share_and_fund_out_of_custom(tmp_path: Path) -> None:
+    share_isin, share_name = "INE001A01036", "HDFC BANK LTD"
+    fund_isin, fund_name = "INF179K01XD8", "HDFC CORPORATE BOND FUND DIRECT GROWTH"
+    for seed in range(1, 4):
+        share_control = _mixed_source_snapshot(
+            tmp_path, "equity", share_isin, share_name, seed, canonical=True
+        )
+        share_mixed = _mixed_source_snapshot(
+            tmp_path, "equity", share_isin, share_name, seed, canonical=False
+        )
+        assert share_mixed[:3] == share_control[:3]
+        assert share_control[0] > D("0")
+        assert share_mixed[3] == ("equity",)
+        fund_control = _mixed_source_snapshot(
+            tmp_path, "mutual_fund", fund_isin, fund_name, seed, canonical=True
+        )
+        fund_mixed = _mixed_source_snapshot(
+            tmp_path, "mutual_fund", fund_isin, fund_name, seed, canonical=False
+        )
+        assert fund_mixed[:3] == fund_control[:3]
+        assert fund_mixed[3] == ("mutual_fund",)

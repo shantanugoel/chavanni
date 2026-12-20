@@ -89,18 +89,30 @@ def validated_custom_value_order(value: object) -> int:
     return number
 
 
+_PLAIN_DETAIL_NUMBER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$", re.ASCII)
+
+
 def validated_detail_number(key: str, value: object) -> Decimal:
-    """A finite non-negative plain number the engine reads from event detail."""
+    """A strict plain non-negative ASCII decimal the engine reads from event detail."""
+    message = f"{key} must be a plain non-negative number."
     if value == "":
         return _ZERO
-    if isinstance(value, (bool, list, dict)) or value is None:
-        raise ValueError(f"{key} must be a finite non-negative number.")
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError(message)
+    if isinstance(value, str):
+        if not _PLAIN_DETAIL_NUMBER_RE.fullmatch(value):
+            raise ValueError(message)
+        text = value
+    else:
+        if value < 0:
+            raise ValueError(message)
+        text = str(value)
     try:
-        number = Decimal(str(value))
-    except (ArithmeticError, ValueError):
-        raise ValueError(f"{key} must be a finite non-negative number.") from None
+        number = Decimal(text)
+    except ArithmeticError:
+        raise ValueError(message) from None
     if not number.is_finite() or number < _ZERO or number > Decimal("1e15"):
-        raise ValueError(f"{key} must be a finite non-negative number.")
+        raise ValueError(message)
     return number
 
 OPENING_BALANCE_NOTE = (
