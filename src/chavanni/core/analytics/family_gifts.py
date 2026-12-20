@@ -3,15 +3,17 @@
 Every step asks "can all these units be explained as gifts between these people?" for a whole group
 of rows, never for one pair at a time, so no answer depends on the order of the rows:
 
-1. Only transfers count. A row whose own words say it was a sale, purchase, allotment or bonus, and
-   a row that names an account of nobody in the app, is a flow and never part of a gift.
+1. Only transfers count. A row whose own words say it was a sale, purchase, allotment or bonus, a
+   row whose statement wording doesn't say that it was an off-market transfer, and a row that names
+   an account of nobody in the app, is a flow and never part of a gift.
 2. Two rows can belong together when they are of different people and at most 14 days apart, and
    every account they name fits. Units are compared after splits and bonuses with an ex-date
    between the two rows.
 3. If all units out and in of connected rows explain each other, the whole group is a gift.
 4. Otherwise the best evidence is taken out first, each time for whole groups that explain each
-   other: rows that name each other's account, rows where one names the other, equal units on one
-   day of one account, equal units of single rows, and a credit with the giver's purchase date.
+   other: rows that name each other's account, rows where one names the other, rows with the giver's
+   purchase date, and equal units, of single rows or of all rows of one account and day. When single
+   rows and whole days would pair the same units differently, the rows are unclear.
 5. Of what is left, rows on one side only are real flows. One debit of more units than arrived in
    the family is a gift for the part that arrived, and the rest went to somebody outside. Anything
    else is unclear and is said to be unclear.
@@ -38,6 +40,7 @@ from chavanni.core.ledger.settlement import (
     KIND_MARKET,
     classify_narration,
     is_market_sale,
+    narration_of,
 )
 
 # Two transfers between different people can be the same gift when the credit is dated within two
@@ -45,9 +48,16 @@ from chavanni.core.ledger.settlement import (
 GIFT_DAY_WINDOW_DAYS = 14
 
 _NOT_A_GIFT_RE = re.compile(
-    r"\b(?:market\s+(?:purchase|sale|buy|sell|trade)|purchase|purchased|buy|bought|sell|sale|sold|"
-    r"buy\s*back|ipo|allotment|allotted|rights|bonus|settlement|pledge|clearing|pay\s*(?:in|out)|"
-    r"merger|merged|demerger|amalgamation|amalgamated|reversal)\b",
+    r"\b(?:purchase|purchased|buy|bought|sell|sale|sold|"
+    r"buy\s*back|ipo|allotment|allotted|settlement|pledge|clearing|pay\s*(?:in|out)|"
+    r"corporate\s+action|merger|merged|demerger|amalgamation|amalgamated|reversal)\b",
+    re.IGNORECASE,
+)
+_BONUS_RE = re.compile(r"\b(?:rights|bonus)\b", re.IGNORECASE)
+# How depositories write a transfer between two accounts: in words, or as a short code such as
+# CDSL's OF-DR and OF-CR. Other codes are trades on the exchange (ON-DR, EP-DR, MCR) or unknown.
+_OFF_MARKET_RE = re.compile(
+    r"\boff\W*(?:market|mkt)|\bof\W?(?:dr|cr)\b|\binter\W*depository|\bidt\b|\btransfer|\btrf\b",
     re.IGNORECASE,
 )
 _GIFT_WORDS_RE = re.compile(r"\b(?:gift|gifted|transmission|inheritance|inherited)\b", re.IGNORECASE)
@@ -99,10 +109,15 @@ def _not_a_gift(ev: LedgerEvent) -> bool:
         return False  # a note typed by the user is not a statement's narration
     if classify_narration(detail) == KIND_MARKET or is_market_sale(ev.event_type, detail):
         return True
-    text = row_words(ev)
-    return bool(
-        text and _NOT_A_GIFT_RE.search(text) and not _GIFT_WORDS_RE.search(text)
-    )
+    text = row_words(ev).replace("_", " ")
+    if not text or _GIFT_WORDS_RE.search(text):
+        return False
+    if _NOT_A_GIFT_RE.search(text):
+        return True
+    if _OFF_MARKET_RE.search(text):
+        return False  # "bonus" or "rights" is then part of a name
+    from_depository = bool(detail.get(DEPOSITORY_TXN_KEY) and narration_of(detail))
+    return from_depository or bool(_BONUS_RE.search(text))
 
 
 def _named_counterparty(detail: Mapping[str, object]) -> str:
@@ -316,20 +331,45 @@ class _Matcher:
             self.inside[r] = Fraction(1)
         return [r for r in rows if r not in taken]
 
-    def _take_lots(self, rows: list[_Row]) -> list[_Row]:
-        lots = _together(rows)
-        merged = list(lots)
+    def _take_equal(self, rows: list[_Row], accepts: _Edge) -> list[_Row]:
+        """Equal units: all rows of one account and day taken together, then single rows.
 
-        def same_units(a: _Row, b: _Row) -> bool:
-            return _can_pair(a, b) and self.units.equal(a, b)
-
-        rest = self._take_explained(merged, same_units)
-        kept = {m for lot in rest for m in lots[lot]}
-        for lot, members in lots.items():
-            if self.inside.pop(lot, None) is not None:
-                for m in members:
-                    self.inside[m] = Fraction(1)
-        return [r for r in rows if r in kept]
+        If a row that stays behind could take the place of a matched one in the other way of
+        counting, nothing tells which of them was the gift: all of them are unclear.
+        """
+        for whole_days in (True, False):
+            lots = _together(rows)
+            units = list(lots) if whole_days else rows
+            taken: set[_Row] = set()
+            for group in _groups(units, accepts):
+                if _explain(group, accepts, self.units).everything:
+                    taken.update(m for lot in group for m in (lots[lot] if whole_days else (lot,)))
+            if not taken:
+                continue
+            rest = [r for r in rows if r not in taken]
+            others: dict[_Row, tuple[_Row, ...]]
+            if whole_days:
+                others = {r: (r,) for r in rest}
+            else:
+                others = {lot: m for lot, m in _together(rest).items() if len(m) > 1}
+            partners: set[_Row] = set()
+            doubtful: set[_Row] = set()
+            for debit, credits in _edges([*others, *taken], accepts).items():
+                for credit in credits:
+                    for other, matched in ((debit, credit), (credit, debit)):
+                        if other in others and matched in taken:
+                            doubtful.update(others[other])
+                            partners.add(matched)
+            for group in _groups(units, accepts) if partners else ():
+                members = {m for lot in group for m in (lots[lot] if whole_days else (lot,))}
+                if partners & members:
+                    doubtful |= members & taken
+            self.unclear |= doubtful
+            taken -= doubtful
+            rows = [r for r in rest if r not in doubtful]
+            for r in taken:
+                self.inside[r] = Fraction(1)
+        return rows
 
     def _take_interchangeable(self, rows: list[_Row]) -> list[_Row]:
         """Equal units with one side too many: clear when every choice leaves the same flow."""
@@ -369,13 +409,20 @@ class _Matcher:
         def same_units(a: _Row, b: _Row) -> bool:
             return _can_pair(a, b) and self.units.equal(a, b)
 
+        def one_purchase(a: _Row, b: _Row) -> bool:
+            return bool(a.bought_on & b.bought_on) and _can_pair(a, b)
+
         def same_purchase(a: _Row, b: _Row) -> bool:
             return bool(a.bought_on & b.bought_on) and same_units(a, b)
 
-        rest = self._take_explained(self._take_lots(group), _can_pair)
-        rest = self._take_explained(self._take_explained(rest, same_units), _can_pair)
-        rest = self._take_explained(self._take_explained(rest, same_purchase), _can_pair)
+        rest = self._take_explained(self._take_explained(group, one_purchase), _can_pair)
+        for equal in (same_purchase, same_units):
+            rest = self._take_explained(self._take_equal(rest, equal), _can_pair)
         rest = self._take_explained(self._take_interchangeable(rest), _can_pair)
+        if rest and self.unclear.intersection(group):
+            # They may belong to one of the unclear rows.
+            self.unclear.update(rest)
+            return
         if not rest or len({r.is_out for r in rest}) == 1:
             return
         # When another choice of pairs explains more units, the rows left over here are not clearly
@@ -426,7 +473,8 @@ def match_family_gifts(
     """Match the transfers between people of the ledger (see the module's rule).
 
     `own_moves` are rows already matched as moves between one person's own accounts; `bought_on`
-    gives the purchase dates of the units that left with each outgoing row.
+    gives the purchase dates of the units that left with each outgoing row. Nothing tells which of
+    one account's debits of one day took which purchase, so they share their dates.
     """
     from chavanni.core.nps import is_nps_internal_move
 
@@ -436,6 +484,13 @@ def match_family_gifts(
             number = normalize_demat_id(str(acc.external_id))
             if number:
                 accounts[number].add(acc.id)
+
+    left_on: dict[tuple[int, int, date], set[date]] = defaultdict(set)
+    for ev in ledger.events:
+        if ev.event_type == "TRANSFER_OUT":
+            left_on[(ev.instrument_id, ev.account_id, ev.trade_date)] |= bought_on.get(
+                ev.id, frozenset()
+            )
 
     by_instrument: dict[int, list[_Row]] = defaultdict(list)
     for ev in ledger.events:
@@ -458,7 +513,11 @@ def match_family_gifts(
         if number and number not in accounts:
             continue  # names an account of nobody in the app: money in or out
         is_out = ev.event_type == "TRANSFER_OUT"
-        bought = bought_on.get(ev.id, frozenset())
+        bought = (
+            frozenset(left_on[(ev.instrument_id, ev.account_id, ev.trade_date)])
+            if is_out
+            else frozenset()
+        )
         stated = str(detail.get(ACQUIRED_ON_KEY) or "")
         if not is_out and stated:
             try:

@@ -96,6 +96,11 @@ def test_a_sale_and_a_purchase_on_the_exchange_are_not_a_gift(tmp_path: Path) ->
             ("OFF MARKET GIFT", "Market Purchase"),
             ("Off Market Dr", "IPO Allotment"),
             ("Buy Back", "Market Purchase"),
+            ("ON-DR", "ON-CR"),
+            ("EP-DR TD:1234 TX:5678", "OF-CR TD:99 TX:12"),
+            ("OF-DR", "ON-CR"),
+            ("MDR", "MCR"),
+            ("OFF MARKET DR", "Corporate Action Credit"),
         ]
     ):
         w = Family(tmp_path / str(n), buys=[("2025-01-10", "200", "200000")])
@@ -108,6 +113,75 @@ def test_a_sale_and_a_purchase_on_the_exchange_are_not_a_gift(tmp_path: Path) ->
             assert not match.ambiguous_instruments
         finally:
             w.conn.close()
+
+
+@pytest.mark.parametrize(
+    ("debit", "credit"),
+    [("OF-DR TD:1 TX:2", "OF-CR TD:1 TX:2"), ("OFFMKT DR", "OFFMKT CR BONUS BROKING"), ("IDT-DR", "Off Market Transfer Rights Ltd")],
+)  # fmt: skip
+def test_an_off_market_row_is_a_gift_whatever_the_name(tmp_path: Path, debit: str, credit: str) -> None:
+    w = Family(tmp_path)
+    try:
+        w.out(w.acc_a, "2026-03-10", "100", narration=debit, cdsl_depository_txn=True)
+        w.credit(w.acc_b, "2026-03-12", "100", narration=credit, cdsl_depository_txn=True)
+        assert len(family_gift_match(load_ledger(w.conn, as_of=TODAY), TODAY).inside_units) == 2
+    finally:
+        w.conn.close()
+
+
+def test_the_purchase_date_wins_over_equal_units_of_an_outsider(tmp_path: Path) -> None:
+    # A gives 100, entered as 60 + 40; the 100 of 13 March are from outside.
+    w = Family(tmp_path / "lots")
+    try:
+        w.out(w.acc_a, "2026-03-10", "100")
+        w.credit(w.acc_b, "2026-03-11", "60")
+        w.credit(w.acc_b, "2026-03-11", "40")
+        w.credit(w.acc_b, "2026-03-13", "100", "200000", "2026-03-13")
+        assert w.flows("200") == [
+            (BOUGHT, D("-100000")),
+            (date(2026, 3, 13), D("-200000")),
+            (TODAY, D("440000")),
+        ]
+        assert w.march() == ("200000.00", "0.00", False)
+    finally:
+        w.conn.close()
+    # A gives 60 to B and 40 to C; another 40 of B are from outside.
+    w = Family(tmp_path / "two")
+    try:
+        w.out(w.acc_a, "2026-03-10", "60")
+        w.out(w.acc_a, "2026-03-10", "40")
+        w.credit(w.acc_b, "2026-03-10", "60")
+        w.credit(w.acc_c, "2026-03-10", "40")
+        w.credit(w.acc_b, "2026-03-10", "40", "80000", "2026-03-10")
+        assert w.flows("140") == [
+            (BOUGHT, D("-100000")),
+            (date(2026, 3, 10), D("-80000")),
+            (TODAY, D("308000")),
+        ]
+        assert w.march() == ("80000.00", "0.00", False)
+    finally:
+        w.conn.close()
+
+
+@pytest.mark.parametrize("first", ["210000", "200000", "0"])
+def test_the_order_of_two_debits_of_one_day_changes_nothing(tmp_path: Path, first: str) -> None:
+    buys = [("2023-01-10", "100", "100000"), ("2024-01-10", "100", "150000")]
+    other = "200000" if first == "210000" else "210000"
+    results = []
+    for n, amounts in enumerate([(first, other), (other, first)]):
+        w = Family(tmp_path / str(n), buys=buys)
+        try:
+            for amount in amounts:
+                w.out(w.acc_a, "2026-03-10", "100", amount)
+            w.credit(w.acc_b, "2026-03-10", "100", "100000", "2023-01-10")
+            ledger = load_ledger(w.conn, as_of=TODAY)
+            match = family_gift_match(ledger, TODAY)
+            assert len(match.unclear_event_ids) == 3 and not match.inside_units
+            assert w.inst in returns_left_out(ledger).xirr_ids
+            results.append(w.march())
+        finally:
+            w.conn.close()
+    assert results == [("0.00", "0.00", True)] * 2
 
 
 def test_a_bonus_after_the_gift_has_no_effect_on_the_match(tmp_path: Path) -> None:
@@ -280,6 +354,42 @@ def _result(rows: list[_Row]) -> tuple[dict[int, object], set[int]]:
         {r.event_ids[0]: share for r, share in matcher.inside.items()},
         {r.event_ids[0] for r in matcher.unclear},
     )
+
+
+def _rows(*specs: tuple[str, bool, int, int]) -> list[_Row]:
+    """(person, sent?, day of March, units): nothing but the units tells the rows apart."""
+    return [
+        _Row(
+            key=(n,),
+            event_ids=(n,),
+            is_out=is_out,
+            account_id=ord(person),
+            person=person,
+            day=date(2026, 3, day),
+            quantity=Decimal(units),
+            named_accounts=frozenset(),
+            bought_on=frozenset(),
+            money=(n,),
+        )
+        for n, (person, is_out, day, units) in enumerate(specs)
+    ]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # 100 arrive as one row and as 60 + 40: either can be the gift.
+        _rows(("A", True, 10, 100), ("B", False, 11, 60), ("B", False, 11, 40), ("B", False, 13, 100)),
+        # 60 + 40 arrive at B, but the 40 can also have gone to C.
+        _rows(("A", True, 10, 60), ("A", True, 10, 40), ("B", False, 10, 60), ("B", False, 10, 40), ("C", False, 10, 40)),
+        # The 3 received can be the 3 sent in one row or the 2 + 1 sent later.
+        _rows(("A", True, 15, 3), ("A", True, 20, 2), ("A", True, 20, 1), ("B", False, 19, 3)),
+    ],
+)  # fmt: skip
+def test_lots_and_single_rows_of_the_same_size_are_unclear(rows: list[_Row]) -> None:
+    inside, unclear = _result(rows)
+    assert inside == {}
+    assert unclear == {r.event_ids[0] for r in rows}
 
 
 @pytest.mark.parametrize("named", [False, True])
