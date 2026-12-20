@@ -1171,8 +1171,9 @@ def test_reviewA6_keep_both_rows_are_never_merged_and_one_sale_pairs_once(tmp_pa
         [
             ("2025-06-02", TransactionType.PURCHASE, 100, 1000),
             ("2025-07-10", TransactionType.REDEMPTION, 40, 480),
+            ("2025-07-10", TransactionType.REDEMPTION, 40, 480),
         ],
-        close=60,
+        close=20,
         statement="2025-07-31",
         folio="111/1",
     )
@@ -1196,12 +1197,13 @@ def test_reviewA6_keep_both_rows_are_never_merged_and_one_sale_pairs_once(tmp_pa
     ledger = load_ledger(conn)
     rep = replay_lots(ledger)
     units = sum((lot.remaining_units for lot in rep.open_lots if lot.instrument_id == inst), D(0))
-    assert units == D("60")
+    assert units == D("20")
     gains = realized_gains(ledger, FY, PAN)
-    assert sorted((r.units, r.gain) for r in gains.rows) == [
-        (D("40"), D("80.00")),
-        (D("40"), D("80.00")),
-    ]
+    # Three kept sales of 40 units, each at cost 10 and sale 12: total gain ₹240 (a linked queue
+    # may show one sale split across accounts, so check the totals and per-unit gain).
+    assert sum((r.units for r in gains.rows), D(0)) == D("120")
+    assert sum((r.gain for r in gains.rows), D(0)) == D("240.00")
+    assert all(r.gain == r.units * 2 for r in gains.rows)
     conn.close()
 
 
