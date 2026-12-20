@@ -339,6 +339,7 @@ _VOLATILE_DETAIL_KEYS = frozenset(
         "reversed_event_id",
         "edited_from_event_id",
         KEPT_BOTH_KEY,
+        "kept_both_conflict_origin",
         "_row_index",
         "_order_key",
         "save_key",

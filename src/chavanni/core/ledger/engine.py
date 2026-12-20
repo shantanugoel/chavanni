@@ -660,32 +660,91 @@ def load_ledger(
     paired_folio_sales: list[tuple[int, int, int | None, int]] = []
     sale_types = ("SELL", "REDEMPTION", "SWITCH_OUT", "SWITCH_OUT_MERGER")
     folio_roles = ("numbered_folio", "unnumbered_folio")
+    loaded_id_set = set(loaded_ids)
+
+    def _raw_event_row(event_id: int) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT id, event_type, account_id, instrument_id, trade_date, quantity, detail, origin "
+            "FROM ledger_events WHERE id = ?",
+            (int(event_id),),
+        ).fetchone()
+
+    def _live_successor(start_id: int) -> sqlite3.Row | None:
+        """The active row an edit chain leads to, or None when the row was deleted."""
+        seen: set[int] = set()
+        frontier = [int(start_id)]
+        live: list[sqlite3.Row] = []
+        while frontier:
+            cur = frontier.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            row = _raw_event_row(cur)
+            if row is None or str(row["event_type"]) == "REVERSAL":
+                continue
+            if str(row["trade_date"]) > as_of_iso:
+                continue
+            if int(row["instrument_id"]) not in loaded_id_set:
+                continue
+            reversed_row = conn.execute(
+                "SELECT 1 FROM ledger_events WHERE event_type = 'REVERSAL' "
+                "AND related_event_id = ? LIMIT 1",
+                (cur,),
+            ).fetchone()
+            if reversed_row is None:
+                live.append(row)
+                continue
+            for child in conn.execute(
+                "SELECT id FROM ledger_events WHERE event_type != 'REVERSAL' "
+                "AND json_extract(detail, '$.edited_from_event_id') = ? ORDER BY id",
+                (cur,),
+            ):
+                frontier.append(int(child["id"]))
+        if not live:
+            return None
+        if len(live) == 1:
+            return live[0]
+        return max(live, key=lambda r: int(r["id"]))
+
+    def _same_trade_shape(baseline: sqlite3.Row, live_row: sqlite3.Row) -> bool:
+        return (
+            str(live_row["trade_date"]) == str(baseline["trade_date"])
+            and abs(Decimal(str(live_row["quantity"]))) == abs(Decimal(str(baseline["quantity"])))
+            and int(live_row["account_id"]) == int(baseline["account_id"])
+            and int(live_row["instrument_id"]) == int(baseline["instrument_id"])
+        )
+
+    def _current_row(baseline: sqlite3.Row, id_key: str) -> sqlite3.Row | None:
+        live_row = _live_successor(int(baseline[id_key]))
+        if live_row is None or not _same_trade_shape(baseline, live_row):
+            return None
+        return live_row
+
     try:
         skipped_rows = conn.execute(
             """
             SELECT sc.pan, sc.account_kind, sc.account_institution, sc.account_external_id,
-                   le.id AS ledger_event_id, le.account_id AS ledger_account_id,
-                   le.instrument_id AS ledger_instrument_id, le.event_type AS ledger_event_type
+                   le.id AS ledger_event_id, le.account_id, le.instrument_id, le.event_type,
+                   le.trade_date, le.quantity
             FROM skipped_conflicts sc
             JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
             JOIN ledger_events le ON le.origin = sc.ledger_origin
             WHERE sc.ledger_origin IS NOT NULL
               AND le.event_type IN ('BUY', 'SELL', 'REDEMPTION', 'SWITCH_OUT', 'SWITCH_OUT_MERGER')
               AND le.trade_date <= ?
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events rev
-                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-              )
             """,
             (as_of_iso,),
         ).fetchall()
     except sqlite3.Error:
         skipped_rows = []
     for row in skipped_rows:
-        ledger_event_id = int(row["ledger_event_id"])
-        if ledger_event_id not in live_event_ids:
+        live_row = _current_row(row, "ledger_event_id")
+        if live_row is None:
             continue
-        ledger_acc = accounts.get(int(row["ledger_account_id"]))
+        live_event_id = int(live_row["id"])
+        if live_event_id not in live_event_ids:
+            continue
+        ledger_acc = accounts.get(int(live_row["account_id"]))
         if ledger_acc is None:
             continue
         incoming = next(
@@ -707,32 +766,34 @@ def load_ledger(
         incoming_role = _account_role(incoming)
         if not ledger_acc.owner_pan or ledger_acc.owner_pan != incoming.owner_pan:
             continue
-        instrument_id = _canon(int(row["ledger_instrument_id"]))
-        if str(row["ledger_event_type"]) == "BUY":
-            if live_role != "broker" or incoming_role not in folio_roles:
+        instrument_id = _canon(int(live_row["instrument_id"]))
+        baseline_type = str(row["event_type"])
+        live_type = str(live_row["event_type"])
+        if baseline_type == "BUY":
+            if live_type != "BUY" or live_role != "broker" or incoming_role not in folio_roles:
                 continue
-            skipped_folio_purchases.append((ledger_event_id, incoming.id, instrument_id))
+            skipped_folio_purchases.append((live_event_id, incoming.id, instrument_id))
             continue
-        if str(row["ledger_event_type"]) not in sale_types:
+        if baseline_type not in sale_types or live_type not in sale_types:
             continue
         inst = instruments.get(instrument_id)
         if inst is None or inst.kind != "mutual_fund":
             continue
         if live_role == "broker" and incoming_role in folio_roles:
             paired_folio_sales.append(
-                (ledger_event_id, ledger_acc.id, incoming.id, instrument_id)
+                (live_event_id, ledger_acc.id, incoming.id, instrument_id)
             )
         elif live_role in folio_roles and incoming_role == "broker":
             paired_folio_sales.append(
-                (ledger_event_id, ledger_acc.id, incoming.id, instrument_id)
+                (live_event_id, ledger_acc.id, incoming.id, instrument_id)
             )
     try:
         replaced_rows = conn.execute(
             """
             SELECT old.account_id AS old_account_id, old.instrument_id AS old_instrument_id,
                    old.event_type AS old_event_type,
-                   ne.id AS new_event_id, ne.account_id AS new_account_id,
-                   ne.instrument_id AS new_instrument_id, ne.event_type AS new_event_type
+                   ne.id AS new_event_id, ne.account_id, ne.instrument_id, ne.event_type,
+                   ne.trade_date, ne.quantity
             FROM ledger_events rev
             JOIN ledger_events old ON old.id = rev.related_event_id
             JOIN ledger_events ne
@@ -748,25 +809,33 @@ def load_ledger(
     except sqlite3.Error:
         replaced_rows = []
     for row in replaced_rows:
-        new_id = int(row["new_event_id"])
+        live_row = _current_row(row, "new_event_id")
+        if live_row is None:
+            continue
+        new_id = int(live_row["id"])
         if new_id not in live_event_ids:
             continue
         old_type = str(row["old_event_type"])
-        new_type = str(row["new_event_type"])
+        new_type = str(row["event_type"])
+        live_type = str(live_row["event_type"])
         old_acc = accounts.get(int(row["old_account_id"]))
-        new_acc = accounts.get(int(row["new_account_id"]))
+        new_acc = accounts.get(int(live_row["account_id"]))
         if old_acc is None or new_acc is None:
             continue
         old_role = _account_role(old_acc)
         new_role = _account_role(new_acc)
         if old_acc.owner_pan and new_acc.owner_pan and old_acc.owner_pan != new_acc.owner_pan:
             continue
-        instrument_id = _canon(int(row["new_instrument_id"]))
-        if old_type == "BUY" and new_type == "BUY":
+        instrument_id = _canon(int(live_row["instrument_id"]))
+        if old_type == "BUY" and new_type == "BUY" and live_type == "BUY":
             if new_role == "broker" and old_role in folio_roles:
                 skipped_folio_purchases.append((new_id, old_acc.id, instrument_id))
             continue
-        if old_type not in sale_types or new_type not in sale_types:
+        if (
+            old_type not in sale_types
+            or new_type not in sale_types
+            or live_type not in sale_types
+        ):
             continue
         if not (old_role in folio_roles and new_role == "broker") and not (
             old_role == "broker" and new_role in folio_roles
@@ -775,8 +844,60 @@ def load_ledger(
         inst = instruments.get(instrument_id)
         if inst is None or inst.kind != "mutual_fund":
             continue
+        paired_folio_sales.append((new_id, new_acc.id, old_acc.id, instrument_id))
+    try:
+        kept_rows = conn.execute(
+            """
+            SELECT ne.id AS kept_event_id, ne.account_id, ne.instrument_id, ne.event_type,
+                   ne.trade_date, ne.quantity,
+                   json_extract(ne.detail, '$.kept_both_conflict_origin') AS other_origin
+            FROM ledger_events ne
+            WHERE ne.event_type != 'REVERSAL'
+              AND json_extract(ne.detail, '$.kept_both_conflict') = 1
+              AND json_extract(ne.detail, '$.kept_both_conflict_origin') IS NOT NULL
+              AND ne.trade_date <= ?
+            """,
+            (as_of_iso,),
+        ).fetchall()
+    except sqlite3.Error:
+        kept_rows = []
+    for row in kept_rows:
+        live_kept = _current_row(row, "kept_event_id")
+        if live_kept is None:
+            continue
+        other = conn.execute(
+            "SELECT id, event_type, account_id, instrument_id, trade_date, quantity, detail, origin "
+            "FROM ledger_events WHERE origin = ? AND event_type != 'REVERSAL' "
+            "AND trade_date <= ? ORDER BY id DESC LIMIT 1",
+            (str(row["other_origin"]), as_of_iso),
+        ).fetchone()
+        if other is None:
+            continue
+        live_other = _current_row(other, "id")
+        if live_other is None:
+            continue
+        other_acc = accounts.get(int(live_other["account_id"]))
+        kept_acc = accounts.get(int(live_kept["account_id"]))
+        if other_acc is None or kept_acc is None:
+            continue
+        other_role = _account_role(other_acc)
+        kept_role = _account_role(kept_acc)
+        instrument_id = _canon(int(live_other["instrument_id"]))
+        if instrument_id != _canon(int(live_kept["instrument_id"])):
+            continue
+        if str(live_other["event_type"]) not in sale_types or str(live_kept["event_type"]) not in sale_types:
+            continue
+        if not (other_role in folio_roles and kept_role == "broker") and not (
+            other_role == "broker" and kept_role in folio_roles
+        ):
+            continue
+        inst = instruments.get(instrument_id)
+        if inst is None or inst.kind != "mutual_fund":
+            continue
+        # Keep-both keeps both sales; the existing row is already used by that pair, so replay
+        # must not pair it with another visible row.
         paired_folio_sales.append(
-            (new_id, new_acc.id, old_acc.id, instrument_id)
+            (int(live_other["id"]), other_acc.id, kept_acc.id, instrument_id)
         )
 
     corporate_actions: dict[int, list[CorporateAction]] = defaultdict(list)
@@ -3614,7 +3735,7 @@ def _purchases_by_instrument(ledger: Ledger) -> dict[int, list[LedgerEvent]]:
         found = defaultdict(list)
         for ev in ledger.events:
             if ev.event_type == "BUY" and ev.quantity:
-                found[ev.instrument_id].append(ev)
+                found[ledger_instrument_id(ledger, ev.instrument_id)].append(ev)
         ledger.memo["purchases_by_instrument"] = found
     return found
 
@@ -3625,6 +3746,59 @@ def _broker_purchase_settlement_day(ev: LedgerEvent) -> date:
     if ev.settle_date is not None and ev.settle_date > settled:
         settled = ev.settle_date
     return settled
+
+
+def _purchase_settlement_ranges(
+    ledger: Ledger, instrument_id: int
+) -> dict[int, tuple[list[date], list[date]]]:
+    """Per broker account, sorted purchase dates and the latest settlement seen up to each."""
+    key = ("purchase_settlement_ranges", int(instrument_id))
+    found = ledger.memo.get(key)
+    if found is not None:
+        return found
+    grouped: dict[int, list[tuple[date, date]]] = defaultdict(list)
+    for ev in _purchases_by_instrument(ledger).get(int(instrument_id), ()):
+        grouped[ev.account_id].append((ev.trade_date, _broker_purchase_settlement_day(ev)))
+    ranges: dict[int, tuple[list[date], list[date]]] = {}
+    for account_id, items in grouped.items():
+        items.sort(key=lambda item: item[0])
+        dates: list[date] = []
+        prefix: list[date] = []
+        latest: date | None = None
+        for traded, settled in items:
+            dates.append(traded)
+            latest = settled if latest is None or settled > latest else latest
+            prefix.append(latest)
+        ranges[account_id] = (dates, prefix)
+    ledger.memo[key] = ranges
+    return ranges
+
+
+def _unsettled_purchase_checker(ledger: Ledger, instrument_id: int | None):
+    """Whether any purchase of a broker account was still settling on a given day."""
+    cached: dict[str, dict[int, tuple[list[date], list[date]]]] = {}
+
+    def unsettled(account_ids: Iterable[int], day: date) -> bool:
+        ranges = cached.get("ranges")
+        if ranges is None:
+            if instrument_id is None:
+                ranges = {}
+            else:
+                ranges = _purchase_settlement_ranges(
+                    ledger, ledger_instrument_id(ledger, instrument_id)
+                )
+            cached["ranges"] = ranges
+        for account_id in account_ids:
+            found = ranges.get(int(account_id))
+            if found is None:
+                continue
+            dates, prefix = found
+            idx = bisect_right(dates, day) - 1
+            if idx >= 0 and prefix[idx] >= day:
+                return True
+        return False
+
+    return unsettled
 
 
 def _release_provisional_lots(
@@ -3669,6 +3843,46 @@ def _release_provisional_lots(
         rebuilt.append(lot)
     lots_by_acc[aid] = rebuilt
     return released
+
+
+def _release_part_settled_units(
+    ledger: Ledger,
+    lots_by_acc: dict[int, deque[OpenLot]],
+    own: dict[int, Decimal],
+    qmap: Mapping[int, Decimal],
+    broker_units: Mapping[int, Decimal],
+    broker_ids_by_aid: Mapping[int, Iterable[int]],
+    statement_dates: Mapping[int, date],
+    unsettled,
+) -> None:
+    """Release earlier statement units that a linked broker purchase is now proven to explain.
+
+    Nothing is released when the statement is smaller than the broker units, or when recorded
+    buys are part of the excess; only provisional statement-added lots can go.
+    """
+    for aid in qmap:
+        q = qmap[aid]
+        b = broker_units.get(aid, ZERO)
+        if q < b:
+            continue
+        provisional: list[OpenLot] = []
+        broker_ids = list(broker_ids_by_aid.get(aid, ()))
+        if broker_ids:
+            for lot in lots_by_acc[aid]:
+                if lot.remaining_units <= ZERO or lot.event_type != "OPENING_LOT":
+                    continue
+                added_on = statement_dates.get(lot.lot_id)
+                if added_on is None or not unsettled(broker_ids, added_on):
+                    continue
+                provisional.append(lot)
+        provisional_units = sum((lot.remaining_units for lot in provisional), ZERO)
+        if provisional_units <= ZERO:
+            continue
+        excess = own[aid] + b - q
+        if excess <= ZERO or excess > provisional_units:
+            continue
+        released = _release_provisional_lots(lots_by_acc, aid, provisional, excess)
+        own[aid] -= released
 
 
 def _solve_demat_balances(
@@ -3722,9 +3936,15 @@ def _solve_demat_balances(
     )
     broker_used: dict[int, Decimal] = {}
     broker_used_unknown: dict[int, Decimal] = {}
+    raw_instrument_id = day_events[0].instrument_id if day_events else None
+    instrument_id = (
+        ledger_instrument_id(ledger, raw_instrument_id)
+        if raw_instrument_id is not None
+        else None
+    )
+    statement_day_map = statement_dates or {}
+    unsettled_check = _unsettled_purchase_checker(ledger, instrument_id)
     if not restrict:
-        needs = {aid: max(ZERO, qmap[aid] - own[aid]) for aid in s_aids}
-        surplus = {aid: max(ZERO, own[aid] - qmap[aid]) for aid in s_aids}
         total_broker = sum(
             (
                 _units_in_lots(lots_by_acc[bid])
@@ -3738,6 +3958,23 @@ def _solve_demat_balances(
             ZERO,
         )
         available_broker = max(ZERO, total_broker - assigned_outside)
+        all_broker_ids = [
+            bid
+            for bid in all_account_ids
+            if _account_role(ledger.accounts[bid]) == "broker"
+        ]
+        _release_part_settled_units(
+            ledger,
+            lots_by_acc,
+            own,
+            qmap,
+            {aid: available_broker for aid in s_aids},
+            {aid: all_broker_ids for aid in s_aids},
+            statement_day_map,
+            unsettled_check,
+        )
+        needs = {aid: max(ZERO, qmap[aid] - own[aid]) for aid in s_aids}
+        surplus = {aid: max(ZERO, own[aid] - qmap[aid]) for aid in s_aids}
         for aid in s_aids:
             take = min(available_broker, needs[aid])
             broker_used[aid] = take
@@ -3754,56 +3991,25 @@ def _solve_demat_balances(
             },
             broker_assigned.away,
         )
-        statement_day_map = statement_dates or {}
-        instrument_id = day_events[0].instrument_id if day_events else None
-        linked_purchases: dict[int, list[tuple[date, date]]] = {}
+        linked_bids_by_aid: dict[int, list[int]] = {}
         if instrument_id is not None:
             for aid in s_aids:
-                linked_bids = {
+                linked_bids_by_aid[aid] = [
                     bid
                     for bid in all_account_ids
                     if _account_role(ledger.accounts[bid]) == "broker"
                     and _broker_link_target(links, bid) == ("demat", aid)
-                }
-                linked_purchases[aid] = [
-                    (ev.trade_date, _broker_purchase_settlement_day(ev))
-                    for ev in _purchases_by_instrument(ledger).get(instrument_id, ())
-                    if ev.account_id in linked_bids
                 ]
-
-        def _unsettled_at(aid: int, day: date) -> bool:
-            return any(
-                traded <= day <= settled
-                for traded, settled in linked_purchases.get(aid, ())
-            )
-
-        # A statement taken while a linked broker purchase was still settling can have added
-        # units that later turn out to be that same purchase. Release them only when this
-        # later statement (Q >= all linked broker units B) and the earlier unsettled purchase
-        # prove the excess: Q leaves Q - B units for the demat's own rows, and only the
-        # provisional statement-added units above that are let go. Recorded buys are never
-        # released here, and when Q < B both records stay (losing real units is worse).
-        for aid in s_aids:
-            q = qmap[aid]
-            b = known_broker.get(aid, ZERO)
-            if q < b:
-                continue
-            provisional: list[OpenLot] = []
-            for lot in lots_by_acc[aid]:
-                if lot.remaining_units <= ZERO or lot.event_type != "OPENING_LOT":
-                    continue
-                added_on = statement_day_map.get(lot.lot_id)
-                if added_on is None or not _unsettled_at(aid, added_on):
-                    continue
-                provisional.append(lot)
-            provisional_units = sum((lot.remaining_units for lot in provisional), ZERO)
-            if provisional_units <= ZERO:
-                continue
-            excess = own[aid] + b - q
-            if excess <= ZERO or excess > provisional_units:
-                continue
-            released = _release_provisional_lots(lots_by_acc, aid, provisional, excess)
-            own[aid] -= released
+        _release_part_settled_units(
+            ledger,
+            lots_by_acc,
+            own,
+            qmap,
+            known_broker,
+            linked_bids_by_aid,
+            statement_day_map,
+            unsettled_check,
+        )
         needs = {aid: max(ZERO, qmap[aid] - own[aid]) for aid in s_aids}
         surplus = {aid: max(ZERO, own[aid] - qmap[aid]) for aid in s_aids}
         unknown_assigned_outside = sum(
@@ -3822,7 +4028,7 @@ def _solve_demat_balances(
             if left > ZERO:
                 best_ev = primary[aid][0]
                 statement_day = statement_day_map.get(best_ev.id, best_ev.trade_date)
-                if not _unsettled_at(aid, statement_day):
+                if not unsettled_check(linked_bids_by_aid.get(aid, ()), statement_day):
                     # This demat's own statement says these units are no longer in it.
                     broker_assigned.away[aid] = broker_assigned.away.get(aid, ZERO) + left
                     unknown_broker += left

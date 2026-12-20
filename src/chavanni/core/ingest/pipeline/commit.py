@@ -1269,6 +1269,13 @@ def _import_transaction(
         detail = dict(ev.detail)
         if diff.status == "conflict" and action == "keep_both":
             detail["kept_both_conflict"] = True
+            if diff.conflicting_event_id is not None:
+                origin_row = conn.execute(
+                    "SELECT origin FROM ledger_events WHERE id = ?",
+                    (int(diff.conflicting_event_id),),
+                ).fetchone()
+                if origin_row is not None and origin_row[0] is not None:
+                    detail["kept_both_conflict_origin"] = str(origin_row[0])
         if is_dep and gkey is not None and not dry_run:
             pg = expected_by_current.get(gkey)
             if (
