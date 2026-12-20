@@ -3812,32 +3812,103 @@ def _unsettled_purchase_checker(ledger: Ledger, instrument_id: int | None):
     return unsettled
 
 
-def _release_provisional_lots(
-    lots_by_acc: dict[int, deque[OpenLot]],
-    aid: int,
-    lots: Sequence[OpenLot],
+def _bonus_shares_of_lots(
+    ledger: Ledger, lots: Iterable[OpenLot], provisional: Sequence[OpenLot]
+) -> dict[int, list[tuple[OpenLot, Decimal]]]:
+    """Per provisional lot: the bonus lots its units earned, with the bonus units per unit (#195)."""
+    bonus_lots = [
+        lot
+        for lot in lots
+        if lot.event_type == "BONUS" and lot.bonus_action_id is not None and lot.remaining_units > ZERO
+    ]
+    if not bonus_lots:
+        return {}
+    actions = {ca.id: ca for group in ledger.corporate_actions.values() for ca in group}
+    earned: list[tuple[CorporateAction, OpenLot]] = sorted(
+        (
+            (action, lot)
+            for lot in bonus_lots
+            if (action := actions.get(int(lot.bonus_action_id or 0))) is not None
+            and action.ratio_num > ZERO
+            and action.ratio_den > ZERO
+        ),
+        key=lambda pair: (pair[0].ex_date, pair[0].id),
+    )
+    shares: dict[int, list[tuple[OpenLot, Decimal]]] = {}
+    for lot in provisional:
+        # A later bonus is also earned on the units of an earlier one.
+        parts: list[tuple[OpenLot, Decimal]] = [(lot, ONE)]
+        for action, bonus in earned:
+            weight = sum((w for part, w in parts if part.acq_date < action.ex_date), ZERO)
+            if weight > ZERO:
+                parts.append((bonus, weight * action.ratio_num / action.ratio_den))
+        shares[id(lot)] = parts[1:]
+    return shares
+
+
+def _plan_release(
+    provisional: Sequence[OpenLot],
+    bonus_shares: Mapping[int, Sequence[tuple[OpenLot, Decimal]]],
     amount: Decimal,
-) -> Decimal:
-    """Take up to `amount` units from earlier statement-added lots, newest first."""
-    if amount <= ZERO or not lots:
-        return ZERO
-    ordered = sorted(
-        lots,
-        key=lambda lot: (lot.recorded_on or lot.acq_date, lot.lot_id),
-        reverse=True,
+    effects: Sequence[BonusEffect],
+) -> dict[int, Decimal] | None:
+    """Units to take from each lot (by `id`) so that they add up to `amount`, or None.
+
+    Statement-added lots go newest first, each with the bonus units it earned. Whole shares stay
+    whole: an account's bonus was rounded on its total, so a bonus lot can give up to one bonus share
+    more or less than the exact part (a later split makes that share several units).
+    """
+    lots_by_key = {id(lot): lot for lot in provisional}
+    for parts in bonus_shares.values():
+        lots_by_key.update((id(bonus), bonus) for bonus, _share in parts)
+    whole = all(
+        units == units.to_integral_value()
+        for units in (amount, *(lot.remaining_units for lot in lots_by_key.values()))
     )
     takes: dict[int, Decimal] = {}
+    exact_bonus: dict[int, Decimal] = {}
     remaining = amount
-    for lot in ordered:
+    for lot in sorted(
+        provisional,
+        key=lambda item: (item.recorded_on or item.acq_date, item.lot_id),
+        reverse=True,
+    ):
         if remaining <= ZERO:
             break
-        take = min(remaining, lot.remaining_units)
-        if take > ZERO:
-            takes[id(lot)] = take
-            remaining -= take
-    released = amount - remaining
-    if released <= ZERO:
-        return ZERO
+        parts = bonus_shares.get(id(lot), ())
+        per_unit = ONE + sum((share for _bonus, share in parts), ZERO)
+        take = min(lot.remaining_units, remaining / per_unit)
+        if whole:
+            take = min(lot.remaining_units, take.to_integral_value(rounding=ROUND_HALF_UP))
+        takes[id(lot)] = take
+        remaining -= take * per_unit
+        for bonus, share in parts:
+            exact_bonus[id(bonus)] = exact_bonus.get(id(bonus), ZERO) + take * share
+    left = amount - sum(takes.values(), ZERO)
+    for key, exact in exact_bonus.items():
+        take = exact.to_integral_value(rounding=ROUND_FLOOR) if whole else exact
+        takes[key] = max(ZERO, min(take, lots_by_key[key].remaining_units, left))
+        left -= takes[key]
+    credited = {(e.action_id, e.account_id): e.credited_units for e in effects}
+    for key in exact_bonus:
+        bonus = lots_by_key[key]
+        shares = credited.get((int(bonus.bonus_action_id or 0), bonus.account_id), ZERO)
+        one_share = bonus.original_units / shares if shares > ZERO else ONE
+        extra = min(max(ONE, one_share) if whole else left, left, lots_by_key[key].remaining_units - takes[key])
+        takes[key] += extra
+        left -= extra
+    for lot in provisional:
+        # What a rounded-down bonus lot can't give comes from the statement's own units.
+        extra = max(ZERO, min(left, lot.remaining_units - takes.get(id(lot), ZERO)))
+        takes[id(lot)] = takes.get(id(lot), ZERO) + extra
+        left -= extra
+    return takes if abs(left) <= BONUS_ROUNDING_TOLERANCE else None
+
+
+def _take_units(
+    lots_by_acc: dict[int, deque[OpenLot]], aid: int, takes: Mapping[int, Decimal]
+) -> None:
+    """Take the given units (by `id` of the lot) out of one account's lots, with their cost."""
     rebuilt: deque[OpenLot] = deque()
     for lot in lots_by_acc[aid]:
         take = takes.get(id(lot), ZERO)
@@ -3853,7 +3924,69 @@ def _release_provisional_lots(
         lot.bonus_stripping_adjustment -= lot.bonus_stripping_adjustment * frac
         rebuilt.append(lot)
     lots_by_acc[aid] = rebuilt
-    return released
+
+
+def _reduce_bonus_effects(
+    ledger: Ledger,
+    aid: int,
+    lots: Iterable[OpenLot],
+    takes: Mapping[int, Decimal],
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
+    effects: list[BonusEffect],
+) -> None:
+    """Released units never earned a bonus: correct what is recorded, and what is still due."""
+    actions = {ca.id: ca for group in ledger.corporate_actions.values() for ca in group}
+    taken = [(lot, takes[id(lot)]) for lot in lots if takes.get(id(lot), ZERO) > ZERO]
+    credited = {
+        int(lot.bonus_action_id): lot
+        for lot in lots
+        if lot.event_type == "BONUS" and lot.bonus_action_id is not None
+    }
+    for index, effect in reversed(list(enumerate(effects))):
+        action = actions.get(effect.action_id)
+        if effect.account_id != aid or action is None or action.ratio_den <= ZERO:
+            continue
+        released = sum((units for lot, units in taken if lot.acq_date < action.ex_date), ZERO)
+        if released <= ZERO:
+            continue
+        pending = awaiting_credit.get((effect.action_id, aid))
+        if pending is not None:
+            kind = ledger.instruments[effect.instrument_id].kind
+            scaled = pending.scaled - released * action.ratio_num * (pending.den / action.ratio_den)
+            if scaled <= ZERO:
+                del awaiting_credit[(effect.action_id, aid)]
+                del effects[index]
+                continue
+            new_units, dropped = _bonus_amounts(scaled, pending.den, kind)
+            held = effect.units_held * scaled / pending.scaled
+            changed = replace(
+                effect,
+                units_held=held,
+                exact_units=new_units + dropped,
+                credited_units=new_units,
+                dropped_units=dropped,
+            )
+            awaiting_credit[(effect.action_id, aid)] = _PendingBonus(changed, scaled, pending.den)
+            effects[index] = changed
+            continue
+        bonus = credited.get(effect.action_id)
+        if bonus is None or bonus.original_units <= ZERO:
+            continue
+        # Units of the ex-date: a later split scaled the lots, not the recorded effect.
+        scale = effect.credited_units / bonus.original_units
+        held = effect.units_held - released * scale
+        new_units = effect.credited_units - takes.get(id(bonus), ZERO) * scale
+        if held <= ZERO or new_units <= ZERO:
+            del effects[index]
+            continue
+        exact = held * action.ratio_num / action.ratio_den
+        effects[index] = replace(
+            effect,
+            units_held=held,
+            exact_units=exact,
+            credited_units=new_units,
+            dropped_units=max(ZERO, exact - new_units),
+        )
 
 
 def _release_part_settled_units(
@@ -3865,11 +3998,14 @@ def _release_part_settled_units(
     broker_ids_by_aid: Mapping[int, Iterable[int]],
     statement_dates: Mapping[int, date],
     unsettled,
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
+    effects: list[BonusEffect],
 ) -> None:
     """Release earlier statement units that a linked broker purchase is now proven to explain.
 
     Nothing is released when the statement is smaller than the broker units, or when recorded
-    buys are part of the excess; only provisional statement-added lots can go.
+    buys are part of the excess; only provisional statement-added lots can go, with the bonus units
+    they earned since.
     """
     for aid in qmap:
         q = qmap[aid]
@@ -3890,10 +4026,23 @@ def _release_part_settled_units(
         if provisional_units <= ZERO:
             continue
         excess = own[aid] + b - q
-        if excess <= ZERO or excess > provisional_units:
+        if excess <= ZERO:
             continue
-        released = _release_provisional_lots(lots_by_acc, aid, provisional, excess)
-        own[aid] -= released
+        takes = _plan_release(
+            provisional,
+            _bonus_shares_of_lots(ledger, lots_by_acc[aid], provisional),
+            excess,
+            effects,
+        )
+        if takes is None:
+            continue
+        _reduce_bonus_effects(
+            ledger, aid, list(lots_by_acc[aid]), takes, awaiting_credit, effects
+        )
+        _take_units(lots_by_acc, aid, takes)
+        own[aid] -= excess
+
+
 def _empty_linked_demats(
     ledger: Ledger, links: AccountLinks, pairs: Iterable[tuple[int, int]], cutoff: date
 ) -> list[tuple[int, int]]:
@@ -3939,6 +4088,8 @@ def _solve_demat_balances(
     account_rank: dict[int, int],
     next_lot_id: list[int],
     links: AccountLinks,
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
+    effects: list[BonusEffect],
     statement_dates: Mapping[int, date] | None = None,
 ) -> dict[int, tuple[Decimal, Decimal, Decimal]]:
     """Work out every demat statement balance on one day together (fix122c rule 2)."""
@@ -4025,6 +4176,8 @@ def _solve_demat_balances(
             linked_bids_by_aid,
             statement_day_map,
             unsettled_check,
+            awaiting_credit,
+            effects,
         )
         needs = {aid: max(ZERO, qmap[aid] - own[aid]) for aid in s_aids}
         surplus = {aid: max(ZERO, own[aid] - qmap[aid]) for aid in s_aids}
@@ -4053,6 +4206,8 @@ def _solve_demat_balances(
             linked_bids_by_aid,
             statement_day_map,
             unsettled_check,
+            awaiting_credit,
+            effects,
         )
         needs = {aid: max(ZERO, qmap[aid] - own[aid]) for aid in s_aids}
         surplus = {aid: max(ZERO, own[aid] - qmap[aid]) for aid in s_aids}
@@ -6175,6 +6330,8 @@ def _replay_core(
                             account_rank,
                             next_lot_id,
                             links,
+                            awaiting_credit,
+                            corporate_action_effects,
                             statement_original_dates,
                         )
                     )
@@ -6194,6 +6351,8 @@ def _replay_core(
                                 account_rank,
                                 next_lot_id,
                                 links,
+                                awaiting_credit,
+                                corporate_action_effects,
                                 statement_original_dates,
                             )
                         )
