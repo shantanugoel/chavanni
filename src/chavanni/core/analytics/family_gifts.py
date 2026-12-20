@@ -55,9 +55,9 @@ _NOT_A_GIFT_RE = re.compile(
 )
 _BONUS_RE = re.compile(r"\b(?:rights|bonus)\b", re.IGNORECASE)
 # How depositories write a transfer between two accounts: in words, or as a short code such as
-# CDSL's OF-DR and OF-CR. Other codes are trades on the exchange (ON-DR, EP-DR, MCR) or unknown.
+# CDSL's OF-DR, INTDEP-DR and IDT-CR. Other codes are trades on the exchange (ON-DR, EP-DR, MCR) or unknown.
 _OFF_MARKET_RE = re.compile(
-    r"\boff\W*(?:market|mkt)|\bof\W?(?:dr|cr)\b|\binter\W*depository|\bidt\b|\btransfer|\btrf\b",
+    r"\boff\W*(?:market|mkt)|\bof\W?(?:dr|cr)\b|\bint(?:er)?\W*dep|\bidt?\W?(?:dr|cr)\b|\bidt\b|\btransfer|\btrf\b",
     re.IGNORECASE,
 )
 _GIFT_WORDS_RE = re.compile(r"\b(?:gift|gifted|transmission|inheritance|inherited)\b", re.IGNORECASE)

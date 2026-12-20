@@ -6,6 +6,7 @@ by hand. The random ones feed the matcher made-up families whose true gifts are 
 
 from __future__ import annotations
 
+import itertools
 import random
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -117,7 +118,8 @@ def test_a_sale_and_a_purchase_on_the_exchange_are_not_a_gift(tmp_path: Path) ->
 
 @pytest.mark.parametrize(
     ("debit", "credit"),
-    [("OF-DR TD:1 TX:2", "OF-CR TD:1 TX:2"), ("OFFMKT DR", "OFFMKT CR BONUS BROKING"), ("IDT-DR", "Off Market Transfer Rights Ltd")],
+    [("OF-DR TD:1 TX:2", "OF-CR TD:1 TX:2"), ("OFFMKT DR", "OFFMKT CR BONUS BROKING"), ("IDT-DR", "Off Market Transfer Rights Ltd"),
+     ("INTDEP-DR", "INTDEP-CR"), ("IDTDR", "IDTCR"), ("ID-DR TD:1", "INTER DEPOSITORY CREDIT")],
 )  # fmt: skip
 def test_an_off_market_row_is_a_gift_whatever_the_name(tmp_path: Path, debit: str, credit: str) -> None:
     w = Family(tmp_path)
@@ -161,6 +163,37 @@ def test_the_purchase_date_wins_over_equal_units_of_an_outsider(tmp_path: Path) 
         assert w.march() == ("80000.00", "0.00", False)
     finally:
         w.conn.close()
+
+
+def test_the_order_of_credits_of_one_day_changes_nothing(tmp_path: Path) -> None:
+    """Which of B's credits of 7 March fed the later debit must not depend on their entry order."""
+    results = set()
+    credits = [("100", "80000", "2024-01-10"), ("150", "120000", "2025-01-10"), ("60", "125558.71", "2026-03-07")]
+    for n, order in enumerate(itertools.permutations(credits)):
+        w = Family(tmp_path / str(n), buys=())
+        try:
+            w.credit(w.acc_c, "2026-03-07", "62", "129744", "2026-03-07")
+            w.out(w.acc_c, "2026-03-07", "35", "70420")
+            w.out(w.acc_c, "2026-03-07", "25", "50300")
+            for units, cost, bought in order:
+                w.credit(w.acc_b, "2026-03-07", units, cost, bought)
+            w.out(w.acc_b, "2026-03-08", "62", "124868")
+            w.credit(w.acc_c, "2026-03-13", "30", "24000", "2024-01-10")
+            w.credit(w.acc_c, "2026-03-13", "32", "25600", "2024-01-10")
+            ledger = load_ledger(w.conn, as_of=TODAY)
+            unknown = w.inst in returns_left_out(ledger).xirr_ids
+            results.add((unknown, None if unknown else tuple(w.flows("312")), w.march()))
+        finally:
+            w.conn.close()
+    assert len(results) == 1, results
+    ((unknown, flows, _march),) = results
+    right = (
+        (date(2024, 1, 10), D("-80000")),
+        (date(2025, 1, 10), D("-120000")),
+        (date(2026, 3, 7), D("-129744")),
+        (TODAY, D("686400")),
+    )
+    assert unknown or flows == right
 
 
 @pytest.mark.parametrize("first", ["210000", "200000", "0"])

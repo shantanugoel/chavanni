@@ -27,9 +27,11 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
+    ClosedLotMatch,
     HoldingSummary,
     Ledger,
     LedgerEvent,
+    OpenLot,
     ReplayResult,
 )
 from chavanni.core.ledger.quality import (
@@ -849,10 +851,24 @@ def family_gift_match(ledger: Ledger, cutoff: date) -> FamilyGiftMatch:
     cached = ledger.memo.get(key)
     if isinstance(cached, FamilyGiftMatch):
         return cached
+    # Purchases of one person that arrived on one day are sold in an order that depends on how the
+    # rows were entered, so each of them counts for a row that took any of that day's units.
+    rep = _replay_for(ledger, cutoff)
+    day_of = {ev.id: ev.trade_date for ev in ledger.events}
+
+    def arrival(lot: ClosedLotMatch | OpenLot) -> tuple[object, ...]:
+        source = lot.lot_id if lot.origin_event_id is None else lot.origin_event_id
+        acc = ledger.accounts.get(lot.account_id)
+        person = acc.owner_pan if acc is not None else None
+        return (lot.instrument_id, person or lot.account_id, day_of.get(source, lot.acq_date))
+
+    arrived: dict[tuple[object, ...], set[date]] = defaultdict(set)
+    for lot in (*rep.closed_matches, *rep.open_lots):
+        if lot.acquired_known:
+            arrived[arrival(lot)].add(lot.acq_date)
     bought_on: dict[int, set[date]] = defaultdict(set)
-    for closed in _replay_for(ledger, cutoff).closed_matches:
-        if closed.acquired_known:
-            bought_on[closed.sell_event_id].add(closed.acq_date)
+    for closed in rep.closed_matches:
+        bought_on[closed.sell_event_id] |= arrived.get(arrival(closed), set())
     match = match_family_gifts(
         ledger,
         cutoff,
