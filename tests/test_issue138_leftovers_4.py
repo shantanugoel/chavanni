@@ -395,7 +395,7 @@ def test_same_day_purchase_before_outgoing_move_credit_next_day() -> None:
     b = t130.LedgerBook(as_of="2025-06-20")
     a = b.account("A", institution="CDSL")
     dest = b.account("B", institution="CDSL")
-    inst = b.instrument("equity", "Moved Ltd", "INE000T04001")
+    inst = b.instrument("equity", "Moved Ltd", "INE040T01001")
     # The sender has no other units to give on the day it buys and sends.
     b.event("BUY", "2025-06-10", "10", "1000", acc=a, inst=inst, price="100")
     detail = {
@@ -439,7 +439,7 @@ def test_same_day_purchase_before_outgoing_move_credit_next_day() -> None:
     b2 = t130.LedgerBook(as_of="2025-06-20")
     a2 = b2.account("A2", institution="CDSL")
     d2 = b2.account("B2", institution="CDSL")
-    inst2 = b2.instrument("equity", "Moved Two Ltd", "INE000T04002")
+    inst2 = b2.instrument("equity", "Moved Two Ltd", "INE040T01002")
     b2.event("BUY", "2024-01-10", "10", "500", acc=a2, inst=inst2, price="50")
     b2.event("BUY", "2025-06-10", "10", "1000", acc=a2, inst=inst2, price="100")
     b2.event("TRANSFER_OUT", "2025-06-10", "10", "0", acc=a2, inst=inst2, detail=detail, source="cdsl_dpc9")

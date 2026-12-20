@@ -137,6 +137,13 @@ def fmv_2018_value_allowed(ledger, instrument_id: int) -> tuple[bool, str | None
     inst = ledger.instruments.get(instrument_id)
     if inst is None:
         return False, "Instrument not found."
+    from chavanni.core.tax.fund_class import requires_manual_tax
+
+    if requires_manual_tax(inst.kind, inst.isin):
+        return False, (
+            "The 31-Jan-2018 value applies only to listed shares, equity ETFs/funds and "
+            "REIT/InvIT units; the app has no checked tax rule for this bond or custom asset."
+        )
     kind = inst.effective_kind
     if kind in ("equity", "reit", "invit", "business_trust"):
         return True, None

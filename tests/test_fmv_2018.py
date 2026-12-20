@@ -44,7 +44,7 @@ HDFC_BANK_OLD = "INE040A01026"
 HDFC_BANK_NEW = "INE040A01034"
 RELIANCE = "INE002A01018"
 INFY = "INE009A01021"
-MISSING = "INE000T68A09"
+MISSING = "INE680T01A06"
 CSV_HEADER = (
     b"symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
 )
@@ -895,7 +895,7 @@ def test_user_value_survives_price_sync_reimport_and_import_undo(tmp_path: Path)
         # A re-import of a tradebook row for the same ISIN keeps the entered value.
         raw = (
             CSV_HEADER
-            + b"TESTCO,INE000T68A09,2025-04-10,NSE,EQ,buy,2,200.00,T-1\n"
+            + b"TESTCO,INE680T01A06,2025-04-10,NSE,EQ,buy,2,200.00,T-1\n"
         )
         probe = preview_import(conn, raw, "trades.csv")
         fmv_overrides = {k: acc for k in {u.account_key for u in probe.unconfirmed_accounts}}

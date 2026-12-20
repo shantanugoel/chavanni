@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
 
+from chavanni.core.ledger.disclosure_rows import valid_isin
+from chavanni.core.sgb import tranche_for_isin
 from chavanni.core.tax.rules import SPECIFIED_FUND_NEW_DEFINITION_FROM
 
 EQUITY_ORIENTED = "equity_oriented"
@@ -772,6 +774,30 @@ def _by_name_only(name: _Name) -> FundClass:
 
 _SHARE_NOTE = "A company share: equity-oriented rules."
 _NOT_A_FUND_NOTE = "Not a mutual fund or ETF: no fund class applies."
+# Company ISIN prefixes, and the security types taxed as shares or REIT/InvIT units: equity shares
+# (01, also partly paid), rights entitlements (20) and trust units (23, 25). Every other Indian
+# type is a bond, debenture, state loan, commercial paper, warrant, preference share and so on.
+_COMPANY_PREFIXES = ("INE", "IN8", "IN9")
+_SHARE_TAX_TYPES = frozenset({"01", "20", "23", "25"})
+
+
+def requires_manual_tax(kind: str | None, isin: str | None) -> bool:
+    """Whether a sale of this asset has no checked tax rule and is listed "work this out by hand".
+
+    One place decides this for every entry path and for already stored rows: a custom asset, or an
+    instrument whose Indian ISIN says it is not an equity share, rights entitlement, REIT/InvIT
+    unit, fund (INF...) or Sovereign Gold Bond. Foreign ISINs and instruments with no ISIN keep
+    their own class.
+    """
+    k = str(kind or "").strip().lower()
+    if k == "custom":
+        return True
+    code = valid_isin(isin)
+    if code is None or not code.startswith("IN") or code.startswith("INF"):
+        return False
+    if k == "sgb" or tranche_for_isin(code) is not None:
+        return False
+    return not (code.startswith(_COMPANY_PREFIXES) and code[7:9] in _SHARE_TAX_TYPES)
 
 
 def automatic_class(
@@ -781,11 +807,14 @@ def automatic_class(
     category: str | None = None,
     sub_category: str | None = None,
     ticker: str | None = None,
+    isin: str | None = None,
 ) -> FundClass:
     """The class Chavanni works out by itself for an instrument. `kind` is `Instrument.effective_kind`.
 
     A user's own choice is not handled here; it is stored and wins over this (see `scheme_class_on`).
     """
+    if requires_manual_tax(kind, isin):
+        return FundClass(_OT, _OT, SOURCE_KIND, SOURCE_KIND, _NOT_A_FUND_NOTE)
     if kind == "equity":
         return FundClass(_EQ, _EQ, SOURCE_KIND, SOURCE_KIND, _SHARE_NOTE)
     if kind not in ("mutual_fund", "etf"):

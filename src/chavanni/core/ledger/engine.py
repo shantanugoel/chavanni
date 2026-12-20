@@ -160,6 +160,7 @@ from chavanni.core.tax.fund_class import (
     SOURCE_USER,
     FundClass,
     automatic_class,
+    requires_manual_tax,
 )
 
 # See docs/tax-rules.md#epf-taxable-interest
@@ -8140,6 +8141,7 @@ def automatic_fund_class(ledger: Ledger, instrument_id: int) -> FundClass:
             category=inst.category,
             sub_category=inst.sub_category,
             ticker=inst.ticker,
+            isin=inst.isin,
         )
         ledger.memo[key] = found
     return found
@@ -8192,7 +8194,7 @@ def open_lot_tax_context(
         from chavanni.core.nps import NPS_TAX_NOTE
 
         return None, NPS_TAX_NOTE, cls
-    if inst.effective_kind == "custom":
+    if requires_manual_tax(inst.kind, inst.isin):
         # The app has no tax rule for custom assets or bonds; no term or rate is shown for them.
         return None, None, cls
     mv = lot.remaining_units * price if price is not None else None
