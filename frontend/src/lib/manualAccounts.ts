@@ -39,21 +39,66 @@ export function chosenAccountId(
 
 
 const EVENT_TYPES_BY_KIND: Record<string, string[]> = {
-  equity: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND"],
-  etf: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND"],
-  mutual_fund: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND"],
-  custom: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND"],
-  sgb: ["SGB_ISSUE", "BUY", "SELL", "OPENING_LOT", "INTEREST"],
-  epf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT"],
-  ppf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT"],
+  equity: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
+  etf: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
+  mutual_fund: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
+  custom: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "VALUATION"],
+  sgb: ["SGB_ISSUE", "BUY", "SELL", "OPENING_LOT", "INTEREST", "TRANSFER_IN", "TRANSFER_OUT"],
+  epf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT", "WITHDRAWAL"],
+  ppf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT", "WITHDRAWAL"],
   nps: ["BUY"],
 };
+
+/** The event types the entry form offers for one asset kind (all accepted by the server). */
+export function eventTypesForKind(kind: string): string[] {
+  return EVENT_TYPES_BY_KIND[kind] ?? EVENT_TYPES_BY_KIND.equity;
+}
 
 /** The event type for a kind: keep the current one when it fits, otherwise use that kind's default. */
 export function eventTypeForKind(kind: string, current: string): string {
   if (kind === "sgb") return "SGB_ISSUE";
-  const allowed = EVENT_TYPES_BY_KIND[kind] ?? EVENT_TYPES_BY_KIND.equity;
+  const allowed = eventTypesForKind(kind);
   if (allowed.includes(current)) return current;
   if (kind === "epf" || kind === "ppf") return "CONTRIBUTION";
   return "BUY";
+}
+
+const EDIT_EVENT_TYPES = [
+  "OPENING_LOT",
+  "BUY",
+  "SELL",
+  "SWITCH_IN",
+  "SWITCH_IN_MERGER",
+  "SEGREGATION",
+  "SWITCH_OUT",
+  "REDEMPTION",
+  "DIVIDEND",
+  "DIVIDEND_REINVEST",
+  "INTEREST",
+  "CONTRIBUTION",
+  "WITHDRAWAL",
+  "TRANSFER_IN",
+  "TRANSFER_OUT",
+  "SGB_ISSUE",
+  "RSU_VEST",
+];
+
+/** Event types the edit form offers for one asset kind; keeps the row's current type visible. */
+export function editEventTypesForKind(
+  kind: string | null | undefined,
+  current: string,
+  baseTypes: readonly string[] = EDIT_EVENT_TYPES
+): string[] {
+  const k = (kind ?? "").toLowerCase();
+  const usesValuation = ["epf", "ppf", "custom"].includes(k);
+  const cash = ["epf", "ppf", "custom"].includes(k);
+  const provident = k === "epf" || k === "ppf";
+  const types = baseTypes.filter(
+    (t) =>
+      !(cash && (t === "TRANSFER_IN" || t === "TRANSFER_OUT")) &&
+      !(provident && (t === "DIVIDEND" || t === "DIVIDEND_REINVEST"))
+  );
+  if (usesValuation) types.push("VALUATION");
+  if (current && !types.includes(current)) types.push(current);
+  return types;
 }

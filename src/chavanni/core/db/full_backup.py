@@ -423,17 +423,27 @@ def create_full_backup_bytes(config: Config, conn: sqlite3.Connection, passphras
 
 
 def create_full_backup_file(
-    config: Config, conn: sqlite3.Connection, passphrase: str, destination: Path
+    config: Config,
+    conn: sqlite3.Connection,
+    passphrase: str,
+    destination: Path,
+    *,
+    overwrite: bool = False,
 ) -> int:
     """Write an encrypted full backup atomically with 0600 permissions; read it back before success."""
     from chavanni.core.data_mode import guard_sample_write
 
-    check_passphrase(passphrase)
-    payload = build_full_backup_payload(config, conn)
-    encrypted = encrypt_payload(payload, passphrase)
     destination = guard_sample_write(config, destination.expanduser())
     if destination.exists() and destination.is_dir():
         raise BackupError(f"{destination} is a folder; choose a file path for the encrypted backup.")
+    if destination.exists() and not overwrite:
+        raise BackupError(
+            f"{destination} already exists. Choose another file or pass --overwrite to replace it. "
+            "Nothing was changed."
+        )
+    check_passphrase(passphrase)
+    payload = build_full_backup_payload(config, conn)
+    encrypted = encrypt_payload(payload, passphrase)
     parent = destination.parent
     if not parent.is_dir():
         raise BackupError(f"The folder {parent} does not exist. Create it and try again.")

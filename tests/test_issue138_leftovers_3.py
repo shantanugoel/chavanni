@@ -147,13 +147,12 @@ def test_provident_unknown_invested_overview_and_data_health_advice(
         assert "provident_invested_unknown" in h["quality_reasons"]
 
         ov = client.get("/api/overview").json()
-        assert ov["xirr_excluded_count"] == 0
-        assert ov["xirr_pct"] is not None
+        assert ov["xirr_excluded_count"] == 1
+        assert ov["xirr_pct"] is None
         assert (
-            "1 holding with an unknown cost is left out of invested and gain."
+            "1 holding with an unknown cost is left out of invested, gain and XIRR."
             in ov["lead_sentence"]
         )
-        assert "left out of invested, gain and XIRR" not in ov["lead_sentence"]
 
         dh = client.get("/api/data-health").json()
         items = [i for i in dh["items"] if i.get("instrument_id") == inst]

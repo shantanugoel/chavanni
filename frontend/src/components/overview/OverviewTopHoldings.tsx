@@ -26,6 +26,10 @@ export const OverviewTopHoldings: React.FC<{
     () => buildMonthlyCashflowOption(monthlyCfs, privacy),
     [monthlyCfs, privacy]
   );
+  const unclearMonths = useMemo(
+    () => monthlyCfs.filter((m) => m.unclear),
+    [monthlyCfs]
+  );
   return (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <section className="cv-card p-4 flex flex-col justify-between">
@@ -154,22 +158,34 @@ export const OverviewTopHoldings: React.FC<{
               )}
             </section>
 
-            <LedgerChart
-              title="Monthly Cashflows (Last 12M)"
-              subtitle={`Net 12M flow: ${fmtCompactInr(net12mInflow, privacy)}`}
-              ariaSummary="Bar chart of monthly inflows and outflows over the past 12 months."
-              height={236}
-              headingLevel={2}
-              themeKey={`${themeKey}-cf-${privacy}`}
-              buildOption={monthlyCashflowOption}
-              tableHeaders={["Month", "Inflows (₹)", "Outflows (₹)", "Net (₹)"]}
-              tableRows={monthlyCfs.map((m) => [
-                m.label,
-                privacy ? "₹ •••••" : Number(m.inflow).toLocaleString("en-IN"),
-                privacy ? "₹ •••••" : Number(m.outflow).toLocaleString("en-IN"),
-                privacy ? "₹ •••••" : Number(m.net).toLocaleString("en-IN"),
-              ])}
-            />
+            <div>
+              <LedgerChart
+                title="Monthly Cashflows (Last 12M)"
+                subtitle={`Net 12M flow: ${fmtCompactInr(net12mInflow, privacy)}`}
+                ariaSummary="Bar chart of monthly inflows and outflows over the past 12 months."
+                height={236}
+                headingLevel={2}
+                themeKey={`${themeKey}-cf-${privacy}`}
+                buildOption={monthlyCashflowOption}
+                tableHeaders={["Month", "Inflows (₹)", "Outflows (₹)", "Net (₹)"]}
+                tableRows={monthlyCfs.map((m) => [
+                  m.unclear ? `${m.label} (unclear)` : m.label,
+                  privacy ? "₹ •••••" : Number(m.inflow).toLocaleString("en-IN"),
+                  privacy ? "₹ •••••" : Number(m.outflow).toLocaleString("en-IN"),
+                  privacy ? "₹ •••••" : Number(m.net).toLocaleString("en-IN"),
+                ])}
+              />
+              {unclearMonths.length > 0 && (
+                <p
+                  role="note"
+                  className="mt-1.5 text-[11px] text-[var(--cv-warning)] leading-snug"
+                >
+                  Unclear transfers in {unclearMonths.map((m) => m.label).join(", ")}{" "}
+                  could not be matched between family members; their amounts are left out of
+                  Monthly Cashflows.
+                </p>
+              )}
+            </div>
           </div>
   );
 };

@@ -788,7 +788,7 @@ def test_data_health_suggestion_through_real_bhavcopy_feed(world: World) -> None
     with write_tx(world.conn):
         world.conn.execute("UPDATE instruments SET ticker = 'ALPHA' WHERE id = ?", (old,))
     header = "TradDt,TckrSymb,SctySrs,ISIN,ClsPric,PrvsClsgPric\n"
-    for day in ("2026-12-01", "2026-12-02", "2026-12-17", "2026-12-18"):
+    for day in ("2026-12-01", "2026-12-02", "2026-12-08", "2026-12-09"):
         csv_text = header + f"{day},ALPHA,EQ,INE000A01029,110,100\n"
         zbuf = io.BytesIO()
         with zipfile.ZipFile(zbuf, "w") as zf:

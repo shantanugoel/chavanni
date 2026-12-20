@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.isin_history import isin_map, resolve_isin_id
 from chavanni.core.ledger.models import is_etf_instrument
@@ -109,7 +110,9 @@ def _heading_category(line: str) -> tuple[str | None, str | None]:
     return category.strip() or None, (sub_category.strip() or None) if category.strip() else None
 
 
-def parse_nav_all(text: str) -> list[AmfiRow]:
+def parse_nav_all(
+    text: str, *, stats: dict[str, int] | None = None
+) -> list[AmfiRow]:
     """Parse AMFI NAVAll.txt text into structured rows.
 
     A category holds until the next line that is not a whole scheme row or a fund house's name. Any
@@ -171,13 +174,21 @@ def parse_nav_all(text: str) -> list[AmfiRow]:
         if not (isin_g or isin_r):
             continue
         try:
-            nav = Decimal(nav_str)
-            if not nav.is_finite() or nav <= Decimal("0"):
+            from chavanni.core.ledger.mutations import parse_event_decimal
+
+            nav = parse_event_decimal("NAV", nav_str)
+            if nav <= Decimal("0"):
                 continue
-        except InvalidOperation:
+        except (ValueError, InvalidOperation):
             continue
         nav_date = _nav_date(date_str)
         if nav_date is None:
+            continue
+        if nav_date > today_ist():
+            if stats is not None:
+                stats["future_dated_rows_skipped"] = (
+                    stats.get("future_dated_rows_skipped", 0) + 1
+                )
             continue
 
         rows.append(
@@ -234,7 +245,12 @@ def sync_amfi_nav(
             resp.raise_for_status()
             raw_text = resp.text
 
-    parsed = parse_nav_all(raw_text)
+    stats: dict[str, int] = {"future_dated_rows_skipped": 0}
+    parsed = parse_nav_all(raw_text, stats=stats)
+    if not parsed:
+        raise ValueError(
+            "The AMFI NAV file has no usable rows; the source may be showing a maintenance page."
+        )
     existing_by_isin: dict[str, list[int]] = defaultdict(list)
     existing_meta: dict[int, str | None] = {}
     for code, r in isin_map(conn).items():
@@ -368,4 +384,5 @@ def sync_amfi_nav(
         "schemes_upserted": schemes_upserted,
         "prices_upserted": prices_upserted,
         "data_date": data_date.isoformat() if data_date else None,
+        "future_dated_rows_skipped": stats["future_dated_rows_skipped"],
     }

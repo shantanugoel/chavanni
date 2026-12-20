@@ -1228,6 +1228,16 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 "NPS TRANSFER_IN/TRANSFER_OUT is a scheme change with two legs. "
                 "Enter it as a scheme change in Holdings -> NPS (or POST /api/nps/scheme-changes)."
             )
+        if kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
+            raise ValueError(
+                "EPF and PPF accounts don't support transfers. Enter a WITHDRAWAL or an "
+                "OPENING_LOT balance instead."
+            )
+        if kind in ("epf", "ppf") and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
+            raise ValueError(
+                "EPF and PPF accounts don't support dividends. Enter INTEREST or a "
+                "CONTRIBUTION instead."
+            )
         if kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
             validate_custom_event(
                 event_type=ev_type, instrument_kind=kind, quantity=ZERO, amount=ZERO

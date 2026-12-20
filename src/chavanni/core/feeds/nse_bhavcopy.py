@@ -51,7 +51,9 @@ class BhavcopyRow:
     prev_close: Decimal | None
 
 
-def parse_bhavcopy_csv(text: str) -> list[BhavcopyRow]:
+def parse_bhavcopy_csv(
+    text: str, *, stats: dict[str, int] | None = None
+) -> list[BhavcopyRow]:
     """Parse NSE UDiFF CM Bhavcopy CSV text."""
     reader = csv.DictReader(io.StringIO(text))
     out: list[BhavcopyRow] = []
@@ -65,17 +67,25 @@ def parse_bhavcopy_csv(text: str) -> list[BhavcopyRow]:
         if not isin or not symbol or not dt_str or not cls_str:
             continue
         try:
-            cls = Decimal(cls_str)
-            prv = Decimal(prv_str) if prv_str else None
-        except InvalidOperation:
+            from chavanni.core.ledger.mutations import parse_event_decimal
+
+            cls = parse_event_decimal("close price", cls_str)
+            prv = parse_event_decimal("previous close", prv_str) if prv_str else None
+        except (ValueError, InvalidOperation):
             continue
-        if not cls.is_finite() or cls <= Decimal("0"):
+        if cls <= Decimal("0"):
             continue
-        if prv is not None and (not prv.is_finite() or prv <= Decimal("0")):
+        if prv is not None and prv <= Decimal("0"):
             prv = None
         try:
             td = datetime.strptime(dt_str[:10], "%Y-%m-%d").date()
         except ValueError:
+            continue
+        if td > today_ist():
+            if stats is not None:
+                stats["future_dated_rows_skipped"] = (
+                    stats.get("future_dated_rows_skipped", 0) + 1
+                )
             continue
         out.append(
             BhavcopyRow(
@@ -382,7 +392,12 @@ def sync_nse_bhavcopy(
                 f"Could not download NSE CM Bhavcopy within {max_lookback_days} days of {target_date}"
             )
 
-        rows = parse_bhavcopy_csv(csv_text)
+        stats: dict[str, int] = {"future_dated_rows_skipped": 0}
+        rows = parse_bhavcopy_csv(csv_text, stats=stats)
+        if not rows:
+            raise ValueError(
+                "The NSE Bhavcopy file has no usable rows; refusing to record it as a price sync."
+            )
         prices_upserted = _upsert_latest(conn, rows)
         if client is not None and fetched_date is not None:
             gaps = fill_bhavcopy_gaps(conn, client, latest=fetched_date, gap_fill_days=gap_fill_days)
@@ -396,6 +411,7 @@ def sync_nse_bhavcopy(
         "data_date": data_date,
         "parsed_rows": len(rows),
         "prices_upserted": prices_upserted,
+        "future_dated_rows_skipped": stats["future_dated_rows_skipped"],
         **gaps,
     }
 

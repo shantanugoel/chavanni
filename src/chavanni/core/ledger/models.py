@@ -738,6 +738,12 @@ class CashBalanceState:
     valuation_offset: Decimal = ZERO
     valuation_date: date | None = None
     valuation_note: str | None = None
+    # Returns (XIRR/TWR) are unknown when a stated balance left money unplaced.
+    returns_unknown: bool = False
+    # A stated balance differed from the rows at its date.
+    valuation_mismatch: bool = False
+    # Withdrawal event ids that took out more than the balance on their date (issue #138).
+    over_withdrawn_event_ids: set[int] = field(default_factory=set)
     fy_employee_contrib: dict[str, Decimal] = field(default_factory=dict)
     fy_interest: dict[str, FyInterestSplit] = field(default_factory=dict)
     # Per EPF INTEREST event: the exact taxable/exempt split computed when that credit accrued
