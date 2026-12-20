@@ -558,7 +558,9 @@ def test_bond_two_demats_nsdl_and_cdsl_sum_duplicates_and_undo(tmp_path: Path) -
     assert h.market_value == D("14") * D("1100")
     rec = [r for r in compute_reconcile(ledger) if r.isin == BOND]
     assert len(rec) == 1
-    assert rec[0].status == "match"
+    # As for a share: no purchase explains the units of the later statement, so they may be the
+    # earlier statement's units, moved between the demats (issue #138).
+    assert rec[0].status == "can't compare"
     assert rec[0].computed_units == rec[0].reported_units == D("14")
 
     # Undo either statement; the other one remains.

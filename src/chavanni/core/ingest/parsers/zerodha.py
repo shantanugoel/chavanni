@@ -747,6 +747,7 @@ def parse_zerodha_tradebook(
             "trade_id": trade_id,
             "order_id": order_id,
             "exchange": exchange,
+            "_row_index": idx,
         }
         if segment:
             detail["segment"] = segment

@@ -21,6 +21,7 @@ export interface HealthItemLike {
 }
 
 export interface HealthItemGroup<T extends HealthItemLike> {
+  key: string;
   code: string;
   label: string;
   explanation: string;
@@ -36,10 +37,19 @@ export function groupHealthItems<T extends HealthItemLike>(items: T[]): HealthIt
   const groups: HealthItemGroup<T>[] = [];
   const byCode = new Map<string, HealthItemGroup<T>>();
   for (const item of items) {
-    let g = byCode.get(item.code);
+    // Keep each item's own explanation: same reason code with a different explanation is its
+    // own group, so one question's text never stands for another's.
+    const groupKey = `${item.code}\u0000${item.explanation}`;
+    let g = byCode.get(groupKey);
     if (!g) {
-      g = { code: item.code, label: item.label, explanation: item.explanation, items: [] };
-      byCode.set(item.code, g);
+      g = {
+        key: groupKey,
+        code: item.code,
+        label: item.label,
+        explanation: item.explanation,
+        items: [],
+      };
+      byCode.set(groupKey, g);
       groups.push(g);
     }
     g.items.push(item);

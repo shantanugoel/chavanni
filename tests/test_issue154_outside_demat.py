@@ -146,25 +146,59 @@ def _random_book(seed: int):
     return b, demats, brokers, steps
 
 
-def _calculate(steps, demats, links) -> tuple[dict[int, Decimal], Decimal]:
+def _calculate(b: Book, steps, demats, links) -> tuple[dict[int, Decimal], Decimal]:
     """Cost of each sale and cost held: one oldest-first queue per demat or outside broker."""
     queue_of = {demat: demat for demat in demats}
     queue_of.update({broker: broker if demat is None else demat for broker, demat in links.items()})
-    lots: list[list] = []  # [day, account, number, units, cost of one unit]
+    lots: list[list] = []  # [day, account, number, units, cost of one unit, unified fifo key]
     sales: dict[int, Decimal] = {}
     for number, (kind, day, acc, qty, value) in enumerate(steps):
         if kind == "SPLIT":
             for lot in lots:
                 lot[3], lot[4] = lot[3] * 2, lot[4] / 2
         elif kind == "BUY":
-            lots.append([day, acc, number, D(qty), D(value)])
+            q, price = D(qty), D(value)
+            a = b.accounts[acc]
+            fk = (
+                day,
+                1,
+                0,
+                (),
+                (),
+                (
+                    0,
+                    0,
+                    2,
+                    "BUY",
+                    price,
+                    q * price,
+                    -q,
+                    D(0),
+                    "",
+                    "INR",
+                    "",
+                    "",
+                ),
+                (a.kind, a.institution, a.external_id, a.id),
+                (),
+            )
+            lots.append([day, acc, number, q, price, fk])
         else:
             left, cost = D(qty), D(0)
-            mine = [lot for lot in lots if queue_of[lot[1]] == queue_of[acc] and lot[3] > 0]
-            # Same day: the seller's own units, then brokers before the demat, as main does.
-            for lot in sorted(
-                mine, key=lambda lot: (lot[0], lot[1] != acc, lot[1] in demats, lot[1], lot[2])
-            ):
+            sell_queue = queue_of[acc]
+            sell_account = acc
+            mine = [lot for lot in lots if queue_of[lot[1]] == sell_queue and lot[3] > 0]
+
+            def sell_key(lot: list, sell_account: int = sell_account) -> tuple:
+                fk = lot[5]
+                return (
+                    lot[0],
+                    fk[0],
+                    0 if lot[1] == sell_account else 1,
+                    *fk[1:],
+                )
+
+            for lot in sorted(mine, key=sell_key):
                 take = min(left, lot[3])
                 lot[3] -= take
                 left -= take
@@ -172,7 +206,6 @@ def _calculate(steps, demats, links) -> tuple[dict[int, Decimal], Decimal]:
             assert left == 0
             sales[value] = cost
     return sales, sum((lot[3] * lot[4] for lot in lots), D(0))
-
 
 def _replayed(b: Book, links) -> tuple[dict[int, Decimal], Decimal, dict]:
     ledger = b.ledger()
@@ -196,7 +229,7 @@ def test_random_links_with_brokers_outside_chavanni_match_a_separate_calculator(
             links = dict(zip(brokers, answer, strict=True))
             held = {}
             try:
-                want_sales, want_held = _calculate(steps, demats, links)
+                want_sales, want_held = _calculate(b, steps, demats, links)
             except AssertionError:
                 held = None  # the queue ran out: other demats are used, as without links
             if held is None:

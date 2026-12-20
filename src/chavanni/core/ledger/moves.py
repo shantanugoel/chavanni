@@ -30,6 +30,7 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.ledger.settlement import (
     KIND_MARKET,
     classify_narration,
+    default_lot_key,
     depository_side,
     is_depository_row,
     is_market_sale,
@@ -504,9 +505,30 @@ def lot_queue_date(lot: OpenLot) -> date:
     return lot.queue_date or lot.acq_date
 
 
+def lot_fifo_key(lot: OpenLot) -> tuple[object, ...]:
+    """The lot's one comparable key (same shape for every lot)."""
+    return lot.fifo_key or default_lot_key(lot.acq_date, lot.lot_id)
+
+
 def lot_order_key(lot: OpenLot) -> tuple[object, ...]:
     """Queue order: by queue date, then by the original lot's key through actions and moves."""
-    return (lot_queue_date(lot), lot.fifo_key or (lot.acq_date, 0, lot.lot_id))
+    return (lot_queue_date(lot), lot_fifo_key(lot))
+
+
+def lot_sell_order_key(lot: OpenLot, selling_account_id: int) -> tuple[object, ...]:
+    """Selection order in a shared demat queue.
+
+    Oldest queue day first, then the lot's own purchase-date key (so a merger's carried older
+    purchase still leaves first), then the selling account's own units first on a same-day tie,
+    then the rest of the one unified key.
+    """
+    fk = lot_fifo_key(lot)
+    return (
+        lot_queue_date(lot),
+        fk[0],
+        0 if lot.account_id == selling_account_id else 1,
+        *fk[1:],
+    )
 
 
 _GIFT_WORDS_RE = re.compile(r"\b(?:gift|transmission)\b", re.IGNORECASE)
@@ -622,6 +644,7 @@ def incoming_main_lot(
     statement_bonus_credit_id: int | None,
     recorded_on: date | None = None,
     queue_by_credit: bool = True,
+    fifo_key: tuple[object, ...] = (),
 ) -> OpenLot:
     return OpenLot(
         lot_id=lot_id,
@@ -649,6 +672,7 @@ def incoming_main_lot(
             if queue_by_credit and ev.event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER")
             else None
         ),
+        fifo_key=fifo_key,
     )
 
 
@@ -887,10 +911,11 @@ def carried_incoming_lots(
 
 def _keep_senders_order(lots: Sequence[OpenLot]) -> None:
     """The parts of one move leave the receiver in the order in which they left the sender."""
-    keys = [lot.fifo_key or (lot.acq_date, 0, lot.lot_id) for lot in lots]
+    keys = [lot_fifo_key(lot) for lot in lots]
     if keys != sorted(keys):
+        best = min(keys)
         for idx, lot in enumerate(lots):
-            lot.fifo_key = (*min(keys), idx)
+            lot.fifo_key = (*best[:-1], (*best[-1], idx))
 
 
 def order_replay_groups(

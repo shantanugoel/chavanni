@@ -33,6 +33,8 @@ export interface SettingsPageProps {
   initialSubTab?: "family" | "system" | "security" | "mcp";
   /** Scroll to and focus one account's link choice when arriving from Data Health. */
   initialAccountId?: number | null;
+  /** Focus the fund folio selector for this mutual fund when arriving from Data Health. */
+  initialInstrumentId?: number | null;
   onUpdatePreferences: (
     prefs: Record<string, string>,
     confirmBackupSecondDir?: boolean
@@ -48,7 +50,9 @@ export interface SettingsPageProps {
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
   onSetAccountLink: (
     accountId: number,
-    dematAccountId: number | "outside" | null
+    dematAccountId: number | "outside" | null,
+    targetKind?: "demat" | "folio" | "separate",
+    instrumentId?: number | null
   ) => Promise<void>;
   /** Resolves to how many other sessions were signed out with the passkey. */
   onDeletePasskey: (id: number) => Promise<number>;
@@ -91,6 +95,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   dataMode = "real",
   initialSubTab,
   initialAccountId,
+  initialInstrumentId,
   summary,
   mcpTokens,
   passkeys,
@@ -372,6 +377,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           pans={pans}
           accounts={accounts}
           focusAccountId={initialAccountId}
+          focusInstrumentId={initialInstrumentId}
           privacy={privacy}
           panForm={panForm}
           setPanForm={setPanForm}

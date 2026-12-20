@@ -352,6 +352,8 @@ def test_reconcile_compares_each_account_at_its_own_statement_date(tmp_path: Pat
     rows = compute_reconcile(load_ledger(conn), pan=PAN)
     assert len(rows) == 1
     row = rows[0]
+    # Each statement agrees with the units on record at its own date, and the change in A
+    # between them is its own recorded sale: distinct dates still match.
     assert row.status == "match"
     assert row.reported_units == Decimal("15")
     assert row.computed_units == Decimal("15")
