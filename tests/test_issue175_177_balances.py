@@ -540,6 +540,26 @@ def test_custom_purchase_then_stated_value_keeps_cost_and_gain(tmp_path: Path) -
         conn.close()
 
 
+def test_custom_asset_sold_in_full_then_stated_as_zero_keeps_its_return(tmp_path: Path) -> None:
+    rows = [
+        ("BUY", "2023-12-20", 1000000),
+        ("VALUATION", "2024-12-20", 1600000),
+        ("SELL", "2025-12-20", 1600000),
+    ]
+    returns = []
+    for name, extra in (("without", []), ("with", [("VALUATION", "2025-12-21", 0)])):
+        root = tmp_path / name
+        root.mkdir()
+        cfg, conn, inst = _provident(root, "custom", rows + extra)
+        try:
+            ledger = load_ledger(conn, as_of=TODAY)
+            assert inst not in returns_left_out(ledger).xirr_ids
+            returns.append(portfolio_cashflows(ledger, current_value=D("0")))
+        finally:
+            conn.close()
+    assert returns[0] == returns[1]
+
+
 # ----------------------------------------------------------------------------------------------
 # #177: gifts between two people inside the family view are not cash flows
 # ----------------------------------------------------------------------------------------------

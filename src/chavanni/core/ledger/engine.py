@@ -4504,12 +4504,12 @@ def _replay_core(
                     # EPF/PPF: a stated balance is known for invested only when the rows before it
                     # add up exactly to it; a difference (higher or lower) is money of unknown
                     # origin (or missing). Custom assets have no price: a value with no purchase
-                    # cost behind it (invested still zero) is unknown, while a purchase followed
-                    # by a stated value keeps its known cost and gain (issue #175 / #138).
+                    # before it is unknown, while a purchase followed by a stated value keeps its
+                    # known cost and gain, also after everything was sold (issue #175 / #138).
                     if inst.kind in ("epf", "ppf"):
                         mismatch = state.valuation_offset != ZERO
                     else:
-                        mismatch = state.invested <= ZERO
+                        mismatch = state.total_contributions <= ZERO
                     if mismatch:
                         state.invested_known = False
                         state.returns_unknown = True
