@@ -11,6 +11,7 @@ unstartable child becomes one plain `IngestionError`, and the server carries on.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -18,7 +19,12 @@ import sys
 import threading
 from typing import Any
 
-from chavanni.core.ingest.models import IngestionError, PasswordRequiredError
+from chavanni.core.ingest.models import (
+    ChildBusyError,
+    ChildTimeoutError,
+    IngestionError,
+    PasswordRequiredError,
+)
 
 PDF_REFUSAL = (
     "This PDF is too large or too complex to open safely and was refused. If it is a valid "
@@ -32,12 +38,27 @@ CHILD_MEMORY_LIMIT = 1024 * 1024 * 1024
 CHILD_CPU_SECONDS = 60
 CHILD_WALL_SECONDS = 60.0
 PDF_CHILD_WALL_SECONDS = 300.0
+CHILD_WAIT_SECONDS = 60.0
 MAX_CHILD_STDOUT_BYTES = 64 * 1024 * 1024
 _MEMORY_RESERVE = 256 * 1024 * 1024
 _MIN_MEMORY_LIMIT = 128 * 1024 * 1024
 _HEADER_BYTES = 4
 
 _CHILD_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _child_turn():
+    """Wait briefly for the one child slot; a slow file gets a plain message, not a long wait."""
+    if not _CHILD_LOCK.acquire(timeout=CHILD_WAIT_SECONDS):
+        raise ChildBusyError(
+            "Another PDF or Excel file is still being read after waiting a minute. "
+            "Try again when it has finished."
+        )
+    try:
+        yield
+    finally:
+        _CHILD_LOCK.release()
 
 _CHILD_CODE = r"""
 import json, sys
@@ -168,7 +189,7 @@ def run_limited_job(
     )
 
     max_stdout = int(MAX_CHILD_STDOUT_BYTES)
-    with _CHILD_LOCK:
+    with _child_turn():
         try:
             proc = subprocess.Popen(
                 [sys.executable, "-P", "-c", _CHILD_CODE],
@@ -242,9 +263,11 @@ def run_limited_job(
         watcher.start()
         writer.start()
         reader.start()
+        timed_out = False
         try:
             proc.wait(timeout=wall)
         except subprocess.TimeoutExpired:
+            timed_out = True
             killed.set()
             try:
                 proc.kill()
@@ -265,6 +288,11 @@ def run_limited_job(
             reader.join(timeout=2)
             watcher.join(timeout=1)
 
+        if timed_out:
+            raise ChildTimeoutError(
+                "Reading this PDF or Excel file took too long and was stopped. Try again, "
+                "or split the file or delete unused columns."
+            )
         if too_large.is_set() or killed.is_set() or proc.returncode != 0:
             raise IngestionError(refusal_message)
         try:

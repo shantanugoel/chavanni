@@ -9,6 +9,7 @@ import {
   fileId,
   type BatchItem,
   type DiffFilter,
+  type ColumnMappingSuggestedDetail,
   type ImportPreviewResponse,
   type InboxPageProps,
   type UndoResult,
@@ -24,6 +25,19 @@ function unknownFileFromError(err: unknown): UnknownFileDetail | null {
     (detail as { code?: string }).code === "unknown_file"
   ) {
     return detail as UnknownFileDetail;
+  }
+  return null;
+}
+
+function mappingOfferFromError(err: unknown): ColumnMappingSuggestedDetail | null {
+  if (!(err instanceof ApiError)) return null;
+  const detail = err.detail;
+  if (
+    detail &&
+    typeof detail === "object" &&
+    (detail as { code?: string }).code === "column_mapping_suggested"
+  ) {
+    return detail as ColumnMappingSuggestedDetail;
   }
   return null;
 }
@@ -195,6 +209,7 @@ export function useInboxImport({
   const [commitResult, setCommitResult] = useState<string | null>(null);
   const [previewFocusTick, setPreviewFocusTick] = useState(0);
   const [previewing, setPreviewing] = useState(false);
+  const [previewSlow, setPreviewSlow] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runningJob, setRunningJob] = useState<string | null>(null);
@@ -226,7 +241,25 @@ export function useInboxImport({
   const stalePreviewMessage =
     "The choices changed while the file was being read. Run the preview again.";
 
-  const repreviewWithPanMap = async (
+  React.useEffect(() => {
+    if (!previewing) {
+      setPreviewSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setPreviewSlow(true), 2000);
+    return () => window.clearTimeout(timer);
+  }, [previewing]);
+
+  const repreviewStateRef = useRef<{
+    pending: {
+      nextPanMap: Record<string, string>;
+      nextOverrides: Record<string, number>;
+      items: BatchItem[];
+    } | null;
+    promise: Promise<void> | null;
+  }>({ pending: null, promise: null });
+
+  const runRepreviewWithPanMap = async (
     nextPanMap: Record<string, string>,
     nextOverrides: Record<string, number> = accountOverrides,
     items: BatchItem[] = batchItems
@@ -237,10 +270,21 @@ export function useInboxImport({
     if (targets.length === 0) return;
     const version = previewStateVersionRef.current;
     beginPreview();
+    const firstTarget = targets[0];
+    setStepText(
+      `Reading ${maskPanText(firstTarget.fileName ?? firstTarget.file.name)} & matching folios…`
+    );
     // The list of hand edits that would be lost can change, so an earlier tick doesn't count.
     setConfirmLostEdits(false);
     const patched: Record<string, ImportPreviewResponse> = {};
-    const failed: Record<string, { message: string; unknownFile: UnknownFileDetail | null }> = {};
+    const failed: Record<
+      string,
+      {
+        message: string;
+        unknownFile: UnknownFileDetail | null;
+        mappingOffer: ColumnMappingSuggestedDetail | null;
+      }
+    > = {};
     try {
       for (const item of targets) {
         if (version !== previewStateVersionRef.current) return;
@@ -297,7 +341,9 @@ export function useInboxImport({
               setAccountErrors((prev) => ({ ...prev, [cardKey(match)]: conflict.message }));
               setBatchItems((cur) =>
                 cur.map((it) =>
-                  it.id === item.id ? { ...it, error: null, unknownFile: null } : it
+                  it.id === item.id
+                    ? { ...it, error: null, unknownFile: null, mappingOffer: null }
+                    : it
                 )
               );
               continue;
@@ -306,6 +352,7 @@ export function useInboxImport({
           failed[item.id] = {
             message: err instanceof Error ? err.message : "Failed to parse file",
             unknownFile: unknownFileFromError(err),
+            mappingOffer: mappingOfferFromError(err),
           };
         }
       }
@@ -320,6 +367,7 @@ export function useInboxImport({
               previewVersion: version,
               error: null,
               unknownFile: null,
+              mappingOffer: null,
               commitError: null,
               ...carryPreviewAnswers(it, res),
             };
@@ -331,6 +379,7 @@ export function useInboxImport({
               preview: it.preview,
               error: failure.message,
               unknownFile: failure.unknownFile,
+              mappingOffer: failure.mappingOffer,
               commitError: null,
             };
           }
@@ -341,6 +390,32 @@ export function useInboxImport({
     } finally {
       endPreview();
     }
+  };
+
+  const repreviewWithPanMap = (
+    nextPanMap: Record<string, string>,
+    nextOverrides: Record<string, number> = accountOverrides,
+    items: BatchItem[] = batchItems
+  ): Promise<void> => {
+    repreviewStateRef.current.pending = {
+      nextPanMap: { ...nextPanMap },
+      nextOverrides: { ...nextOverrides },
+      items,
+    };
+    if (!repreviewStateRef.current.promise) {
+      repreviewStateRef.current.promise = (async () => {
+        try {
+          while (repreviewStateRef.current.pending) {
+            const job = repreviewStateRef.current.pending;
+            repreviewStateRef.current.pending = null;
+            await runRepreviewWithPanMap(job.nextPanMap, job.nextOverrides, job.items);
+          }
+        } finally {
+          repreviewStateRef.current.promise = null;
+        }
+      })();
+    }
+    return repreviewStateRef.current.promise;
   };
 
   // A PAN the user picks also counts after a link is taken back.
@@ -556,6 +631,7 @@ export function useInboxImport({
                 previewVersion: version,
                 error: null,
                 unknownFile: null,
+                mappingOffer: null,
                 commitError: null,
                 commitResult: null,
                 conflictResolutions: initialConflictResolutions(res),
@@ -615,6 +691,7 @@ export function useInboxImport({
                     previewVersion: version,
                     error: null,
                     unknownFile: null,
+                    mappingOffer: null,
                     commitError: null,
                     mapping: otherMapping ?? it.mapping ?? null,
                     ...carryPreviewAnswers(it, otherRes),
@@ -632,6 +709,7 @@ export function useInboxImport({
                     preview: it.preview,
                     error: err instanceof Error ? err.message : "Failed to parse file",
                     unknownFile: unknownFileFromError(err) ?? it.unknownFile,
+                    mappingOffer: mappingOfferFromError(err) ?? it.mappingOffer,
                     commitError: null,
                   }
                 : it
@@ -656,7 +734,9 @@ export function useInboxImport({
           setAccountErrors((prev) => ({ ...prev, [cardKey(account)]: conflict.message }));
           setBatchItems((cur) =>
             cur.map((it) =>
-              it.id === itemId ? { ...it, error: null, unknownFile: null } : it
+              it.id === itemId
+                ? { ...it, error: null, unknownFile: null, mappingOffer: null }
+                : it
             )
           );
           setStepText("Ready to review (1 file)");
@@ -672,6 +752,7 @@ export function useInboxImport({
                 preview: it.preview,
                 error: err instanceof Error ? err.message : "Failed to parse file",
                 unknownFile: unknownFileFromError(err) ?? it.unknownFile,
+                mappingOffer: mappingOfferFromError(err) ?? it.mappingOffer,
                 commitError: null,
                 commitResult: null,
               }
@@ -736,6 +817,7 @@ export function useInboxImport({
             previewVersion: version,
             error: null,
             unknownFile: null,
+            mappingOffer: null,
             conflictResolutions: initialConflictResolutions(res),
             depositoryAnswers: {},
             answerNotice: null,
@@ -761,6 +843,7 @@ export function useInboxImport({
             preview: null,
             error: err instanceof Error ? err.message : "Failed to parse file",
             unknownFile: unknownFileFromError(err),
+            mappingOffer: mappingOfferFromError(err),
             conflictResolutions: {},
             depositoryAnswers: {},
             commitResult: null,
@@ -839,6 +922,7 @@ export function useInboxImport({
         previewVersion: version,
         error: null,
         unknownFile: null,
+        mappingOffer: null,
         conflictResolutions: initResolutions,
         depositoryAnswers: initAnswers,
         answerNotice: null,
@@ -1127,6 +1211,7 @@ export function useInboxImport({
     commitResult,
     previewFocusTick,
     previewing,
+    previewSlow,
     committing,
     previewReady,
     previewStateVersion,

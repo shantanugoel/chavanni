@@ -627,7 +627,7 @@ def test_chavanni_csv_and_archive_roundtrip_for_nps(tmp_path: Path) -> None:
     conn = connect_rw(cfg.db_path)
     try:
         before = conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0]
-        with pytest.raises(IngestionError, match=r"row 2:.*add up to the total"):
+        with pytest.raises(IngestionError, match=r"line 2:.*add up to the total"):
             preview_import(conn, bad_csv, "bad.csv")
         assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == before
     finally:

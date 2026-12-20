@@ -53,6 +53,22 @@ export const InboxPreviewItem: React.FC<{
                                   : undefined
                               }
                             />
+                          ) : item.mappingOffer ? (
+                            <div
+                              role="alert"
+                              className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px] space-y-2"
+                            >
+                              <div>{item.error ?? item.mappingOffer.message}</div>
+                              {previewWithMapping && item.mappingOffer.can_match_columns !== false && (
+                                <button
+                                  type="button"
+                                  onClick={() => setMappingOpen((v) => !v)}
+                                  className="px-3 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold"
+                                >
+                                  Match the columns yourself
+                                </button>
+                              )}
+                            </div>
                           ) : (
                             item.error && (
                               <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">

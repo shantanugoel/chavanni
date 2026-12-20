@@ -102,12 +102,19 @@ export const ColumnMappingPanel: React.FC<{
   const [draft, setDraft] = useState<MappingDraft | null>(null);
   const [sheet, setSheet] = useState<string>("");
   const [loading, setLoading] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const draftRef = useRef<MappingDraft | null>(null);
   const sheetRef = useRef<string>("");
+  const inFlightRef = useRef(false);
+  const queuedPlanRef = useRef<{
+    sheet: string;
+    draft: MappingDraft | null;
+    keepSheet: boolean;
+  } | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
   const firstFocusDoneRef = useRef(false);
@@ -118,65 +125,94 @@ export const ColumnMappingPanel: React.FC<{
     setDraft(next);
   };
 
-  const fetchPlan = useCallback(
-    async (
+  const draftDiffers = (sent: MappingDraft | null) => {
+    const current = draftRef.current;
+    if (!current) return false;
+    if (!sent) return true;
+    return DRAFT_KEYS.some(
+      (key) => JSON.stringify(current[key]) !== JSON.stringify(sent[key])
+    );
+  };
+
+  const queuePlan = useCallback(
+    (
       nextSheet: string,
       nextDraft: MappingDraft | null,
       opts: { keepSheet?: boolean } = {}
     ) => {
-      const seq = ++seqRef.current;
-      setLoading(true);
-      setError(null);
-      const sentDraft = nextDraft ? ({ ...nextDraft } as MappingDraft) : null;
-      try {
-        const fd = new FormData();
-        fd.append("file", file);
-        if (nextSheet) fd.append("sheet", nextSheet);
-        if (nextDraft) fd.append("mapping", JSON.stringify(nextDraft));
-        const res = await apiJson<ColumnMappingPlan>("/api/imports/mapping/plan", {
-          method: "POST",
-          body: fd,
-        });
-        if (seq !== seqRef.current) return;
-        const incoming = asDraft(res);
-        const cur = draftRef.current;
-        let merged = incoming;
-        let userChanged = false;
-        if (cur && sentDraft) {
-          merged = { ...incoming };
-          for (const key of DRAFT_KEYS) {
-            if (JSON.stringify(cur[key]) !== JSON.stringify(sentDraft[key])) {
-              (merged as Record<string, unknown>)[key] = (
-                cur as Record<string, unknown>
-              )[key];
-              userChanged = true;
+      queuedPlanRef.current = {
+        sheet: nextSheet,
+        draft: nextDraft ? ({ ...nextDraft } as MappingDraft) : null,
+        keepSheet: Boolean(opts.keepSheet),
+      };
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      void (async () => {
+        setLoading(true);
+        try {
+          while (queuedPlanRef.current) {
+            const job = queuedPlanRef.current;
+            queuedPlanRef.current = null;
+            const seq = ++seqRef.current;
+            const sentDraft = job.draft;
+            setError(null);
+            try {
+              const fd = new FormData();
+              fd.append("file", file);
+              if (job.sheet) fd.append("sheet", job.sheet);
+              if (sentDraft) fd.append("mapping", JSON.stringify(sentDraft));
+              const res = await apiJson<ColumnMappingPlan>("/api/imports/mapping/plan", {
+                method: "POST",
+                body: fd,
+              });
+              if (seq !== seqRef.current) continue;
+              if (queuedPlanRef.current || draftDiffers(sentDraft)) {
+                // Answers changed while this read ran: show only the result for the newest ones.
+                queuedPlanRef.current = {
+                  sheet: sheetRef.current,
+                  draft: draftRef.current ? ({ ...draftRef.current } as MappingDraft) : null,
+                  keepSheet: true,
+                };
+                continue;
+              }
+              const incoming = asDraft(res);
+              applyDraft(incoming);
+              setPlan(res);
+              if (!job.keepSheet) {
+                const selected = res.selected_sheet ?? job.sheet ?? "";
+                setSheet(selected);
+                sheetRef.current = selected;
+              }
+            } catch (err) {
+              if (seq !== seqRef.current) continue;
+              if (queuedPlanRef.current || draftDiffers(sentDraft)) {
+                queuedPlanRef.current = {
+                  sheet: sheetRef.current,
+                  draft: draftRef.current ? ({ ...draftRef.current } as MappingDraft) : null,
+                  keepSheet: true,
+                };
+                continue;
+              }
+              setError(err instanceof Error ? err.message : "Could not read this file");
             }
           }
+        } finally {
+          inFlightRef.current = false;
+          setLoading(false);
         }
-        applyDraft(merged);
-        setPlan(res);
-        if (!opts.keepSheet) {
-          const selected = res.selected_sheet ?? nextSheet ?? "";
-          setSheet(selected);
-          sheetRef.current = selected;
-        }
-        if (userChanged) {
-          // The plan was worked out with the older values; ask again for what was typed since.
-          window.setTimeout(() => {
-            if (seq === seqRef.current) {
-              void fetchPlan(sheetRef.current, draftRef.current, { keepSheet: true });
-            }
-          }, 0);
-        }
-      } catch (err) {
-        if (seq !== seqRef.current) return;
-        setError(err instanceof Error ? err.message : "Could not read this file");
-      } finally {
-        if (seq === seqRef.current) setLoading(false);
-      }
+      })();
     },
     [file]
   );
+
+  useEffect(() => {
+    if (!loading) {
+      setSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlow(true), 2000);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
 
   useEffect(() => {
     const firstSheet =
@@ -184,12 +220,12 @@ export const ColumnMappingPanel: React.FC<{
     setSheet(firstSheet);
     sheetRef.current = firstSheet;
     const initial = initialMapping ? asDraft({ mapping: initialMapping } as ColumnMappingPlan) : null;
-    void fetchPlan(firstSheet, initial);
+    queuePlan(firstSheet, initial);
     return () => {
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchPlan]);
+  }, [queuePlan]);
 
   useEffect(() => {
     if (plan && !firstFocusDoneRef.current) {
@@ -219,7 +255,7 @@ export const ColumnMappingPanel: React.FC<{
     applyDraft(next);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     const run = () =>
-      void fetchPlan(sheetRef.current, draftRef.current, { keepSheet: true });
+      queuePlan(sheetRef.current, draftRef.current, { keepSheet: true });
     if (delay > 0) {
       timerRef.current = window.setTimeout(run, delay);
     } else {
@@ -230,7 +266,9 @@ export const ColumnMappingPanel: React.FC<{
   if (!plan && loading) {
     return (
       <div className="mt-3 p-3 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] text-[var(--cv-ink-muted)]">
-        Reading the columns…
+        {slow
+          ? "Still reading the columns, or waiting for another file to finish…"
+          : "Reading the columns…"}
       </div>
     );
   }
@@ -238,13 +276,22 @@ export const ColumnMappingPanel: React.FC<{
     return (
       <div className="mt-3 p-3 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[12px] text-[var(--cv-error)] space-y-2">
         <div role="alert">{error ?? "Could not read the columns of this file."}</div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink)]"
-        >
-          Close
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => queuePlan(sheetRef.current, draftRef.current, { keepSheet: true })}
+            className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
+          >
+            Try again
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink)]"
+          >
+            Close
+          </button>
+        </div>
       </div>
     );
   }
@@ -287,7 +334,7 @@ export const ColumnMappingPanel: React.FC<{
         method: "DELETE",
       });
       focusAfterLoadRef.current = true;
-      await fetchPlan(sheetRef.current, draftRef.current, { keepSheet: true });
+      queuePlan(sheetRef.current, draftRef.current, { keepSheet: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not delete the saved mapping");
     } finally {
@@ -371,7 +418,7 @@ export const ColumnMappingPanel: React.FC<{
               const next = e.target.value;
               setSheet(next);
               sheetRef.current = next;
-              void fetchPlan(next, null);
+              queuePlan(next, null);
             }}
             className="mt-2 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[13px]"
           >
@@ -888,9 +935,17 @@ export const ColumnMappingPanel: React.FC<{
           ref={errorRef}
           tabIndex={-1}
           role="alert"
-          className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[12px] text-[var(--cv-error)]"
+          className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[12px] text-[var(--cv-error)] space-y-2"
         >
-          {error}
+          <div>{error}</div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => queuePlan(sheetRef.current, draftRef.current, { keepSheet: true })}
+            className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink)] disabled:opacity-50"
+          >
+            Try again
+          </button>
         </div>
       )}
 
@@ -918,7 +973,11 @@ export const ColumnMappingPanel: React.FC<{
           {busy ? "Reading…" : "Continue to preview"}
         </button>
         {loading && (
-          <span className="text-[12px] text-[var(--cv-ink-muted)]">Checking the columns…</span>
+          <span className="text-[12px] text-[var(--cv-ink-muted)]">
+            {slow
+              ? "Still reading the columns, or waiting for another file to finish…"
+              : "Checking the columns…"}
+          </span>
         )}
       </div>
       </fieldset>

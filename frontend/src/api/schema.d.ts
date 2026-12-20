@@ -2141,6 +2141,24 @@ export interface components {
             /** Allowed */
             allowed: string[];
         };
+        /**
+         * ColumnMappingSuggestedDto
+         * @description A refusal where the user can instead match the columns of the file.
+         */
+        ColumnMappingSuggestedDto: {
+            /**
+             * Code
+             * @default column_mapping_suggested
+             */
+            code: string;
+            /** Message */
+            message: string;
+            /**
+             * Can Match Columns
+             * @default true
+             */
+            can_match_columns: boolean;
+        };
         /** ColumnMappingTypeSourceQuestionDto */
         ColumnMappingTypeSourceQuestionDto: {
             /** Needed */
@@ -3949,7 +3967,7 @@ export interface components {
         /** ImportPreviewErrorResponse */
         ImportPreviewErrorResponse: {
             /** Detail */
-            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"] | components["schemas"]["MappingQuestionsDto"] | components["schemas"]["OwnerConflictDto"];
+            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"] | components["schemas"]["MappingQuestionsDto"] | components["schemas"]["OwnerConflictDto"] | components["schemas"]["ColumnMappingSuggestedDto"];
         };
         /** ImportPreviewResponse */
         ImportPreviewResponse: {

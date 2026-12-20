@@ -301,7 +301,7 @@ def test_custom_valuation_sets_price_and_amount_only_rows_are_refused(tmp_path: 
     ]:
         with pytest.raises(IngestionError) as exc:
             parse_chavanni_csv((head + row_text).encode())
-        assert "row 2" in str(exc.value).lower()
+        assert "line 2" in str(exc.value).lower()
         assert words in str(exc.value).lower()
 
     # A CSV valuation with units is accepted and sets its price from value / units.
@@ -743,7 +743,7 @@ def test_stated_value_wins_last_entered_edit_keeps_place_and_zero_is_real(tmp_pa
     head = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
     with pytest.raises(IngestionError) as exc:
         parse_chavanni_csv((head + f"A,{PAN},custom,,,Gold,VALUATION,2025-01-01,1,,,0\n").encode())
-    assert "row 2" in str(exc.value).lower() and "stated value" in str(exc.value).lower()
+    assert "line 2" in str(exc.value).lower() and "stated value" in str(exc.value).lower()
     parsed = parse_chavanni_csv(
         (
             head

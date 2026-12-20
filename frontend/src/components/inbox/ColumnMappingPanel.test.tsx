@@ -390,3 +390,57 @@ describe("ColumnMappingPanel while the columns are checked", () => {
     expect(document.activeElement).toBe(select);
   });
 });
+
+describe("ColumnMappingPanel one plan read at a time", () => {
+  it("keeps only the newest answers while a plan read is running and shows its result", async () => {
+    let resolveOld: ((value: unknown) => void) | undefined;
+    const oldPlan = new Promise((resolve) => {
+      resolveOld = resolve;
+    });
+    apiJson.mockReset();
+    apiJson.mockResolvedValueOnce(plan());
+    apiJson.mockImplementationOnce(() => oldPlan);
+    const finalPlan = plan({
+      mapping: {
+        ...plan().mapping,
+        fields: ["date", "type", "ticker", "price", "quantity"],
+        date_order: "dmy",
+      },
+      questions: { ...plan().questions, date_order: { needed: false, value: "dmy", reason: null } },
+      missing: [],
+      can_preview: true,
+    });
+    apiJson.mockResolvedValueOnce(finalPlan);
+    render(
+      <ColumnMappingPanel
+        file={new File(["a"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        onContinue={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const name = (await screen.findByLabelText("Meaning for Stock Name")) as HTMLSelectElement;
+    fireEvent.change(name, { target: { value: "ticker" } });
+    await waitFor(() => expect(apiJson).toHaveBeenCalledTimes(2));
+    const qty = screen.getByLabelText("Meaning for Qty") as HTMLSelectElement;
+    const price = screen.getByLabelText("Meaning for Rate") as HTMLSelectElement;
+    fireEvent.change(qty, { target: { value: "price" } });
+    fireEvent.change(price, { target: { value: "quantity" } });
+    // No extra request starts while the first one is running.
+    expect(apiJson).toHaveBeenCalledTimes(2);
+    resolveOld?.(plan({ mapping: { ...plan().mapping, fields: ["date", "type", "ticker", "quantity", "price"] } }));
+    await waitFor(() => expect(apiJson).toHaveBeenCalledTimes(3));
+    const sent = JSON.parse(
+      String(((apiJson.mock.calls[2][1] as RequestInit).body as FormData).get("mapping"))
+    );
+    expect(sent.fields).toEqual(["date", "type", "ticker", "price", "quantity"]);
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Continue to preview" }) as HTMLButtonElement).disabled
+      ).toBe(false)
+    );
+    expect((screen.getByLabelText("Meaning for Stock Name") as HTMLSelectElement).value).toBe(
+      "ticker"
+    );
+  });
+});

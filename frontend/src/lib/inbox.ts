@@ -33,6 +33,12 @@ export interface UnknownFileDetail {
   mapping_missing?: string[];
 }
 
+export interface ColumnMappingSuggestedDetail {
+  code: "column_mapping_suggested";
+  message: string;
+  can_match_columns?: boolean;
+}
+
 export interface LostEditDetail {
   kind: string;
   instrument: string;
@@ -92,6 +98,7 @@ export interface BatchItem {
   rereadImportId?: number;
   rereadPassword?: string;
   unknownFile?: UnknownFileDetail | null;
+  mappingOffer?: ColumnMappingSuggestedDetail | null;
   /** The column mapping used for this file, so a PAN change previews it again (issue #40). */
   mapping?: Record<string, unknown> | null;
   /** The app state number this preview answer was made for; Commit needs it to match. */

@@ -13,7 +13,7 @@ export const InboxUploadTab: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { files, dragActive, setDragActive, fileInputRef, password, setPassword, sourceKind, setSourceKind, stepText, batchItems, commitResult, previewing, committing, error, guideOpen, setGuideOpen, addFiles, removeFile, clearAllFiles, handlePreview, downloadCsvTemplate, currentStep } = s;
+  const { files, dragActive, setDragActive, fileInputRef, password, setPassword, sourceKind, setSourceKind, stepText, batchItems, commitResult, previewing, previewSlow, committing, error, guideOpen, setGuideOpen, addFiles, removeFile, clearAllFiles, handlePreview, downloadCsvTemplate, currentStep } = s;
   const commitResultRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (commitResult) commitResultRef.current?.focus();
@@ -230,7 +230,12 @@ export const InboxUploadTab: React.FC<{
                 <span>Download CSV template</span>
               </button>
               {stepText && (
-                <span className="text-[12px] text-[var(--cv-ink-muted)]">{stepText}</span>
+                <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                  {stepText}
+                  {previewing && previewSlow
+                    ? " Still reading, or waiting for another file to finish…"
+                    : ""}
+                </span>
               )}
             </div>
           </form>

@@ -34,6 +34,7 @@ class CheckedWorkbook:
     found: dict[str, object] | None
     formula_count: int
     used_columns: dict[str, int] | None = None
+    used_rows: dict[str, int] | None = None
     needs_sheet_choice: bool = False
 
 
@@ -108,12 +109,18 @@ def open_xlsx_checked(
         targets = [found]
     total_formulas = 0
     used_columns: dict[str, int] = {}
+    used_rows: dict[str, int] = {}
     for info in targets:
         path = str(info.get("path") or "")
+        sheet_name = str(info.get("name") or "")
         if path:
-            _max_row, _max_col, used_col, formulas = _check_sheet(raw_bytes, path)
+            max_row, _max_col, used_col, formulas = _check_sheet(raw_bytes, path)
             total_formulas += formulas
-            used_columns[str(info.get("name") or "")] = used_col
+            used_columns[sheet_name] = used_col
+            used_rows[sheet_name] = max_row
+        else:
+            used_columns[sheet_name] = 0
+            used_rows[sheet_name] = 0
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=read_only, data_only=True)
     except MemoryError as exc:
@@ -132,6 +139,7 @@ def open_xlsx_checked(
         found=chosen_found,
         formula_count=total_formulas,
         used_columns=used_columns,
+        used_rows=used_rows,
     )
 
 
