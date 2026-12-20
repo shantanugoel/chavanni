@@ -1422,7 +1422,7 @@ def test_print_pack_with_60_sales_has_every_row_and_footer_on_every_page(tmp_pat
             inst = world.instrument(
                 kind="equity",
                 name=f"Sale Row {idx:02d} Ltd",
-                isin=f"INE{idx:04d}X01010",
+                isin=f"INE{idx:04d}01010",
             )
             world.buy(world.acc_a, inst, "2024-05-01", "10", "1000")
             world.sell(world.acc_a, inst, "2025-06-01", "10", "1500")

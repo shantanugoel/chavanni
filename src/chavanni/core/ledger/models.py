@@ -17,6 +17,7 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_DISPOSAL,
     left_out_note,
 )
+from chavanni.core.sgb import tranche_for_isin
 from chavanni.core.tax.fund_class import is_fof_heading
 
 ZERO = Decimal("0")
@@ -222,6 +223,8 @@ def effective_instrument_kind(
     sub_category: str | None = None,
 ) -> str:
     """The one effective kind of an instrument, from its stored kind and identifying fields."""
+    if kind in ("equity", "etf", "mutual_fund", "custom") and tranche_for_isin(isin) is not None:
+        return "sgb"
     if is_fof_heading(category, sub_category):
         return "mutual_fund"
     if is_etf_instrument(

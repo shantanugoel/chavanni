@@ -31,6 +31,10 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.csv_guard import (
+    heading_column_is_strict,
+    validate_unquoted_quotes,
+)
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ingest.parsers.mapped_columns import (
     ALLOWED_MEANINGS,
@@ -312,15 +316,33 @@ def _evaluate(
         known_columns={idx for idx, field in enumerate(fields) if field != "ignore"},
     )
     for issue in status_result.issues:
-        if not _looks_like_status_heading(columns[issue.column_index]):
+        if issue.kind == "mixed" and not _looks_like_status_heading(
+            columns[issue.column_index]
+        ):
             where = (
                 f"CSV line {issue.line}" if table.kind == "csv" else f"Excel row {issue.line}"
             )
             errors.add(
                 f"{where}: column {_quoted(issue.column_label)} has a closed status next to "
-                f"other text ({_quoted(issue.text)}). Fix the file and try again."
+                f"other text in this cell ({_quoted(issue.text)}). "
+                'Use "Match the columns yourself" to say whether these rows are trades or '
+                "left out."
             )
     status_columns = list(status_result.columns)
+    strict_scan = {
+        idx for idx, field_name in enumerate(fields) if field_name not in ("ignore", "name")
+    }
+    strict_scan |= {
+        idx for idx, heading in enumerate(columns) if heading_column_is_strict(heading)
+    }
+    strict_scan |= set(status_columns)
+    validate_unquoted_quotes(
+        columns,
+        table.rows,
+        label="CSV" if table.kind == "csv" else "Excel",
+        strict_columns=strict_scan,
+        row_word="line" if table.kind == "csv" else "row",
+    )
     status_questions: list[dict[str, Any]] = []
     status_meaning: dict[tuple[int, str], str | None] = {}
     status_word_display: dict[tuple[int, str], str] = {}
@@ -352,6 +374,9 @@ def _evaluate(
             if key in supplied_col:
                 value = str(supplied_col[key]).strip().lower()
                 if value not in ("use", "leave_out"):
+                    value = None
+                if from_saved and suggested == "leave_out" and value == "use":
+                    # A saved "use" answer must never turn a closed word into a trade silently.
                     value = None
             else:
                 value = suggested

@@ -22,6 +22,7 @@ from chavanni.core.ingest.accounts import (
     normalize_demat_account,
     normalize_folio,
 )
+from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -346,14 +347,15 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                         scheme_type = scheme_type or rows[0]["type"]
                     plan_t, opt_t = _infer_plan_option(name)
                     if isin not in instruments:
-                        inst_kind = (
+                        inst_kind = kind_for_isin(
                             "etf"
                             if is_etf_instrument(
                                 kind="mutual_fund",
                                 name=name,
                                 category=scheme_type,
                             )
-                            else "mutual_fund"
+                            else "mutual_fund",
+                            isin,
                         )
                         instruments[isin] = ParsedInstrument(
                             instrument_key=isin,
@@ -478,10 +480,11 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 qty = abs(_dec(eq.get("num_shares")))
                 price = abs(_dec(eq.get("price")))
                 val = abs(_dec(eq.get("value")))
-                kind = (
+                kind = kind_for_isin(
                     "etf"
                     if is_etf_instrument(kind="equity", name=name, ticker=symbol, isin=isin)
-                    else "equity"
+                    else "equity",
+                    isin,
                 )
 
                 if isin not in instruments:
@@ -549,14 +552,15 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                     scheme_type = scheme_type or rows[0]["type"]
                 plan_t, opt_t = _infer_plan_option(name)
                 if isin not in instruments:
-                    inst_kind = (
+                    inst_kind = kind_for_isin(
                         "etf"
                         if is_etf_instrument(
                             kind="mutual_fund",
                             name=name,
                             category=scheme_type,
                         )
-                        else "mutual_fund"
+                        else "mutual_fund",
+                        isin,
                     )
                     instruments[isin] = ParsedInstrument(
                         instrument_key=isin,
@@ -638,7 +642,9 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 if isin not in instruments:
                     instruments[isin] = ParsedInstrument(
                         instrument_key=isin,
-                        kind="sgb" if is_sgb else "equity" if is_share else "custom",
+                        kind=kind_for_isin(
+                            "sgb" if is_sgb else "equity" if is_share else "custom", isin
+                        ),
                         isin=isin,
                         amfi_code=None,
                         ticker=None,
@@ -893,14 +899,15 @@ def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedS
                 inst_key = isin or f"MF:{amfi or re.sub(r'\s+', '_', scheme_name.upper())}"
                 plan_type, option_type = _infer_plan_option(scheme_name)
                 if inst_key not in instruments:
-                    inst_kind = (
+                    inst_kind = kind_for_isin(
                         "etf"
                         if is_etf_instrument(
                             kind="mutual_fund",
                             name=scheme_name,
                             category=scheme_type,
                         )
-                        else "mutual_fund"
+                        else "mutual_fund",
+                        isin,
                     )
                     instruments[inst_key] = ParsedInstrument(
                         instrument_key=inst_key,

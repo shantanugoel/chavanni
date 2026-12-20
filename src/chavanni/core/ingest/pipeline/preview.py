@@ -43,6 +43,7 @@ from chavanni.core.ingest.depository import (
     trade_text,
 )
 from chavanni.core.ingest.file_guidance import unknown_file_error
+from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import (
     MAX_FIELD_CHARS,
     ChildBusyError,
@@ -423,11 +424,12 @@ def _normalise_file_kinds(
     changed: dict[str, object] = {}
     kind_warnings: dict[str, str] = {}
     for key, inst in parsed.instruments.items():
-        file_kind = str(inst.kind or "").strip().lower()
+        file_kind = kind_for_isin(str(inst.kind or "").strip().lower(), inst.isin)
         existing = _find_existing_instrument(conn, inst)
         chosen = file_kind
         if existing is not None:
-            chosen = str(existing["kind"] or "").strip().lower() or file_kind
+            existing_kind = str(existing["kind"] or "").strip().lower() or file_kind
+            chosen = kind_for_isin(existing_kind, existing["isin"] or inst.isin)
         elif file_kind == "custom":
             chosen = _known_app_kind(conn, inst) or file_kind
         if chosen != file_kind:

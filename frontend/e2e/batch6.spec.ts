@@ -139,6 +139,47 @@ test("B3: typing and choosing in the matching form keeps text and focus", async 
   await expect(kind).toBeFocused();
 });
 
+test("N5: a failed column read hides the old Still needed list until Try again succeeds", async ({ page }) => {
+  await openApp(page, "/inbox");
+  await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
+  let failPlan = false;
+  await page.route("**/api/imports/mapping/plan", async (route) => {
+    if (failPlan) {
+      failPlan = false;
+      await route.fulfill({
+        status: 502,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Could not read the columns (test)." }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  const csv = [
+    "Trade Date,Type,Stock Name,Ticker,Qty,Rate,Amount",
+    "05/06/2026,Purchase,Chavanni E2E Holding Ltd,CHVNE2E,1,100.00,100.00",
+    "",
+  ].join("\n");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "n5-stale-missing.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await page.getByRole("button", { name: "Preview diff" }).click();
+  await page.getByRole("button", { name: "Match the columns yourself" }).click();
+  const panel = page.getByRole("region", { name: "Match the columns yourself" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText("Still needed")).toBeVisible();
+  failPlan = true;
+  await panel.getByLabel("Account name").fill("N5 Account");
+  await expect(panel.getByRole("alert")).toContainText("Could not read the columns (test).");
+  await expect(panel.getByText("Still needed")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Try again" }).click();
+  await expect(panel.getByText("Still needed")).toBeVisible();
+  await expect(panel.getByLabel("Account name")).toHaveValue("N5 Account");
+  await page.unroute("**/api/imports/mapping/plan");
+});
+
 test("B1/B2: preview controls are locked while a two-file answer is pending, and a failed answer blocks Commit", async ({ page }) => {
   await openApp(page, "/inbox");
   await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();

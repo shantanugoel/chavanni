@@ -600,7 +600,9 @@ def test_issue185_table_driven_categories_match_main_answers(tmp_path: Path) -> 
             "112",
         ),
         ("sgb", "sgb", "IN0020150085", "SGB 2015-I", None, None, False, "112"),
-        ("foreign", "equity", "US02079K3059", "Alphabet Inc", None, None, False, "112A"),
+        ("sgb_as_equity", "equity", "IN0020150085", "SGB 2015-I", None, None, False, "112"),
+        ("sgb_as_custom", "custom", "IN0020150085", "SGB 2015-I", None, None, False, "112"),
+        ("foreign", "equity", "US02079K3059", "Alphabet Inc", None, None, True, None),
         ("no_isin", "equity", None, "Sample Shares Ltd", None, None, False, "112A"),
         ("bond_debenture", "equity", "INE999A07012", "850TESTNCD28", None, None, True, None),
         ("bond_gs", "equity", "IN0020200153", "Sample Government Bond", None, None, True, None),
@@ -906,3 +908,105 @@ def test_issue186_broker_purchase_and_sale_settle_once_with_codes(tmp_path: Path
     assert incomplete == ()
     assert len(rows) == 1 and rows[0][4] == "2000.00" and rows[0][5] == "111A"
     assert stcg == "2000.00" and ltcg == "0.00"
+
+
+def test_issue190_sgb_in_cas_equities_section_is_stored_as_sgb(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    model = demat_cas_model(
+        "2025-01-31",
+        [
+            {
+                "client_id": "12345678",
+                "type": "CDSL Demat Account",
+                "equities": [("IN0020150085", "SGB 2015-I", 100, 1000)],
+            }
+        ],
+        file_type=FileType.CDSL,
+    )
+    prev, _res = import_file(
+        conn,
+        cfg,
+        {"raw": b"%PDF-1.4 stmt", "name": "stmt.pdf", "cas": model, "pan": PAN},
+    )
+    assert prev.instruments["IN0020150085"].kind == "sgb"
+    assert (
+        conn.execute("SELECT kind FROM instruments WHERE isin='IN0020150085'").fetchone()[0]
+        == "sgb"
+    )
+    ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+    inst = next(i for i in ledger.instruments.values() if i.isin == "IN0020150085")
+    assert inst.kind == "sgb" and inst.effective_kind == "sgb"
+    conn.close()
+
+
+def test_issue190_stored_equity_instrument_with_sgb_isin_is_corrected_and_taxed_as_sgb(
+    tmp_path: Path,
+) -> None:
+    from chavanni.core.db.connect import write_tx
+
+    cfg, conn = setup(tmp_path)
+    with write_tx(conn):
+        conn.execute(
+            """
+            INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata)
+            VALUES ('equity', 'IN0020150085', NULL, 'NSE', 'SGB 2015-I', 'INR', '{}')
+            """
+        )
+    rows = (
+        f"Broker,{PAN},sgb,in0020150085,,SGB 2015-I,BUY,2023-05-10,100,1000,100000,0\n"
+        f"Broker,{PAN},sgb,in0020150085,,SGB 2015-I,SELL,2024-12-10,100,1100,110000,0\n"
+    )
+    from chavanni.core.ledger.models import effective_instrument_kind
+
+    assert effective_instrument_kind(kind="equity", isin="IN0020150085") == "sgb"
+    prev, _res = import_file(
+        conn, cfg, {"raw": (CHAV_HEADER + rows).encode(), "name": "sgb.csv", "pan": PAN}
+    )
+    assert prev.instruments["IN0020150085"].kind == "sgb"
+    assert (
+        conn.execute("SELECT kind FROM instruments WHERE isin='IN0020150085'").fetchone()[0]
+        == "sgb"
+    )
+    ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+    inst = next(i for i in ledger.instruments.values() if i.isin == "IN0020150085")
+    assert inst.effective_kind == "sgb"
+    g = realized_gains(ledger, "2024-25", PAN)
+    assert [(r.section, r.gain) for r in g.rows] == [("112", D("10000.00"))]
+    assert g.incomplete_rows == [] and g.totals_complete is True
+    conn.close()
+
+
+@pytest.mark.parametrize("kind", ["equity", "etf", "custom", "sgb"])
+def test_issue190_sgb_isin_is_an_sgb_whatever_the_file_says(tmp_path: Path, kind: str) -> None:
+    # 100 x (1,100 - 1,000) = 10,000 gain, held 19 months: long-term under s.112, no exemption.
+    cfg, conn = setup(tmp_path)
+    rows = "".join(
+        f"Broker,{PAN},{kind},in0020150085,,SGB 2015-I,{side},{day},100,{price},{amount},0\n"
+        for side, day, price, amount in (
+            ("BUY", "2023-05-10", 1000, 100000),
+            ("SELL", "2024-12-10", 1100, 110000),
+        )
+    )
+    import_file(conn, cfg, {"raw": (CHAV_HEADER + rows).encode(), "name": "t.csv", "pan": PAN})
+    assert conn.execute("SELECT kind FROM instruments WHERE isin='IN0020150085'").fetchone()[0] == "sgb"
+    g = realized_gains(load_ledger(conn, as_of=date(2026, 12, 20)), "2024-25", PAN)
+    assert [(r.section, r.gain) for r in g.rows] == [("112", D("10000.00"))]
+    assert g.incomplete_rows == [] and g.totals_complete is True
+
+
+def test_issue190_foreign_share_is_worked_out_by_hand(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    rows = (
+        f"Broker,{PAN},equity,US02079K3059,,Alphabet Inc,BUY,2023-05-10,100,1000,100000,0\n"
+        f"Broker,{PAN},equity,US02079K3059,,Alphabet Inc,SELL,2024-12-10,60,1100,66000,0\n"
+    )
+    import_file(conn, cfg, {"raw": (CHAV_HEADER + rows).encode(), "name": "t.csv", "pan": PAN})
+    ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+    g = realized_gains(ledger, "2024-25", PAN)
+    assert g.rows == [] and g.totals_complete is False
+    (row,) = g.incomplete_rows
+    assert row.status == "work_this_out_by_hand" and row.gain == D("6000.00")
+    (held,) = [h for h in compute_holdings(ledger) if h.isin == "US02079K3059"]
+    assert held.units == D("40")
+    harvest = tax_harvesting(ledger, "2026-27", PAN)
+    assert harvest.gain_suggestions == [] and harvest.loss_suggestions == []

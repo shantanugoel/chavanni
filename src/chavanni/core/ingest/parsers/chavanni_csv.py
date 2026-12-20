@@ -17,6 +17,7 @@ from chavanni.core.ingest.accounts import (
     account_key,
     manual_account_identity,
 )
+from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import (
     MAX_FIELD_CHARS,
     IngestionError,
@@ -26,7 +27,12 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
-from chavanni.core.ingest.parsers.csv_guard import read_csv_strict, validate_csv_rows
+from chavanni.core.ingest.parsers.csv_guard import (
+    CSV_FIX_HELP,
+    normalize_heading_cells,
+    read_csv_strict,
+    validate_csv_rows,
+)
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
@@ -80,9 +86,10 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     records = read_csv_strict(text, ",", "Chavanni CSV")
     if not records:
         raise IngestionError("Chavanni CSV is empty or missing a header row.")
-    raw_header = [str(h) for h in records[0].cells]
-    if not raw_header or not any(h.strip() for h in raw_header):
+    raw_header_original = [str(h) for h in records[0].cells]
+    if not raw_header_original or not any(h.strip() for h in raw_header_original):
         raise IngestionError("Chavanni CSV is empty or missing a header row.")
+    raw_header = normalize_heading_cells(raw_header_original)
     data_records = records[1:]
     fieldnames = [h.strip().lower() for h in raw_header]
     headers = {h for h in fieldnames if h}
@@ -92,11 +99,25 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         raise IngestionError("Chavanni CSV missing required 'trade_date' column.")
     if not (headers & {"name", "ticker", "isin"}):
         raise IngestionError("Chavanni CSV must contain at least one of 'name', 'ticker', or 'isin'.")
+    used_fields = {
+        "account", "amfi_code", "amount", "asset_class", "change_id", "employee_amount",
+        "employer_amount", "event_type", "exchange", "fees", "institution", "isin", "kind",
+        "name", "nps_change_id", "nps_charge", "nps_scheme_change", "nps_tier", "pan",
+        "pension_fund_manager", "pran", "price", "quantity", "scheme_code", "taxable_corpus",
+        "ticker", "tier", "trade_date", "voluntary_amount", "original_acq_date",
+        "cost_known", "acquired_known",
+    }
+    strict_columns = {
+        idx for idx, name in enumerate(fieldnames) if name in used_fields and name != "name"
+    }
     validate_csv_rows(
-        raw_header,
-        ((record.line, record.cells) for record in data_records),
+        raw_header_original,
+        data_records,
         label="Chavanni CSV",
         delimiter=",",
+        heading_line=records[0].line,
+        heading_quote_cells=records[0].unquoted_quotes,
+        strict_columns=strict_columns,
     )
 
     accounts_map: dict[str, ParsedAccount] = {}
@@ -106,6 +127,10 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)
     nps_transfers: list[tuple[int, int, str | None]] = []
 
+    name_columns = {idx for idx, name in enumerate(fieldnames) if name == "name"}
+    quoted_name_rows = {
+        record.line for record in data_records if name_columns.intersection(record.unquoted_quotes)
+    }
     parsed_rows: list[tuple[int, dict[str, str]]] = []
     for record in data_records:
         row_num = record.line
@@ -193,7 +218,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         inst_kind = (row.get("kind") or "equity").lower()
         if inst_kind not in ALLOWED_KINDS:
             raise IngestionError(f"Chavanni CSV line {row_num}: unsupported asset kind '{inst_kind}'.")
-            raise IngestionError(f"Chavanni CSV line {row_num}: unsupported asset kind '{inst_kind}'.")
+        inst_kind = kind_for_isin(inst_kind, row.get("isin"))
         if inst_kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
             raise IngestionError(
                 f"Chavanni CSV line {row_num}: EPF and PPF accounts don't support transfers. "
@@ -214,6 +239,12 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         name = row.get("name") or ticker or isin or row.get("scheme_code", "").upper() or ""
         if not name:
             raise IngestionError(f"Chavanni CSV line {row_num}: missing instrument name, ticker, and isin.")
+        if row_num in quoted_name_rows and not isin and not ticker:
+            # The name alone says which holding this is, so a stray mark would make a second one.
+            raise IngestionError(
+                f"Chavanni CSV line {row_num}: a stray quotation mark in a cell in column 'name'. "
+                f"{CSV_FIX_HELP}"
+            )
 
         if row_num in nps_conflict_rows:
             conflict_pran, _conflict_pan = nps_conflict_rows[row_num]

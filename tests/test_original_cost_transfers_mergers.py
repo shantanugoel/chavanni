@@ -131,7 +131,7 @@ class LedgerBook:
         self.instruments[iid] = Instrument(
             id=iid,
             kind=kind,
-            isin=isin or f"INE{self._next_inst:04d}A01010",
+            isin=isin or f"INE{self._next_inst:04d}01010",
             amfi_code=None,
             ticker=None,
             exchange=None,

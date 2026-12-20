@@ -391,6 +391,40 @@ describe("ColumnMappingPanel while the columns are checked", () => {
   });
 });
 
+describe("ColumnMappingPanel failed plan read", () => {
+  it("does not show the old Still needed list as current after a failed column read", async () => {
+    apiJson.mockReset();
+    apiJson.mockResolvedValueOnce(plan());
+    apiJson.mockRejectedValueOnce(new Error("Chavanni can't be reached."));
+    apiJson.mockResolvedValueOnce(
+      plan({
+        missing: ["Choose the kind of holdings in this file."],
+      })
+    );
+    render(
+      <ColumnMappingPanel
+        file={new File(["a"], "unknown.csv", { type: "text/csv" })}
+        fileName="unknown.csv"
+        onContinue={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const select = (await screen.findByLabelText("Meaning for Stock Name")) as HTMLSelectElement;
+    expect(screen.getByText("Still needed")).toBeTruthy();
+    fireEvent.change(select, { target: { value: "ticker" } });
+    await waitFor(() => expect(screen.getByText("Chavanni can't be reached.")).toBeTruthy());
+    expect(screen.queryByText("Still needed")).toBeNull();
+    expect(
+      screen.queryByText(
+        "Choose the date order for the Trade Date column: day/month/year or month/day/year."
+      )
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByText("Still needed")).toBeTruthy());
+    expect(screen.getByText("Choose the kind of holdings in this file.")).toBeTruthy();
+  });
+});
+
 describe("ColumnMappingPanel one plan read at a time", () => {
   it("keeps only the newest answers while a plan read is running and shows its result", async () => {
     let resolveOld: ((value: unknown) => void) | undefined;

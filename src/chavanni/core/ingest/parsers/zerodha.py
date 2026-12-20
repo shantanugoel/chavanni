@@ -24,8 +24,13 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.csv_guard import (
+    CSV_FIX_HELP,
+    CsvRecord,
+    heading_column_is_strict,
+    normalize_heading_cells,
     read_csv_strict,
     validate_csv_rows,
+    validate_unquoted_quotes,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ingest.parsers.status_columns import (
@@ -234,40 +239,58 @@ def _extract_client_id_from_filename(filename: str | None) -> str | None:
 def _rows_from_csv(
     data: bytes,
 ) -> tuple[
-    list[tuple[list[str], list[tuple[int, list[Any]]]]],
+    list[tuple[list[str], list[Any]]],
     str | None,
     bool,
     list[str],
 ]:
     text = data.decode("utf-8-sig", errors="replace")
     records = read_csv_strict(text, ",", "Zerodha tradebook")
-    sections: list[tuple[list[str], list[tuple[int, list[Any]]]]] = []
+    sections: list[tuple[list[str], list[Any]]] = []
     detected_client_id: str | None = None
     sample_rows: list[str] = []
     raw_headers: list[str] | None = None
-    data_records: list[tuple[int, list[Any]]] = []
+    raw_headers_line: int | None = None
+    raw_headers_quotes: tuple[int, ...] = ()
+    data_records: list[Any] = []
     for record in records:
         cells = list(record.cells)
         if raw_headers is None:
             if detected_client_id is None:
                 detected_client_id = _detect_client_id_in_cells(cells)
+            if record.unquoted_quotes and not _is_tradebook_header(_canonical_headers(cells)):
+                # The client ID above the table names the account, and a damaged one can't be told
+                # from other text.
+                raise IngestionError(
+                    f"Zerodha tradebook line {record.line}: a stray quotation mark above the "
+                    f"table, where the client ID is. {CSV_FIX_HELP}"
+                )
             non_empty = [str(c).strip() for c in cells if str(c or "").strip()]
             if non_empty and len(sample_rows) < 3:
                 sample_rows.append(", ".join(non_empty[:8]))
             canon = _canonical_headers(cells)
             if _is_tradebook_header(canon):
                 raw_headers = [str(c) for c in cells]
+                raw_headers_line = record.line
+                raw_headers_quotes = record.unquoted_quotes
             continue
         if not any(str(c).strip() for c in cells):
             continue
-        data_records.append((record.line, cells))
+        data_records.append(record)
     found = raw_headers is not None
     if found and raw_headers is not None:
+        strict_columns = {
+            idx for idx, heading in enumerate(raw_headers)
+            if _known_heading_position(heading) or heading_column_is_strict(heading)
+        }
         validate_csv_rows(
             raw_headers,
             data_records,
             label="Zerodha tradebook",
             delimiter=",",
+            heading_line=raw_headers_line,
+            heading_quote_cells=raw_headers_quotes,
+            strict_columns=strict_columns,
         )
         sections.append((raw_headers, data_records))
     return sections, detected_client_id, found, sample_rows
@@ -446,6 +469,7 @@ class _ZRow:
     line: int
     data: dict[str, Any]
     text_cells: list[str]
+    unquoted_quotes: tuple[int, ...] = ()
 
 
 def _known_heading_position(cell: object) -> bool:
@@ -516,13 +540,20 @@ def parse_zerodha_tradebook(
     parse_rows: list[tuple[_ZRow, list[int]]] = []
     empty_status_rows: list[tuple[int, str]] = []
     for raw_headers_in, records in sections:
-        raw_headers = [str(h) if h is not None else "" for h in raw_headers_in]
+        raw_headers = normalize_heading_cells(raw_headers_in)
         canon_headers = _canonical_headers(raw_headers)
         known_positions = {
             idx for idx, heading in enumerate(raw_headers) if _known_heading_position(heading)
         }
         rows_meta: list[_ZRow] = []
-        for line, cells in records:
+        for record in records:
+            if isinstance(record, CsvRecord):
+                line = record.line
+                cells = list(record.cells)
+                quotes = record.unquoted_quotes
+            else:
+                line, cells = record
+                quotes = ()
             if not any(c is not None and str(c).strip() for c in cells):
                 continue
             values: list[Any]
@@ -536,7 +567,14 @@ def parse_zerodha_tradebook(
                 if key and key not in data:
                     data[key] = values[idx]
             text_cells = ["" if c is None else str(c).strip() for c in cells]
-            rows_meta.append(_ZRow(line=line, data=data, text_cells=text_cells))
+            rows_meta.append(
+                _ZRow(
+                    line=line,
+                    data=data,
+                    text_cells=text_cells,
+                    unquoted_quotes=quotes,
+                )
+            )
         status_rows = [
             StatusRow(
                 number=row.line,
@@ -567,6 +605,19 @@ def parse_zerodha_tradebook(
                 )
             raise ColumnMappingSuggestedError(message)
         status_columns = list(status_result.columns)
+        if status_columns and any(row.unquoted_quotes for row in rows_meta):
+            quote_rows = [
+                CsvRecord(row.line, row.text_cells, row.unquoted_quotes)
+                for row in rows_meta
+                if row.unquoted_quotes
+            ]
+            validate_unquoted_quotes(
+                raw_headers,
+                quote_rows,
+                label="Zerodha tradebook",
+                strict_columns=set(status_columns),
+                row_word=row_word,
+            )
         for idx in status_columns:
             trade_rows = [row for row in rows_meta if _is_trade_candidate(row.data)]
             values = [
@@ -592,7 +643,7 @@ def parse_zerodha_tradebook(
     min_d: date | None = None
     max_d: date | None = None
 
-    skipped_segments: dict[str, int] = defaultdict(int)
+    skipped_segments: dict[str, list[int]] = defaultdict(list)
     seen_trade_keys: set[tuple[str, str, str, date, str]] = set()
     intra_dups = 0
     malformed_rows = 0
@@ -618,9 +669,20 @@ def parse_zerodha_tradebook(
                 display = " ".join(raw_status.split())
                 suggestion = status_word_suggestion(display)
                 if suggestion is None:
+                    raw_heading = (
+                        str(raw_headers[status_col]).strip()
+                        if status_col < len(raw_headers)
+                        else ""
+                    )
+                    label = " ".join(raw_heading.split())
+                    where = (
+                        f"in column {label!r}"
+                        if label
+                        else f"in column {status_col + 1}"
+                    )
                     raise ColumnMappingSuggestedError(
                         f"Zerodha tradebook {row_word} {line}: the status "
-                        f"{display[:60]!r} in column {status_col + 1} is not known. "
+                        f"{display[:60]!r} {where} is not known. "
                         'Use "Match the columns yourself" in the Inbox to answer what this status means.'
                     )
                 if suggestion == "leave_out":
@@ -652,7 +714,7 @@ def parse_zerodha_tradebook(
 
         segment = str(row.get("segment") or "").strip().upper()
         if segment not in ALLOWED_SEGMENTS:
-            skipped_segments[segment] += 1
+            skipped_segments[segment].append(line)
             continue
 
         trade_type = str(row.get("trade_type") or row.get("type") or "").strip().lower()
@@ -821,8 +883,11 @@ def parse_zerodha_tradebook(
             f"Status is empty on {shown}{more}; those rows were imported."
         )
     if skipped_segments:
-        seg_txt = ", ".join(f"{k}:{v}" for k, v in sorted(skipped_segments.items()))
-        total_skip = sum(skipped_segments.values())
+        seg_txt = ", ".join(
+            f"{k}:{len(indices)} {_row_ref(indices, row_word)}"
+            for k, indices in sorted(skipped_segments.items())
+        )
+        total_skip = sum(len(indices) for indices in skipped_segments.values())
         warnings.append(
             f"Skipped {total_skip} non-delivery segment row(s) ({seg_txt}); only EQ/MF/delivery rows are imported."
         )

@@ -743,6 +743,9 @@ def _convert_table(
                 raise IngestionError(
                     f"{file} line {index}: kind is an unknown instrument kind '{kind}'."
                 )
+            from chavanni.core.ingest.instrument_kind import kind_for_isin
+
+            kind = kind_for_isin(kind, row["isin"])
             metadata = _need_json(file, index, "metadata", row["metadata"], kind=dict)
             if kind == "nps":
                 from chavanni.core.nps import normalize_scheme_name, parse_nps_metadata
