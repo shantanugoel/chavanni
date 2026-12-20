@@ -68,12 +68,23 @@ export const HoldingEventEditForm: React.FC<{
   setEditingEvId,
 }) => {
   const [saveKey, setSaveKey] = useState(() => makeSaveKey());
+  const [baseline, setBaseline] = useState<EventFormValues | null>(null);
   useEffect(() => {
     setSaveKey(makeSaveKey());
+    if (editingEvId === null) {
+      setBaseline(null);
+      return;
+    }
+    const edited = detail.events.find((e) => e.id === editingEvId);
+    setBaseline(edited ? eventFormValues(edited) : null);
+    // Capture the row's values when editing starts, not on every data refresh (#181): a retry
+    // after a lost answer must send the same change payload as the first attempt.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingEvId]);
   if (editingEvId === null) return null;
   const original = detail.events.find((e) => e.id === editingEvId);
-  const hint = original ? eventEditHint(eventFormValues(original), evDraft) : null;
+  const baseValues = baseline ?? (original ? eventFormValues(original) : null);
+  const hint = baseValues ? eventEditHint(baseValues, evDraft) : null;
   return (
                   <form
                     noValidate
@@ -82,8 +93,8 @@ export const HoldingEventEditForm: React.FC<{
                       setMutBusy(true);
                       setMutErr(null);
                       setEditShortfall(null);
-                      const payload = original
-                        ? { ...changedEventFields(eventFormValues(original), evDraft), save_key: saveKey }
+                      const payload = baseValues
+                        ? { ...changedEventFields(baseValues, evDraft), save_key: saveKey }
                         : { ...evDraft, save_key: saveKey };
                       try {
                         await onEditEvent(editingEvId, payload);
@@ -259,9 +270,9 @@ export const HoldingEventEditForm: React.FC<{
                           setMutBusy(true);
                           setMutErr(null);
                           try {
-                            const payload: EventEditPayload = original
+                            const payload: EventEditPayload = baseValues
                               ? {
-                                  ...changedEventFields(eventFormValues(original), evDraft),
+                                  ...changedEventFields(baseValues, evDraft),
                                   confirm_shortfall: true,
                                   save_key: saveKey,
                                 }

@@ -20,6 +20,7 @@ from chavanni.core.ingest.accounts import (
     manual_account_identity,
 )
 from chavanni.core.ingest.models import (
+    MAX_FIELD_CHARS,
     IngestionError,
     ParsedAccount,
     ParsedEvent,
@@ -27,6 +28,7 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.csv_guard import check_csv_multiline_rows
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
@@ -88,6 +90,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     raw_header = [str(h) for h in raw_header]
     if not raw_header or not any(h.strip() for h in raw_header):
         raise IngestionError("Chavanni CSV is empty or missing a header row.")
+    header_sep_count = len(raw_header) - 1
     fieldnames = [h.strip().lower() for h in raw_header]
     headers = {h for h in fieldnames if h}
     if "format_version" in headers:
@@ -111,6 +114,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
 
     parsed_rows: list[tuple[int, dict[str, str]]] = []
     for row_num, cells in rows:
+        check_csv_multiline_rows(cells, header_sep_count, f"Chavanni CSV row {row_num}")
         if not cells or not any(str(cell).strip() for cell in cells):
             continue
         if len(cells) < len(fieldnames):
@@ -128,6 +132,12 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         }
         if not any(row.values()):
             continue
+        for field_name in ("name", "ticker", "account", "institution", "pran"):
+            if len(row.get(field_name) or "") > MAX_FIELD_CHARS:
+                raise IngestionError(
+                    f"Chavanni CSV row {row_num}: {field_name} has more than "
+                    f"{MAX_FIELD_CHARS} characters. Correct it and try again."
+                )
         parsed_rows.append((row_num, row))
 
     def _group_key(row: dict[str, str]) -> tuple[str, str, str] | None:

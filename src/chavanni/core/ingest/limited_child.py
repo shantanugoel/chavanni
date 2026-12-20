@@ -11,6 +11,7 @@ unstartable child becomes one plain `IngestionError`, and the server carries on.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -32,12 +33,26 @@ CHILD_MEMORY_LIMIT = 1024 * 1024 * 1024
 CHILD_CPU_SECONDS = 60
 CHILD_WALL_SECONDS = 60.0
 PDF_CHILD_WALL_SECONDS = 300.0
+CHILD_WAIT_SECONDS = 2.0
 MAX_CHILD_STDOUT_BYTES = 64 * 1024 * 1024
 _MEMORY_RESERVE = 256 * 1024 * 1024
 _MIN_MEMORY_LIMIT = 128 * 1024 * 1024
 _HEADER_BYTES = 4
 
 _CHILD_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _child_turn():
+    """Wait briefly for the one child slot; a slow file gets a plain message, not a long wait."""
+    if not _CHILD_LOCK.acquire(timeout=CHILD_WAIT_SECONDS):
+        raise IngestionError(
+            "Another PDF or Excel file is still being read. Try again when it has finished."
+        )
+    try:
+        yield
+    finally:
+        _CHILD_LOCK.release()
 
 _CHILD_CODE = r"""
 import json, sys
@@ -168,7 +183,7 @@ def run_limited_job(
     )
 
     max_stdout = int(MAX_CHILD_STDOUT_BYTES)
-    with _CHILD_LOCK:
+    with _child_turn():
         try:
             proc = subprocess.Popen(
                 [sys.executable, "-P", "-c", _CHILD_CODE],

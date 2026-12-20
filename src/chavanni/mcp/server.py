@@ -146,6 +146,7 @@ _TOKEN_SCOPE: contextvars.ContextVar[TokenScope | None] = contextvars.ContextVar
     "chavanni_mcp_token_scope", default=None
 )
 _RESTRICTED_KEY = "mcp_restricted"
+_OWNED_INSTRUMENTS_KEY = "mcp_owned_instruments"
 
 
 def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
@@ -393,6 +394,9 @@ def _require_instrument(ledger: Ledger, instrument_id: int | None) -> None:
             visible.update(match.instrument_id for match in rep.closed_matches)
             visible.update(disposal.instrument_id for disposal in rep.unmatched_disposals)
             visible.update(effect.new_instrument_id for effect in rep.share_action_effects)
+        # An own instrument asked about before its first purchase is still the caller's
+        # instrument; the answer is an empty list, not "Unknown instrument_id".
+        visible.update(ledger.memo.get(_OWNED_INSTRUMENTS_KEY) or ())
         known = instrument_id in visible
     else:
         known = instrument_id in ledger.instruments
@@ -856,7 +860,29 @@ def create_mcp_server(
         allowed = {
             str(r["pan"]) for r in conn.execute("SELECT pan, pan_id FROM pans") if str(r["pan_id"]) in wanted
         }
-        return restrict_ledger(ledger, allowed)
+        restricted = restrict_ledger(ledger, allowed)
+        owned: set[int] = set()
+        if allowed:
+            marks = ",".join("?" * len(allowed))
+            params = sorted(allowed)
+            for row in conn.execute(
+                f"""
+                SELECT DISTINCT le.instrument_id FROM ledger_events le
+                JOIN accounts a ON a.id = le.account_id
+                WHERE a.owner_pan IN ({marks})
+                UNION
+                SELECT DISTINCT s.instrument_id FROM statement_snapshots s
+                JOIN accounts a ON a.id = s.account_id
+                WHERE a.owner_pan IN ({marks})
+                """,
+                (*params, *params),
+            ):
+                if row[0] is not None:
+                    owned.add(int(row[0]))
+        return dataclasses.replace(
+            restricted,
+            memo={**restricted.memo, _OWNED_INSTRUMENTS_KEY: owned},
+        )
 
     @_tool
     def list_pans() -> list[dict[str, Any]]:

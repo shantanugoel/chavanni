@@ -25,6 +25,7 @@ from chavanni.core.ingest.file_guidance import (
     mask_column_name,
 )
 from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ingest.parsers.csv_guard import check_csv_multiline_rows
 from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 from chavanni.core.ledger.mutations import MAX_DECIMAL_PLACES, MAX_INTEGER_DIGITS
 from chavanni.core.log_redaction import redact_text
@@ -222,7 +223,7 @@ def _read_csv(raw_bytes: bytes) -> LoadedTable:
             )
     except csv.Error as exc:
         raise IngestionError(f"Could not read the CSV file: {exc}") from exc
-    return _table_from_raw_rows("csv", "CSV file", raw_rows)
+    return _table_from_raw_rows("csv", "CSV file", raw_rows, csv_delimiter=delimiter)
 
 
 def _cell_text(value: object) -> str:
@@ -263,6 +264,7 @@ def _read_xlsx_local(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
     assert found is not None and wb is not None
     formula_count = checked.formula_count
     used_col = int((checked.used_columns or {}).get(chosen, 0))
+    used_row = int((checked.used_rows or {}).get(chosen, 0))
     try:
         if chosen not in wb.sheetnames:
             raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
@@ -271,9 +273,14 @@ def _read_xlsx_local(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
             ws.reset_dimensions()
         raw_rows: list[RawRow] = []
         max_used = max(used_col, 1)
-        for row_number, values in enumerate(
-            ws.iter_rows(min_col=1, max_col=max_used, values_only=True), start=1
-        ):
+        row_iter = (
+            ws.iter_rows(
+                min_col=1, max_col=max_used, max_row=used_row, values_only=True
+            )
+            if used_row > 0
+            else ()
+        )
+        for row_number, values in enumerate(row_iter, start=1):
             cells = [_cell_text(v) for v in values]
             if not any(c.strip() for c in cells):
                 continue
@@ -341,12 +348,27 @@ def _unique_columns(header: RawRow, width: int) -> list[str]:
     return names
 
 
-def _table_from_raw_rows(kind: str, label: str, raw_rows: list[RawRow]) -> LoadedTable:
+def _table_from_raw_rows(
+    kind: str,
+    label: str,
+    raw_rows: list[RawRow],
+    *,
+    csv_delimiter: str | None = None,
+) -> LoadedTable:
     best_index = find_heading_row([row.cells for row in raw_rows])
     if best_index is None:
         return LoadedTable(kind=kind, kind_label=label)
     header = raw_rows[best_index]
     data_rows = raw_rows[best_index + 1 :]
+    if csv_delimiter is not None:
+        separator_count = max(len(header.cells) - 1, 0)
+        for row in data_rows:
+            check_csv_multiline_rows(
+                row.cells,
+                separator_count,
+                f"CSV row {row.row_number}",
+                csv_delimiter,
+            )
     width = max(
         len(header.cells),
         max((len(r.cells) for r in data_rows), default=0),
@@ -1330,9 +1352,8 @@ def _resolve_date_order(
     return None, question, missing
 
 
-def _status_word_suggestion(word: str) -> str | None:
-    key = _norm_key(word)
-    leave = {
+_STATUS_LEAVE_WORDS = frozenset(
+    {
         "rejected",
         "cancelled",
         "canceled",
@@ -1344,7 +1365,9 @@ def _status_word_suggestion(word: str) -> str | None:
         "unfilled",
         "cancelledrejected",
     }
-    use = {
+)
+_STATUS_USE_WORDS = frozenset(
+    {
         "completed",
         "complete",
         "filled",
@@ -1357,9 +1380,23 @@ def _status_word_suggestion(word: str) -> str | None:
         "approved",
         "done",
     }
-    if key in leave:
+)
+_MAX_STATUS_KEY_CHARS = max(len(word) for word in _STATUS_LEAVE_WORDS | _STATUS_USE_WORDS)
+
+
+def _status_word_suggestion(word: str) -> str | None:
+    # Stop as soon as a cell has more letters, digits or marks than the longest known word.
+    # NFKC can expand one character into many (U+FDFA becomes 18), so do not normalise huge text.
+    count = 0
+    for ch in str(word):
+        if unicodedata.category(ch)[0] in ("L", "N", "M"):
+            count += 1
+            if count > _MAX_STATUS_KEY_CHARS:
+                return None
+    key = _norm_key(word)
+    if key in _STATUS_LEAVE_WORDS:
         return "leave_out"
-    if key in use:
+    if key in _STATUS_USE_WORDS:
         return "use"
     return None
 

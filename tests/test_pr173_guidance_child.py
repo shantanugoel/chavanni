@@ -168,26 +168,23 @@ def test_long_text_in_a_column_without_a_meaning_is_cut_but_does_not_block():
     assert len(json.dumps(plan)) < 60_000
 
 
-def test_a_stray_quote_before_a_status_never_drops_trades_silently():
+def test_a_stray_quote_before_a_status_is_refused_not_dropped_silently():
     heads = "Date,Name,Type,Quantity,Price,Status"
     row = "2026-04-10,Made Up Ltd,buy,{},100,{}"
     lines = [heads, row.format(1, "Complete"), row.format(2, '"Complete'), *[",,,,,"] * 60,
              row.format(3, "Complete"), row.format(4, "Complete")]
     mapping = {"fields": ["date", "name", "type", "quantity", "price", "ignore"],
                "columns": heads.split(","), "kind": "shares_etf", "account_name": "Made up"}
-    plan = analyze_mapping(None, "\n".join(lines).encode(), "a.csv", mapping=mapping)
-    status = plan["questions"]["status_columns"]
-    assert any("text cut" in str(word) for word in status), status
-    assert not plan["can_preview"]
+    with pytest.raises(IngestionError, match="quoted cell spans lines"):
+        analyze_mapping(None, "\n".join(lines).encode(), "a.csv", mapping=mapping)
 
 
 @pytest.mark.parametrize("heading", ["Status", "Remarks"])
-def test_a_rejected_order_before_many_blank_rows_stays_left_out(heading):
+def test_a_rejected_order_before_many_blank_rows_is_refused(heading):
     heads = ["Date", "Name", "Type", "Units", "Price", heading]
     lines = [",".join(heads), "2026-04-01,Made Up Ltd,buy,1,100,",
              '2026-04-02,Made Up Ltd,buy,2,100,"Rejected', *[",,,,,"] * 80]
     mapping = {"fields": ["date", "name", "type", "quantity", "price", "ignore"],
                "columns": heads, "kind": "shares_etf", "account_name": "Made up"}
-    plan = analyze_mapping(None, "\n".join(lines).encode(), "a.csv", mapping=mapping)
-    assert "rejected" in json.dumps(plan["left_out"]).lower(), plan["left_out"]
-    assert plan["errors"] == []
+    with pytest.raises(IngestionError, match="quoted cell spans lines"):
+        analyze_mapping(None, "\n".join(lines).encode(), "a.csv", mapping=mapping)

@@ -72,7 +72,7 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     }
     if (hasSaveKeyBody(init)) {
       throw new Error(
-        "Chavanni can't be reached. The entry may already be saved; pressing Save again is safe."
+        "Chavanni can't be reached. The entry may already be saved; pressing Save again in this form is safe."
       );
     }
     throw new Error("Chavanni can't be reached.");
