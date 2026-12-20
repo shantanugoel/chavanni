@@ -233,10 +233,11 @@ def own_demat_held_units(
     credits: Sequence[tuple[int, date, Decimal]],
     instrument_id: int,
 ) -> bool:
-    """Whether each own source demat, with the brokers linked to it, held what it sent that day.
+    """Whether each own source demat, with the brokers linked to it, still holds what it sent.
 
-    `credits` are (source account, transfer date, units). Fewer units on record that day means
-    that Skip would lose some of the credited units, so nothing is suggested then.
+    `credits` are (source account, transfer date, units). From each transfer date until now the
+    records must show at least the units sent so far: units that came later, or that were sold
+    there since, aren't the credited ones, and Skip would lose them. Nothing is suggested then.
     """
     if ledger is None or not credits:
         return False
@@ -250,7 +251,16 @@ def own_demat_held_units(
             demat = links.demat_of(aid)
             if demat in places:
                 places[demat].add(int(aid))
-    days = sorted({day for _source, day, _units in credits})
+    first_day = min(day for _source, day, _units in credits)
+    accounts_of_interest = {aid for accounts in places.values() for aid in accounts}
+    days = sorted(
+        {day for _source, day, _units in credits}
+        | {
+            ev.trade_date
+            for ev in ledger.events
+            if ev.account_id in accounts_of_interest and ev.trade_date > first_day
+        }
+    )
     states = replay_checkpoints(ledger, days)
     for source, accounts in places.items():
         for index, day in enumerate(days):

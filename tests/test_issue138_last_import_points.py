@@ -384,6 +384,47 @@ def test_skip_is_not_suggested_when_the_own_demat_held_fewer_units_that_day(
     conn.close()
 
 
+@pytest.mark.parametrize(("bought_before", "sold"), [("4", "4"), ("4", "1"), ("6", "3")])
+def test_skip_is_not_suggested_when_the_units_were_sold_at_the_source_since(
+    tmp_path: Path, bought_before: str, sold: str
+) -> None:
+    """4 units went to the other demat on 12 Sep; a later sale at the source can't be of those."""
+    _cfg, conn, _source, raw, _prev, group = _own_demat_preview(
+        tmp_path, broker_holds=True, held_units=bought_before
+    )
+    assert group.suggested_answer == "skip"
+    row = conn.execute("SELECT account_id, instrument_id FROM ledger_events LIMIT 1").fetchone()
+    _insert_event(
+        conn,
+        account_id=int(row[0]),
+        instrument_id=int(row[1]),
+        day="2025-10-01",
+        quantity=sold,
+        price="1000.00",
+        amount=str(D(sold) * 1000),
+        event_type="SELL",
+    )
+    again = preview_import(conn, raw, "target_cdsl.csv")
+    group = next(g for g in again.depository_groups if g.needs_answer)
+    assert group.suggested_answer is None
+    conn.close()
+
+
+def test_skip_is_suggested_when_enough_units_stay_after_a_later_sale(tmp_path: Path) -> None:
+    _cfg, conn, _source, raw, _prev, _group = _own_demat_preview(
+        tmp_path, broker_holds=True, held_units="6"
+    )
+    row = conn.execute("SELECT account_id, instrument_id FROM ledger_events LIMIT 1").fetchone()
+    _insert_event(
+        conn, account_id=int(row[0]), instrument_id=int(row[1]), day="2025-10-01",
+        quantity="2", price="1000.00", amount="2000.00", event_type="SELL",
+    )
+    again = preview_import(conn, raw, "target_cdsl.csv")
+    group = next(g for g in again.depository_groups if g.needs_answer)
+    assert group.suggested_answer == "skip"
+    conn.close()
+
+
 def test_own_demat_credit_without_held_units_keeps_old_wording(tmp_path: Path) -> None:
     _cfg, conn, _source, _raw, _prev, group = _own_demat_preview(tmp_path, held=False)
     assert group.suggested_answer is None
