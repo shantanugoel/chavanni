@@ -208,6 +208,19 @@ def broker_external_id(client_id: str | None, *, prefix: str, fallback: str) -> 
     return f"{prefix}-{client_id}" if client_id else fallback
 
 
+def _first_isin(file_isins: object) -> str | None:
+    if isinstance(file_isins, str):
+        return file_isins.strip().upper() or None
+    try:
+        for value in file_isins or ():  # type: ignore[union-attr]
+            text = str(value or "").strip().upper()
+            if text:
+                return text
+    except TypeError:
+        pass
+    return None
+
+
 def manual_account_identity(
     *,
     pan: str | None,
@@ -215,6 +228,7 @@ def manual_account_identity(
     inst_kind: str,
     institution: str,
     nps_tier: str | None = None,
+    inst_isin: str | None = None,
 ) -> tuple[str, str, str]:
     """(kind, institution, external_id) for one row of a universal CSV."""
     if inst_kind == "nps":
@@ -232,8 +246,13 @@ def manual_account_identity(
         fund_house = institution.strip() or "Mutual Fund"
         return "mf_folio", fund_house, folio_ext
     ext_acc = account or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
-    inst = institution or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
-    acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"
+    kind_low = inst_kind.strip().lower()
+    custom_no_isin = kind_low == "custom" and not str(inst_isin or "").strip()
+    fixed_income_kind = kind_low in ("epf", "ppf") or custom_no_isin
+    # A custom asset WITH an ISIN is a demat security: it lives in the same kind of account as
+    # a share, so broker trades and depository statements are matched for it.
+    inst = institution or ("Manual" if fixed_income_kind else "Broker")
+    acc_kind = "fixed_income" if fixed_income_kind else "demat"
     ext_acc = normalize_reported_account(acc_kind, ext_acc)
     return acc_kind, inst, ext_acc
 
@@ -245,6 +264,7 @@ def manual_entry_account(
     institution: str,
     external_id: str | None,
     nps_tier: str | None = None,
+    inst_isin: str | None = None,
 ) -> ParsedAccount:
     """The parsed account identity of a manual entry, built like a Chavanni CSV row."""
     clean_pan = str(pan or "").strip().upper()
@@ -254,6 +274,7 @@ def manual_entry_account(
         inst_kind=inst_kind,
         institution=" ".join(institution.split()),
         nps_tier=nps_tier,
+        inst_isin=inst_isin,
     )
     return ParsedAccount(
         account_key=f"{account_key(acc_kind, inst, ext)}@{clean_pan}",
@@ -264,18 +285,24 @@ def manual_entry_account(
     )
 
 
-def _manual_account_kinds(inst_kind: str) -> tuple[str, ...]:
+def _manual_account_kinds(inst_kind: str, inst_isin: str | None = None) -> tuple[str, ...]:
     """The kinds of account an asset can be entered in by hand."""
     kind = inst_kind.strip().lower()
     if kind == "nps":
         return ("nps",)
-    if kind in ("epf", "ppf", "custom"):
+    if kind in ("epf", "ppf"):
         return ("fixed_income",)
+    if kind == "custom":
+        return ("demat", "broker") if str(inst_isin or "").strip() else ("fixed_income",)
     return ("mf_folio", "demat", "broker") if kind == "mutual_fund" else ("demat", "broker")
 
 
 def _chosen_manual_account(
-    conn: sqlite3.Connection, account_id: int, pan: str, inst_kind: str
+    conn: sqlite3.Connection,
+    account_id: int,
+    pan: str,
+    inst_kind: str,
+    inst_isin: str | None = None,
 ) -> object:
     """The account picked from the list, if this person can enter this asset there."""
     row = conn.execute(
@@ -285,7 +312,7 @@ def _chosen_manual_account(
         raise IngestionError("That account was not found. Pick another one.")
     if str(row["owner_pan"] or "").strip().upper() != pan:
         raise IngestionError("That account doesn't belong to the chosen PAN.")
-    if row["kind"] not in _manual_account_kinds(inst_kind):
+    if row["kind"] not in _manual_account_kinds(inst_kind, inst_isin):
         raise IngestionError("That account can't hold this kind of asset. Pick another one.")
     return row
 
@@ -303,6 +330,7 @@ def _own_manual_account_by_name(
     planned_accounts: list[dict[str, object]] | None = None,
     *,
     institution: str = "",
+    inst_isin: str | None = None,
 ) -> object | None:
     """This person's account carrying this typed text, respecting a given institution.
 
@@ -320,7 +348,7 @@ def _own_manual_account_by_name(
     is_mf = inst_kind.strip().lower() == "mutual_fund"
     prefixes = _fund_prefixes(isins)
     found: list[tuple[object, bool]] = []
-    for kind in _manual_account_kinds(inst_kind):
+    for kind in _manual_account_kinds(inst_kind, inst_isin):
         for row in _active_rows(conn, kind, planned_accounts):
             if str(row["owner_pan"] or "").strip().upper() != pan:
                 continue
@@ -411,6 +439,7 @@ def resolve_typed_account(
     external_id: str | None = None,
     nps_tier: str | None = None,
     file_isins: object = None,
+    inst_isin: str | None = None,
     planned_accounts: list[dict[str, object]] | None = None,
 ) -> tuple[ParsedAccount, object | None]:
     """The account identity for typed text and the person's matching existing account.
@@ -420,12 +449,15 @@ def resolve_typed_account(
     that institution (a new account otherwise), and without one it is looked up by name alone.
     """
     clean_pan = str(pan or "").strip().upper()
+    if inst_isin is None:
+        inst_isin = _first_isin(file_isins)
     acc = manual_entry_account(
         pan=clean_pan,
         inst_kind=inst_kind,
         institution=institution,
         external_id=external_id,
         nps_tier=nps_tier,
+        inst_isin=inst_isin,
     )
     typed = normalize_account_name(external_id)
     if (
@@ -441,6 +473,7 @@ def resolve_typed_account(
             file_isins,
             planned_accounts,
             institution=institution,
+            inst_isin=inst_isin,
         )
         if own is not None:
             return (
@@ -465,6 +498,7 @@ def resolve_manual_account(
     account_id: int | None = None,
     nps_tier: str | None = None,
     file_isins: object = None,
+    inst_isin: str | None = None,
     now: str,
     create: bool = True,
     confirm_shared_folio: bool = False,
@@ -482,9 +516,13 @@ def resolve_manual_account(
     clean_pan = str(pan or "").strip().upper()
     if not clean_pan:
         raise IngestionError("A PAN is required for a manual entry.")
+    if inst_isin is None:
+        inst_isin = _first_isin(file_isins)
     chosen: object | None = None
     if account_id is not None:
-        chosen = _chosen_manual_account(conn, account_id, clean_pan, inst_kind)
+        chosen = _chosen_manual_account(
+            conn, account_id, clean_pan, inst_kind, inst_isin
+        )
         institution, external_id = str(chosen["institution"]), str(chosen["external_id"])
     if chosen is not None:
         acc = manual_entry_account(
@@ -493,6 +531,7 @@ def resolve_manual_account(
             institution=institution,
             external_id=external_id,
             nps_tier=nps_tier,
+            inst_isin=inst_isin,
         )
         acc = replace(
             acc,
@@ -509,6 +548,7 @@ def resolve_manual_account(
             external_id=external_id,
             nps_tier=nps_tier,
             file_isins=file_isins,
+            inst_isin=inst_isin,
         )
     if acc.kind == "nps":
         from chavanni.core.log_redaction import register_known_pran

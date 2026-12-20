@@ -36,7 +36,7 @@ from chavanni.core.ledger.settlement import (
     is_market_sale,
 )
 
-_CASH_KINDS = frozenset({"epf", "ppf", "custom"})
+_CASH_KINDS = frozenset({"epf", "ppf"})
 
 
 def _join_notes_local(*notes: str | None) -> str | None:

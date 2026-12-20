@@ -45,6 +45,10 @@ PRICE_MISSING = "price_missing"
 NPS_TAX_UNSUPPORTED = "nps_tax_unsupported"
 # A scheme's own XIRR after a move between NPS schemes (the person/family totals count both sides).
 NPS_SCHEME_CHANGE = "nps_scheme_change"
+# The app has no tax rule for custom assets or bonds; each sale is left out, to be worked out by hand.
+CUSTOM_ASSET_TAX_UNSUPPORTED = "custom_asset_tax_unsupported"
+# A custom asset's latest price is from an earlier date than today.
+CUSTOM_PRICE_OLD = "custom_price_old"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -55,6 +59,61 @@ BONUS_CREDIT_KEY = "bonus_credit"
 ENTERED_FOR_UNITS_KEY = "entered_for_units"
 # Set when the user supplied a cost in an edit, so rows can show cost source "user-entered" (#23).
 USER_ENTERED_COST_KEY = "cost_entered_by_user"
+# Stable entry order of a custom asset stated value (VALUATION), kept across edits so editing a
+# row does not move it to the end of its day.
+CUSTOM_VALUE_ORDER_KEY = "custom_value_order"
+CUSTOM_VALUE_ORDER_MAX = 1_000_000_000_000
+_CUSTOM_VALUE_ORDER_RE = re.compile(r"^[0-9]+$")
+STATEMENT_DETAIL_NUMBER_KEYS = ("statement_value", "statement_price")
+
+
+def validated_custom_value_order(value: object) -> int:
+    """Plain whole number in the archive's sensible range, or a plain ValueError."""
+    message = (
+        f"{CUSTOM_VALUE_ORDER_KEY} must be a plain whole number from 0 to "
+        f"{CUSTOM_VALUE_ORDER_MAX}."
+    )
+    if isinstance(value, bool) or value is None:
+        raise ValueError(message)
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and _CUSTOM_VALUE_ORDER_RE.fullmatch(value.strip()):
+        text = value.strip()
+        if len(text) > 13:
+            raise ValueError(message)
+        number = int(text)
+    else:
+        raise ValueError(message)
+    if number < 0 or number > CUSTOM_VALUE_ORDER_MAX:
+        raise ValueError(message)
+    return number
+
+
+_PLAIN_DETAIL_NUMBER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$", re.ASCII)
+
+
+def validated_detail_number(key: str, value: object) -> Decimal:
+    """A strict plain non-negative ASCII decimal the engine reads from event detail."""
+    message = f"{key} must be a plain non-negative number."
+    if value == "":
+        return _ZERO
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError(message)
+    if isinstance(value, str):
+        if not _PLAIN_DETAIL_NUMBER_RE.fullmatch(value):
+            raise ValueError(message)
+        text = value
+    else:
+        if value < 0:
+            raise ValueError(message)
+        text = str(value)
+    try:
+        number = Decimal(text)
+    except ArithmeticError:
+        raise ValueError(message) from None
+    if not number.is_finite() or number < _ZERO or number > Decimal("1e15"):
+        raise ValueError(message)
+    return number
 
 OPENING_BALANCE_NOTE = (
     "Opening balance from a statement that lists units and value, not what was paid or when."
@@ -601,6 +660,25 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    CUSTOM_ASSET_TAX_UNSUPPORTED: ReasonSpec(
+        CUSTOM_ASSET_TAX_UNSUPPORTED,
+        "Work this out by hand",
+        "The app has no checked tax rule for custom assets or bonds. Each sale is listed with its "
+        "cost, sale amount and gain where known, but left out of every total and the tax pack; "
+        "work out its tax by hand.",
+        UNKNOWN,
+        None,
+        None,
+    ),
+    CUSTOM_PRICE_OLD: ReasonSpec(
+        CUSTOM_PRICE_OLD,
+        "Price not from today",
+        "The latest price for this custom asset is from an earlier date. Its value is shown at "
+        "that date's price; enter a newer buy, sale or stated value to update it.",
+        ESTIMATED,
+        None,
+        None,
+    ),
     NPS_SCHEME_CHANGE: ReasonSpec(
         NPS_SCHEME_CHANGE,
         "Units moved between NPS schemes",
@@ -846,10 +924,12 @@ REASON_ORDER: tuple[str, ...] = (
     UNMATCHED_DISPOSAL,
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
+    CUSTOM_ASSET_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
     POSSIBLE_DOUBLE_COUNT,
     UNITS_MISMATCH,
     PRICE_STALE,
+    CUSTOM_PRICE_OLD,
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
     DEMAT_LINK_UNVERIFIED,
@@ -883,7 +963,14 @@ def reason_spec(code: str) -> ReasonSpec:
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
 _NET_VALUE_CODES = frozenset(
-    {PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, POSSIBLE_DOUBLE_COUNT, SGB_PRICE_ESTIMATED}
+    {
+        PRICE_MISSING,
+        PRICE_STALE,
+        CUSTOM_PRICE_OLD,
+        UNITS_MISMATCH,
+        POSSIBLE_DOUBLE_COUNT,
+        SGB_PRICE_ESTIMATED,
+    }
 )
 _COST_CODES = frozenset(
     {COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN, DEMAT_LINK_UNVERIFIED, SEGREGATION_COST_UNVERIFIED}
@@ -897,6 +984,7 @@ _GAIN_CODES = frozenset(
         DEMAT_LINK_UNVERIFIED,
         PRICE_MISSING,
         PRICE_STALE,
+        CUSTOM_PRICE_OLD,
         UNITS_MISMATCH,
         POSSIBLE_DOUBLE_COUNT,
         BONUS_STRIPPING,
@@ -916,6 +1004,7 @@ _REALIZED_CODES = frozenset(
         SGB_MATURITY_UNKNOWN,
         TAX_RULE_UNSUPPORTED,
         NPS_TAX_UNSUPPORTED,
+        CUSTOM_ASSET_TAX_UNSUPPORTED,
     }
 )
 _TAX_CODES = _REALIZED_CODES | frozenset(
@@ -925,13 +1014,14 @@ _TAX_CODES = _REALIZED_CODES | frozenset(
         FMV_2018_MISSING,
         TAX_RULE_UNSUPPORTED,
         NPS_TAX_UNSUPPORTED,
+        CUSTOM_ASSET_TAX_UNSUPPORTED,
     }
 )
 _XIRR_CODES = frozenset(RETURN_LEFT_OUT_LABELS) | frozenset(
-    {PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
+    {PRICE_STALE, CUSTOM_PRICE_OLD, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
 )
 _TWR_CODES = frozenset(TWR_LEFT_OUT_REASONS) | frozenset(
-    {COST_UNKNOWN, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
+    {COST_UNKNOWN, PRICE_STALE, CUSTOM_PRICE_OLD, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
 )
 FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
     "net_worth": _NET_VALUE_CODES,
@@ -1438,7 +1528,7 @@ PRICE_STALE_KIND_KEY: dict[str, str] = {
     "sgb": "nse_bhavcopy",
 }
 # Instruments valued from the ledger itself (EPF/PPF/custom valuation) have no feed price.
-_LEDGER_VALUED_KINDS = frozenset({"epf", "ppf", "custom", "benchmark"})
+_LEDGER_VALUED_KINDS = frozenset({"epf", "ppf", "benchmark"})
 
 
 def price_stale_days(
@@ -1854,7 +1944,21 @@ def _mismatch_value(ledger, row) -> Decimal | None:
 
     diff = getattr(row, "diff_units", None)
     inst_id = int(row.instrument_id)
-    pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None)
+    inst = ledger.instruments.get(inst_id)
+    scope: dict[str, object] = {}
+    if inst is not None and inst.kind == "custom":
+        # Price the mismatch in the same holding scope as the holding: per account without an
+        # ISIN, per person with one (Review B finding 2).
+        if inst.isin:
+            scope = {
+                "pan": getattr(row, "owner_pan", None),
+                "account_id": getattr(row, "account_id", None),
+            }
+        else:
+            scope = {"account_id": getattr(row, "account_id", None)}
+    pt = latest_price(
+        ledger, inst_id, ledger.as_of, max_step_back_days=None, **scope
+    )
     if pt is None or diff is None:
         return None
     return abs(diff) * pt.price / per_unit_factor(ledger, inst_id, row.as_of, ledger.as_of)
@@ -1894,7 +1998,9 @@ def lot_quality(
     if price is None:
         reasons.append(make_reason(PRICE_MISSING))
     else:
-        if (
+        if kind == "custom" and price_date is not None and price_date < ledger.as_of:
+            reasons.append(make_reason(CUSTOM_PRICE_OLD, value=value))
+        elif (
             price_date is not None
             and kind is not None
             and price_source != "ledger"
@@ -2431,14 +2537,17 @@ def holding_quality(
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         reasons.append(make_reason(PRICE_MISSING))
-    elif price is not None:
-        if (
-            price_date is not None
+    else:
+        if kind == "custom" and price_date is not None and price_date < ledger.as_of:
+            reasons.append(make_reason(CUSTOM_PRICE_OLD, value=market_value))
+        elif (
+            price is not None
+            and price_date is not None
             and price_source != "ledger"
             and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
         ):
             reasons.append(make_reason(PRICE_STALE, value=market_value))
-        if sgb_price_estimated_for(ledger, h.instrument_id, price_source):
+        if price is not None and sgb_price_estimated_for(ledger, h.instrument_id, price_source):
             reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=market_value))
 
     # Event/disposal reasons come from the same rule as returns_left_out(), never a second scan.
@@ -2634,8 +2743,9 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     ]
     if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
-    if getattr(row, "unsupported", False) and NPS_TAX_UNSUPPORTED not in getattr(
-        row, "reasons", ()
+    if getattr(row, "unsupported", False) and not (
+        {NPS_TAX_UNSUPPORTED, CUSTOM_ASSET_TAX_UNSUPPORTED}
+        & set(getattr(row, "reasons", ()))
     ):
         reasons.append(
             make_reason(

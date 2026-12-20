@@ -168,6 +168,7 @@ def commit_blockers(
     _ = conflict_resolutions
     return missing
 
+
 def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> sqlite3.Row | None:
     if inst.kind == "nps":
         from chavanni.core.nps import nps_details_from_metadata

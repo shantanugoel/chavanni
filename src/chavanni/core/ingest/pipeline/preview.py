@@ -74,7 +74,9 @@ from chavanni.core.ingest.pipeline.common import (
     number_repeated_rows,
 )
 from chavanni.core.ledger.action_notes import share_action_statement_notes
+from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
+from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
@@ -334,6 +336,106 @@ def _conflict_was_skipped(
     return bool(current) and set(current) <= stored
 
 
+_KIND_LABELS = {
+    "custom": "a custom asset",
+    "equity": "a share",
+    "etf": "an ETF",
+    "mutual_fund": "a mutual fund",
+    "sgb": "an SGB",
+    "epf": "EPF",
+    "ppf": "PPF",
+    "nps": "NPS",
+    "benchmark": "a benchmark",
+}
+
+
+def _kind_label(kind: str) -> str:
+    return _KIND_LABELS.get(str(kind or "").strip().lower(), str(kind or ""))
+
+
+def _known_app_kind(conn: sqlite3.Connection, inst: object) -> str | None:
+    """Kind of a share, ETF or fund in the app's own lists that a file calls a custom asset."""
+    isin = str(getattr(inst, "isin", "") or "").strip().upper()
+    if not isin:
+        return None
+    name = str(getattr(inst, "name", "") or "")
+    ticker = str(getattr(inst, "ticker", "") or "")
+    etf_like = "ETF" in name.upper() or "BEES" in name.upper()
+    if not etf_like:
+        try:
+            etf_like = bool(
+                is_etf_instrument(
+                    kind="mutual_fund",
+                    name=name,
+                    ticker=ticker,
+                    isin=isin,
+                )
+            )
+        except Exception:
+            etf_like = False
+    if listed_fmv_for_isin(isin) is not None:
+        # The 2018 list holds shares and exchange-traded units; an INF ISIN is never a share.
+        return "etf" if etf_like or isin.startswith("INF") else "equity"
+    try:
+        found = conn.execute(
+            "SELECT kind FROM price_feed_candidates WHERE upper(isin) = ? ORDER BY trade_date DESC LIMIT 1",
+            (isin,),
+        ).fetchone()
+    except sqlite3.Error:
+        found = None
+    if found is not None and str(found["kind"] or "").lower() in (
+        "equity",
+        "etf",
+        "mutual_fund",
+    ):
+        return str(found["kind"]).lower()
+    if isin.startswith("INF"):
+        try:
+            from casparser_isin import MFISINDb
+
+            with MFISINDb() as isin_db:
+                if isin_db.direct_isin_lookup(isin):
+                    return "etf" if etf_like else "mutual_fund"
+        except Exception:
+            pass
+    return None
+
+
+def _normalise_file_kinds(
+    conn: sqlite3.Connection,
+    parsed: ParsedStatement,
+    warnings: list[str],
+) -> ParsedStatement:
+    """A file never changes the kind of an instrument the app already has, with or without rows.
+
+    A new instrument takes the file's kind, except that a share, ETF or fund of the app's own
+    lists never becomes a custom asset. Each difference is a short warning; no row is refused.
+    """
+    changed: dict[str, object] = {}
+    kind_warnings: dict[str, str] = {}
+    for key, inst in parsed.instruments.items():
+        file_kind = str(inst.kind or "").strip().lower()
+        existing = _find_existing_instrument(conn, inst)
+        chosen = file_kind
+        if existing is not None:
+            chosen = str(existing["kind"] or "").strip().lower() or file_kind
+        elif file_kind == "custom":
+            chosen = _known_app_kind(conn, inst) or file_kind
+        if chosen != file_kind:
+            kind_warnings[key] = (
+                f"The file calls {inst.name} {_kind_label(file_kind)}; "
+                f"the app keeps it as {_kind_label(chosen)}."
+            )
+            changed[key] = dataclasses.replace(inst, kind=chosen)
+        else:
+            changed[key] = inst
+    if kind_warnings:
+        parsed = dataclasses.replace(parsed, instruments=changed)
+        for key in sorted(kind_warnings):
+            warnings.append(redact_text(kind_warnings[key]))
+    return parsed
+
+
 def preview_import(
     conn: sqlite3.Connection,
     raw_bytes: bytes,
@@ -399,6 +501,7 @@ def preview_statement(
     """
     confirmations = clean_confirmations(pan_confirmations)
     warnings = list(parsed.warnings)
+    parsed = _normalise_file_kinds(conn, parsed, warnings)
 
     existing_file = conn.execute(
         """
@@ -502,6 +605,7 @@ def preview_statement(
         if key not in inst_row_cache:
             inst_row_cache[key] = _find_existing_instrument(conn, inst)
         return inst_row_cache[key]
+
     event_partners = parsed_event_partners(parsed.events)
     used_conflict_ids: set[int] = set()
     linked_duplicate_rows: dict[int, int] = {}
@@ -1139,7 +1243,7 @@ def _dry_run_import(
         return outcome
 
 
-_CASH_KINDS = frozenset({"epf", "ppf", "custom"})
+_CASH_KINDS = frozenset({"epf", "ppf"})
 
 
 def _delta_words(change: Decimal, kind: str | None = None) -> str:
@@ -1544,6 +1648,15 @@ def _preview_depository_groups(
                                 )
                                 lines.append((None, line, "raised", -removed))
                     else:
+                        if added <= ZERO_DEC and explained > q:
+                            removed = explained - q
+                            line = (
+                                f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                f"{_statement_note(q, explained)} Removes {qty_text(removed)} units "
+                                "from the balance counted."
+                            )
+                            lines.append((row_index, line, "lowered", removed))
+                            continue
                         if added <= ZERO_DEC:
                             if explained > 0:
                                 line = (

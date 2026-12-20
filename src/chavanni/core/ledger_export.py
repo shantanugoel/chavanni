@@ -654,6 +654,7 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
             ) from exc
     _validate_archive_references(tables)
     _validate_archive_nps(tables)
+    _validate_archive_custom(tables)
     return ExportArchive(
         format_version=version,
         exported_at=exported_at,
@@ -1158,6 +1159,94 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
             raise IngestionError(f"{file} line {index}: a REVERSAL row needs related_event_id.")
         out.append(rec)
     return out
+
+
+def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
+    """Custom assets are counted in units: refuse an archive row that is only an amount."""
+    from chavanni.core.ledger.mutations import (
+        custom_valuation_price,
+        validate_custom_amount_present,
+        validate_custom_event,
+    )
+    from chavanni.core.ledger.quality import (
+        CUSTOM_VALUE_ORDER_KEY,
+        STATEMENT_DETAIL_NUMBER_KEYS,
+        validated_custom_value_order,
+        validated_detail_number,
+    )
+
+    inst_kind = {int(r["id"]): str(r["kind"]) for r in tables["instruments"]}
+    active_accounts = {
+        int(r["id"])
+        for r in tables["accounts"]
+        if str(r.get("status") or "active") == "active"
+        and r.get("superseded_by") in (None, "")
+    }
+    reversed_ids = {
+        int(row["related_event_id"])
+        for row in tables["ledger_events"]
+        if str(row.get("event_type") or "") == "REVERSAL"
+        and row.get("related_event_id") is not None
+    }
+    for row in tables["ledger_events"]:
+        event_type = str(row.get("event_type") or "")
+        if event_type == "REVERSAL" or int(row["id"]) in reversed_ids:
+            continue
+        if int(row["account_id"]) not in active_accounts:
+            continue
+        try:
+            raw_detail = row.get("detail_json")
+            if raw_detail is None:
+                raw_detail = row.get("detail")
+            try:
+                detail_obj = json.loads(raw_detail or "{}")
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"detail_json is not valid JSON: {exc}") from exc
+            if isinstance(detail_obj, dict):
+                if CUSTOM_VALUE_ORDER_KEY in detail_obj:
+                    validated_custom_value_order(detail_obj[CUSTOM_VALUE_ORDER_KEY])
+                for key in STATEMENT_DETAIL_NUMBER_KEYS:
+                    if key in detail_obj:
+                        validated_detail_number(key, detail_obj[key])
+        except (ValueError, ArithmeticError) as exc:
+            raise IngestionError(
+                f"ledger_events.csv: row #{row['id']} ({event_type}): {exc}"
+            ) from exc
+        if inst_kind.get(int(row["instrument_id"])) != "custom":
+            if str(event_type).strip().upper() == "VALUATION" and inst_kind.get(
+                int(row["instrument_id"])
+            ) not in ("epf", "ppf"):
+                raise IngestionError(
+                    f"ledger_events.csv: row #{row['id']} ({event_type}): a valuation is only for "
+                    "EPF, PPF and custom assets."
+                )
+            continue
+        try:
+            validate_custom_amount_present(
+                event_type=event_type,
+                instrument_kind="custom",
+                amount_text=row.get("amount"),
+            )
+            qty = Decimal(str(row["quantity"]))
+            amt = Decimal(str(row["amount"]))
+            validate_custom_event(
+                event_type=event_type,
+                instrument_kind="custom",
+                quantity=qty,
+                amount=amt,
+            )
+            if str(event_type).strip().upper() == "VALUATION":
+                expected = custom_valuation_price(amt, qty)
+                stored = Decimal(str(row["price"]))
+                if abs(stored - expected) > Decimal("0.00000001"):
+                    raise ValueError(
+                        "a VALUATION's price must equal its amount divided by its units. "
+                        "Edit the amount, units or price so they agree."
+                    )
+        except (ValueError, ArithmeticError) as exc:
+            raise IngestionError(
+                f"ledger_events.csv: custom asset row #{row['id']} ({event_type}): {exc}"
+            ) from exc
 
 
 def _validate_archive_nps(tables: dict[str, list[dict[str, Any]]]) -> None:
