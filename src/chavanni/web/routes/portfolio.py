@@ -1026,6 +1026,17 @@ def patch_event(
         )
     except KeyError as exc:
         detail = str(exc.args[0]) if exc.args else str(exc)
+        existed = conn.execute(
+            "SELECT 1 FROM ledger_events WHERE id = ?", (event_id,)
+        ).fetchone()
+        if existed is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Entry #{event_id} was changed or deleted in another tab. "
+                    "Reload the page and check the entry before editing it again."
+                ),
+            ) from exc
         raise HTTPException(status_code=404, detail=detail) from exc
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc

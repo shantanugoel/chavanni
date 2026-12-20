@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import csv
 import difflib
 import hashlib
-import io
 import json
 import re
 import sqlite3
@@ -25,6 +23,12 @@ from chavanni.core.ingest.file_guidance import (
     mask_column_name,
 )
 from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ingest.parsers.csv_guard import (
+    read_csv_strict,
+    validate_csv_rows,
+)
+from chavanni.core.ingest.parsers.status_columns import norm_key as _norm_key
+from chavanni.core.ingest.parsers.status_columns import unicode_words as _unicode_words
 from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 from chavanni.core.ledger.mutations import MAX_DECIMAL_PLACES, MAX_INTEGER_DIGITS
 from chavanni.core.log_redaction import redact_text
@@ -207,22 +211,15 @@ def _money_text(value: Decimal) -> str:
 def _read_csv(raw_bytes: bytes) -> LoadedTable:
     text = decode_csv_text(raw_bytes).replace("\r\n", "\n").replace("\r", "\n")
     delimiter = detect_csv_delimiter(text)
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-    raw_rows: list[RawRow] = []
-    previous_line = 0
-    try:
-        for cells in reader:
-            start_line = previous_line + 1
-            previous_line = reader.line_num
-            raw_rows.append(
-                RawRow(
-                    row_number=start_line,
-                    cells=[str(cell).strip() for cell in cells],
-                )
-            )
-    except csv.Error as exc:
-        raise IngestionError(f"Could not read the CSV file: {exc}") from exc
-    return _table_from_raw_rows("csv", "CSV file", raw_rows)
+    records = read_csv_strict(text, delimiter, "CSV")
+    raw_rows = [
+        RawRow(
+            row_number=record.line,
+            cells=[str(cell).strip() for cell in record.cells],
+        )
+        for record in records
+    ]
+    return _table_from_raw_rows("csv", "CSV file", raw_rows, csv_delimiter=delimiter)
 
 
 def _cell_text(value: object) -> str:
@@ -263,6 +260,7 @@ def _read_xlsx_local(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
     assert found is not None and wb is not None
     formula_count = checked.formula_count
     used_col = int((checked.used_columns or {}).get(chosen, 0))
+    used_row = int((checked.used_rows or {}).get(chosen, 0))
     try:
         if chosen not in wb.sheetnames:
             raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
@@ -271,9 +269,14 @@ def _read_xlsx_local(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
             ws.reset_dimensions()
         raw_rows: list[RawRow] = []
         max_used = max(used_col, 1)
-        for row_number, values in enumerate(
-            ws.iter_rows(min_col=1, max_col=max_used, values_only=True), start=1
-        ):
+        row_iter = (
+            ws.iter_rows(
+                min_col=1, max_col=max_used, max_row=used_row, values_only=True
+            )
+            if used_row > 0
+            else ()
+        )
+        for row_number, values in enumerate(row_iter, start=1):
             cells = [_cell_text(v) for v in values]
             if not any(c.strip() for c in cells):
                 continue
@@ -341,12 +344,25 @@ def _unique_columns(header: RawRow, width: int) -> list[str]:
     return names
 
 
-def _table_from_raw_rows(kind: str, label: str, raw_rows: list[RawRow]) -> LoadedTable:
+def _table_from_raw_rows(
+    kind: str,
+    label: str,
+    raw_rows: list[RawRow],
+    *,
+    csv_delimiter: str | None = None,
+) -> LoadedTable:
     best_index = find_heading_row([row.cells for row in raw_rows])
     if best_index is None:
         return LoadedTable(kind=kind, kind_label=label)
     header = raw_rows[best_index]
     data_rows = raw_rows[best_index + 1 :]
+    if csv_delimiter is not None:
+        validate_csv_rows(
+            header.cells,
+            ((row.row_number, row.cells) for row in data_rows),
+            label="CSV",
+            delimiter=csv_delimiter,
+        )
     width = max(
         len(header.cells),
         max((len(r.cells) for r in data_rows), default=0),
@@ -671,23 +687,6 @@ def _date_for_order(cell: _DateCell, order: str | None) -> date | None:
 # --------------------------------------------------------------------------------------
 
 
-def _unicode_words(text: object) -> list[str]:
-    """Split text into words keeping letters, digits and combining marks of every script."""
-    folded = unicodedata.normalize("NFKC", str(text if text is not None else "")).casefold()
-    words: list[str] = []
-    current: list[str] = []
-    for ch in folded:
-        category = unicodedata.category(ch)
-        if category[0] in ("L", "N", "M"):
-            current.append(ch)
-        elif current:
-            words.append("".join(current))
-            current = []
-    if current:
-        words.append("".join(current))
-    return words
-
-
 def _suggest_field(name: str) -> str:
     tokens = _unicode_words(name)
     joined = "".join(tokens)
@@ -967,14 +966,6 @@ def _as_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("1", "true", "yes", "on")
-
-
-def _norm_key(text: object) -> str:
-    """Identity key ignoring case, spaces and punctuation, keeping every script's marks."""
-    folded = unicodedata.normalize("NFKC", str(text if text is not None else "")).casefold()
-    return "".join(
-        ch for ch in folded if unicodedata.category(ch)[0] in ("L", "N", "M")
-    )
 
 
 def _type_word_restricted(word: str) -> bool:
@@ -1328,54 +1319,6 @@ def _resolve_date_order(
             )
         return None, question, missing
     return None, question, missing
-
-
-def _status_word_suggestion(word: str) -> str | None:
-    key = _norm_key(word)
-    leave = {
-        "rejected",
-        "cancelled",
-        "canceled",
-        "failed",
-        "declined",
-        "error",
-        "expired",
-        "notexecuted",
-        "unfilled",
-        "cancelledrejected",
-    }
-    use = {
-        "completed",
-        "complete",
-        "filled",
-        "executed",
-        "success",
-        "successful",
-        "processed",
-        "traded",
-        "accepted",
-        "approved",
-        "done",
-    }
-    if key in leave:
-        return "leave_out"
-    if key in use:
-        return "use"
-    return None
-
-
-def _status_word_known(word: str) -> bool:
-    return _status_word_suggestion(word) is not None
-
-
-def _looks_like_status_heading(name: str) -> bool:
-    tokens = set(_unicode_words(name))
-    joined = _norm_key(name)
-    return bool(tokens & {"status", "state", "result"}) or joined in {
-        "orderstatus",
-        "status",
-        "orderstate",
-    }
 
 
 def _is_footnote_row(row: RawRow, date_col: int | None, seen_data: bool) -> bool:

@@ -449,22 +449,23 @@ describe("preview answers while a choice is being checked", () => {
       const secondChoice = hook.result.current.choosePan(card, RAVI);
       second = hook.result.current.repreviewWithPanMap(secondChoice);
     });
-    expect(pending.length).toBe(3);
+    // Only one preview is in flight; the newest choice waits for it.
+    expect(pending.length).toBe(2);
     expect(hook.result.current.previewing).toBe(true);
+    const older = previewOf(ASHA);
+    older.conflict_count = 0;
+    pending[1].resolve(older);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(pending.length).toBe(3);
+    expect(pending[2].pan).toBe(RAVI);
     const newer = previewOf(RAVI);
     newer.conflict_count = 1;
     pending[2].resolve(newer);
     await act(async () => {
       await second;
-    });
-    // A preview request is still running, so the app is still locked.
-    expect(hook.result.current.previewing).toBe(true);
-    expect(hook.result.current.previewReady).toBe(false);
-    expect(hook.result.current.batchItems[0].preview?.conflict_count).toBe(1);
-    const older = previewOf(ASHA);
-    older.conflict_count = 0;
-    pending[1].resolve(older);
-    await act(async () => {
       await first;
     });
     expect(hook.result.current.previewing).toBe(false);

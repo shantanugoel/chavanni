@@ -205,7 +205,7 @@ def test_chavanni_csv_rejects_bad_row_at_preview(
     with pytest.raises(IngestionError) as exc:
         parse_chavanni_csv(raw)
     msg = str(exc.value)
-    assert "row 3" in msg.lower(), msg
+    assert "line 3" in msg.lower(), msg
     assert needle in msg.lower(), msg
 
     r = client.post(
@@ -215,7 +215,7 @@ def test_chavanni_csv_rejects_bad_row_at_preview(
     )
     assert r.status_code == 400, r.text
     detail = r.json()["detail"]
-    assert "row 3" in detail.lower() and needle in detail.lower(), detail
+    assert "line 3" in detail.lower() and needle in detail.lower(), detail
     # Preview left nothing behind.
     assert _event_rows(conn) == 0
     assert conn.execute("SELECT count(*) FROM import_files").fetchone()[0] == 0
@@ -623,14 +623,14 @@ def test_chavanni_csv_rejects_mismatched_priced_non_buy_sell_row(env) -> None:
     with pytest.raises(IngestionError) as exc:
         parse_chavanni_csv(bad)
     msg = str(exc.value)
-    assert "row 2" in msg.lower() and "2%" in msg and "quantity" in msg.lower(), msg
+    assert "line 2" in msg.lower() and "2%" in msg and "quantity" in msg.lower(), msg
     r = client.post(
         "/api/imports/preview",
         files={"file": ("bad.csv", bad, "text/csv")},
         headers=ORIGIN,
     )
     assert r.status_code == 400, r.text
-    assert "row 2" in r.json()["detail"].lower() and "2%" in r.json()["detail"]
+    assert "line 2" in r.json()["detail"].lower() and "2%" in r.json()["detail"]
     assert _event_rows(conn) == 0
 
     good = _csv(
@@ -702,7 +702,7 @@ def test_chavanni_csv_refuses_blank_quantity_on_unit_events(env, row: str) -> No
     with pytest.raises(IngestionError) as exc:
         parse_chavanni_csv(raw)
     msg = str(exc.value)
-    assert "row 2" in msg.lower(), msg
+    assert "line 2" in msg.lower(), msg
     assert "quantity" in msg.lower() and "fill" in msg.lower(), msg
     r = client.post(
         "/api/imports/preview",
@@ -711,7 +711,7 @@ def test_chavanni_csv_refuses_blank_quantity_on_unit_events(env, row: str) -> No
     )
     assert r.status_code == 400, r.text
     detail = r.json()["detail"]
-    assert "row 2" in detail.lower() and "quantity" in detail.lower(), detail
+    assert "line 2" in detail.lower() and "quantity" in detail.lower(), detail
     assert _event_rows(conn) == 0
 
 
@@ -723,7 +723,7 @@ def test_chavanni_csv_refuses_derived_zero_amount(env) -> None:
     with pytest.raises(IngestionError) as exc:
         parse_chavanni_csv(raw)
     msg = str(exc.value)
-    assert "row 2" in msg.lower() and "round to zero" in msg.lower(), msg
+    assert "line 2" in msg.lower() and "round to zero" in msg.lower(), msg
     r = client.post(
         "/api/imports/preview",
         files={"file": ("bad.csv", raw, "text/csv")},
@@ -1122,7 +1122,7 @@ def test_chavanni_csv_refuses_priced_cash_value_event_with_zero_amount(env, ev_t
     with pytest.raises(IngestionError) as exc:
         parse_chavanni_csv(raw)
     msg = str(exc.value)
-    assert "row 2" in msg.lower(), msg
+    assert "line 2" in msg.lower(), msg
     assert "Enter the amount, or leave the price empty" in msg
 
 

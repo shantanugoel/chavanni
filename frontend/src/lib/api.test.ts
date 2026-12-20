@@ -16,7 +16,7 @@ describe("apiJson network errors", () => {
         method: "POST",
         body: JSON.stringify({ save_key: "k-1", amount: "100" }),
       })
-    ).rejects.toThrow(/may already be saved.*Save again is safe/);
+    ).rejects.toThrow(/may already be saved.*Save again in this form is safe/);
   });
 
   it("passes a cancelled request's AbortError through unchanged", async () => {

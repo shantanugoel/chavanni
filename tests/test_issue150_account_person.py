@@ -1065,7 +1065,7 @@ def test_blank_pan_row_with_two_pans_for_the_same_account_is_refused_naming_the_
     with pytest.raises(IngestionError) as exc:
         preview_import(conn, raw, "ambiguous.csv")
     msg = str(exc.value)
-    assert "row 3" in msg and "more than one PAN" in msg
+    assert "line 3" in msg and "more than one PAN" in msg
     conn.close()
 
 
@@ -1087,7 +1087,7 @@ def test_nps_one_pran_two_pans_in_one_file_is_refused(tmp_path: Path) -> None:
     with pytest.raises(IngestionError) as exc:
         preview_import(conn, raw, "family-nps.csv")
     msg = str(exc.value)
-    assert "row 3" in msg and "two PANs" in msg
+    assert "line 3" in msg and "two PANs" in msg
     assert pran not in msg
     conn.close()
 

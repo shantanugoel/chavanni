@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -16,6 +15,7 @@ from chavanni.core.ingest.accounts import account_key, broker_external_id
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
     MAX_FIELD_CHARS,
+    ColumnMappingSuggestedError,
     IngestionError,
     ParsedAccount,
     ParsedEvent,
@@ -23,7 +23,17 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.csv_guard import (
+    read_csv_strict,
+    validate_csv_rows,
+)
 from chavanni.core.ingest.parsers.interface import Detection, Parser
+from chavanni.core.ingest.parsers.status_columns import (
+    StatusRow,
+    detect_status_columns,
+    norm_key,
+    status_word_suggestion,
+)
 from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 
 PARSER_VERSION = "zerodha-v2"
@@ -168,6 +178,8 @@ HEADER_ALIASES: dict[str, str] = {
 }
 
 
+_KNOWN_TRADEBOOK_COLUMNS = frozenset(HEADER_ALIASES.values()) | frozenset({"auction"})
+
 def _canonical_headers(cells: list[object]) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
@@ -219,32 +231,46 @@ def _extract_client_id_from_filename(filename: str | None) -> str | None:
     return None
 
 
-def _rows_from_csv(data: bytes) -> tuple[list[dict[str, str]], str | None, bool, list[str]]:
+def _rows_from_csv(
+    data: bytes,
+) -> tuple[
+    list[tuple[list[str], list[tuple[int, list[Any]]]]],
+    str | None,
+    bool,
+    list[str],
+]:
     text = data.decode("utf-8-sig", errors="replace")
-    reader = csv.reader(io.StringIO(text))
-    headers: list[str] | None = None
-    out: list[dict[str, str]] = []
+    records = read_csv_strict(text, ",", "Zerodha tradebook")
+    sections: list[tuple[list[str], list[tuple[int, list[Any]]]]] = []
     detected_client_id: str | None = None
     sample_rows: list[str] = []
-
-    for raw in reader:
-        if headers is None:
+    raw_headers: list[str] | None = None
+    data_records: list[tuple[int, list[Any]]] = []
+    for record in records:
+        cells = list(record.cells)
+        if raw_headers is None:
             if detected_client_id is None:
-                detected_client_id = _detect_client_id_in_cells(list(raw))
-            non_empty = [str(c).strip() for c in raw if str(c or "").strip()]
+                detected_client_id = _detect_client_id_in_cells(cells)
+            non_empty = [str(c).strip() for c in cells if str(c or "").strip()]
             if non_empty and len(sample_rows) < 3:
                 sample_rows.append(", ".join(non_empty[:8]))
-            canon = _canonical_headers(list(raw))
+            canon = _canonical_headers(cells)
             if _is_tradebook_header(canon):
-                headers = canon
+                raw_headers = [str(c) for c in cells]
             continue
-        if not any(str(c).strip() for c in raw):
+        if not any(str(c).strip() for c in cells):
             continue
-        row = {headers[i]: str(raw[i] or "").strip() for i in range(min(len(headers), len(raw))) if headers[i]}
-        if row.get("symbol"):
-            out.append(row)
-
-    return out, detected_client_id, headers is not None, sample_rows
+        data_records.append((record.line, cells))
+    found = raw_headers is not None
+    if found and raw_headers is not None:
+        validate_csv_rows(
+            raw_headers,
+            data_records,
+            label="Zerodha tradebook",
+            delimiter=",",
+        )
+        sections.append((raw_headers, data_records))
+    return sections, detected_client_id, found, sample_rows
 
 
 def _scan_workbook(
@@ -252,8 +278,15 @@ def _scan_workbook(
     *,
     read_only: bool,
     used_columns: dict[str, int] | None = None,
-) -> tuple[list[dict[str, Any]], str | None, bool, list[str], set[str]]:
-    out: list[dict[str, Any]] = []
+    used_rows: dict[str, int] | None = None,
+) -> tuple[
+    list[tuple[list[str], list[tuple[int, list[Any]]]]],
+    str | None,
+    bool,
+    list[str],
+    set[str],
+]:
+    sections: list[tuple[list[str], list[tuple[int, list[Any]]]]] = []
     detected_client_id: str | None = None
     found_header = False
     sample_rows: list[str] = []
@@ -262,11 +295,23 @@ def _scan_workbook(
     for ws in wb.worksheets:
         if read_only and hasattr(ws, "reset_dimensions"):
             ws.reset_dimensions()
-        headers: list[str] | None = None
+        raw_headers: list[str] | None = None
+        data_records: list[tuple[int, list[Any]]] = []
         max_col = max((used_columns or {}).get(ws.title, 0), 1)
-        for raw in ws.iter_rows(min_col=1, max_col=max_col, values_only=True):
+        max_row = (used_rows or {}).get(ws.title)
+        if max_row is not None and max_row <= 0:
+            continue
+        for row_number, raw in enumerate(
+            ws.iter_rows(
+                min_col=1,
+                max_col=max_col,
+                max_row=max_row if max_row is not None else None,
+                values_only=True,
+            ),
+            start=1,
+        ):
             cells = list(raw)
-            if headers is None:
+            if raw_headers is None:
                 if detected_client_id is None:
                     detected_client_id = _detect_client_id_in_cells(cells)
                 non_empty = [str(c).strip() for c in cells if c is not None and str(c).strip()]
@@ -277,29 +322,37 @@ def _scan_workbook(
                         sample_rows.append(f"[{ws.title}] " + ", ".join(non_empty[:8]))
                 canon = _canonical_headers(cells)
                 if _is_tradebook_header(canon):
-                    headers = canon
+                    raw_headers = ["" if c is None else str(c) for c in cells]
                     found_header = True
                 continue
             if not any(cells):
                 continue
-            row = {headers[i]: cells[i] for i in range(min(len(headers), len(cells))) if headers[i]}
-            if row.get("symbol"):
-                out.append(row)
+            data_records.append((row_number, cells))
+        if raw_headers is not None:
+            sections.append((raw_headers, data_records))
 
-    return out, detected_client_id, found_header, sample_rows, seen_norm_tokens
+    return sections, detected_client_id, found_header, sample_rows, seen_norm_tokens
 
 
-def _rows_from_xlsx_local(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
+def _rows_from_xlsx_local(
+    data: bytes,
+) -> tuple[
+    list[tuple[list[str], list[tuple[int, list[Any]]]]],
+    str | None,
+    bool,
+    list[str],
+]:
     sheet_names: list[str] = []
     checked = open_xlsx_checked(data, all_sheets=True, read_only=True)
     wb = checked.workbook
     assert wb is not None
     used_columns = checked.used_columns or {}
+    used_rows = checked.used_rows or {}
 
     try:
         sheet_names = list(wb.sheetnames)
-        out, detected_client_id, found_header, sample_rows, seen_tokens = _scan_workbook(
-            wb, read_only=True, used_columns=used_columns
+        sections, detected_client_id, found_header, sample_rows, seen_tokens = _scan_workbook(
+            wb, read_only=True, used_columns=used_columns, used_rows=used_rows
         )
     except IngestionError:
         raise
@@ -316,19 +369,21 @@ def _rows_from_xlsx_local(data: bytes) -> tuple[list[dict[str, Any]], str | None
             checked_full = open_xlsx_checked(data, all_sheets=True, read_only=False)
             wb_full = checked_full.workbook
             full_used = checked_full.used_columns or used_columns
+            full_rows = checked_full.used_rows or used_rows
         except MemoryError:
             raise
         except Exception:  # noqa: BLE001 - fallback workbook also unreadable
             wb_full = None
             full_used = used_columns
+            full_rows = used_rows
         if wb_full is not None:
             try:
                 sheet_names = sheet_names or list(wb_full.sheetnames)
-                out2, cid2, found2, samples2, tokens2 = _scan_workbook(
-                    wb_full, read_only=False, used_columns=full_used
+                sections2, cid2, found2, samples2, tokens2 = _scan_workbook(
+                    wb_full, read_only=False, used_columns=full_used, used_rows=full_rows
                 )
                 if found2:
-                    return out2, cid2 or detected_client_id, True, samples2
+                    return sections2, cid2 or detected_client_id, True, samples2
                 sample_rows = samples2 or sample_rows
                 seen_tokens |= tokens2
             except IngestionError:
@@ -358,12 +413,19 @@ def _rows_from_xlsx_local(data: bytes) -> tuple[list[dict[str, Any]], str | None
             diag_parts.append(f"sheets={sheet_names}")
         if sample_rows:
             diag_parts.append("found rows: " + " | ".join(sample_rows[:3]))
-        return out, detected_client_id, False, diag_parts
+        return sections, detected_client_id, False, diag_parts
 
-    return out, detected_client_id, found_header, sample_rows
+    return sections, detected_client_id, found_header, sample_rows
 
 
-def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
+def _rows_from_xlsx(
+    data: bytes,
+) -> tuple[
+    list[tuple[list[str], list[tuple[int, list[Any]]]]],
+    str | None,
+    bool,
+    list[str],
+]:
     """Scan an Excel workbook in the limited child process (both tries use the checked opener)."""
     from chavanni.core.ingest.child_jobs import decode_scalar
     from chavanni.core.ingest.limited_child import XLSX_REFUSAL, run_limited_job
@@ -379,6 +441,47 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
     return value  # type: ignore[return-value]
 
 
+@dataclass(slots=True)
+class _ZRow:
+    line: int
+    data: dict[str, Any]
+    text_cells: list[str]
+
+
+def _known_heading_position(cell: object) -> bool:
+    norm = _norm_header(cell)
+    canon = HEADER_ALIASES.get(norm, norm)
+    return canon in _KNOWN_TRADEBOOK_COLUMNS
+
+
+def _is_trade_candidate(row: dict[str, Any]) -> bool:
+    raw_symbol = str(row.get("symbol") or "").strip()
+    if not raw_symbol:
+        return False
+    segment = str(row.get("segment") or "").strip().upper()
+    if segment not in ALLOWED_SEGMENTS:
+        return False
+    trade_type = str(row.get("trade_type") or row.get("type") or "").strip().lower()
+    if trade_type not in ("buy", "b", "sell", "s"):
+        return False
+    qty = _clean_decimal(row.get("quantity"))
+    price = _clean_decimal(row.get("price"))
+    if qty is None or price is None or qty <= Decimal("0") or price < Decimal("0"):
+        return False
+    try:
+        _parse_date(row.get("trade_date") or row.get("order_execution_time"))
+    except ValueError:
+        return False
+    return True
+
+
+def _row_ref(indices: list[int], word: str) -> str:
+    shown = ", ".join(str(i) for i in indices[:10])
+    rest = len(indices) - 10
+    more = f" and {rest} more" if rest > 0 else ""
+    return f"{word}{'s' if len(indices) != 1 else ''} {shown}{more}"
+
+
 def parse_zerodha_tradebook(
     data: bytes,
     *,
@@ -390,9 +493,9 @@ def parse_zerodha_tradebook(
         raise IngestionError("Zerodha tradebook file is empty.")
 
     if is_xlsx:
-        rows, detected_client_id, found_header, diag = _rows_from_xlsx(data)
+        sections, detected_client_id, found_header, diag = _rows_from_xlsx(data)
     else:
-        rows, detected_client_id, found_header, diag = _rows_from_csv(data)
+        sections, detected_client_id, found_header, diag = _rows_from_csv(data)
 
     if not found_header:
         extra = f" ({'; '.join(diag)})" if diag else ""
@@ -409,6 +512,80 @@ def parse_zerodha_tradebook(
     )
     acc_key = account_key("demat", "Zerodha", external_id)
 
+    row_word = "row" if is_xlsx else "line"
+    parse_rows: list[tuple[_ZRow, list[int]]] = []
+    empty_status_rows: list[tuple[int, str]] = []
+    for raw_headers_in, records in sections:
+        raw_headers = [str(h) if h is not None else "" for h in raw_headers_in]
+        canon_headers = _canonical_headers(raw_headers)
+        known_positions = {
+            idx for idx, heading in enumerate(raw_headers) if _known_heading_position(heading)
+        }
+        rows_meta: list[_ZRow] = []
+        for line, cells in records:
+            if not any(c is not None and str(c).strip() for c in cells):
+                continue
+            values: list[Any]
+            if is_xlsx:
+                values = list(cells)
+            else:
+                values = [str(c or "").strip() for c in cells]
+            data: dict[str, Any] = {}
+            for idx in range(min(len(canon_headers), len(values))):
+                key = canon_headers[idx]
+                if key and key not in data:
+                    data[key] = values[idx]
+            text_cells = ["" if c is None else str(c).strip() for c in cells]
+            rows_meta.append(_ZRow(line=line, data=data, text_cells=text_cells))
+        status_rows = [
+            StatusRow(
+                number=row.line,
+                cells=row.text_cells,
+                trade=_is_trade_candidate(row.data),
+            )
+            for row in rows_meta
+        ]
+        status_result = detect_status_columns(
+            raw_headers,
+            status_rows,
+            known_columns=known_positions,
+        )
+        for issue in status_result.issues:
+            if issue.kind == "unknown":
+                message = (
+                    f"Zerodha tradebook {row_word} {issue.line}: the status "
+                    f"{issue.text[:60]!r} in column {issue.column_label!r} is not known. "
+                    'Use "Match the columns yourself" in the Inbox to answer what this status means.'
+                )
+            else:
+                message = (
+                    f"Zerodha tradebook {row_word} {issue.line}: column "
+                    f"{issue.column_label!r} has a closed status next to other text "
+                    f"({issue.text[:60]!r}). "
+                    'Use "Match the columns yourself" in the Inbox to say whether these rows '
+                    "are trades or left out."
+                )
+            raise ColumnMappingSuggestedError(message)
+        status_columns = list(status_result.columns)
+        for idx in status_columns:
+            trade_rows = [row for row in rows_meta if _is_trade_candidate(row.data)]
+            values = [
+                (row, row.text_cells[idx] if idx < len(row.text_cells) else "")
+                for row in trade_rows
+            ]
+            if any(value for _row, value in values) and any(
+                not value for _row, value in values
+            ):
+                for row, value in values:
+                    if not value:
+                        symbol = str(row.data.get("symbol") or "").strip()
+                        item = (row.line, symbol)
+                        if item not in empty_status_rows:
+                            empty_status_rows.append(item)
+        for row in rows_meta:
+            if str(row.data.get("symbol") or "").strip():
+                parse_rows.append((row, status_columns))
+
     instruments: dict[str, ParsedInstrument] = {}
     staged_events: list[tuple[date, str, int, int, dict[str, Any]]] = []
     warnings: list[str] = []
@@ -421,10 +598,38 @@ def parse_zerodha_tradebook(
     malformed_rows = 0
     zero_price_rows = 0
     missing_isin_symbols: set[str] = set()
+    status_skips: dict[str, tuple[str, list[int]]] = {}
 
-    for idx, row in enumerate(rows, start=1):
+    for idx, (zrow, status_columns) in enumerate(parse_rows, start=1):
+        line = zrow.line
+        row = zrow.data
         raw_symbol = str(row.get("symbol") or "").strip().upper()
         if not raw_symbol:
+            continue
+        is_trade = _is_trade_candidate(row)
+        closed_status = False
+        if is_trade:
+            for status_col in status_columns:
+                raw_status = (
+                    zrow.text_cells[status_col] if status_col < len(zrow.text_cells) else ""
+                )
+                if not raw_status:
+                    continue
+                display = " ".join(raw_status.split())
+                suggestion = status_word_suggestion(display)
+                if suggestion is None:
+                    raise ColumnMappingSuggestedError(
+                        f"Zerodha tradebook {row_word} {line}: the status "
+                        f"{display[:60]!r} in column {status_col + 1} is not known. "
+                        'Use "Match the columns yourself" in the Inbox to answer what this status means.'
+                    )
+                if suggestion == "leave_out":
+                    closed_status = True
+                    key = norm_key(display)
+                    if key not in status_skips:
+                        status_skips[key] = (display[:60], [])
+                    status_skips[key][1].append(line)
+        if closed_status:
             continue
         too_long = next(
             (c for c in _USED_COLUMNS if len(str(row.get(c) or "")) > MAX_FIELD_CHARS), None
@@ -433,13 +638,14 @@ def parse_zerodha_tradebook(
             word = str(row.get("trade_type") or row.get("type") or "").strip().lower()
             if word in ("buy", "b", "sell", "s"):
                 raise IngestionError(
-                    f"Zerodha tradebook row {idx}: {too_long} has more than {MAX_FIELD_CHARS} "
-                    "characters. Correct it and try again."
+                    f"Zerodha tradebook {row_word} {line}: {too_long} has more than "
+                    f"{MAX_FIELD_CHARS} characters. Correct it and try again."
                 )
             # A note below the table, not a trade.
             malformed_rows += 1
             warnings.append(
-                f"Row {idx} ({raw_symbol[:40]}): skipped, {too_long} is too long for a trade."
+                f"{row_word.capitalize()} {line} ({raw_symbol[:40]}): skipped, "
+                f"{too_long} is too long for a trade."
             )
             continue
         symbol = _normalize_symbol(raw_symbol)
@@ -456,14 +662,19 @@ def parse_zerodha_tradebook(
             event_type = "SELL"
         else:
             malformed_rows += 1
-            warnings.append(f"Row {idx} ({symbol}): skipped unsupported trade_type {trade_type!r}.")
+            warnings.append(
+                f"{row_word.capitalize()} {line} ({symbol}): skipped unsupported "
+                f"trade_type {trade_type!r}."
+            )
             continue
 
         qty_dec = _clean_decimal(row.get("quantity"))
         price_dec = _clean_decimal(row.get("price"))
         if qty_dec is None or price_dec is None or qty_dec <= Decimal("0") or price_dec < Decimal("0"):
             malformed_rows += 1
-            warnings.append(f"Row {idx} ({symbol}): skipped malformed quantity/price.")
+            warnings.append(
+                f"{row_word.capitalize()} {line} ({symbol}): skipped malformed quantity/price."
+            )
             continue
         qty = abs(qty_dec)
         price = abs(price_dec)
@@ -475,11 +686,13 @@ def parse_zerodha_tradebook(
         except ValueError as exc:
             if "before 1900" in str(exc):
                 raise IngestionError(
-                    f"Zerodha tradebook row {idx} ({symbol}): trade_date must be on or after "
-                    "1900-01-01."
+                    f"Zerodha tradebook {row_word} {line} ({symbol}): trade_date must be on or "
+                    "after 1900-01-01."
                 ) from exc
             malformed_rows += 1
-            warnings.append(f"Row {idx} ({symbol}): skipped invalid trade_date.")
+            warnings.append(
+                f"{row_word.capitalize()} {line} ({symbol}): skipped invalid trade_date."
+            )
             continue
 
         isin = str(row.get("isin") or "").strip().upper() or None
@@ -588,6 +801,25 @@ def parse_zerodha_tradebook(
             )
         )
 
+    if status_skips:
+        total_skipped = sum(len(indices) for _label, indices in status_skips.values())
+        bits = []
+        for label, indices in status_skips.values():
+            bits.append(f"{label} ({_row_ref(indices, row_word)})")
+        warnings.append(
+            f"Left out {total_skipped} row(s) with a closed order status: {'; '.join(bits)}."
+        )
+    if empty_status_rows:
+        empty_status_rows.sort()
+        shown = ", ".join(
+            f"{row_word} {line} ({symbol})" if symbol else f"{row_word} {line}"
+            for line, symbol in empty_status_rows[:10]
+        )
+        rest = len(empty_status_rows) - 10
+        more = f" and {rest} more" if rest > 0 else ""
+        warnings.append(
+            f"Status is empty on {shown}{more}; those rows were imported."
+        )
     if skipped_segments:
         seg_txt = ", ".join(f"{k}:{v}" for k, v in sorted(skipped_segments.items()))
         total_skip = sum(skipped_segments.values())

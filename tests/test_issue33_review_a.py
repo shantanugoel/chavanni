@@ -285,7 +285,7 @@ def test_ledger_csv_is_refused_and_template_large_rules(tmp_path: Path) -> None:
     conn = connect_rw(cfg.db_path)
     try:
         before = list(conn.iterdump())
-        with pytest.raises(IngestionError, match=r"row 3: has fewer columns than the header"):
+        with pytest.raises(IngestionError, match=r"line 3: has fewer columns than the header"):
             preview_import(conn, template, "short.csv", source_kind="chavanni_csv")
         assert list(conn.iterdump()) == before
     finally:

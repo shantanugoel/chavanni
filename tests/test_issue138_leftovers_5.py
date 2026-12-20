@@ -105,7 +105,7 @@ def test_account_name_of_only_invisible_characters_is_refused(tmp_path: Path) ->
     with pytest.raises(IngestionError) as exc:
         preview_import(conn, raw, "invisible-only.csv")
     msg = str(exc.value)
-    assert "row 2" in msg and "invisible" in msg.lower()
+    assert "line 2" in msg and "invisible" in msg.lower()
     assert t153.counts(conn) == before
     conn.close()
 
@@ -129,7 +129,7 @@ def test_control_characters_in_account_names_are_refused_with_a_clear_message(
     with pytest.raises(IngestionError) as exc:
         preview_import(conn, raw, "control.csv")
     msg = str(exc.value)
-    assert "row 2" in msg
+    assert "line 2" in msg
     assert "account name" in msg.lower() and "control" in msg.lower()
     assert t153.counts(conn) == before
     conn.close()
@@ -185,7 +185,7 @@ def test_too_long_account_name_is_refused_in_form_and_csv(tmp_path: Path) -> Non
     with pytest.raises(IngestionError) as exc:
         preview_import(conn, raw, "long.csv")
     msg = str(exc.value)
-    assert "row 2" in msg
+    assert "line 2" in msg
     assert "account name" in msg.lower() and "100" in msg
     assert t153.counts(conn) == after_ok
     conn.close()

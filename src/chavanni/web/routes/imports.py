@@ -23,6 +23,7 @@ from fastapi import (
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.file_guidance import UnknownFileError, build_unknown_file_info
 from chavanni.core.ingest.models import (
+    ColumnMappingSuggestedError,
     CommitBlockedError,
     ImportPreview,
     IngestionError,
@@ -213,6 +214,15 @@ def _preview_error(exc: BaseException, known_pans: list[str] | None = None) -> H
                 "code": "mapping_questions",
                 "message": _file_error_text(str(exc), known),
                 "missing": [_file_error_text(m, known) for m in exc.missing],
+            },
+        )
+    if isinstance(exc, ColumnMappingSuggestedError):
+        return HTTPException(
+            status_code=400,
+            detail={
+                "code": "column_mapping_suggested",
+                "message": _file_error_text(str(exc), known),
+                "can_match_columns": True,
             },
         )
     if isinstance(exc, OwnerConflictError):
@@ -499,7 +509,10 @@ def api_import_preview(
         )
     except (IngestionError, ValueError) as exc:
         if isinstance(exc, MappingQuestionsError) and exc.from_saved:
-            detail = UnknownFileError(build_unknown_file_info(raw, fname)).detail()
+            try:
+                detail = UnknownFileError(build_unknown_file_info(raw, fname)).detail()
+            except IngestionError as info_exc:
+                raise _preview_error(info_exc, _known_pans(conn)) from info_exc
             detail["mapping_missing"] = [redact_text_keep_example(m) for m in exc.missing]
             detail["message"] = (
                 "This file's saved column mapping needs answers before it can be imported. "
