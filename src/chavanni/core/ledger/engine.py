@@ -3441,14 +3441,146 @@ def _move_oldest_lots(
     return moved_total
 
 
+_AssignedState = tuple[dict[int, Decimal], dict[int, Decimal], dict[int, Decimal]]
+
+
+@dataclass(slots=True)
+class _BrokerAssignments:
+    """Broker units promised to each demat's statement (total, and the unknown-link part).
+
+    `away` counts, per demat, the units of its linked brokers that its own last statement no longer
+    showed: they left it, so another demat's statement may explain them like unknown-link units.
+    """
+
+    total: dict[int, Decimal] = field(default_factory=dict)
+    unknown: dict[int, Decimal] = field(default_factory=dict)
+    away: dict[int, Decimal] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return bool(self.total)
+
+    def snapshot(self) -> _AssignedState:
+        return dict(self.total), dict(self.unknown), dict(self.away)
+
+    def set(self, aid: int, total: Decimal, unknown: Decimal) -> None:
+        self.total[aid] = total
+        self.unknown[aid] = unknown
+
+    def lower_every(self, qty: Decimal) -> None:
+        for aid, assigned in list(self.total.items()):
+            new = max(ZERO, assigned - qty)
+            self.total[aid] = new
+            self.unknown[aid] = min(self.unknown.get(aid, ZERO), new)
+
+
+def _has_second_demat(ledger: Ledger, owner_pan: str | None) -> bool:
+    if not owner_pan:
+        return False
+    count = 0
+    for acc in ledger.accounts.values():
+        if (
+            acc.owner_pan == owner_pan
+            and acc.status == "active"
+            and acc.superseded_by is None
+            and _account_role(acc) == "demat"
+        ):
+            count += 1
+            if count > 1:
+                return True
+    return False
+
+
+def _broker_link_target(links: AccountLinks, account_id: int) -> tuple[str, int | None]:
+    """("demat", id), ("unknown", None) or ("outside", None) for one broker account."""
+    info = links.info(account_id)
+    if info.outside:
+        return "outside", None
+    if info.demat_id is not None:
+        return "demat", int(info.demat_id)
+    return "unknown", None
+
+
+def _linked_broker_units(
+    ledger: Ledger, lots_by_acc: Mapping[int, deque[OpenLot]], links: AccountLinks
+) -> dict[int, Decimal]:
+    """Units per demat at the brokers linked to it."""
+    linked: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    for bid, lots in lots_by_acc.items():
+        if _account_role(ledger.accounts[bid]) == "broker":
+            target = _broker_link_target(links, bid)[1]
+            if target is not None:
+                linked[target] += _units_in_lots(lots)
+    return linked
+
+
+def _broker_units_by_link(
+    links: AccountLinks, broker_units: Mapping[int, Decimal], away: Mapping[int, Decimal]
+) -> tuple[dict[int, Decimal], Decimal]:
+    """Broker units in each linked demat, and the units whose demat isn't known.
+
+    Units that left their linked demat (`away`) count as not known; brokers linked to a demat
+    outside the app count nowhere.
+    """
+    known: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    unknown = ZERO
+    for bid, units in broker_units.items():
+        kind, target = _broker_link_target(links, bid)
+        if kind == "demat" and target is not None:
+            known[target] += units
+        elif kind == "unknown":
+            unknown += units
+    for target, units in list(known.items()):
+        gone = min(units, away.get(target, ZERO))
+        known[target] = units - gone
+        unknown += gone
+    return known, unknown
+
+
+def _empty_linked_demats(
+    ledger: Ledger, links: AccountLinks, pairs: Iterable[tuple[int, int]], cutoff: date
+) -> list[tuple[int, int]]:
+    """(demat, instrument) pairs without a row that a complete CAS list still says are empty.
+
+    When a broker's linked demat never had a row of a share, its 0 on a complete list is the only
+    sign that the broker's units went to the person's other demat (issue #183).
+    """
+    listed = {
+        item.account_id
+        for item in ledger.statement_account_lists
+        if item.complete and item.as_of <= cutoff and item.source_kind in ("cas_cdsl", "cas_nsdl")
+    }
+    if not listed:
+        return []
+    have = set(pairs)
+    found: dict[tuple[int, int], None] = {}
+    for aid, iid in sorted(have):
+        if _account_role(ledger.accounts[aid]) != "broker":
+            continue
+        target = _broker_link_target(links, aid)[1]
+        if target is None or target not in listed or (target, iid) in have:
+            continue
+        demat = ledger.accounts.get(target)
+        if (
+            demat is not None
+            and demat.status == "active"
+            and demat.superseded_by is None
+            and demat.owner_pan == ledger.accounts[aid].owner_pan
+            and is_demat_security(ledger.instruments.get(iid))
+            and _has_second_demat(ledger, demat.owner_pan)
+        ):
+            found[(target, iid)] = None
+    return list(found)
+
+
 def _solve_demat_balances(
     ledger: Ledger,
     day_events: list[LedgerEvent],
     lots_by_acc: dict[int, deque[OpenLot]],
     all_account_ids: list[int],
-    broker_assigned: dict[int, Decimal],
+    broker_assigned: _BrokerAssignments,
     account_rank: dict[int, int],
     next_lot_id: list[int],
+    links: AccountLinks,
 ) -> dict[int, tuple[Decimal, Decimal, Decimal]]:
     """Work out every demat statement balance on one day together (fix122c rule 2)."""
     decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
@@ -3487,24 +3619,65 @@ def _solve_demat_balances(
     demat_ids = {
         aid for aid in all_account_ids if _account_role(ledger.accounts[aid]) == "demat"
     }
-    total_broker = sum(
-        (
-            _units_in_lots(lots_by_acc[bid])
-            for bid in all_account_ids
-            if _account_role(ledger.accounts[bid]) == "broker"
-        ),
-        ZERO,
+    restrict = any(
+        _has_second_demat(ledger, ledger.accounts[aid].owner_pan) for aid in s_aids
     )
-    assigned_outside = sum(
-        (broker_assigned.get(aid, ZERO) for aid in demat_ids if aid not in primary), ZERO
-    )
-    available_broker = max(ZERO, total_broker - assigned_outside)
     broker_used: dict[int, Decimal] = {}
-    for aid in s_aids:
-        take = min(available_broker, needs[aid])
-        broker_used[aid] = take
-        needs[aid] -= take
-        available_broker -= take
+    broker_used_unknown: dict[int, Decimal] = {}
+    if not restrict:
+        total_broker = sum(
+            (
+                _units_in_lots(lots_by_acc[bid])
+                for bid in all_account_ids
+                if _account_role(ledger.accounts[bid]) == "broker"
+            ),
+            ZERO,
+        )
+        assigned_outside = sum(
+            (broker_assigned.total.get(aid, ZERO) for aid in demat_ids if aid not in primary),
+            ZERO,
+        )
+        available_broker = max(ZERO, total_broker - assigned_outside)
+        for aid in s_aids:
+            take = min(available_broker, needs[aid])
+            broker_used[aid] = take
+            broker_used_unknown[aid] = take
+            needs[aid] -= take
+            available_broker -= take
+    else:
+        known_broker, unknown_broker = _broker_units_by_link(
+            links,
+            {
+                bid: _units_in_lots(lots_by_acc[bid])
+                for bid in all_account_ids
+                if _account_role(ledger.accounts[bid]) == "broker"
+            },
+            broker_assigned.away,
+        )
+        unknown_assigned_outside = sum(
+            (
+                broker_assigned.unknown.get(aid, ZERO)
+                for aid in demat_ids
+                if aid not in primary
+            ),
+            ZERO,
+        )
+        for aid in s_aids:
+            take = min(known_broker.get(aid, ZERO), needs[aid])
+            needs[aid] -= take
+            broker_used[aid] = take
+            left = known_broker.get(aid, ZERO) - take
+            if left > ZERO:
+                # This demat's own statement says these units are no longer in it.
+                broker_assigned.away[aid] = broker_assigned.away.get(aid, ZERO) + left
+                unknown_broker += left
+        unknown_available = max(ZERO, unknown_broker - unknown_assigned_outside)
+        for aid in s_aids:
+            take = min(unknown_available, needs[aid])
+            needs[aid] -= take
+            unknown_available -= take
+            broker_used[aid] += take
+            broker_used_unknown[aid] = take
     donor_limits = {aid: surplus[aid] for aid in s_aids if surplus[aid] > ZERO}
     for aid in s_aids:
         if needs[aid] > ZERO and donor_limits:
@@ -3515,7 +3688,9 @@ def _solve_demat_balances(
         best_ev, q, _ordered = primary[aid]
         added = needs[aid]
         decisions[best_ev.id] = (added, q - added, q)
-        broker_assigned[aid] = broker_used.get(aid, ZERO)
+        broker_assigned.set(
+            aid, broker_used.get(aid, ZERO), broker_used_unknown.get(aid, ZERO)
+        )
     return decisions
 
 
@@ -3594,30 +3769,40 @@ def _folio_balance_decision(
 
 def _lower_broker_assignments(
     ledger: Ledger,
-    broker_assigned: dict[int, Decimal],
+    broker_assigned: _BrokerAssignments,
     lots_by_acc: dict[int, deque[OpenLot]],
     all_account_ids: list[int],
+    links: AccountLinks,
 ) -> None:
-    total_broker = sum(
-        (
-            _units_in_lots(lots_by_acc[bid])
-            for bid in all_account_ids
-            if _account_role(ledger.accounts[bid]) == "broker"
-        ),
-        ZERO,
-    )
-    assigned_total = sum(broker_assigned.values(), ZERO)
+    group_pan = ledger.accounts[all_account_ids[0]].owner_pan if all_account_ids else None
+    restrict = _has_second_demat(ledger, group_pan)
+    total_broker = ZERO
+    for bid in all_account_ids:
+        if _account_role(ledger.accounts[bid]) != "broker":
+            continue
+        if restrict and _broker_link_target(links, bid)[0] == "outside":
+            continue
+        total_broker += _units_in_lots(lots_by_acc[bid])
+    if broker_assigned.away:
+        linked = _linked_broker_units(ledger, lots_by_acc, links)
+        for target, gone in broker_assigned.away.items():
+            broker_assigned.away[target] = min(gone, linked[target])
+    assigned_total = sum(broker_assigned.total.values(), ZERO)
     excess = assigned_total - total_broker
     if excess <= ZERO:
         return
     for aid in sorted(
-        (aid for aid, val in broker_assigned.items() if val > ZERO),
+        (aid for aid, val in broker_assigned.total.items() if val > ZERO),
         key=lambda a: _account_order_key(ledger, a),
     ):
         if excess <= ZERO:
             break
-        cut = min(broker_assigned[aid], excess)
-        broker_assigned[aid] -= cut
+        cut = min(broker_assigned.total[aid], excess)
+        new = broker_assigned.total[aid] - cut
+        broker_assigned.total[aid] = new
+        broker_assigned.unknown[aid] = min(
+            broker_assigned.unknown.get(aid, ZERO), new
+        )
         excess -= cut
 
 
@@ -3725,7 +3910,9 @@ def _proven_late_settlements(
     return out
 
 
-def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
+def _build_statement_cut_plan(
+    ledger: Ledger, cutoff: date, account_links_found: AccountLinks
+) -> _CutPlan:
     """Work out the initial weekday settlement cut point for every demat statement day.
 
     The holiday fallback (an earlier cut point whose units equal the statement) is resolved by
@@ -3764,6 +3951,8 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
         keyword = (snap.account_id, snap.instrument_id)
         if keyword not in grouped:
             grouped[keyword] = []
+    for keyword in _empty_linked_demats(ledger, account_links_found, grouped, cutoff):
+        grouped[keyword] = []
 
     group_accounts: dict[tuple[object], set[int]] = defaultdict(set)
     group_instrument: dict[tuple[object], int] = {}
@@ -3887,8 +4076,10 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
 def _refine_statement_cut_schedule(
     plan: _CutPlan,
     schedule: dict[tuple[object, date], date],
-    pre_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]],
-    post_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]],
+    pre_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], object]],
+    post_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], object]],
+    ledger: Ledger,
+    links: AccountLinks,
 ) -> dict[tuple[object, date], date]:
     """Apply the holiday rule: an earlier broker-trade cut point that exactly explains the statement.
 
@@ -3902,6 +4093,12 @@ def _refine_statement_cut_schedule(
     for gkey, meta in plan.groups.items():
         if not meta.days:
             continue
+        group_pan = (
+            ledger.accounts[next(iter(meta.demat_accounts))].owner_pan
+            if meta.demat_accounts
+            else None
+        )
+        restrict = _has_second_demat(ledger, group_pan)
         prev: date | None = None
         changed = False
         for D in sorted(meta.days):
@@ -3935,22 +4132,47 @@ def _refine_statement_cut_schedule(
                 _states_fn=_states,
                 _S=frozenset(S),
                 _meta=meta,
+                _restrict=restrict,
+                _links=links,
             ) -> Decimal | None:
                 state = _states_fn(t)
                 if state is None:
                     return None
-                units_map, assigned = state
+                units_map, assigned_state = state
+                assigned, assigned_unknown, away = assigned_state
                 own = sum(
                     (units_map.get(aid, ZERO) for aid in _S if aid in _meta.demat_accounts), ZERO
                 )
-                total_broker = sum(
-                    (units_map.get(aid, ZERO) for aid in _meta.broker_accounts), ZERO
+                if not _restrict:
+                    total_broker = sum(
+                        (units_map.get(aid, ZERO) for aid in _meta.broker_accounts), ZERO
+                    )
+                    outside = sum(
+                        (
+                            assigned.get(aid, ZERO)
+                            for aid in _meta.demat_accounts
+                            if aid not in _S
+                        ),
+                        ZERO,
+                    )
+                    return own + max(ZERO, total_broker - outside)
+                known, unknown_broker = _broker_units_by_link(
+                    _links,
+                    {bid: units_map.get(bid, ZERO) for bid in _meta.broker_accounts},
+                    away,
                 )
-                outside = sum(
-                    (assigned.get(aid, ZERO) for aid in _meta.demat_accounts if aid not in _S),
+                outside_unknown = sum(
+                    (
+                        assigned_unknown.get(aid, ZERO)
+                        for aid in _meta.demat_accounts
+                        if aid not in _S
+                    ),
                     ZERO,
                 )
-                return own + max(ZERO, total_broker - outside)
+                eligible = sum((known.get(aid, ZERO) for aid in _S), ZERO) + max(
+                    ZERO, unknown_broker - outside_unknown
+                )
+                return own + eligible
 
             def _statement_total(
                 t: date,
@@ -4450,6 +4672,8 @@ def _replay_core(
         key = (snap.account_id, snap.instrument_id)
         if key not in grouped_events:
             grouped_events[key] = []
+    for key in _empty_linked_demats(ledger, links, grouped_events, cutoff):
+        grouped_events[key] = []
 
     # A share merger or demerger moves lots into the new company on its ex-date, even when that
     # company has no rows yet. Create a replay group for every account that can receive them.
@@ -5197,7 +5421,7 @@ def _replay_core(
         # Cost of a charge that cancelled every unit, waiting for the next contribution in this
         # scheme and tier so paid-in money never disappears from the total (issue #138).
         pending_charge: dict[int, list[object]] = {}
-        broker_assigned: dict[int, Decimal] = {}
+        broker_assigned = _BrokerAssignments()
         account_rank = {
             aid: i
             for i, aid in enumerate(
@@ -5400,10 +5624,10 @@ def _replay_core(
             _lots=lots_by_acc,
             _aids=all_account_ids,
             _assigned=broker_assigned,
-        ) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+        ) -> tuple[dict[int, Decimal], _AssignedState]:
             return (
                 {aid: _units_in_lots(_lots[aid]) for aid in _aids},
-                dict(_assigned),
+                _assigned.snapshot(),
             )
 
         sale_books.append(SaleBook(instrument_id, group_slices, statement_units, _same_demat))
@@ -5424,7 +5648,13 @@ def _replay_core(
             _awaiting_credit: dict[tuple[int, int], _PendingBonus] = awaiting_credit,
             _instrument_id: int = instrument_id,
             _split_credit_units: dict[tuple[int, int], Decimal] = split_credit_units,
+            _assigned: _BrokerAssignments = broker_assigned,
         ) -> None:
+            before = (
+                _linked_broker_units(ledger, _lots_by_acc, links)
+                if _assigned.away and step.action.action_kind in ("SPLIT", "BONUS")
+                else {}
+            )
             _run_action_step_guarded(
                 step,
                 _all_account_ids,
@@ -5442,6 +5672,12 @@ def _replay_core(
                 closed_matches=closed_matches,
                 cutoff=cutoff,
             )
+            if before:
+                # A split or bonus changes the units that left a demat like all the others.
+                after = _linked_broker_units(ledger, _lots_by_acc, links)
+                for target, gone in _assigned.away.items():
+                    if before.get(target, ZERO) > ZERO:
+                        _assigned.away[target] = gone * after[target] / before[target]
 
         for day in timeline_dates:
             day_end = ev_idx
@@ -5507,6 +5743,7 @@ def _replay_core(
                             broker_assigned,
                             account_rank,
                             next_lot_id,
+                            links,
                         )
                     )
                     demat_solved = True
@@ -5524,6 +5761,7 @@ def _replay_core(
                                 broker_assigned,
                                 account_rank,
                                 next_lot_id,
+                                links,
                             )
                         )
                     if ev.id not in day_opening_decisions:
@@ -5902,8 +6140,7 @@ def _replay_core(
                     if broker_assigned and _account_role(ledger.accounts[aid]) == "broker":
                         # The sold units may have come out of any demat, so each one's last
                         # statement promises that many fewer units now.
-                        for demat_id, assigned in broker_assigned.items():
-                            broker_assigned[demat_id] = max(ZERO, assigned - qty_to_close)
+                        broker_assigned.lower_every(qty_to_close)
                     # A depository market-sale debit has no price: it is a sale, not a transfer.
                     sale_price_known = not is_market_sale(ev.event_type, ev.detail)
 
@@ -6336,7 +6573,9 @@ def _replay_core(
                 if not post_taken and post_boundary_sink is not None:
                     post_boundary_sink[(gkey, day)] = boundary
 
-            _lower_broker_assignments(ledger, broker_assigned, lots_by_acc, all_account_ids)
+            _lower_broker_assignments(
+                ledger, broker_assigned, lots_by_acc, all_account_ids, links
+            )
             # End of the day: every event of the day is applied, so bonus stripping sees the
             # bonus units still held at the end of the day (whatever order sales were entered).
             day_match_indices = list(range(match_start, len(closed_matches)))
@@ -6538,7 +6777,7 @@ def _replay_with_links(
     carry_moves: bool = True,
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
     """Replay with statement cut points resolved against settlement and holidays (fix122d point 2)."""
-    plan = _build_statement_cut_plan(ledger, cutoff)
+    plan = _build_statement_cut_plan(ledger, cutoff, links)
     schedule = dict(plan.schedule)
     nps_passes = _nps_replay_passes(ledger)
     while True:
@@ -6573,7 +6812,9 @@ def _replay_with_links(
             if preset is not None and fresh == preset:
                 break
             preset = fresh
-        refined = _refine_statement_cut_schedule(plan, schedule, pre_sink, post_sink)
+        refined = _refine_statement_cut_schedule(
+            plan, schedule, pre_sink, post_sink, ledger, links
+        )
         if refined == schedule:
             break
         schedule = refined

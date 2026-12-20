@@ -371,7 +371,9 @@ def test_deleted_row_is_listed_when_an_answer_takes_another_row_away(tmp_path: P
     _import(conn, cfg, _file_rows(("2026-04-10", "12", "100.00")), "first.csv")
     raw = _file_rows(("2026-04-10", "12", "110.00"), ("2026-04-10", "30", "100.00"))
     prev = preview_import(conn, raw, "second.csv")
-    assert [d.status for d in prev.diff_events] == ["conflict", "conflict"]
+    # One stored row explains at most one row of the file (issue #187): the 12 row conflicts,
+    # the 30 row is new.
+    assert [d.status for d in prev.diff_events] == ["conflict", "new"]
     both = {0: "keep_both", 1: "keep_both"}
     done = _import(conn, cfg, raw, "second.csv", conflict_resolutions=both)
     delete_events(conn, [_id_of(conn, "30")])

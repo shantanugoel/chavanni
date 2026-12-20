@@ -706,9 +706,11 @@ def test_skipped_before_does_not_cover_a_second_identical_trade(tmp_path: Path) 
     p3 = preview_import(conn, two, "c.csv")
     assert len(p3.diff_events) == 2
     assert p3.diff_events[0].status == "conflict" and p3.diff_events[0].skipped_before is True
-    assert p3.diff_events[1].status == "conflict" and p3.diff_events[1].skipped_before is False
-    assert p3.conflict_count == 1
+    # One stored row explains at most one row of the file (issue #187); the second copy is new.
+    assert p3.diff_events[1].status == "new" and p3.diff_events[1].skipped_before is False
+    assert p3.conflict_count == 0
     assert p3.skipped_before_count == 1
+    assert p3.new_count == 1
     conn.close()
 
 

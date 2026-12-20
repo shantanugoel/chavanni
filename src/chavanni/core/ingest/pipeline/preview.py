@@ -6,7 +6,7 @@ import dataclasses
 import hashlib
 import json
 import sqlite3
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -66,6 +66,7 @@ from chavanni.core.ingest.pipeline.common import (
     MAX_UPLOAD_BYTES,
     ZERO_DEC,
     _active_events_for_dedup_all_sources,
+    _best_conflict_assignment,
     _covering_folio_duplicates,
     _cross_source_conflicts,
     _find_existing_instrument,
@@ -613,6 +614,8 @@ def preview_statement(
         return inst_row_cache[key]
 
     event_partners = parsed_event_partners(parsed.events)
+    same_day_conflict_cache: dict[tuple[object, ...], list[sqlite3.Row]] = {}
+    cross_source_conflict_cache: dict[tuple[object, ...], list[sqlite3.Row]] = {}
     used_conflict_ids: set[int] = set()
     linked_duplicate_rows: dict[int, int] = {}
     linked_group_rows_cache: dict[tuple[int, tuple[int, ...]], list[sqlite3.Row]] = {}
@@ -674,59 +677,6 @@ def preview_statement(
             if _same_trade_row(ev, row):
                 return row
         return None
-
-    def _conflict_row_key(event_id: int) -> tuple[object, ...]:
-        row = conn.execute(
-            "SELECT event_type, trade_date, settle_date, quantity, price, amount, fees, currency "
-            "FROM ledger_events WHERE id = ?",
-            (int(event_id),),
-        ).fetchone()
-        if row is None:
-            return ("missing", int(event_id))
-
-        def dec(value: object) -> str:
-            try:
-                return format(Decimal(str(value)).normalize(), "f")
-            except Exception:  # noqa: BLE001
-                return str(value)
-
-        return (
-            str(row["event_type"]),
-            str(row["trade_date"]),
-            str(row["settle_date"] or ""),
-            dec(row["quantity"]),
-            dec(row["price"]),
-            dec(row["amount"]),
-            dec(row["fees"]),
-            str(row["currency"]),
-        )
-
-    def _pick_conflict_row(
-        quantity: Decimal, candidates: list[sqlite3.Row]
-    ) -> sqlite3.Row | None:
-        """The clashing old row a question should name, or None when none is left.
-
-        Old rows that the file confirms are never offered. Of the others, first one with the
-        same units, then a copy of several equal rows, then any other. Each copy is named once,
-        so each of several new rows replaces its own copy.
-        """
-        keys = {int(row["id"]): _conflict_row_key(int(row["id"])) for row in candidates}
-        counts = Counter(keys.values())
-
-        def is_copy(row: sqlite3.Row) -> bool:
-            return counts[keys[int(row["id"])]] > 1
-
-        unused = [row for row in candidates if int(row["id"]) not in used_conflict_ids]
-        if not unused:
-            return None
-        units = abs(quantity)
-        chosen = min(
-            unused,
-            key=lambda row: (abs(Decimal(str(row["quantity"]))) != units, not is_copy(row)),
-        )
-        if is_copy(chosen):
-            used_conflict_ids.add(int(chosen["id"]))
-        return chosen
 
     # Ordinary duplicates (including a row of the same file under the old ISIN) are matched
     # before a linked-ISIN duplicate, so one held row is claimed by at most one file row.
@@ -832,34 +782,103 @@ def preview_statement(
             linked_duplicate_rows[row_idx] = int(linked_dup["id"])
             used_conflict_ids.add(int(linked_dup["id"]))
             continue
-        own_rows = (
-            _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group)
-            if acc_id is not None
-            else []
-        )
-        other_rows = (
-            _cross_source_conflicts(
-                conn, eff_pan, int(inst_row["id"]), acc_id, ev, group_ids=inst_group
+        if acc_id is not None:
+            same_key = (
+                acc_id,
+                int(inst_row["id"]),
+                tuple(inst_group) if inst_group is not None else (),
+                ev.trade_date,
+                ev.event_type,
+                ev.dedup_key,
+                str((ev.detail or {}).get("trade_id") or "").strip(),
             )
-            if eff_pan
-            else []
-        )
+            own_rows = same_day_conflict_cache.get(same_key)
+            if own_rows is None:
+                own_rows = _same_day_conflicts(
+                    conn, acc_id, int(inst_row["id"]), ev, group_ids=inst_group
+                )
+                same_day_conflict_cache[same_key] = own_rows
+        else:
+            own_rows = []
+        if eff_pan:
+            cross_key = (
+                eff_pan,
+                int(inst_row["id"]),
+                tuple(inst_group) if inst_group is not None else (),
+                acc_id,
+                ev.trade_date,
+                ev.event_type,
+                abs(ev.quantity),
+                abs(ev.amount),
+                bool(
+                    ev.detail.get("opening_balance_only")
+                    or ev.detail.get("demat_opening_balance")
+                ),
+            )
+            other_rows = cross_source_conflict_cache.get(cross_key)
+            if other_rows is None:
+                other_rows = _cross_source_conflicts(
+                    conn, eff_pan, int(inst_row["id"]), acc_id, ev, group_ids=inst_group
+                )
+                cross_source_conflict_cache[cross_key] = other_rows
+        else:
+            other_rows = []
         if own_rows or other_rows:
             clash_rows[row_idx] = (own_rows, other_rows)
 
-    # Every row of the file asks about its own account's rows first. Only then do the rows that
-    # found none there ask about another account, so that they can't use up a row which a later
-    # row of that account corrects.
+    # One stored row explains at most one row of this file, and one file row uses at most one
+    # stored row. Include the skip records this same file already has, but never another file's.
     picked: dict[int, tuple[sqlite3.Row, bool]] = {}
-    for from_own_account in (True, False):
-        for row_idx, (own_rows, other_rows) in clash_rows.items():
-            if row_idx in picked:
-                continue
-            chosen = _pick_conflict_row(
-                parsed.events[row_idx].quantity, own_rows if from_own_account else other_rows
-            )
-            if chosen is not None:
-                picked[row_idx] = (chosen, from_own_account)
+    reserved_ids = set(used_conflict_ids)
+    if existing_file is not None and clash_rows:
+        existing_id = int(existing_file["id"])
+        remembered = conn.execute(
+            """
+            SELECT sc.incoming_fingerprint, sc.ledger_fingerprint
+            FROM skipped_conflicts sc
+            JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
+            WHERE sc.import_file_id = ?
+            ORDER BY sc.id
+            """,
+            (existing_id,),
+        ).fetchall()
+        if remembered:
+            fp_by_row: dict[str, list[int]] = defaultdict(list)
+            for row_idx in clash_rows:
+                ev = parsed.events[row_idx]
+                fp_by_row[
+                    incoming_fingerprint(ev, partner=event_partners.get(id(ev)))
+                ].append(row_idx)
+            ledger_fps: dict[int, str | None] = {}
+            fixed_stored: set[int] = set()
+            for mem in remembered:
+                for row_idx in fp_by_row.get(str(mem["incoming_fingerprint"]), ()):
+                    if row_idx in picked:
+                        continue
+                    own_rows, other_rows = clash_rows[row_idx]
+                    for own_flag, rows in ((True, own_rows), (False, other_rows)):
+                        for row in rows:
+                            sid = int(row["id"])
+                            if sid in reserved_ids or sid in fixed_stored:
+                                continue
+                            if sid not in ledger_fps:
+                                found = active_ledger_fingerprint(conn, sid)
+                                ledger_fps[sid] = found[0] if found is not None else None
+                            if ledger_fps[sid] == str(mem["ledger_fingerprint"]):
+                                picked[row_idx] = (row, own_flag)
+                                fixed_stored.add(sid)
+                                reserved_ids.add(sid)
+                                break
+                        if row_idx in picked:
+                            break
+    entries = [
+        (row_idx, parsed.events[row_idx], own_rows, other_rows)
+        for row_idx, (own_rows, other_rows) in clash_rows.items()
+        if row_idx not in picked
+    ]
+    if entries:
+        for row_idx, chosen in _best_conflict_assignment(entries, reserved_ids).items():
+            picked[row_idx] = chosen
 
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
@@ -1045,12 +1064,15 @@ def preview_statement(
         if status == "conflict" and clashing:
             decision_pan = account_pans.get(ev.account_key) or ""
             decision_identity = account_identities[ev.account_key]
+            checked_ids = (
+                [int(conflicting_id)] if conflicting_id is not None else clashing
+            )
             if _conflict_was_skipped(
                 conn,
                 pan=decision_pan,
                 account_identity=decision_identity,
                 incoming_fp=incoming_fingerprint(ev, partner=event_partners.get(id(ev))),
-                clashing_ids=clashing,
+                clashing_ids=checked_ids,
             ):
                 skipped_before_flag = True
                 reason = (

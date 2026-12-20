@@ -46,8 +46,6 @@ from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, COST_KNOWN_KEY
 SETTLEMENT_WINDOW_DAYS = 5
 
 DEPOSITORY_ACCOUNT_KINDS = ("demat", "broker")
-# Read-time debit routing pools only these instruments across a PAN's demat and broker accounts.
-POOLED_INSTRUMENT_KINDS = frozenset({"equity", "etf", "sgb", "mutual_fund"})
 
 # Keys in `ledger_events.detail`.
 DEPOSITORY_TXN_KEY = "cdsl_depository_txn"
@@ -469,18 +467,27 @@ def _parse_clock_text(text: str) -> int | None:
 
 def parse_trade_time_key(value: object) -> int | None:
     """Microseconds since IST midnight of a trade time written any way; None when unreadable."""
-    text = str(value or "").strip()
-    if not text:
+    # Collapse whitespace first so damaged cells with long runs of spaces stay cheap, and give
+    # up on text clearly longer than a date and time before any regex runs.
+    text = " ".join(str(value or "").split())
+    if not text or len(text) > 80:
         return None
     # An ISO date + time (with optional timezone or fraction) is unambiguous.
     if ":" in text:
         try:
             dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
+        except (ValueError, OverflowError):
             dt = None
+        if dt is not None and dt.tzinfo is not None:
+            offset = dt.utcoffset()
+            if offset is None or abs(offset) > timedelta(hours=14):
+                dt = None
         if dt is not None:
             if dt.tzinfo is not None:
-                dt = dt.astimezone(_IST)
+                try:
+                    dt = dt.astimezone(_IST)
+                except (ValueError, OverflowError):
+                    return None
             return (
                 (dt.hour * 3600 + dt.minute * 60 + dt.second) * 1_000_000
                 + dt.microsecond
@@ -496,7 +503,11 @@ def parse_trade_time_key(value: object) -> int | None:
             return micros
         if zone.group("offset"):
             digits = zone.group("offset").replace(":", "")
-            ahead = int(digits[1:3]) * 60 + int(digits[3:5])
+            hours = int(digits[1:3])
+            mins = int(digits[3:5])
+            if mins >= 60 or hours * 60 + mins > 14 * 60:
+                return None
+            ahead = hours * 60 + mins
             minutes = 330 - (ahead if digits[0] == "+" else -ahead)
         else:
             minutes = 330 if zone.group("utc") else 0

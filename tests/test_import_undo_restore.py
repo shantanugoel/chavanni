@@ -791,7 +791,8 @@ def test_every_row_replacing_the_same_event_is_linked(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     _import(conn, cfg, a, "a.csv")
     prev_b, res_b = _import(conn, cfg, b, "b.csv", resolution="replace_existing")
-    assert prev_b.conflict_count == 2
+    # One stored row explains at most one row of this file (issue #187): one conflict, one new.
+    assert prev_b.conflict_count == 1 and prev_b.new_count == 1
     _import(conn, cfg, c, "c.csv", resolution="replace_existing")
 
     undo = reverse_import(conn, res_b.import_file_id)
@@ -954,7 +955,8 @@ def test_restore_stays_replaced_by_later_row_with_same_trade_id(tmp_path: Path) 
         conflict_resolutions={0: "keep_both", 1: "replace_existing"},
     )
     _import(conn, cfg, c, "c.csv", resolution="replace_existing")
-    assert _units(conn, TCS) == Decimal("16")
+    # B's kept row and its extra new row are both present; C replaces the same-trade-id row.
+    assert _units(conn, TCS) == Decimal("24")
 
     reverse_import(conn, res_b.import_file_id)
     # A fresh database with A then C: C's T2 row replaces A's T2 row.
