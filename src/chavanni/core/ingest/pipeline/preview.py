@@ -6,7 +6,7 @@ import dataclasses
 import hashlib
 import json
 import sqlite3
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -63,13 +63,13 @@ from chavanni.core.ingest.pipeline.common import (
     MAX_UPLOAD_BYTES,
     ZERO_DEC,
     _active_events_for_dedup_all_sources,
+    _best_conflict_assignment,
     _covering_folio_duplicates,
     _cross_source_conflicts,
     _find_existing_instrument,
     _is_depository_event,
     _RunOutcome,
     _same_day_conflicts,
-    _best_conflict_assignment,
     _same_dedup_conflict_from_other_source,
     _user_suppressed_count_for_dedup,
     number_repeated_rows,

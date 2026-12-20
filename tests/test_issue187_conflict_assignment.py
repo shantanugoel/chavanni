@@ -5,24 +5,22 @@ All PANs, names and statements are made up. Expected figures are worked out by h
 
 from __future__ import annotations
 
-import itertools
 import random
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from casparser.enums import TransactionType
 
 from chavanni.core.ingest.conflicts import active_ledger_fingerprint
-from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
+from chavanni.core.ingest.pipeline import preview_import, reverse_import
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.tax.gains import realized_gains
 from fix122c_helpers import chavanni_file, setup
 from test_issue138_leftovers_8 import (
-    D,
     FY,
     PAN,
     SUMMARY_ISIN,
+    D,
     _app_import,
     _choose_folio_link,
     _detailed,

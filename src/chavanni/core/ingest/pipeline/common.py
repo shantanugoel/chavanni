@@ -7,7 +7,7 @@ import heapq
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -577,7 +577,6 @@ def _best_conflict_assignment(
     for row_idx in left_ids:
         for sid, (row, _own, _dist, _stable) in candidates[row_idx].items():
             right_rows[sid] = row
-    right_ids = sorted(right_rows, key=lambda sid: _conflict_row_stable_key(right_rows[sid]))
     # Components keep the flow tiny for the usual one-to-two row conflicts.
     adjacency: dict[tuple[str, int], set[tuple[str, int]]] = {}
     for row_idx in left_ids:
@@ -618,11 +617,11 @@ def _best_conflict_assignment(
         source, sink = 0, node_count - 1
         graph: list[list[list[int]]] = [[] for _ in range(node_count)]
 
-        def add_edge(u: int, v: int, cap: int, cost: int) -> list[int]:
-            forward = [v, len(graph[v]), cap, cost]
-            backward = [u, len(graph[u]), 0, -cost]
-            graph[u].append(forward)
-            graph[v].append(backward)
+        def add_edge(u: int, v: int, cap: int, cost: int, _graph=graph) -> list[int]:
+            forward = [v, len(_graph[v]), cap, cost]
+            backward = [u, len(_graph[u]), 0, -cost]
+            _graph[u].append(forward)
+            _graph[v].append(backward)
             return forward
 
         for row_idx in (n[1] for n in comp_left):

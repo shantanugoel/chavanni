@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextlib
 import itertools
 import random
-from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -30,7 +29,7 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.tax.gains import realized_gains
 from fix122c_helpers import chavanni_file, demat_cas_model
 from test_fix122d import cas_spec
-from test_unknown_date_order import Book, PAN
+from test_unknown_date_order import PAN, Book
 
 D = Decimal
 AS_OF = date(2026, 12, 20)
