@@ -113,7 +113,7 @@ def _make_undated_case(seed: int) -> dict:
         "id": "INST",
         "kind": "equity",
         "name": f"Undated Shares {seed} Ltd",
-        "isin": f"INE200A{seed:05d}",
+        "isin": f"INE{seed % 10000:04d}A01010",
         "facts": {"listed": True},
     }
     txs: list[dict] = [
@@ -219,7 +219,7 @@ def _make_moved_gold_case(seed: int) -> dict:
                     "id": "GOLDETF",
                     "kind": "etf",
                     "name": f"Moved Gold ETF {seed}",
-                    "isin": f"INF200A{seed:05d}",
+                    "isin": f"INF{seed % 10000:04d}A01010",
                     "facts": {
                         "listed": True,
                         "amfi_category": "Other Scheme - Gold ETF",
@@ -313,7 +313,7 @@ def make_random_case(seed: int) -> dict:
         "id": "INST",
         "kind": kind,
         "name": f"Random {kind.title()} {seed} Ltd",
-        "isin": f"INE000A{seed:05d}" if kind != "mutual_fund" else f"INF000A{seed:05d}",
+        "isin": f"INE{seed % 10000:04d}A01010" if kind != "mutual_fund" else f"INF{seed % 10000:04d}A01010",
         "facts": facts,
     }
     fy = rng.choice(["2024-25", "2025-26", "2026-27"])
@@ -494,7 +494,7 @@ def _simple_case(seed: int) -> dict:
         "id": "INST",
         "kind": "equity",
         "name": f"Invariant Shares {seed} Ltd",
-        "isin": f"INE100A{seed:05d}",
+        "isin": f"INE{seed % 10000:04d}A01010",
         "facts": {"listed": True},
     }
     account = {

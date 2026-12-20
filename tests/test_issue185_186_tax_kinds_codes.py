@@ -575,8 +575,8 @@ def test_issue185_table_driven_categories_match_main_answers(tmp_path: Path) -> 
         ("share", "equity", "INE040A01034", "HDFC Bank Ltd", None, None, False, "112A"),
         ("partly_paid", "equity", "IN9397D01014", "Bharti Airtel partly paid", None, None, False, "112A"),
         ("rights", "equity", "INE999A20015", "Sample Rights Entitlement", None, None, False, "112A"),
-        ("preference", "equity", "INE999A03011", "Sample Preference Shares", None, None, False, "112A"),
-        ("preference_04", "equity", "INE999A04019", "Sample Preference Shares 2", None, None, False, "112A"),
+        ("preference", "equity", "INE999A03011", "Sample Preference Shares", None, None, True, None),
+        ("preference_04", "equity", "INE999A04019", "Sample Preference Shares 2", None, None, True, None),
         ("reit", "equity", "INE999A25014", "Sample REIT", None, None, False, "112A"),
         ("invit", "equity", "INE999A23019", "Sample InvIT", None, None, False, "112A"),
         (
@@ -604,6 +604,15 @@ def test_issue185_table_driven_categories_match_main_answers(tmp_path: Path) -> 
         ("no_isin", "equity", None, "Sample Shares Ltd", None, None, False, "112A"),
         ("bond_debenture", "equity", "INE999A07012", "850TESTNCD28", None, None, True, None),
         ("bond_gs", "equity", "IN0020200153", "Sample Government Bond", None, None, True, None),
+        ("state_loan", "equity", "IN1620170150", "Sample State Loan", None, None, True, None),
+        ("state_loan_2", "equity", "IN2620180017", "Sample State Loan 2", None, None, True, None),
+        ("in8_debenture", "equity", "IN8999A07284", "Sample NCD IN8", None, None, True, None),
+        ("in8_share", "equity", "IN8999A01014", "Sample Share IN8", None, None, False, "112A"),
+        ("bond_09", "equity", "INE999A09190", "Sample Bond", None, None, True, None),
+        ("deep_discount", "equity", "INE999A11535", "Sample Deep Discount Bond", None, None, True, None),
+        ("debenture_c7", "equity", "INE999AC7JH1", "Sample NCD C7", None, None, True, None),
+        ("commercial_paper", "equity", "INE999AD4284", "Sample Commercial Paper", None, None, True, None),
+        ("warrant", "equity", "INE999A13010", "Sample Warrants", None, None, True, None),
     ]
     for idx, (label, kind, isin, name, cat, sub, by_hand, section) in enumerate(cases):
         cfg, client = _api(tmp_path / f"case-{idx}-{label}")
@@ -699,7 +708,7 @@ def test_issue185_bond_holding_harvesting_and_lots_show_by_hand(tmp_path: Path) 
 @pytest.mark.parametrize(
     ("codes", "kind", "sale"),
     [
-        (["ON-DR", "ON_DR", "ON:DR", "ON DR", "EP-DR", "EP_DR", "EP:DR", "EP DR", "MDR"], "market", True),
+        (["ON-DR", "ON_DR", "ON:DR", "ON DR", "EP-DR", "EP_DR", "EP:DR", "EP DR", "MDR", "SETTLEMENT-DR"], "market", True),
         (["ON-CR", "ON_CR", "ON:CR", "ON CR", "MCR"], "market", False),
         (["OF-DR", "OF_DR", "OF:DR", "OF DR"], "off_market", False),
         (["OF-CR", "OF_CR", "OF:CR", "OF CR"], "off_market", False),

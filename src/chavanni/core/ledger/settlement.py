@@ -79,7 +79,7 @@ _SEPARATOR_RE = re.compile(r"[\s_-]+")
 # matches. `-`, `:`, `_` and a space are accepted between the two parts. A space-separated form
 # and the single-part MDR/MCR codes only accept a reference-like tail (punctuation, or a token
 # with a digit or `:`/`=`), so ordinary words such as "on credit" or "MDR Pharma" are never codes.
-_CODE_RE = re.compile(r"^(ON|EP|OF)([-:_]|\s+)(DR|CR)(?![A-Za-z0-9])", re.IGNORECASE)
+_CODE_RE = re.compile(r"^(ON|EP|OF|SETTLEMENT)([-:_]|\s+)(DR|CR)(?![A-Za-z0-9])", re.IGNORECASE)
 _SINGLE_CODE_RE = re.compile(r"^(MDR|MCR)(?![A-Za-z0-9])", re.IGNORECASE)
 _REF_PUNCTUATION = frozenset("([{,:;=/#-*")
 
@@ -103,9 +103,9 @@ def _code_tail_ok(rest: str, *, strict: bool) -> bool:
 def _code_narration(text: str) -> tuple[str, bool] | None:
     """`(kind, is_sale)` for a CDSL short code narration, or None.
 
-    The code must be at the start of the narration and whole. `ON-DR`, `EP-DR` and `MDR` are
-    market sales; `ON-CR` and `MCR` are market purchases; `OF-DR` and `OF-CR` are off-market
-    transfers. Source and evidence: docs/tax-rules.md#depository-short-codes.
+    The code must be at the start of the narration and whole. `ON-DR`, `SETTLEMENT-DR`,
+    `EP-DR` and `MDR` are market sales; `ON-CR`, `SETTLEMENT-CR` and `MCR` are market purchases;
+    `OF-DR` and `OF-CR` are off-market transfers. Source and evidence: docs/tax-rules.md#depository-short-codes.
     """
     raw = text.strip()
     m = _CODE_RE.match(raw)

@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
 
-from chavanni.core.ledger.disclosure_rows import isin_security_kind, valid_isin
+from chavanni.core.ledger.disclosure_rows import valid_isin
 from chavanni.core.sgb import tranche_for_isin
 from chavanni.core.tax.rules import SPECIFIED_FUND_NEW_DEFINITION_FROM
 
@@ -774,46 +774,30 @@ def _by_name_only(name: _Name) -> FundClass:
 
 _SHARE_NOTE = "A company share: equity-oriented rules."
 _NOT_A_FUND_NOTE = "Not a mutual fund or ETF: no fund class applies."
-# Security types whose ISIN is `not_share` under `isin_security_kind` but which the app has
-# always treated as shares for tax: preference shares (03, 04) and rights entitlements (20).
-_SHARE_LIKE_NOT_SHARE_TYPES = frozenset({"03", "04", "20"})
-# Indian company security types that are debt or debt-like instruments (bonds, debentures,
-# commercial paper, securitised debt, municipal bonds). Unknown synthetic security types stay as
-# the stored kind had them so old test/share records are not reclassified by accident.
-_DEBT_SECURITY_TYPES = frozenset(
-    {"02", "05", "06", "07", "08", "10", "12", "14", "15", "16", "18", "24", "A7", "B7"}
-)
+# Company ISIN prefixes, and the security types taxed as shares or REIT/InvIT units: equity shares
+# (01, also partly paid), rights entitlements (20) and trust units (23, 25). Every other Indian
+# type is a bond, debenture, state loan, commercial paper, warrant, preference share and so on.
+_COMPANY_PREFIXES = ("INE", "IN8", "IN9")
+_SHARE_TAX_TYPES = frozenset({"01", "20", "23", "25"})
 
 
 def requires_manual_tax(kind: str | None, isin: str | None) -> bool:
     """Whether a sale of this asset has no checked tax rule and is listed "work this out by hand".
 
     One place decides this for every entry path and for already stored rows: a custom asset, or an
-    instrument whose ISIN is a bond/debenture or another non-share security (a company debt ISIN, a
-    government security starting `IN0`, or a non-share ISIN that is not a share, REIT/InvIT unit
-    (23/25), fund (INF...) or Sovereign Gold Bond). Preference shares (03/04), rights entitlements
-    (20), partly paid shares, foreign ISINs and instruments with no ISIN keep the class they had
-    before.
+    instrument whose Indian ISIN says it is not an equity share, rights entitlement, REIT/InvIT
+    unit, fund (INF...) or Sovereign Gold Bond. Foreign ISINs and instruments with no ISIN keep
+    their own class.
     """
     k = str(kind or "").strip().lower()
     if k == "custom":
         return True
     code = valid_isin(isin)
-    if code is None:
+    if code is None or not code.startswith("IN") or code.startswith("INF"):
         return False
     if k == "sgb" or tranche_for_isin(code) is not None:
         return False
-    if isin_security_kind(code) != "not_share":
-        return False
-    if code.startswith("INF"):
-        return False
-    if code.startswith("IN0"):
-        return True
-    if code.startswith(("INE", "IN9")):
-        if code[7:9] in _SHARE_LIKE_NOT_SHARE_TYPES:
-            return False
-        return code[7:9] in _DEBT_SECURITY_TYPES
-    return False
+    return not (code.startswith(_COMPANY_PREFIXES) and code[7:9] in _SHARE_TAX_TYPES)
 
 
 def automatic_class(

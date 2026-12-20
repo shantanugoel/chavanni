@@ -73,7 +73,7 @@ class Book:
             self.acc2 = self._account("A2")
             self.inst = int(
                 self.conn.execute(
-                    "INSERT INTO instruments (kind, isin, name) VALUES ('equity', 'INE000T68A01', 'Test Splitco Ltd')"
+                    "INSERT INTO instruments (kind, isin, name) VALUES ('equity', 'INE680T01A01', 'Test Splitco Ltd')"
                 ).lastrowid
             )
             self.conn.execute(
@@ -101,7 +101,7 @@ class Book:
             inst = int(
                 self.conn.execute(
                     "INSERT INTO instruments (kind, isin, name) VALUES (?, ?, ?)",
-                    (kind, f"INE000T{next(_dedup):05d}", name),
+                    (kind, f"INE{next(_dedup):04d}A01010", name),
                 ).lastrowid
             )
             self.conn.execute(
