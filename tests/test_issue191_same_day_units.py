@@ -418,6 +418,12 @@ def test_issue191_editing_paired_broker_purchase_keeps_pairing_and_link(tmp_path
         conn.close()
 
 
+def _keep_one_broker(w) -> None:
+    """Close the test world's unused broker, so a new broker's only demat is certain."""
+    w.conn.execute("UPDATE accounts SET status = 'inactive' WHERE external_id = 'A1'")
+    w.conn.commit()
+
+
 def _one_demat_part_files(year: str):
     broker_file = chavanni_file(
         [("Broker", PAN_A, "equity", "INE040A01034", "", "HDFC BANK LTD", "BUY", f"{year}-01-10", 10, 100, 1000, 0)]
@@ -448,6 +454,8 @@ def test_issue191_one_demat_part_settlement_releases_only_proven_units(
     w = World(tmp_path)
     try:
         _add_demat(w, "1208160011111111")
+        if not linked:
+            _keep_one_broker(w)
         import_ids = {}
         for key in order:
             raw, filename, cas = files[key]
@@ -608,6 +616,79 @@ def test_issue191_one_demat_part_settlement_across_isin_change(tmp_path: Path):
         assert _total_units(ledger, rep) == D("10")
         assert _lot_units(ledger, rep, "Broker") == D("10")
         assert _lot_units(ledger, rep, "1208160011111111") == D("0")
+        assert all(r.status == "match" for r in compute_reconcile(ledger)), compute_reconcile(ledger)
+    finally:
+        w.conn.close()
+
+
+@pytest.mark.parametrize(
+    ("brokers", "units_at_demat", "expected"),
+    [
+        # (broker, units bought on 10 Jan, where they settle). Worked out by hand.
+        ([("A", 10, "outside")], (12, 12), "22"),  # 12 in the demat, A's 10 elsewhere
+        ([("A", 10, None)], (12, 12), "22"),  # another broker account exists: where is unknown
+        ([("A", 10, None), ("B", 4, None)], (12, 12), "26"),
+        ([("A", 3, "demat"), ("B", 10, "outside")], (12, 15), "25"),  # 12 real + A's 3, B's 10
+        ([("A", 10, "demat")], (6, 12), "12"),  # A's 10 settled in two parts, 2 real
+    ],
+)
+@pytest.mark.parametrize("statements_first", [False, True])
+def test_issue191_one_demat_release_counts_only_brokers_of_that_demat(
+    tmp_path: Path, brokers, units_at_demat, expected, statements_first
+):
+    from test_issue183_demat_statement_units import _statement_spec
+
+    w = World(tmp_path)
+    try:
+        _add_demat(w, "1208160011111111")
+        files = [
+            (
+                chavanni_file(
+                    [(name, PAN_A, "equity", "INE040A01034", "", "HDFC BANK LTD", "BUY",
+                      "2025-01-10", units, 100, 100 * units, 0)]
+                ),
+                f"{name}.csv",
+                None,
+            )
+            for name, units, _link in brokers
+        ]
+        statements = []
+        for key, day, units in zip(("b3-a", "b3-b"), ("11-01-2025", "31-01-2025"), units_at_demat, strict=True):
+            spec, model = _statement_spec(key, day, "11111111", "INE040A01034", "HDFC BANK LTD", units)
+            statements.append((spec["raw"], spec["name"], model))
+        for raw, name, cas in statements + files if statements_first else files + statements:
+            _import(w, raw, name, cas)
+        ids = {r[0]: int(r[1]) for r in w.conn.execute("SELECT external_id, id FROM accounts")}
+        for name, _units, link in brokers:
+            if link == "outside":
+                set_account_link(w.conn, ids[name], None, outside=True)
+            elif link == "demat":
+                set_account_link(w.conn, ids[name], ids["1208160011111111"])
+        ledger, rep = _ledger(w)
+        assert _total_units(ledger, rep) == D(expected)
+        for name, units, _link in brokers:
+            assert _lot_units(ledger, rep, name) == D(units)
+    finally:
+        w.conn.close()
+
+
+def test_issue191_outside_broker_is_not_inside_the_only_demat_after_settlement(tmp_path: Path):
+    """12 units in the demat long after the trade, and an outside broker's own 10: 22."""
+    from test_issue183_demat_statement_units import _statement_spec
+
+    w = World(tmp_path)
+    try:
+        _add_demat(w, "1208160011111111")
+        raw = chavanni_file(
+            [("A", PAN_A, "equity", "INE040A01034", "", "HDFC BANK LTD", "BUY", "2025-01-10", 10, 100, 1000, 0)]
+        )
+        _import(w, raw, "A.csv", None)
+        ids = {r[0]: int(r[1]) for r in w.conn.execute("SELECT external_id, id FROM accounts")}
+        set_account_link(w.conn, ids["A"], None, outside=True)
+        spec, model = _statement_spec("late", "31-03-2025", "11111111", "INE040A01034", "HDFC BANK LTD", 12)
+        _import(w, spec["raw"], spec["name"], model)
+        ledger, rep = _ledger(w)
+        assert _total_units(ledger, rep) == D("22")
         assert all(r.status == "match" for r in compute_reconcile(ledger)), compute_reconcile(ledger)
     finally:
         w.conn.close()

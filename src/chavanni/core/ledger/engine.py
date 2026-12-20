@@ -669,6 +669,22 @@ def load_ledger(
             (int(event_id),),
         ).fetchone()
 
+    edit_children: dict[int, list[int]] | None = None
+
+    def _edits_of(event_id: int) -> list[int]:
+        """Rows entered as an edit of this one (read once, for all chains)."""
+        nonlocal edit_children
+        if edit_children is None:
+            edit_children = defaultdict(list)
+            for child in conn.execute(
+                "SELECT id, json_extract(detail, '$.edited_from_event_id') AS source "
+                "FROM ledger_events WHERE event_type != 'REVERSAL' "
+                "AND detail LIKE '%\"edited_from_event_id\"%' ORDER BY id"
+            ):
+                if child["source"] is not None:
+                    edit_children[int(child["source"])].append(int(child["id"]))
+        return edit_children.get(event_id, [])
+
     def _live_successor(start_id: int) -> sqlite3.Row | None:
         """The active row an edit chain leads to, or None when the row was deleted."""
         seen: set[int] = set()
@@ -694,12 +710,7 @@ def load_ledger(
             if reversed_row is None:
                 live.append(row)
                 continue
-            for child in conn.execute(
-                "SELECT id FROM ledger_events WHERE event_type != 'REVERSAL' "
-                "AND json_extract(detail, '$.edited_from_event_id') = ? ORDER BY id",
-                (cur,),
-            ):
-                frontier.append(int(child["id"]))
+            frontier.extend(_edits_of(cur))
         if not live:
             return None
         if len(live) == 1:
@@ -3978,12 +3989,22 @@ def _solve_demat_balances(
     )
     statement_day_map = statement_dates or {}
     unsettled_check = _unsettled_purchase_checker(ledger, instrument_id)
+    linked_bids_by_aid = {
+        aid: [
+            bid
+            for bid in all_account_ids
+            if _account_role(ledger.accounts[bid]) == "broker"
+            and _broker_link_target(links, bid) == ("demat", aid)
+        ]
+        for aid in s_aids
+    }
     if not restrict:
         total_broker = sum(
             (
                 _units_in_lots(lots_by_acc[bid])
                 for bid in all_account_ids
                 if _account_role(ledger.accounts[bid]) == "broker"
+                and _broker_link_target(links, bid)[0] != "outside"
             ),
             ZERO,
         )
@@ -3992,18 +4013,16 @@ def _solve_demat_balances(
             ZERO,
         )
         available_broker = max(ZERO, total_broker - assigned_outside)
-        all_broker_ids = [
-            bid
-            for bid in all_account_ids
-            if _account_role(ledger.accounts[bid]) == "broker"
-        ]
         _release_part_settled_units(
             ledger,
             lots_by_acc,
             own,
             qmap,
-            {aid: available_broker for aid in s_aids},
-            {aid: all_broker_ids for aid in s_aids},
+            {
+                aid: sum((_units_in_lots(lots_by_acc[bid]) for bid in bids), ZERO)
+                for aid, bids in linked_bids_by_aid.items()
+            },
+            linked_bids_by_aid,
             statement_day_map,
             unsettled_check,
         )
@@ -4025,15 +4044,6 @@ def _solve_demat_balances(
             },
             broker_assigned.away,
         )
-        linked_bids_by_aid: dict[int, list[int]] = {}
-        if instrument_id is not None:
-            for aid in s_aids:
-                linked_bids_by_aid[aid] = [
-                    bid
-                    for bid in all_account_ids
-                    if _account_role(ledger.accounts[bid]) == "broker"
-                    and _broker_link_target(links, bid) == ("demat", aid)
-                ]
         _release_part_settled_units(
             ledger,
             lots_by_acc,
@@ -4169,13 +4179,11 @@ def _lower_broker_assignments(
     all_account_ids: list[int],
     links: AccountLinks,
 ) -> None:
-    group_pan = ledger.accounts[all_account_ids[0]].owner_pan if all_account_ids else None
-    restrict = _has_second_demat(ledger, group_pan)
     total_broker = ZERO
     for bid in all_account_ids:
         if _account_role(ledger.accounts[bid]) != "broker":
             continue
-        if restrict and _broker_link_target(links, bid)[0] == "outside":
+        if _broker_link_target(links, bid)[0] == "outside":
             continue
         total_broker += _units_in_lots(lots_by_acc[bid])
     if broker_assigned.away:
@@ -4540,7 +4548,12 @@ def _refine_statement_cut_schedule(
                 )
                 if not _restrict:
                     total_broker = sum(
-                        (units_map.get(aid, ZERO) for aid in _meta.broker_accounts), ZERO
+                        (
+                            units_map.get(aid, ZERO)
+                            for aid in _meta.broker_accounts
+                            if _broker_link_target(_links, aid)[0] != "outside"
+                        ),
+                        ZERO,
                     )
                     outside = sum(
                         (
@@ -9427,7 +9440,8 @@ def compute_reconcile(
     one row compares the sum of the statements' balances with each account in S at its own statement
     date plus R's units, showing the dates; otherwise status is "can't compare". A second broker
     account whose demat has no statement therefore shows up as a difference because its units are in
-    R. Balances from different dates are never summed silently (issue #79).
+    R. Balances from different dates are never summed silently (issue #79). A broker linked to a demat
+    that isn't in Chavanni is left out, because no statement here can show its units (issue #191).
     """
     latest_by_key: dict[tuple[int, int], StatementSnapshot] = {}
     for snap in ledger.snapshots:
@@ -9615,6 +9629,16 @@ def compute_reconcile(
         key_cps = cps.get((acc_id, inst_id))
         return key_cps[date_idx[as_of]][0] if key_cps else ZERO
 
+    links_now = account_links(ledger)
+
+    def _held_outside(acc: Account, with_statement: Mapping[int, object]) -> bool:
+        """A broker whose demat isn't in Chavanni: no statement here can show its units."""
+        return (
+            acc.id not in with_statement
+            and _account_role(acc) == "broker"
+            and links_now.info(acc.id).outside
+        )
+
     rows: list[ReconcileRow] = []
     for gk, sns in groups.items():
         kind, owner, inst_id = gk
@@ -9747,6 +9771,7 @@ def compute_reconcile(
                     if a.owner_pan == owner
                     and a.kind in DEPOSITORY_ACCOUNT_KINDS
                     and _live(a)
+                    and not _held_outside(a, snap_by_account)
                 ),
                 key=lambda a: account_order_key(a),
             )
@@ -9987,7 +10012,8 @@ def compute_reconcile(
                     a.id
                     for a in ledger.accounts.values()
                     if a.owner_pan == owner and a.kind in DEPOSITORY_ACCOUNT_KINDS and _live(a)
-                    and ((a.id, inst_id) in cps or any(sn.account_id == a.id for sn in sns))
+                    and ((a.id, inst_id) in cps or a.id in snap_by_account)
+                    and not _held_outside(a, snap_by_account)
                 },
                 key=lambda aid: account_order_key(ledger.accounts[aid]),
             )
