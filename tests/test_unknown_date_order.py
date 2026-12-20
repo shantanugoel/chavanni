@@ -94,7 +94,7 @@ class Book:
         self.instruments[iid] = Instrument(
             id=iid,
             kind=kind,
-            isin=f"INE{self._next_inst:04d}A01010",
+            isin=f"INE{self._next_inst:04d}01010",
             amfi_code=None,
             ticker=None,
             exchange=None,
