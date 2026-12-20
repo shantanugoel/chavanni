@@ -1229,12 +1229,22 @@ def _import_transaction(
                 ):
                     skipped_dups += 1
                     continue
+                replaced_by_origin = (
+                    origin_of(diff.row_index) if origin_of is not None else None
+                )
                 if _append_reversal_for_event(
                     conn,
                     replace_target,
                     import_file_id,
                     now,
-                    {"reason": "replace_existing"},
+                    {
+                        "reason": "replace_existing",
+                        **(
+                            {"replaced_by_origin": replaced_by_origin}
+                            if replaced_by_origin is not None
+                            else {}
+                        ),
+                    },
                 ):
                     active_count_cache.clear()
 

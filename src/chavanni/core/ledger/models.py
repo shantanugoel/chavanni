@@ -817,6 +817,10 @@ class Ledger:
     # Stored skipped-conflict purchases from a fund folio that match a live broker purchase row:
     # (broker ledger event id, folio account id, canonical instrument id).
     skipped_folio_purchases: tuple[tuple[int, int, int], ...] = ()
+    # Live broker or folio sale rows already paired by an import skip/replace with a hidden sale
+    # row of the other account: (live event id, live account id, other account id, instrument id).
+    # Replay must not pair these live rows with a visible row of the other side again (issue #191).
+    paired_folio_sales: tuple[tuple[int, int, int | None, int], ...] = ()
     # Live source rows before depository settlement hid matched rows, by id, and the settlement
     # matches (row event id -> RowMatch). Kept as real fields so copies of the ledger that clear
     # `memo` still know which demat a broker's trades settled into.

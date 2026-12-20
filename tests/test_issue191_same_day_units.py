@@ -1,0 +1,312 @@
+"""Issue #191: same-day folio/broker rows pair one-to-one, and part settlement is released.
+
+All PANs, names and statements are made up. Expected figures are worked out by hand.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from casparser.enums import TransactionType
+
+from ca_world import PAN_A, World
+from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
+from chavanni.core.ledger.account_links import set_account_link
+from chavanni.core.ledger.engine import compute_reconcile, load_ledger
+from chavanni.core.tax.gains import realized_gains
+from fix122c_helpers import PAN, SUMMARY_ISIN, chavanni_file, setup
+from test_issue138_leftovers_8 import (
+    FY,
+    D,
+    _app_import,
+    _choose_folio_link,
+    _detailed,
+    _fund_summary,
+    _tradebook_file,
+)
+from test_issue183_demat_statement_units import (
+    _add_demat,
+    _import,
+    _ledger,
+    _lot_units,
+    _total_units,
+    _two_demat_cas,
+)
+
+
+def _tradebook_with_sells(sells: int = 2) -> dict:
+    return {
+        "raw": _tradebook_file(
+            [
+                ("PPFAS", SUMMARY_ISIN, "2025-01-01", "buy", "100", "10.00", "P1"),
+                *[
+                    ("PPFAS", SUMMARY_ISIN, "2025-09-01", "sell", "20", "12.00", f"S{i}")
+                    for i in range(1, sells + 1)
+                ],
+            ]
+        ),
+        "name": "tradebook.csv",
+    }
+
+
+def _cas_with_redemptions(redemptions: int = 3) -> dict:
+    return _detailed(
+        [
+            ("2025-01-01", TransactionType.PURCHASE, 100, 1000),
+            *[
+                ("2025-09-01", TransactionType.REDEMPTION, 20, 240)
+                for _ in range(redemptions)
+            ],
+        ],
+        close=100 - 20 * redemptions,
+        statement="2025-09-30",
+        folio="111/1",
+    )
+
+
+def _check_40_units_cost_and_gain(conn, hostile_marker=None) -> None:
+    units, cost, unmatched, _rep = _fund_summary(conn)
+    assert units == D("40"), hostile_marker
+    assert cost == D("400"), hostile_marker
+    assert unmatched == [], hostile_marker
+    ledger = load_ledger(conn)
+    report = realized_gains(ledger, FY, PAN)
+    assert report.incomplete_rows == []
+    assert sum((r.units for r in report.rows), D("0")) == D("60"), hostile_marker
+    assert sum((r.gain for r in report.rows), D("0")) == D("120.00"), hostile_marker
+
+
+@pytest.mark.parametrize("cas_first", [False, True])
+def test_issue191_folio_sale_beside_equal_broker_sales_all_orders(
+    tmp_path: Path, cas_first: bool
+):
+    cas = _cas_with_redemptions(3)
+    trade = _tradebook_with_sells(2)
+    files = [cas, trade] if cas_first else [trade, cas]
+    cfg, conn = setup(tmp_path)
+    try:
+        import_ids = []
+        for spec in files:
+            _prev, res = _app_import(conn, cfg, spec)
+            import_ids.append(res.import_file_id)
+        _choose_folio_link(conn, "111/1")
+        _check_40_units_cost_and_gain(conn, "skip")
+
+        # Undo the second file and import it again: the same figures.
+        reverse_import(conn, import_ids[1])
+        _app_import(conn, cfg, files[1])
+        _check_40_units_cost_and_gain(conn, "undo-reimport-last")
+
+        # Undo the first file too and import both again in order.
+        reverse_import(conn, import_ids[0])
+        for spec in files:
+            _app_import(conn, cfg, spec)
+        _check_40_units_cost_and_gain(conn, "undo-reimport-both")
+    finally:
+        conn.close()
+
+
+def _import_with_conflict_resolution(conn, cfg, spec: dict, resolution: str):
+    raw = spec["raw"]
+    cas = spec.get("cas")
+    cm = (
+        patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=cas)
+        if cas is not None
+        else contextlib.nullcontext()
+    )
+    with cm:
+        asked = preview_import(conn, raw, spec["name"]).unconfirmed_accounts
+        pans = {u.account_key: spec.get("pan", PAN) for u in asked}
+        prev = preview_import(conn, raw, spec["name"], pan_confirmations=pans)
+        answers = {g.group_key: "add" for g in prev.depository_groups if g.needs_answer}
+        res = commit_import(
+            conn,
+            cfg,
+            prev,
+            raw,
+            pan_confirmations=pans,
+            depository_answers=answers,
+            conflict_resolutions={
+                d.row_index: resolution for d in prev.diff_events if d.status == "conflict"
+            },
+        )
+    return prev, res
+
+
+@pytest.mark.parametrize("cas_first", [False, True])
+def test_issue191_replace_existing_folio_sale_same_as_skip(tmp_path: Path, cas_first: bool):
+    cas = _cas_with_redemptions(3)
+    trade = _tradebook_with_sells(2)
+    files = [cas, trade] if cas_first else [trade, cas]
+    cfg, conn = setup(tmp_path)
+    try:
+        _app_import(conn, cfg, files[0])
+        prev, res = _import_with_conflict_resolution(conn, cfg, files[1], "replace_existing")
+        if cas_first:
+            assert [(d.event_type, d.status) for d in prev.diff_events] == [
+                ("BUY", "conflict"),
+                ("SELL", "conflict"),
+                ("SELL", "conflict"),
+            ]
+        _choose_folio_link(conn, "111/1")
+        _check_40_units_cost_and_gain(conn, "replace")
+        reverse_import(conn, res.import_file_id)
+        _import_with_conflict_resolution(conn, cfg, files[1], "replace_existing")
+        _check_40_units_cost_and_gain(conn, "replace-undo-reimport")
+    finally:
+        conn.close()
+
+
+def test_issue191_replace_existing_equals_importing_only_the_new_file(tmp_path: Path):
+    cas = _cas_with_redemptions(2)
+    trade = _tradebook_with_sells(2)
+    cfg, conn = setup(tmp_path / "replaced")
+    cfg_new, conn_new = setup(tmp_path / "new")
+    try:
+        _app_import(conn, cfg, cas)
+        _import_with_conflict_resolution(conn, cfg, trade, "replace_existing")
+        _choose_folio_link(conn, "111/1")
+        units, cost, unmatched, _rep = _fund_summary(conn)
+        assert units == D("60")
+        assert cost == D("600")
+        assert unmatched == []
+        report = realized_gains(load_ledger(conn), FY, PAN)
+        assert sum((r.units for r in report.rows), D("0")) == D("40")
+        assert sum((r.gain for r in report.rows), D("0")) == D("80.00")
+
+        _app_import(conn_new, cfg_new, trade)
+        new_units, new_cost, new_unmatched, _new_rep = _fund_summary(conn_new)
+        assert (units, cost, unmatched) == (new_units, new_cost, new_unmatched)
+        new_report = realized_gains(load_ledger(conn_new), FY, PAN)
+        assert sum((r.units for r in new_report.rows), D("0")) == D("40")
+        assert sum((r.gain for r in new_report.rows), D("0")) == D("80.00")
+    finally:
+        conn.close()
+        conn_new.close()
+
+
+def _purchase_tradebook() -> dict:
+    return {
+        "raw": _tradebook_file(
+            [
+                ("PPFAS", SUMMARY_ISIN, "2025-02-09", "buy", "20", "10.00", "B1"),
+                ("PPFAS", SUMMARY_ISIN, "2025-02-09", "buy", "20", "10.00", "B2"),
+            ]
+        ),
+        "name": "buys.csv",
+    }
+
+
+def _purchase_cas() -> dict:
+    return _detailed(
+        [
+            ("2025-02-09", TransactionType.PURCHASE, 20, 200),
+            ("2025-02-09", TransactionType.PURCHASE, 20, 200),
+            ("2025-02-09", TransactionType.PURCHASE, 20, 200),
+        ],
+        close=60,
+        statement="2025-02-28",
+        folio="111/1",
+    )
+
+
+@pytest.mark.parametrize("cas_first", [False, True])
+def test_issue191_equal_folio_and_broker_purchases_pair_one_to_one(
+    tmp_path: Path, cas_first: bool
+):
+    cas = _purchase_cas()
+    trade = _purchase_tradebook()
+    files = [cas, trade] if cas_first else [trade, cas]
+    cfg, conn = setup(tmp_path)
+    try:
+        for spec in files:
+            _app_import(conn, cfg, spec)
+        _choose_folio_link(conn, "111/1")
+        units, cost, unmatched, _rep = _fund_summary(conn)
+        assert units == D("60")
+        assert cost == D("600")
+        assert unmatched == []
+        assert all(r.status == "match" for r in compute_reconcile(load_ledger(conn)) if r.isin == SUMMARY_ISIN)
+    finally:
+        conn.close()
+
+
+def _part_settlement_files(year: str):
+    broker_file = chavanni_file(
+        [("Broker", PAN_A, "equity", "INE040A01034", "", "HDFC BANK LTD", "BUY", f"{year}-01-10", 10, 100, 1000, 0)]
+    )
+    jan11, model11 = _two_demat_cas(
+        "jan11", f"11-01-{year}", "INE040A01034", "HDFC BANK LTD", 4, 6
+    )
+    jan31, model31 = _two_demat_cas(
+        "jan31", f"31-01-{year}", "INE040A01034", "HDFC BANK LTD", 4, 10
+    )
+    return {
+        "broker": (broker_file, "broker.csv", None),
+        "jan11": (jan11["raw"], jan11["name"], model11),
+        "jan31": (jan31["raw"], jan31["name"], model31),
+    }
+
+
+def _check_part_settlement(w: World) -> None:
+    ledger, rep = _ledger(w)
+    assert _total_units(ledger, rep) == D("14")
+    assert _lot_units(ledger, rep, "Broker") == D("10")
+    assert _lot_units(ledger, rep, "1208160011111111") == D("4")
+    assert _lot_units(ledger, rep, "1208160022222222") == D("0")
+    broker_lots = [
+        lot for lot in rep.open_lots if lot.account_id in ledger.accounts
+        and ledger.accounts[lot.account_id].external_id == "Broker"
+    ]
+    assert sum((lot.remaining_cost for lot in broker_lots), D("0")) == D("1000")
+    assert all(r.status == "match" for r in compute_reconcile(ledger)), compute_reconcile(ledger)
+    assert all(
+        not lot.cost_known
+        for lot in rep.open_lots
+        if lot.account_id in ledger.accounts
+        and ledger.accounts[lot.account_id].external_id == "1208160011111111"
+    )
+    assert not [m for m in rep.closed_matches]
+
+
+@pytest.mark.parametrize("order", [
+    ("broker", "jan11", "jan31"),
+    ("jan11", "jan31", "broker"),
+    ("jan31", "jan11", "broker"),
+    ("broker", "jan31", "jan11"),
+])
+@pytest.mark.parametrize("year", ["2025", "2024"])
+def test_issue191_part_settlement_releases_only_the_proven_units(
+    tmp_path: Path, order: tuple[str, str, str], year: str
+):
+    files = _part_settlement_files(year)
+    w = World(tmp_path)
+    try:
+        _add_demat(w, "1208160011111111")
+        _add_demat(w, "1208160022222222")
+        import_ids = {}
+        for key in order:
+            raw, filename, cas = files[key]
+            _prev, res = _import(w, raw, filename, cas)
+            import_ids[key] = res.import_file_id
+        ids = {r[0]: int(r[1]) for r in w.conn.execute("SELECT external_id, id FROM accounts")}
+        set_account_link(w.conn, ids["Broker"], ids["1208160022222222"])
+        _check_part_settlement(w)
+
+        # Undo the last statement and import it again.
+        report_key = "jan31"
+        reverse_import(w.conn, import_ids[report_key])
+        raw, filename, cas = files[report_key]
+        _import(w, raw, filename, cas)
+        _check_part_settlement(w)
+
+        # Undo the broker purchase too and import it again.
+        reverse_import(w.conn, import_ids["broker"])
+        raw, filename, cas = files["broker"]
+        _import(w, raw, filename, cas)
+        _check_part_settlement(w)
+    finally:
+        w.conn.close()
