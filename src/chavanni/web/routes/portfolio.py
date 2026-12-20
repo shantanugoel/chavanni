@@ -314,6 +314,7 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                             else None
                         ),
                         stored_folio_account_id=links.stored_folio(int(r["id"]), iid),
+                        separate_units=links.folio_separate(int(r["id"]), iid),
                         blocked=links.folio_choice_blocked(int(r["id"]), iid),
                         blocked_reason=links.folio_choice_block_reason(int(r["id"]), iid),
                     )

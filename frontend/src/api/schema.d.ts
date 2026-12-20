@@ -1561,6 +1561,11 @@ export interface components {
             /** Stored Folio Account Id */
             stored_folio_account_id?: number | null;
             /**
+             * Separate Units
+             * @default false
+             */
+            separate_units: boolean;
+            /**
              * Blocked
              * @default false
              */
@@ -1598,9 +1603,9 @@ export interface components {
             outside_demat: boolean;
             /**
              * Target Kind
-             * @description Demat link or per-fund folio link; inferred from the target account otherwise.
+             * @description Demat link, per-fund folio link, or the 'these are separate units' answer; inferred from the target account otherwise.
              */
-            target_kind?: ("demat" | "folio") | null;
+            target_kind?: ("demat" | "folio" | "separate") | null;
             /**
              * Instrument Id
              * @description For a fund folio link: the mutual fund instrument id.

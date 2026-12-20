@@ -351,48 +351,76 @@ _EMPTY_CONTENT = (0, 0, 9, "", ZERO, ZERO, ZERO, ZERO, "", "", "", "")
 _IST = timezone(timedelta(hours=5, minutes=30))
 
 
+_TIME_RE = re.compile(
+    r"^(?P<hour>[0-9]{1,2})(?P<sep>[:.])(?P<minute>[0-5][0-9])"
+    r"(?:(?P=sep)(?P<second>[0-5][0-9])(?:[.,](?P<frac>[0-9]{1,9}))?)?"
+    r"\s*(?P<ampm>[ap]\.?\s*m\.?)?$",
+    re.IGNORECASE,
+)
+_COMPACT_TIME_RE = re.compile(r"^(?P<hour>[0-9]{2})(?P<minute>[0-5][0-9])(?P<second>[0-5][0-9])?$")
+_DATE_PREFIX_RE = re.compile(
+    r"^(?:(?:[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2})"
+    r"|(?:[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{2,4}))(?:T|\s+)",
+    re.IGNORECASE,
+)
+
+
+def _parse_clock_text(text: str) -> int | None:
+    """Strict whole-string time (no surrounding text); returns microseconds or None."""
+    m = _TIME_RE.fullmatch(text)
+    if m is not None:
+        hour = int(m.group("hour"))
+        minute = int(m.group("minute"))
+        second = int(m.group("second") or 0)
+        frac = m.group("frac") or ""
+        micro = int((frac + "000000")[:6]) if frac else 0
+        ampm_raw = (m.group("ampm") or "").lower()
+        if ampm_raw:
+            if hour < 1 or hour > 12:
+                return None
+            is_pm = ampm_raw.startswith("p")
+            if is_pm:
+                hour = hour if hour == 12 else hour + 12
+            else:
+                hour = 0 if hour == 12 else hour
+        elif hour > 23:
+            return None
+        return (hour * 3600 + minute * 60 + second) * 1_000_000 + micro
+    m = _COMPACT_TIME_RE.fullmatch(text)
+    if m is not None:
+        hour = int(m.group("hour"))
+        minute = int(m.group("minute"))
+        second = int(m.group("second") or 0)
+        if hour > 23:
+            return None
+        return (hour * 3600 + minute * 60 + second) * 1_000_000
+    return None
+
+
 def parse_trade_time_key(value: object) -> int | None:
     """Microseconds since IST midnight of a trade time written any way; None when unreadable."""
     text = str(value or "").strip()
     if not text:
         return None
-    try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        dt = None
-    if dt is not None:
-        if dt.tzinfo is not None:
-            dt = dt.astimezone(_IST)
-        return (dt.hour * 3600 + dt.minute * 60 + dt.second) * 1_000_000 + dt.microsecond
-    m = re.search(
-        r"(?<![0-9])([0-9]{1,2})[:.]([0-5][0-9])(?:[:.]([0-5][0-9]))?(?:[.,]([0-9]{1,9}))?\s*(am|pm)?",
-        text,
-        re.IGNORECASE,
-    )
-    if m is None:
-        m = re.search(r"(?<![0-9])([0-9]{2})([0-5][0-9])([0-5][0-9])(?![0-9])", text)
-        if m is not None:
-            hour, minute, second = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            if hour > 23:
-                return None
-            return (hour * 3600 + minute * 60 + second) * 1_000_000
-        return None
-    hour = int(m.group(1))
-    minute = int(m.group(2))
-    second = int(m.group(3) or 0)
-    frac = m.group(4) or ""
-    micro = int((frac + "000000")[:6]) if frac else 0
-    ampm = (m.group(5) or "").lower()
-    if ampm:
-        if hour < 1 or hour > 12:
-            return None
-        if ampm == "am":
-            hour = 0 if hour == 12 else hour
-        else:
-            hour = hour if hour == 12 else hour + 12
-    elif hour > 23:
-        return None
-    return (hour * 3600 + minute * 60 + second) * 1_000_000 + micro
+    # An ISO date + time (with optional timezone or fraction) is unambiguous.
+    if ":" in text:
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            dt = None
+        if dt is not None:
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(_IST)
+            return (
+                (dt.hour * 3600 + dt.minute * 60 + dt.second) * 1_000_000
+                + dt.microsecond
+            )
+    # A leading date (ISO, dotted, slashed or dashed, with or without T) is split off;
+    # the rest must be a whole, clearly readable time.
+    rest = _DATE_PREFIX_RE.sub("", text, count=1).strip()
+    if rest != text:
+        return _parse_clock_text(rest)
+    return _parse_clock_text(text)
 
 
 def parse_trade_time_seconds(value: object) -> int | None:
@@ -455,14 +483,14 @@ def _detail_order_text(detail: Mapping[str, Any] | None) -> str:
 def event_content_order(ev: LedgerEvent) -> tuple[object, ...]:
     """Fixed content key: market-sale/depository flags, price, units, amount, fees, date, row."""
     detail = ev.detail if isinstance(ev.detail, dict) else {}
-    dep = is_depository_row(ev)
-    market_sale = depository_says_market_sale(ev) if dep else is_market_sale(ev.event_type, detail)
-    flags = (1 if market_sale else 0, 1 if dep else 0)
     rank = _EVENT_CONTENT_RANK.get(ev.event_type, 9)
     if ev.event_type == "TRANSFER_IN" and detail.get("nps_scheme_change"):
         # Same-day NPS pay-ins precede a scheme-change credit arriving into the same scheme.
         rank = 3
-    if not detail:
+    if not detail or (
+        len(detail) == 1 and next(iter(detail)) in _VOLATILE_DETAIL_KEYS
+    ):
+        flags = (0, 0)
         return (
             *flags,
             rank,
@@ -476,6 +504,9 @@ def event_content_order(ev: LedgerEvent) -> tuple[object, ...]:
             "",
             "",
         )
+    dep = is_depository_row(ev)
+    market_sale = depository_says_market_sale(ev) if dep else is_market_sale(ev.event_type, detail)
+    flags = (1 if market_sale else 0, 1 if dep else 0)
     acq = str(detail.get("original_acq_date") or detail.get("acquired_on") or "")
     desc = str(detail.get("narration") or detail.get("description") or "")
     return (

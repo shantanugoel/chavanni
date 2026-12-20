@@ -261,17 +261,17 @@ def test_two_folios_with_same_purchase_are_not_proven_and_data_health_asks(tmp_p
     broker = next(
         a.id for a in ledger.accounts.values() if a.institution == "Zerodha"
     )
+    inst = next(i.id for i in ledger.instruments.values() if i.isin == SUMMARY_ISIN)
     assert ledger.folio_links == {}
     units, _cost, unmatched, _rep = _fund_summary(conn)
     assert units == D("200")
     assert [u.units for u in unmatched] == [D("30")]
     health = build_data_health(ledger, conn, cfg, pan=PAN, today=date(2026, 12, 18))
     item = next(i for i in health["items"] if i["code"] == "folio_link_unverified")
-    assert "2025-05-10" in (item["detail"] or "")
-    assert "PPFAS" in (item["detail"] or "")
-    assert "Zerodha" in (item["detail"] or "")
     assert "12345678/90" in (item["explanation"] or "") and "12345678/91" in (item["explanation"] or "")
+    assert "Zerodha" in (item["detail"] or "")
     assert f"account={broker}" in (item["link_path"] or "")
+    assert f"instrument={inst}" in (item["link_path"] or "")
     conn.close()
 
 

@@ -625,12 +625,12 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
           </div>
           <div className="space-y-3">
             {typedGroups.map((group) => {
-              const isOpen = !!expanded[group.code];
+              const isOpen = !!expanded[group.key];
               const long = group.items.length > PREVIEW_ITEMS;
               const visible = long && !isOpen ? group.items.slice(0, PREVIEW_ITEMS) : group.items;
               const hiddenCount = group.items.length - visible.length;
               return (
-                <div key={group.code} className="cv-card overflow-hidden">
+                <div key={group.key} className="cv-card overflow-hidden">
                   <div className="p-4 border-b border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)]/60 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -667,7 +667,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          setExpanded((cur) => ({ ...cur, [group.code]: !cur[group.code] }))
+                          setExpanded((cur) => ({ ...cur, [group.key]: !cur[group.key] }))
                         }
                         className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--cv-accent)] hover:underline"
                         aria-expanded={isOpen}

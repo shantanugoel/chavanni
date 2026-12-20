@@ -152,6 +152,7 @@ class AccountFolioLinkDto(BaseModel):
     settles_into_folio_account_id: int | None = None
     settles_into_folio_label: str | None = None
     stored_folio_account_id: int | None = None
+    separate_units: bool = False
     blocked: bool = False
     blocked_reason: str | None = None
 
@@ -201,9 +202,9 @@ class AccountLinkUpdateRequest(BaseModel):
         default=False,
         description="True to choose 'A demat that isn't in Chavanni' (same as holds_in_account_id='outside').",
     )
-    target_kind: Literal["demat", "folio"] | None = Field(
+    target_kind: Literal["demat", "folio", "separate"] | None = Field(
         default=None,
-        description="Demat link or per-fund folio link; inferred from the target account otherwise.",
+        description="Demat link, per-fund folio link, or the 'these are separate units' answer; inferred from the target account otherwise.",
     )
     instrument_id: SqliteId | None = Field(
         default=None,

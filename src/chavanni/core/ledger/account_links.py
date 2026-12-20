@@ -533,6 +533,11 @@ class AccountLinks:
                 and ev.event_type == "BUY"
                 and abs(ev.quantity) > 0
             ]
+            used_live: set[int] = set()
+            skipped_counts: dict[int, int] = defaultdict(int)
+            for ev_id, folio_id, inst_id in self.ledger.skipped_folio_purchases:
+                if folio_id == target and inst_id == instrument_id:
+                    skipped_counts[ev_id] += 1
             for ev in self.ledger.events:
                 if (
                     ev.account_id != account_id
@@ -543,15 +548,39 @@ class AccountLinks:
                     continue
                 if not any(start <= ev.trade_date <= end for start, end in periods):
                     continue
-                if not any(self._same_purchase(ev, folio_ev) for folio_ev in folio_purchases):
-                    reason = (
-                        "the broker account has a purchase inside a detailed statement period "
-                        "that this folio doesn't have"
-                    )
-                    self._folio_block_cache[key] = reason
-                    return reason
+                # A skipped folio row belongs to this very broker purchase; use it once.
+                if skipped_counts.get(ev.id, 0) > 0:
+                    skipped_counts[ev.id] -= 1
+                    continue
+                matched_live = None
+                for idx, folio_ev in enumerate(folio_purchases):
+                    if idx not in used_live and self._same_purchase(ev, folio_ev):
+                        matched_live = idx
+                        break
+                if matched_live is not None:
+                    used_live.add(matched_live)
+                    continue
+                reason = (
+                    "the broker account has a purchase inside a detailed statement period "
+                    "that this folio doesn't have"
+                )
+                self._folio_block_cache[key] = reason
+                return reason
         self._folio_block_cache[key] = None
         return None
+
+    def folio_separate(self, account_id: int, instrument_id: int) -> bool:
+        """True when the person answered that the broker and folio units are separate."""
+        acc = self.ledger.accounts.get(account_id)
+        if acc is None or not _live(acc) or account_role(acc) != "broker":
+            return False
+        return (account_id, instrument_id) in self.ledger.folio_separate
+
+    def folio_choice_stored(self, account_id: int, instrument_id: int) -> bool:
+        """Whether any answer (a folio or 'separate units') is stored for this broker and fund."""
+        return self.stored_folio(account_id, instrument_id) is not None or self.folio_separate(
+            account_id, instrument_id
+        )
 
     def folio_of(self, account_id: int, instrument_id: int) -> int | None:
         """The chosen fund folio for this broker and fund, or None when none/blocked."""
@@ -593,6 +622,8 @@ class AccountLinks:
         }
         stored_insts = {
             iid for (bid, iid) in self.ledger.folio_links if bid == account_id
+        } | {
+            iid for (bid, iid) in self.ledger.folio_separate if bid == account_id
         }
         out: list[tuple[int, tuple[int, ...]]] = []
         for iid in sorted(broker_insts & (folio_insts | stored_insts)):
@@ -776,6 +807,8 @@ def account_links(
             "_account_links",
             tuple(sorted(ledger.account_links.items())),
             tuple(sorted(ledger.folio_links.items())),
+            tuple(sorted(ledger.folio_separate)),
+            ledger.skipped_folio_purchases,
             id(ledger.events),
             len(ledger.events),
         )
@@ -819,7 +852,7 @@ def set_account_link(
         raise ValueError("Give the broker account an owner PAN before linking it.")
     if outside and holds_in_account_id is not None:
         raise ValueError("Choose either a demat account or a demat outside Chavanni, not both.")
-    if outside and (target_kind == "folio" or instrument_id is not None):
+    if outside and (target_kind in ("folio", "separate") or instrument_id is not None):
         raise ValueError(
             "A demat outside Chavanni can only be chosen for the demat link, not a fund folio."
         )
@@ -848,13 +881,15 @@ def set_account_link(
             raise ValueError("Only accounts of the same holder can be linked.")
     elif outside:
         kind = "demat"
+    elif target_kind == "separate":
+        kind = "separate"
     elif instrument_id is not None or target_kind == "folio":
         kind = "folio"
     else:
         kind = "demat"
-    if kind not in ("demat", "folio"):
+    if kind not in ("demat", "folio", "separate"):
         raise ValueError("Unknown link kind.")
-    if kind == "folio":
+    if kind in ("folio", "separate"):
         if instrument_id is None:
             raise ValueError("Choose the mutual fund for this fund folio link.")
         inst = conn.execute(
@@ -876,9 +911,11 @@ def set_account_link(
         inst_id: int | None = canon_id
     else:
         inst_id = None
-    keep_row = outside or target is not None
+    keep_row = outside or target is not None or kind == "separate"
     if keep_row and kind == "folio" and target is None:
         raise ValueError("Choose a fund folio account to link.")
+    if kind == "separate" and target is not None:
+        raise ValueError("A separate-units answer does not name a fund folio account.")
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
         if kind == "demat":
@@ -896,7 +933,7 @@ def set_account_link(
                 int(row["id"])
                 for row in conn.execute(
                     "SELECT id, instrument_id FROM account_links "
-                    "WHERE account_id = ? AND target_kind = 'folio'",
+                    "WHERE account_id = ? AND target_kind IN ('folio', 'separate')",
                     (int(account_id),),
                 )
                 if row["instrument_id"] is not None
@@ -912,7 +949,7 @@ def set_account_link(
                     int(account_id),
                     kind,
                     inst_id,
-                    None if outside else int(target["id"]),
+                    None if outside or target is None else int(target["id"]),
                     now,
                 ),
             )

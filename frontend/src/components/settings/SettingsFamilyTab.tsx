@@ -17,6 +17,7 @@ export const SettingsFamilyTab: React.FC<{
   pans: PanDto[];
   accounts: AccountDto[];
   focusAccountId?: number | null;
+  focusInstrumentId?: number | null;
   privacy: boolean;
   panForm: { pan: string; label: string; isPrimary: boolean };
   setPanForm: React.Dispatch<React.SetStateAction<{ pan: string; label: string; isPrimary: boolean }>>;
@@ -27,7 +28,7 @@ export const SettingsFamilyTab: React.FC<{
   onSetAccountLink: (
     accountId: number,
     dematAccountId: number | "outside" | null,
-    targetKind?: "demat" | "folio",
+    targetKind?: "demat" | "folio" | "separate",
     instrumentId?: number | null
   ) => Promise<void>;
   setErrMsg: React.Dispatch<React.SetStateAction<string | null>>;
@@ -36,6 +37,7 @@ export const SettingsFamilyTab: React.FC<{
   pans,
   accounts,
   focusAccountId,
+  focusInstrumentId,
   privacy,
   panForm,
   setPanForm,
@@ -51,10 +53,18 @@ export const SettingsFamilyTab: React.FC<{
     if (focusAccountId === null || focusAccountId === undefined) return;
     const row = document.querySelector(`[data-account-id="${focusAccountId}"]`);
     if (!row) return;
-    row.scrollIntoView({ block: "center", inline: "center" });
-    const choice = row.querySelector("select") as HTMLElement | null;
-    choice?.focus();
-  }, [focusAccountId, accounts]);
+    const fundChoice =
+      focusInstrumentId !== null && focusInstrumentId !== undefined
+        ? (row.querySelector(
+            `[data-folio-instrument-id="${focusInstrumentId}"]`
+          ) as HTMLElement | null)
+        : null;
+    (fundChoice ?? (row.querySelector("select") as HTMLElement | null))?.scrollIntoView({
+      block: "center",
+      inline: "center",
+    });
+    (fundChoice ?? (row.querySelector("select") as HTMLElement | null))?.focus();
+  }, [focusAccountId, focusInstrumentId, accounts]);
 
   return (
         <div className="space-y-5">
@@ -285,8 +295,10 @@ export const SettingsFamilyTab: React.FC<{
                               <div key={fl.instrument_id} className="space-y-1">
                                 <div>
                                   Fund folio for {fl.instrument_name}:{" "}
-                                  {fl.settles_into_folio_account_id !== null &&
-                                  fl.settles_into_folio_label ? (
+                                  {fl.separate_units ? (
+                                    <span className="font-semibold">these are separate units</span>
+                                  ) : fl.settles_into_folio_account_id !== null &&
+                                    fl.settles_into_folio_label ? (
                                     <>
                                       <span className="font-semibold">
                                         {fl.settles_into_folio_label}
@@ -304,21 +316,44 @@ export const SettingsFamilyTab: React.FC<{
                                 )}
                                 <select
                                   aria-label={`Fund folio for ${a.institution} ${a.external_id} ${fl.instrument_name}`}
+                                  data-folio-instrument-id={fl.instrument_id}
                                   value={
-                                    fl.stored_folio_account_id !== null
-                                      ? String(fl.stored_folio_account_id)
-                                      : ""
+                                    fl.separate_units
+                                      ? "__separate__"
+                                      : fl.stored_folio_account_id !== null
+                                        ? String(fl.stored_folio_account_id)
+                                        : ""
                                   }
                                   onChange={async (e) => {
-                                    const next = e.target.value === "" ? null : Number(e.target.value);
+                                    const raw = e.target.value;
                                     setErrMsg(null);
                                     try {
-                                      await onSetAccountLink(a.id, next, "folio", fl.instrument_id);
-                                      setStatusMsg(
-                                        next === null
-                                          ? `Cleared the fund folio link for ${a.institution} · ${a.external_id} (${fl.instrument_name}).`
-                                          : `Set the fund folio for ${a.institution} · ${a.external_id} (${fl.instrument_name}).`
-                                      );
+                                      if (raw === "__separate__") {
+                                        await onSetAccountLink(
+                                          a.id,
+                                          null,
+                                          "separate",
+                                          fl.instrument_id
+                                        );
+                                        setStatusMsg(
+                                          `Marked the fund units in ${a.institution} · ${a.external_id} (${fl.instrument_name}) as separate.`
+                                        );
+                                      } else if (raw === "") {
+                                        await onSetAccountLink(a.id, null, "folio", fl.instrument_id);
+                                        setStatusMsg(
+                                          `Cleared the fund folio link for ${a.institution} · ${a.external_id} (${fl.instrument_name}).`
+                                        );
+                                      } else {
+                                        await onSetAccountLink(
+                                          a.id,
+                                          Number(raw),
+                                          "folio",
+                                          fl.instrument_id
+                                        );
+                                        setStatusMsg(
+                                          `Set the fund folio for ${a.institution} · ${a.external_id} (${fl.instrument_name}).`
+                                        );
+                                      }
                                     } catch (err) {
                                       setErrMsg(err instanceof Error ? err.message : "Failed to save the link");
                                     }
@@ -331,6 +366,7 @@ export const SettingsFamilyTab: React.FC<{
                                       {c.label}
                                     </option>
                                   ))}
+                                  <option value="__separate__">These are separate units</option>
                                 </select>
                               </div>
                             ))}

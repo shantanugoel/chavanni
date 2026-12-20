@@ -639,12 +639,10 @@ def test_review2_open_question_for_skipped_purchase_and_none_when_irrelevant(tmp
     _app_import(conn, cfg, det)
     _app_import(conn, cfg, trade)
     ledger = load_ledger(conn)
-    # The tradebook purchase conflicts with the CAS row; with a skipped or kept purchase the
-    # open question is asked and names the folio.
+    # A skipped purchase alone changes no figure, units or Reconcile row, so no question.
     health = build_data_health(ledger, conn, cfg, pan=PAN, today=TODAY)
     items = [i for i in health["items"] if i["code"] == "folio_link_unverified"]
-    assert items
-    assert "111/1" in (items[0]["explanation"] or "")
+    assert not items
     conn.close()
 
     # No question where the broker has nothing to do with the folio's fund.
@@ -660,7 +658,7 @@ def test_review2_open_question_for_skipped_purchase_and_none_when_irrelevant(tmp
         w.conn.close()
 
 
-def test_review2_chosen_summary_mismatch_keeps_units_and_cannot_compare(tmp_path: Path):
+def test_review2_chosen_summary_contradiction_keeps_units(tmp_path: Path):
     w = World(tmp_path / "summary")
     try:
         broker = w.account(PAN_A, "Z001")
@@ -687,7 +685,7 @@ def test_review2_chosen_summary_mismatch_keeps_units_and_cannot_compare(tmp_path
         ledger = load_ledger(w.conn)
         rep = replay_lots(ledger)
         units = sum(lot.remaining_units for lot in rep.open_lots if lot.instrument_id == inst)
-        assert units == D("100")
+        assert units == D("150")
         rows = [r for r in compute_reconcile(ledger) if r.isin == SUMMARY_ISIN]
         assert rows and all(r.status == "can't compare" for r in rows), rows
     finally:

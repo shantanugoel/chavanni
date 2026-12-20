@@ -646,6 +646,58 @@ def load_ledger(
     # are hidden from lot replay and partial remainders become in-memory remainder rows.
     settled = apply_settlement(live_events, accounts)
     events = settled.events
+    live_event_ids = {ev.id for ev in events}
+    skipped_folio_purchases: list[tuple[int, int, int]] = []
+    try:
+        skipped_rows = conn.execute(
+            """
+            SELECT sc.pan, sc.account_kind, sc.account_institution, sc.account_external_id,
+                   le.id AS ledger_event_id, le.account_id AS ledger_account_id,
+                   le.instrument_id AS ledger_instrument_id
+            FROM skipped_conflicts sc
+            JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
+            JOIN ledger_events le ON le.origin = sc.ledger_origin
+            WHERE sc.ledger_origin IS NOT NULL AND le.event_type = 'BUY'
+              AND le.trade_date <= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+            """,
+            (as_of_iso,),
+        ).fetchall()
+    except sqlite3.Error:
+        skipped_rows = []
+    for row in skipped_rows:
+        ledger_event_id = int(row["ledger_event_id"])
+        if ledger_event_id not in live_event_ids:
+            continue
+        ledger_acc = accounts.get(int(row["ledger_account_id"]))
+        if ledger_acc is None or _account_role(ledger_acc) != "broker":
+            continue
+        incoming = next(
+            (
+                acc
+                for acc in accounts.values()
+                if acc.owner_pan == str(row["pan"] or "")
+                and acc.kind == str(row["account_kind"] or "")
+                and (acc.institution or "") == str(row["account_institution"] or "")
+                and (acc.external_id or "") == str(row["account_external_id"] or "")
+                and acc.status == "active"
+                and acc.superseded_by is None
+            ),
+            None,
+        )
+        if incoming is None or _account_role(incoming) not in (
+            "numbered_folio",
+            "unnumbered_folio",
+        ):
+            continue
+        if not ledger_acc.owner_pan or ledger_acc.owner_pan != incoming.owner_pan:
+            continue
+        skipped_folio_purchases.append(
+            (ledger_event_id, incoming.id, _canon(int(row["ledger_instrument_id"])))
+        )
 
     corporate_actions: dict[int, list[CorporateAction]] = defaultdict(list)
     # Edited and deleted actions stay in the table as history (`retired_at`); they are never replayed.
@@ -960,6 +1012,7 @@ def load_ledger(
     ).fetchall()
     account_links_map: dict[int, int | None] = {}
     folio_links_map: dict[tuple[int, int], int] = {}
+    folio_separate: set[tuple[int, int]] = set()
     for r in conn.execute(
         "SELECT account_id, target_kind, instrument_id, holds_in_account_id "
         "FROM account_links ORDER BY id DESC"
@@ -970,6 +1023,9 @@ def load_ledger(
                 folio_links_map.setdefault(
                     (aid, _canon(int(r["instrument_id"]))), int(r["holds_in_account_id"])
                 )
+        elif str(r["target_kind"]) == "separate":
+            if r["instrument_id"] is not None:
+                folio_separate.add((aid, _canon(int(r["instrument_id"]))))
         else:
             account_links_map[aid] = (
                 None if r["holds_in_account_id"] is None else int(r["holds_in_account_id"])
@@ -1016,6 +1072,8 @@ def load_ledger(
         settlement_remainders=settled.remainders,
         account_links=account_links_map,
         folio_links=dict(folio_links_map),
+        folio_separate=folio_separate,
+        skipped_folio_purchases=tuple(skipped_folio_purchases),
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
     for survivor in survivors:
@@ -2526,6 +2584,12 @@ def _event_keys_map(
     keys: dict[int, tuple[object, ...]] = {}
     acc_cache: dict[int, tuple[object, ...]] = {}
     accounts = ledger.accounts
+    memo = ledger.memo
+    cache_key = ("_event_natural_keys", id(ledger.events), len(ledger.events))
+    cached = memo.get(cache_key)
+    if not isinstance(cached, dict):
+        cached = {}
+        memo[cache_key] = cached
     for ev in events:
         aid = ev.account_id
         acc_key = acc_cache.get(aid)
@@ -2536,7 +2600,12 @@ def _event_keys_map(
             else:
                 acc_key = (str(acc.kind), str(acc.institution), str(acc.external_id), int(acc.id))
             acc_cache[aid] = acc_key
-        keys[ev.id] = event_source_natural_key(ev, None, account_key=acc_key)
+        key = cached.get(ev.id)
+        if key is None:
+            key = event_source_natural_key(ev, None, account_key=acc_key)
+            if ev.id > 0:
+                cached[ev.id] = key
+        keys[ev.id] = key
     return keys
 
 
@@ -3012,10 +3081,16 @@ def _is_statement_opening(ev: LedgerEvent) -> bool:
     return ev.event_type == "OPENING_LOT" and is_opening_balance(ev.detail)
 
 
+def _opening_cost_known(ev: LedgerEvent) -> bool:
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    return bool(detail.get("cost_known"))
+
+
 def _opening_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
     acc = ledger.accounts[ev.account_id]
     return (
         ev.trade_date,
+        0 if _opening_cost_known(ev) else 1,
         _OPENING_ROLE_ORDER.get(_account_role(acc), 4),
         acc.external_id or "",
         acc.institution or "",
@@ -3023,6 +3098,22 @@ def _opening_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
         abs(ev.quantity),
         ev.amount,
         ev.price,
+        ev.dedup_key,
+        ev.source_kind,
+        ev.occurrence_index,
+    )
+
+
+def _folio_opening_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
+    acc = ledger.accounts[ev.account_id]
+    return (
+        0 if _opening_cost_known(ev) else 1,
+        folio_exactness(acc.external_id),
+        acc.external_id or "",
+        acc.institution or "",
+        acc.kind or "",
+        _opening_q(ev),
+        ev.amount,
         ev.dedup_key,
         ev.source_kind,
         ev.occurrence_index,
@@ -3157,10 +3248,48 @@ def _reorder_matched_day(
     return [by_id[eid] for eid in ordered]
 
 
+def _subset_for_sum(rows: list[tuple[int, Decimal]], target: Decimal) -> tuple[int, ...] | None:
+    """Indices of a deterministic subset (at least two rows) adding up to target, if any."""
+    if len(rows) < 2 or target <= ZERO:
+        return None
+    reachable: dict[Decimal, tuple[int, ...]] = {ZERO: ()}
+    for idx, (_row_id, qty) in enumerate(rows):
+        additions: dict[Decimal, tuple[int, ...]] = {}
+        for total, chosen in reachable.items():
+            new_total = total + qty
+            if new_total > target:
+                continue
+            candidate = (*chosen, idx)
+            if new_total == target:
+                return candidate
+            if new_total not in reachable and new_total not in additions:
+                additions[new_total] = candidate
+        for total, chosen in additions.items():
+            reachable.setdefault(total, chosen)
+        if len(reachable) > 4096:
+            break
+    return None
+
+
+def _fast_row_index(ev: LedgerEvent) -> int:
+    detail = ev.detail if isinstance(ev.detail, dict) else None
+    if detail is not None:
+        raw = detail.get("_row_index", detail.get("row_index"))
+        if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= 10_000_000:
+            return raw
+        if raw is not None:
+            parsed = safe_row_index(detail)
+            if parsed is not None:
+                return parsed
+    return 10**9
+
+
 def _sort_event_part(
     events: list[LedgerEvent], key_fn
 ) -> list[LedgerEvent]:
     """Sort by the unified key; row index only breaks ties inside one file."""
+    if len(events) < 2:
+        return list(events)
     decorated = [(key_fn(ev), ev) for ev in events]
     decorated.sort(key=lambda item: item[0])
     out: list[LedgerEvent] = []
@@ -3173,11 +3302,9 @@ def _sort_event_part(
         if len(group) > 1:
             file_ids = {ev.import_file_id for ev in group}
             if len(file_ids) == 1 and next(iter(file_ids)) is not None:
-                group.sort(
-                    key=lambda ev: (
-                        safe_row_index(ev.detail) if safe_row_index(ev.detail) is not None else 10**9
-                    )
-                )
+                rows = [_fast_row_index(ev) for ev in group]
+                if any(rows[k] > rows[k + 1] for k in range(len(rows) - 1)):
+                    group = [ev for _r, ev in sorted(zip(rows, group, strict=True), key=lambda x: x[0])]
         out.extend(group)
         i = j
     return out
@@ -3202,8 +3329,12 @@ def _ordered_replay_events(
         cats: dict[int, list[LedgerEvent]] = {0: [], 1: [], 2: [], 3: [], 4: []}
         for ev in day_rows:
             cats[_event_day_category(ledger, ev)].append(ev)
-        for cat in (0, 1, 2, 3):
+        # Statement balances keep their own established order (known-cost balances first),
+        # never the row source key.
+        cats[1] = sorted(cats[1], key=lambda e: _opening_sort_key(ledger, e))
+        for cat in (0, 2):
             cats[cat] = _sort_event_part(cats[cat], lambda e: keys[e.id])
+        cats[3] = sorted(cats[3], key=lambda e: _folio_opening_sort_key(ledger, e))
         cats[4] = _sort_event_part(
             cats[4], lambda e, day=day: (e.printed_date or day, keys[e.id])
         )
@@ -3321,9 +3452,11 @@ def _solve_demat_balances(
     primary: dict[int, tuple[LedgerEvent, Decimal, list[LedgerEvent]]] = {}
     for aid, evs in by_account.items():
         ordered = sorted(evs, key=lambda e: _opening_sort_key(ledger, e))
-        best = ordered[0]
+        known = [ev for ev in ordered if _opening_cost_known(ev)]
+        candidates = known or ordered
+        best = candidates[0]
         best_q = _opening_q(best)
-        for ev in ordered[1:]:
+        for ev in candidates[1:]:
             if _opening_q(ev) > best_q:
                 best, best_q = ev, _opening_q(ev)
         primary[aid] = (best, best_q, ordered)
@@ -3386,6 +3519,10 @@ def _folio_balance_decision(
     own = _units_in_lots(lots_by_acc[aid])
     exact = folio_exactness(acc.external_id)
     covered_ids: list[int] = []
+    linked_ids = [
+        oid for oid in (linked_other or {}).get(aid, ()) if oid in all_account_ids
+    ]
+    has_link_choice = linked_other is not None and aid in linked_other
     if exact == 0:
         for oid in all_account_ids:
             if oid == aid:
@@ -3395,7 +3532,7 @@ def _folio_balance_decision(
             if role in ("numbered_folio", "unnumbered_folio"):
                 if folio_covers(acc.external_id, other.external_id):
                     covered_ids.append(oid)
-            elif role in ("demat", "broker"):
+            elif role in ("demat", "broker") and not has_link_choice:
                 covered_ids.append(oid)
     elif exact == 1:
         for oid in all_account_ids:
@@ -3406,9 +3543,14 @@ def _folio_balance_decision(
                 acc.external_id, other.external_id
             ):
                 covered_ids.append(oid)
-    for oid in (linked_other or {}).get(aid, ()):
-        if oid in all_account_ids and oid not in covered_ids:
-            covered_ids.append(oid)
+    linked_units = sum((_units_in_lots(lots_by_acc[oid]) for oid in linked_ids), ZERO)
+    # The statement total decides whether the linked broker's units are the same units: when
+    # the statement shows fewer units than the linked broker holds, they cannot be inside it,
+    # so keep the units from both records as main does.
+    if q >= linked_units:
+        for oid in linked_ids:
+            if oid not in covered_ids:
+                covered_ids.append(oid)
     covered = sum((_units_in_lots(lots_by_acc[oid]) for oid in covered_ids), ZERO)
     need = max(ZERO, q - own - covered)
     moved = ZERO
@@ -5015,12 +5157,18 @@ def _replay_core(
                             group_members[gkey_a] = [aid]
                         elif links.info(aid).unknown:
                             unknown_brokers_here.append(aid)
-        # A folio redemption and the broker tradebook's sale of the same day and units are one
-        # sale (issue #138), even when both rows were kept by the import.
+        # A folio sale and the broker tradebook's sale of the same day and units are one sale
+        # (issue #138), even when the rows were kept by the import. Equal rows pair one-to-one
+        # first; what remains of one day/direction is one sale when several rows on one side add
+        # up to one row on the other, or both sides' totals are equal. Keep-both rows stay apart,
+        # and every row is used at most once.
         if instrument_kind == "mutual_fund":
             sale_types = ("SELL", "REDEMPTION", "SWITCH_OUT", "SWITCH_OUT_MERGER")
+
+            def _is_kept_both(ev: LedgerEvent) -> bool:
+                return isinstance(ev.detail, dict) and bool(ev.detail.get("kept_both_conflict"))
+
             drop_ids: set[int] = set()
-            used_broker_sales: set[int] = set()
             for gk, members in group_members.items():
                 if gk[0] != "folio":
                     continue
@@ -5036,7 +5184,7 @@ def _replay_core(
                     if ev.account_id in broker_ids
                     and ev.event_type in sale_types
                     and abs(ev.quantity) > ZERO
-                    and not (isinstance(ev.detail, dict) and ev.detail.get("kept_both_conflict"))
+                    and not _is_kept_both(ev)
                 ]
                 folio_sales = [
                     ev
@@ -5044,23 +5192,71 @@ def _replay_core(
                     if ev.account_id == folio_id
                     and ev.event_type in sale_types
                     and abs(ev.quantity) > ZERO
-                    and not (isinstance(ev.detail, dict) and ev.detail.get("kept_both_conflict"))
+                    and not _is_kept_both(ev)
                 ]
-                # One broker sale replaces at most one folio sale and is then used up; rows the
-                # person chose to keep as separate sales ("keep both") are never merged.
+                used_b: set[int] = set()
+                used_f: set[int] = set()
+                # Equal rows pair one-to-one first.
                 for bev in broker_sales:
-                    if bev.id in used_broker_sales:
+                    if bev.id in used_b:
                         continue
                     for fev in folio_sales:
-                        if fev.id in drop_ids:
+                        if fev.id in used_f:
                             continue
                         if (
                             bev.trade_date == fev.trade_date
                             and abs(bev.quantity) == abs(fev.quantity)
                         ):
+                            used_b.add(bev.id)
+                            used_f.add(fev.id)
                             drop_ids.add(fev.id)
-                            used_broker_sales.add(bev.id)
                             break
+                remaining_b = [ev for ev in broker_sales if ev.id not in used_b]
+                remaining_f = [ev for ev in folio_sales if ev.id not in used_f]
+                sale_days = sorted(
+                    {ev.trade_date for ev in remaining_b} & {ev.trade_date for ev in remaining_f}
+                )
+                for sale_day in sale_days:
+                    bs = [ev for ev in remaining_b if ev.trade_date == sale_day]
+                    fs = [ev for ev in remaining_f if ev.trade_date == sale_day]
+                    if not bs or not fs:
+                        continue
+                    total_b = sum((abs(ev.quantity) for ev in bs), ZERO)
+                    total_f = sum((abs(ev.quantity) for ev in fs), ZERO)
+                    if total_b == total_f:
+                        for fev in fs:
+                            used_f.add(fev.id)
+                            drop_ids.add(fev.id)
+                        for bev in bs:
+                            used_b.add(bev.id)
+                        continue
+                    for bev in list(bs):
+                        if bev.id in used_b:
+                            continue
+                        avail = [ev for ev in fs if ev.id not in used_f]
+                        picked = _subset_for_sum(
+                            [(ev.id, abs(ev.quantity)) for ev in avail],
+                            abs(bev.quantity),
+                        )
+                        if picked is not None:
+                            used_b.add(bev.id)
+                            for idx in picked:
+                                fev = avail[idx]
+                                used_f.add(fev.id)
+                                drop_ids.add(fev.id)
+                    for fev in list(fs):
+                        if fev.id in used_f:
+                            continue
+                        avail = [ev for ev in bs if ev.id not in used_b]
+                        picked = _subset_for_sum(
+                            [(ev.id, abs(ev.quantity)) for ev in avail],
+                            abs(fev.quantity),
+                        )
+                        if picked is not None:
+                            used_f.add(fev.id)
+                            drop_ids.add(fev.id)
+                            for idx in picked:
+                                used_b.add(avail[idx].id)
             if drop_ids:
                 events_all = [ev for ev in events_all if ev.id not in drop_ids]
         timeline_dates = sorted(
@@ -8138,7 +8334,7 @@ def compute_reconcile(
                             if folio_covers(acc.external_id, other.external_id):
                                 computed_units += _computed(other.id, inst_id, sn.as_of)
                                 covered_labels.append(format_account_label(other.institution, other.external_id, other.kind))
-                        elif role in ("demat", "broker"):
+                        elif role in ("demat", "broker") and not linked_brokers:
                             computed_units += _computed(other.id, inst_id, sn.as_of)
                             covered_labels.append(format_account_label(other.institution, other.external_id, other.kind))
                     elif exact == 1:
@@ -8182,17 +8378,22 @@ def compute_reconcile(
                         "them apart."
                     )
                 if status == "mismatch" and linked_brokers:
-                    # The statement total decides whether the linked broker's units are the same
-                    # units as the folio's. When it does not say so, keep the units and say so
-                    # honestly instead of calling it a mismatch or match.
-                    status = "can't compare"
-                    note = (f"{note}. " if note else "") + (
-                        f"This folio's statement has {_plain_decimal_text(sn.reported_units)} "
-                        f"units while the folio and its linked broker(s) have "
-                        f"{_plain_decimal_text(computed_units)}. The statement total does not say "
-                        "the linked broker's units are these units, so the units are kept and the "
-                        "records can't be compared."
+                    linked_units_here = sum(
+                        (_computed(bid, inst_id, sn.as_of) for bid in linked_brokers), ZERO
                     )
+                    # Only a surplus no larger than the linked broker's own units can be
+                    # explained by those units being outside the statement; missing units or a
+                    # larger difference stay a real mismatch with its Data Health item.
+                    if ZERO < diff_units <= linked_units_here + Decimal("0.005"):
+                        status = "can't compare"
+                        note = (f"{note}. " if note else "") + (
+                            f"This folio's statement has {_plain_decimal_text(sn.reported_units)} "
+                            f"units while the folio and its linked broker(s) have "
+                            f"{_plain_decimal_text(computed_units)}; the extra "
+                            f"{_plain_decimal_text(diff_units)} units are within what the linked "
+                            "broker holds, so the records can't say whether the statement includes "
+                            "them."
+                        )
                 if status == "mismatch" and diff_units < ZERO and exact > 0:
                     # An import skips a purchase the broker's tradebook already has, so the units
                     # can be counted there instead. The records can't prove it is the same purchase,

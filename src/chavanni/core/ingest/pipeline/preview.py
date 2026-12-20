@@ -434,20 +434,10 @@ def preview_statement(
     if parsed.events:
         # Keep each row's place in its own file for a stable same-day order (issue #138). A parser
         # that already saved the place it read (a tradebook sorted before returning) keeps it.
-        parsed = dataclasses.replace(
-            parsed,
-            events=[
-                dataclasses.replace(
-                    ev,
-                    detail=(
-                        ev.detail
-                        if "_row_index" in ev.detail
-                        else {**ev.detail, "_row_index": idx}
-                    ),
-                )
-                for idx, ev in enumerate(parsed.events)
-            ],
-        )
+        # The detail dict is per-row and mutable; avoid rebuilding every ParsedEvent.
+        for idx, ev in enumerate(parsed.events):
+            if "_row_index" not in ev.detail:
+                ev.detail["_row_index"] = idx
     if parsed.source_kind in (CHAVANNI_CSV_SOURCE, MAPPED_SOURCE):
         parsed = dataclasses.replace(
             parsed,

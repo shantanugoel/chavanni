@@ -777,6 +777,11 @@ class Ledger:
     # The person's chosen fund folio for one broker account and fund (issue #138),
     # (broker account id, instrument id) -> folio account id.
     folio_links: dict[tuple[int, int], int] = field(default_factory=dict)
+    # The person's answer "these are separate units" for a (broker, fund) pair (issue #138).
+    folio_separate: set[tuple[int, int]] = field(default_factory=set)
+    # Stored skipped-conflict purchases from a fund folio that match a live broker purchase row:
+    # (broker ledger event id, folio account id, canonical instrument id).
+    skipped_folio_purchases: tuple[tuple[int, int, int], ...] = ()
     # Live source rows before depository settlement hid matched rows, by id, and the settlement
     # matches (row event id -> RowMatch). Kept as real fields so copies of the ledger that clear
     # `memo` still know which demat a broker's trades settled into.

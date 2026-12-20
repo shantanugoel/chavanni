@@ -191,6 +191,14 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
             for k, v in ledger.folio_links.items()
             if k[0] in accounts and v in accounts
         },
+        folio_separate={
+            (k) for k in ledger.folio_separate if k[0] in accounts
+        },
+        skipped_folio_purchases=tuple(
+            item
+            for item in ledger.skipped_folio_purchases
+            if item[1] in accounts
+        ),
         source_events={
             eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts
         },
@@ -950,6 +958,7 @@ def create_mcp_server(
                                             "stored_folio_account_id": links.stored_folio(
                                                 a.id, iid
                                             ),
+                                            "separate_units": links.folio_separate(a.id, iid),
                                             "blocked": links.folio_choice_blocked(a.id, iid),
                                             "blocked_reason": links.folio_choice_block_reason(
                                                 a.id, iid

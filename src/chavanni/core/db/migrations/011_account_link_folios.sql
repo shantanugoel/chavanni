@@ -9,13 +9,24 @@
 CREATE TABLE account_links_new (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id),
-    target_kind TEXT NOT NULL CHECK (target_kind IN ('demat', 'folio')),
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('demat', 'folio', 'separate')),
     instrument_id INTEGER REFERENCES instruments(id),
     holds_in_account_id INTEGER REFERENCES accounts(id),
     created_at TEXT NOT NULL,
     CHECK (holds_in_account_id IS NULL OR account_id <> holds_in_account_id),
-    CHECK (target_kind = 'folio' OR instrument_id IS NULL),
-    CHECK (target_kind = 'demat' OR (instrument_id IS NOT NULL AND holds_in_account_id IS NOT NULL))
+    CHECK (
+        (target_kind = 'demat' AND instrument_id IS NULL)
+        OR (
+            target_kind = 'folio'
+            AND instrument_id IS NOT NULL
+            AND holds_in_account_id IS NOT NULL
+        )
+        OR (
+            target_kind = 'separate'
+            AND instrument_id IS NOT NULL
+            AND holds_in_account_id IS NULL
+        )
+    )
 ) STRICT;
 
 INSERT INTO account_links_new (account_id, target_kind, instrument_id, holds_in_account_id, created_at)
@@ -28,7 +39,7 @@ ALTER TABLE account_links_new RENAME TO account_links;
 CREATE UNIQUE INDEX idx_account_links_demat
     ON account_links(account_id) WHERE target_kind = 'demat';
 CREATE UNIQUE INDEX idx_account_links_folio
-    ON account_links(account_id, instrument_id) WHERE target_kind = 'folio';
+    ON account_links(account_id, instrument_id) WHERE target_kind IN ('folio', 'separate');
 CREATE INDEX idx_account_links_target ON account_links(holds_in_account_id);
 
 CREATE TRIGGER trg_account_links_account_changed

@@ -17,6 +17,7 @@ import sqlite3
 import threading
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -1132,6 +1133,154 @@ def _isin_link_suggestion_items(
     return out
 
 
+def _folio_scope_ledger(ledger: Ledger, owner_pan: str, instrument_id: int) -> Ledger:
+    """A small ledger for one person and one fund, for trying folio choices."""
+    owner_accounts = {
+        aid: acc for aid, acc in ledger.accounts.items() if acc.owner_pan == owner_pan
+    }
+    account_ids = set(owner_accounts)
+    events = [
+        ev
+        for ev in ledger.events
+        if ev.instrument_id == instrument_id and ev.account_id in account_ids
+    ]
+    snapshots = [
+        sn
+        for sn in ledger.snapshots
+        if sn.instrument_id == instrument_id and sn.account_id in account_ids
+    ]
+    owned_events = {ev.id for ev in ledger.source_events.values() if ev.account_id in account_ids and ev.instrument_id == instrument_id}
+    source_events = {
+        eid: ev for eid, ev in ledger.source_events.items() if eid in owned_events
+    }
+    return replace(
+        ledger,
+        pans={p: info for p, info in ledger.pans.items() if p == owner_pan},
+        accounts=owner_accounts,
+        events=events,
+        snapshots=snapshots,
+        corporate_actions={instrument_id: list(ledger.corporate_actions.get(instrument_id, ()))},
+        import_coverage=[
+            cov for cov in ledger.import_coverage if cov.account_id in account_ids
+        ],
+        statement_account_lists=[
+            row for row in ledger.statement_account_lists if row.account_id in account_ids
+        ],
+        moved_rows={
+            eid: ev
+            for eid, ev in ledger.moved_rows.items()
+            if ev.instrument_id == instrument_id and ev.account_id in account_ids
+        },
+        settlement_remainders={
+            eid: ev
+            for eid, ev in ledger.settlement_remainders.items()
+            if ev.instrument_id == instrument_id and ev.account_id in account_ids
+        },
+        statement_action_records=tuple(
+            rec for rec in ledger.statement_action_records if rec[1] == instrument_id
+        ),
+        account_links={
+            k: v
+            for k, v in ledger.account_links.items()
+            if k in account_ids and (v is None or v in account_ids)
+        },
+        folio_links={
+            k: v
+            for k, v in ledger.folio_links.items()
+            if k[0] in account_ids and v in account_ids
+        },
+        folio_separate={k for k in ledger.folio_separate if k[0] in account_ids},
+        skipped_folio_purchases=tuple(
+            item
+            for item in ledger.skipped_folio_purchases
+            if item[1] in account_ids and item[2] == instrument_id
+        ),
+        source_events=source_events,
+        settlement_matches={
+            eid: match
+            for eid, match in ledger.settlement_matches.items()
+            if (row := ledger.source_events.get(eid)) is None
+            or (row.account_id in account_ids and row.instrument_id == instrument_id)
+        },
+        memo={},
+    )
+
+
+def _folio_choice_outcome(
+    ledger: Ledger,
+    owner_pan: str,
+    instrument_id: int,
+    broker_id: int,
+    folio_id: int | None,
+) -> tuple[object, ...]:
+    """Figures for one fund/person with no choice, or with one trial folio choice."""
+    memo = ledger.memo
+    cache_key = (
+        "_folio_choice_outcome",
+        owner_pan,
+        instrument_id,
+        broker_id,
+        folio_id,
+    )
+    cached = memo.get(cache_key)
+    if cached is not None:
+        return cached
+    scoped = _folio_scope_ledger(ledger, owner_pan, instrument_id)
+    if folio_id is not None:
+        scoped.folio_links[(broker_id, instrument_id)] = folio_id
+    rep = replay_lots(scoped)
+    open_lots = tuple(
+        sorted(
+            (
+                lot.account_id,
+                str(lot.remaining_units),
+                str(lot.remaining_cost),
+                str(lot.remaining_fees),
+                lot.cost_known,
+                lot.acquired_known,
+            )
+            for lot in rep.open_lots
+            if lot.instrument_id == instrument_id and lot.remaining_units > ZERO
+        )
+    )
+    closed = tuple(
+        sorted(
+            (
+                m.sell_event_id,
+                str(m.units),
+                str(m.cost_amount),
+                str(m.allocated_acq_fees),
+                str(m.sale_amount),
+                str(m.allocated_sell_fees),
+                str(m.stt),
+                m.cost_known,
+                m.acquired_known,
+                m.acq_date.isoformat(),
+            )
+            for m in rep.closed_matches
+            if m.instrument_id == instrument_id
+        )
+    )
+    reconcile = tuple(
+        sorted(
+            (
+                row.account_id,
+                row.as_of.isoformat(),
+                row.status,
+                str(row.reported_units),
+                str(row.computed_units),
+                str(row.diff_units),
+                str(row.note or ""),
+            )
+            for row in compute_reconcile(scoped, pan=owner_pan)
+            if row.instrument_id == instrument_id
+        )
+    )
+    outcome = (open_lots, closed, reconcile)
+    memo[cache_key] = outcome
+    return outcome
+
+
 def build_data_health(
     ledger: Ledger,
     conn: sqlite3.Connection,
@@ -1607,185 +1756,34 @@ def build_data_health(
             )
 
         # Open question for a broker account and a fund folio of the same person when the
-        # choice is open (issue #138). Nothing is linked until the person chooses a folio in
-        # Settings; the figures stay as without a link (what main gives) until then.
+        # choice is open (issue #138). Ask only when choosing one of the possible folios would
+        # change units, gains or Reconcile; replay just this person and fund (cached on the
+        # ledger). Demat data showing the fund blocks every choice, so no question is asked.
         from chavanni.core.account_labels import account_label as _account_label
         from chavanni.core.ledger.account_links import account_links, account_role
-        from chavanni.core.ledger.settlement import DEPOSITORY_ACCOUNT_KINDS
 
         links_now = account_links(ledger)
-        sale_events = {ev.id: ev for ev in ledger.events}
         live_accounts = [a for a in ledger.accounts.values() if _live_account(a)]
-        account_by_identity = {
-            (
-                a.owner_pan,
-                a.kind,
-                (a.institution or ""),
-                (a.external_id or ""),
-            ): a.id
-            for a in live_accounts
-        }
-        resolution = ledger.link_resolution or ledger.memo.get("_link_resolution")
-
-        def _canon_inst(iid: int) -> int:
-            if resolution is not None:
-                try:
-                    return int(resolution.survivor(int(iid)))
-                except Exception:
-                    pass
-            return int(iid)
-
-        # Skipped same-trade purchases stored at import: a plain query over the stored rows,
-        # never re-reading statement files.
-        skipped_pairs: set[tuple[int, int]] = set()
-        try:
-            sc_rows = conn.execute(
-                """
-                SELECT sc.pan, sc.account_kind, sc.account_institution,
-                       sc.account_external_id, le.account_id, le.instrument_id
-                FROM skipped_conflicts sc
-                JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
-                JOIN ledger_events le ON le.origin = sc.ledger_origin
-                WHERE sc.ledger_origin IS NOT NULL AND le.event_type = 'BUY'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                """
-            ).fetchall()
-        except Exception:
-            sc_rows = []
-        for row in sc_rows:
-            incoming_id = account_by_identity.get(
-                (
-                    str(row["pan"] or ""),
-                    str(row["account_kind"] or ""),
-                    str(row["account_institution"] or ""),
-                    str(row["account_external_id"] or ""),
-                )
-            )
-            ledger_acc_id = int(row["account_id"])
-            if incoming_id is None or incoming_id == ledger_acc_id:
-                continue
-            in_acc = ledger.accounts.get(incoming_id)
-            le_acc = ledger.accounts.get(ledger_acc_id)
-            if in_acc is None or le_acc is None:
-                continue
-            in_role = account_role(in_acc)
-            le_role = account_role(le_acc)
-            if not in_acc.owner_pan or in_acc.owner_pan != le_acc.owner_pan:
-                continue
-            if not (
-                (in_role == "broker" and le_role in ("numbered_folio", "unnumbered_folio"))
-                or (le_role == "broker" and in_role in ("numbered_folio", "unnumbered_folio"))
-            ):
-                continue
-            broker_id = incoming_id if in_role == "broker" else ledger_acc_id
-            skipped_pairs.add((broker_id, _canon_inst(int(row["instrument_id"]))))
-
-        # Live activity per active account and fund.
-        activity: dict[tuple[int, int], str] = {}
-        open_units: dict[tuple[int, int], Decimal] = defaultdict(lambda: ZERO)
-        for lot in rep.open_lots:
-            if lot.remaining_units > ZERO:
-                open_units[(lot.account_id, lot.instrument_id)] += lot.remaining_units
-        for ev in ledger.events:
-            if ev.event_type == "REVERSAL" or abs(ev.quantity) <= ZERO:
-                continue
-            acc = ledger.accounts.get(ev.account_id)
-            if acc is None or not _live_account(acc):
-                continue
-            if acc.kind not in DEPOSITORY_ACCOUNT_KINDS and account_role(acc) not in (
-                "numbered_folio",
-                "unnumbered_folio",
-            ):
-                continue
-            key = (acc.id, ev.instrument_id)
-            if ev.event_type in ("SELL", "REDEMPTION", "SWITCH_OUT", "SWITCH_OUT_MERGER"):
-                activity[key] = "sold"
-            elif key not in activity:
-                activity[key] = "held"
-        for snap in ledger.snapshots:
-            if abs(snap.reported_units) <= ZERO:
-                continue
-            acc = ledger.accounts.get(snap.account_id)
-            if acc is None or not _live_account(acc):
-                continue
-            key = (acc.id, snap.instrument_id)
-            if key not in activity:
-                activity[key] = "held"
-
-        unmatched_sales: dict[tuple[int, int], list[object]] = defaultdict(list)
-        for ud in rep.unmatched_disposals:
-            acc = ledger.accounts.get(ud.account_id)
-            if acc is None or not _live_account(acc):
-                continue
-            if pan and acc.owner_pan != pan:
-                continue
+        broker_funds: dict[int, set[int]] = defaultdict(set)
+        for acc in live_accounts:
             if account_role(acc) != "broker" or not acc.owner_pan:
                 continue
-            inst = ledger.instruments.get(ud.instrument_id)
-            if (
-                inst is None
-                or inst.effective_kind != "mutual_fund"
-                or not inst.matches_bucket(bucket)
-            ):
-                continue
-            unmatched_sales[(acc.id, ud.instrument_id)].append(ud)
-
-        # Candidate brokers: those with a sale without purchase, a purchase skipped as the same
-        # trade, or open units that the same fund's folio also holds (same units counted twice).
-        candidate_brokers: set[int] = set()
-        for (broker_id, inst_id) in list(unmatched_sales) + list(skipped_pairs):
-            acc = ledger.accounts.get(broker_id)
-            if acc is None or not _live_account(acc) or account_role(acc) != "broker":
-                continue
-            inst = ledger.instruments.get(inst_id)
-            if inst is None or inst.effective_kind != "mutual_fund" or not inst.matches_bucket(bucket):
-                continue
             if pan and acc.owner_pan != pan:
                 continue
-            candidate_brokers.add(broker_id)
-        for (aid, inst_id), units in open_units.items():
-            if units <= ZERO:
-                continue
-            acc = ledger.accounts.get(aid)
-            if acc is None or not _live_account(acc) or account_role(acc) != "broker":
-                continue
-            inst = ledger.instruments.get(inst_id)
-            if inst is None or inst.effective_kind != "mutual_fund" or not inst.matches_bucket(bucket):
-                continue
-            if pan and acc.owner_pan != pan:
-                continue
-            owner = acc.owner_pan
-            if any(
-                f_id != aid
-                and _live_account(f_acc)
-                and f_acc.owner_pan == owner
-                and account_role(f_acc) in ("numbered_folio", "unnumbered_folio")
-                and open_units.get((f_id, inst_id), ZERO) > ZERO
-                for f_id, f_acc in ledger.accounts.items()
-            ):
-                candidate_brokers.add(aid)
+            for ev in ledger.events:
+                if ev.account_id == acc.id and ev.event_type != "REVERSAL":
+                    broker_funds[acc.id].add(ev.instrument_id)
+            for snap in ledger.snapshots:
+                if snap.account_id == acc.id:
+                    broker_funds[acc.id].add(snap.instrument_id)
 
         asked: set[tuple[int, int, int]] = set()
-        for broker_id in sorted(candidate_brokers):
+        for broker_id in sorted(broker_funds):
             acc = ledger.accounts[broker_id]
             owner_pan = acc.owner_pan
             if not owner_pan:
                 continue
-            broker_activity = [
-                iid for (aid, iid), _state in activity.items() if aid == broker_id
-            ]
-            for instrument_id in sorted(set(broker_activity) | {
-                iid for (bid, iid) in skipped_pairs if bid == broker_id
-            } | {
-                iid for (bid, iid) in unmatched_sales if bid == broker_id
-            }):
-                if (owner_pan, instrument_id, broker_id) in asked:
-                    continue
-                if (broker_id, instrument_id) in ledger.folio_links:
-                    continue
+            for instrument_id in sorted(broker_funds[broker_id]):
                 inst = ledger.instruments.get(instrument_id)
                 if (
                     inst is None
@@ -1793,76 +1791,54 @@ def build_data_health(
                     or not inst.matches_bucket(bucket)
                 ):
                     continue
-                folio_accounts = [
-                    a
-                    for a in live_accounts
-                    if a.owner_pan == owner_pan
-                    and account_role(a) in ("numbered_folio", "unnumbered_folio")
-                    and (
-                        (a.id, instrument_id) in activity
-                        or any(
-                            snap.account_id == a.id and snap.instrument_id == instrument_id
-                            for snap in ledger.snapshots
-                        )
-                    )
-                ]
-                if not folio_accounts:
+                if links_now.folio_choice_stored(broker_id, instrument_id):
                     continue
-                disposals = unmatched_sales.get((broker_id, instrument_id), [])
-                skipped = (broker_id, instrument_id) in skipped_pairs
-                overlap = (
-                    open_units.get((broker_id, instrument_id), ZERO) > ZERO
-                    and any(
-                        open_units.get((f.id, instrument_id), ZERO) > ZERO
-                        for f in folio_accounts
-                    )
+                if links_now.demat_has_fund(owner_pan, instrument_id):
+                    continue
+                folios = list(links_now.holder_folios_for_instrument(broker_id, instrument_id))
+                if not folios:
+                    continue
+                if (owner_pan, instrument_id, broker_id) in asked:
+                    continue
+                baseline = _folio_choice_outcome(
+                    ledger, owner_pan, instrument_id, broker_id, None
                 )
-                if not (disposals or skipped or overlap):
+                changes = False
+                for folio_id in folios:
+                    if (
+                        _folio_choice_outcome(
+                            ledger, owner_pan, instrument_id, broker_id, folio_id
+                        )
+                        != baseline
+                    ):
+                        changes = True
+                        break
+                if not changes:
                     continue
                 asked.add((owner_pan, instrument_id, broker_id))
-                folio_accounts.sort(key=lambda a: (a.kind, a.institution, a.external_id, a.id))
+                folios.sort(
+                    key=lambda aid: (
+                        ledger.accounts[aid].kind,
+                        ledger.accounts[aid].institution,
+                        ledger.accounts[aid].external_id,
+                        aid,
+                    )
+                )
                 folio_label = ", ".join(
-                    _account_label(a.institution, a.external_id, a.kind)
-                    for a in folio_accounts
+                    _account_label(
+                        ledger.accounts[fid].institution,
+                        ledger.accounts[fid].external_id,
+                        ledger.accounts[fid].kind,
+                    )
+                    for fid in folios
                 )
                 broker_label = _account_label(acc.institution, acc.external_id, acc.kind)
                 person_key = _pan_id_for(ledger, owner_pan) or _people_key(ledger, [owner_pan])
-                sale_parts = [
-                    f"{ud.date.isoformat()}: {ud.units.normalize():f} units"
-                    for ud in sorted(disposals, key=lambda u: (u.date, u.event_id))
-                ]
-                reasons: list[str] = []
-                if sale_parts:
-                    reasons.append(
-                        "The sale"
-                        + ("s" if len(sale_parts) > 1 else "")
-                        + f" of {'; '.join(sale_parts)} in {broker_label} has no purchase in that "
-                        "account and may belong to the folio's units."
-                    )
-                if skipped:
-                    reasons.append(
-                        "A purchase of this fund was skipped as the same trade between "
-                        f"{broker_label} and a fund folio."
-                    )
-                if overlap:
-                    reasons.append(
-                        f"{broker_label} and the fund folio(s) both hold units of this fund; the "
-                        "same units may be counted in both."
-                    )
-                detail_bits: list[str] = []
-                if sale_parts:
-                    detail_bits.append("; ".join(sale_parts))
-                if skipped:
-                    detail_bits.append("same purchase skipped as the same trade")
-                if overlap:
-                    detail_bits.append("both hold units")
-                detail_bits.append(f"fund folios: {folio_label}")
                 explanation = (
-                    f"Nothing is linked for {inst.name} until you choose one of its fund folios "
-                    f"({folio_label}) for {broker_label} in Settings. Until then the figures are "
-                    "unchanged from without a link. "
-                    + " ".join(reasons)
-                    + " Choose one of these folios in Settings if they are the same units."
+                    f"Nothing is linked for {inst.name} between {broker_label} and the fund "
+                    f"folio(s) {folio_label} until you choose one in Settings or answer that "
+                    "these are separate units. Without a choice the figures stay as they are "
+                    "now. Choosing a folio could change units, gains or statement reconciliation."
                 )
                 items.append(
                     _item(
@@ -1874,12 +1850,15 @@ def build_data_health(
                         subject=inst.name,
                         subject_kind="instrument",
                         instrument_id=instrument_id,
-                        count=max(1, len(disposals)),
+                        count=1,
                         value=None,
                         explanation=explanation,
-                        detail=f"{broker_label}; " + "; ".join(detail_bits),
+                        detail=f"{broker_label}; fund folios: {folio_label}",
                         account_label=broker_label,
-                        link_path=f"/settings?tab=family&account={broker_id}",
+                        link_path=(
+                            f"/settings?tab=family&account={broker_id}"
+                            f"&instrument={instrument_id}"
+                        ),
                         link_label="Choose a fund folio",
                     )
                 )
@@ -1911,7 +1890,11 @@ def build_data_health(
             person_key = _pan_id_for(ledger, acc.owner_pan) or _people_key(
                 ledger, [acc.owner_pan]
             )
-            tag = "(blocked by demat data)" if "demat" in reason else "(blocked by a purchase the folio doesn't have)"
+            tag = (
+                "(blocked by demat data)"
+                if "demat" in reason
+                else "(blocked by a purchase the folio doesn't have)"
+            )
             items.append(
                 _item(
                     key=f"folio_choice_blocked:{person_key}:{instrument_id}:{broker_id}",
@@ -1931,7 +1914,10 @@ def build_data_health(
                     ),
                     detail=f"{broker_label} -> {folio_label} {tag}",
                     account_label=broker_label,
-                    link_path=f"/settings?tab=family&account={broker_id}",
+                    link_path=(
+                        f"/settings?tab=family&account={broker_id}"
+                        f"&instrument={instrument_id}"
+                    ),
                     link_label="Change the fund folio",
                 )
             )
