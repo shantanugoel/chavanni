@@ -73,6 +73,56 @@ _MARKET_RE = re.compile(
 _SALE_RE = re.compile(r"\b(sale|sell|pay[\s\-]*(?:in|out))\b", re.IGNORECASE)
 # `-`, `_` and whitespace are equal separators in depository narrations.
 _SEPARATOR_RE = re.compile(r"[\s_-]+")
+# CDSL short codes (see docs/tax-rules.md#depository-short-codes). Each code is anchored at the
+# start of the narration as a whole code; a following word character or a name-like tail never
+# matches. `-`, `:`, `_` and a space are accepted between the two parts. A space-separated form
+# and the single-part MDR/MCR codes only accept a reference-like tail (punctuation, or a token
+# with a digit or `:`/`=`), so ordinary words such as "on credit" or "MDR Pharma" are never codes.
+_CODE_RE = re.compile(r"^(ON|EP|OF)([-:_]|\s+)(DR|CR)(?![A-Za-z0-9])", re.IGNORECASE)
+_SINGLE_CODE_RE = re.compile(r"^(MDR|MCR)(?![A-Za-z0-9])", re.IGNORECASE)
+_REF_PUNCTUATION = frozenset("([{,:;=/#-*")
+
+
+def _code_tail_ok(rest: str, *, strict: bool) -> bool:
+    if not rest:
+        return True
+    if rest[0].isalnum() or rest[0] == "_":
+        return False
+    if not strict:
+        return True
+    tail = rest.strip()
+    if not tail:
+        return True
+    if tail[0] in _REF_PUNCTUATION:
+        return True
+    first = tail.split()[0]
+    return any(ch.isdigit() or ch in ":=/=" for ch in first)
+
+
+def _code_narration(text: str) -> tuple[str, bool] | None:
+    """`(kind, is_sale)` for a CDSL short code narration, or None.
+
+    The code must be at the start of the narration and whole. `ON-DR`, `EP-DR` and `MDR` are
+    market sales; `ON-CR` and `MCR` are market purchases; `OF-DR` and `OF-CR` are off-market
+    transfers. Source and evidence: docs/tax-rules.md#depository-short-codes.
+    """
+    raw = text.strip()
+    m = _CODE_RE.match(raw)
+    if m is not None:
+        prefix, sep, side = m.group(1).upper(), m.group(2), m.group(3).upper()
+        if prefix == "EP" and side != "DR":
+            return None
+        if not _code_tail_ok(raw[m.end():], strict=sep.isspace()):
+            return None
+        if prefix == "OF":
+            return KIND_OFF_MARKET, False
+        return KIND_MARKET, side == "DR"
+    m = _SINGLE_CODE_RE.match(raw)
+    if m is not None:
+        if not _code_tail_ok(raw[m.end():], strict=True):
+            return None
+        return KIND_MARKET, m.group(1).upper() == "MDR"
+    return None
 
 
 def _normalize_narration(text: str) -> str:
@@ -94,6 +144,9 @@ def classify_narration(detail: Mapping[str, Any]) -> str:
     text = narration_of(detail)
     if not text:
         return KIND_UNKNOWN
+    code = _code_narration(text)
+    if code is not None:
+        return code[0]
     norm = _normalize_narration(text)
     if _OFF_MARKET_RE.search(norm):
         return KIND_OFF_MARKET
@@ -117,9 +170,15 @@ def _narration_says_market_sale(detail: Mapping[str, Any]) -> bool:
     """A depository row's narration says it was a sale on the exchange (any event type)."""
     if not detail.get(DEPOSITORY_TXN_KEY):
         return False
+    text = narration_of(detail)
+    if not text:
+        return False
+    code = _code_narration(text)
+    if code is not None:
+        return code[0] == KIND_MARKET and code[1]
     if classify_narration(detail) != KIND_MARKET:
         return False
-    return bool(_SALE_RE.search(_normalize_narration(narration_of(detail))))
+    return bool(_SALE_RE.search(_normalize_narration(text)))
 
 
 # --------------------------------------------------------------------------------------
