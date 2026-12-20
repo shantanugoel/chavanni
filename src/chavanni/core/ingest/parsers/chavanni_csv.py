@@ -17,6 +17,7 @@ from chavanni.core.ingest.accounts import (
     account_key,
     manual_account_identity,
 )
+from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import (
     MAX_FIELD_CHARS,
     IngestionError,
@@ -194,6 +195,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         inst_kind = (row.get("kind") or "equity").lower()
         if inst_kind not in ALLOWED_KINDS:
             raise IngestionError(f"Chavanni CSV line {row_num}: unsupported asset kind '{inst_kind}'.")
+        inst_kind = kind_for_isin(inst_kind, row.get("isin"))
         if inst_kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
             raise IngestionError(
                 f"Chavanni CSV line {row_num}: EPF and PPF accounts don't support transfers. "

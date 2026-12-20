@@ -27,6 +27,7 @@ from chavanni.core.analytics.returns import (
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.accounts import normalize_account_name
+from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
@@ -1180,6 +1181,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     kind = body.kind.strip().lower()
     if kind not in _ALLOWED_MANUAL_KINDS:
         raise HTTPException(status_code=400, detail=f"Unsupported instrument kind '{body.kind}'.")
+    kind = kind_for_isin(kind, clean_isin(body.isin) if body.isin else None)
     ev_type = body.event_type.strip().upper()
     if ev_type not in _ALLOWED_MANUAL_EVENTS:
         raise HTTPException(status_code=400, detail=f"Unsupported event_type '{body.event_type}'.")

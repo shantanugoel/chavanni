@@ -117,7 +117,7 @@ class Book:
         if isin is None:
             self._isn += 1
             prefix = "INF" if kind in ("mutual_fund", "etf") else "INE"
-            isin = f"{prefix}{self._isn:04d}A01010"
+            isin = f"{prefix}{self._isn:04d}01010"
         self.instruments[iid] = Instrument(
             id=iid,
             kind=kind,

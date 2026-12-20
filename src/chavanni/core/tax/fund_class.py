@@ -35,7 +35,6 @@ from datetime import date
 from functools import lru_cache
 
 from chavanni.core.ledger.disclosure_rows import valid_isin
-from chavanni.core.sgb import tranche_for_isin
 from chavanni.core.tax.rules import SPECIFIED_FUND_NEW_DEFINITION_FROM
 
 EQUITY_ORIENTED = "equity_oriented"
@@ -785,17 +784,15 @@ def requires_manual_tax(kind: str | None, isin: str | None) -> bool:
     """Whether a sale of this asset has no checked tax rule and is listed "work this out by hand".
 
     One place decides this for every entry path and for already stored rows: a custom asset, or an
-    instrument whose Indian ISIN says it is not an equity share, rights entitlement, REIT/InvIT
-    unit, fund (INF...) or Sovereign Gold Bond. Foreign ISINs and instruments with no ISIN keep
-    their own class.
+    instrument whose ISIN says it is not an Indian equity share, rights entitlement, REIT/InvIT
+    unit, fund (INF...) or Sovereign Gold Bond. Foreign shares aren't traded on an Indian exchange,
+    so s.111A/112A never fit them. An instrument with no ISIN keeps its own class.
     """
     k = str(kind or "").strip().lower()
     if k == "custom":
         return True
     code = valid_isin(isin)
-    if code is None or not code.startswith("IN") or code.startswith("INF"):
-        return False
-    if k == "sgb" or tranche_for_isin(code) is not None:
+    if code is None or code.startswith("INF") or k == "sgb":
         return False
     return not (code.startswith(_COMPANY_PREFIXES) and code[7:9] in _SHARE_TAX_TYPES)
 

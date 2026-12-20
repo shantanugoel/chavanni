@@ -101,7 +101,7 @@ class Book:
             inst = int(
                 self.conn.execute(
                     "INSERT INTO instruments (kind, isin, name) VALUES (?, ?, ?)",
-                    (kind, f"INE{next(_dedup):04d}A01010", name),
+                    (kind, f"INE{next(_dedup):04d}01010", name),
                 ).lastrowid
             )
             self.conn.execute(

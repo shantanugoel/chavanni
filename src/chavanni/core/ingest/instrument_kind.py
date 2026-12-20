@@ -11,6 +11,13 @@ from chavanni.core.sgb import tranche_for_isin
 _SGB_NAME_RE = re.compile(r"^\s*(?:sgb|sovereign\s+gold\s+bond)\b", re.IGNORECASE)
 
 
+def kind_for_isin(kind: str, isin: str | None) -> str:
+    """The kind a person or their file gave, corrected to `sgb` when the ISIN is a gold bond's."""
+    if kind in ("equity", "etf", "mutual_fund", "custom") and tranche_for_isin(isin) is not None:
+        return "sgb"
+    return kind
+
+
 def sgb_instrument(
     isin: str | None,
     name: str | None,
@@ -114,4 +121,4 @@ def instrument_kind_for_row(
     return ("etf" if etf else "equity"), None
 
 
-__all__ = ["instrument_kind_for_row", "sgb_instrument"]
+__all__ = ["instrument_kind_for_row", "kind_for_isin", "sgb_instrument"]
