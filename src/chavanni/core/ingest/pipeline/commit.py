@@ -582,12 +582,7 @@ def _import_transaction(
         "SELECT id, status, summary FROM import_files WHERE sha256 = ? AND parser_version = ?",
         (preview.file_sha256, preview.parser_version),
     ).fetchone()
-    if (
-        existing_imp is not None
-        and existing_imp["status"] == "committed"
-        and not force_reparse
-        and preview.already_imported
-    ):
+    if existing_imp is not None and existing_imp["status"] == "committed" and not force_reparse:
         return _RunOutcome(
             result=ImportResult(
                 import_file_id=int(existing_imp["id"]),

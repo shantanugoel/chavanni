@@ -199,7 +199,6 @@ def _provident_calculator(
     )
     row_balance = D("0")
     offset = D("0")
-    unexplained = D("0")
     invested = D("0")
     known = True
     for _order, event_type, _day, amount in ordered:
@@ -209,23 +208,21 @@ def _provident_calculator(
             if known:
                 invested += a
         elif event_type == "INTEREST":
-            # Interest raises the balance; for invested it can explain a higher stated balance.
             row_balance += a
-            if unexplained > 0:
-                unexplained = max(D("0"), unexplained - a)
         elif event_type == "WITHDRAWAL":
             before = row_balance + offset
+            effective = a
             if a > 0:
-                if unexplained != 0 or a > before:
+                if a > before:
                     known = False
-                elif known:
+                    effective = max(D("0"), before)
+                elif known and before > 0:
                     invested = max(D("0"), invested - invested * a / before)
-            row_balance -= a
+            row_balance -= effective
         elif event_type == "VALUATION":
             offset = a - row_balance
-            unexplained = offset
-    if unexplained != 0:
-        known = False
+            if offset != 0:
+                known = False
     return row_balance + offset, (invested if known else None)
 
 

@@ -1040,6 +1040,14 @@ def edit_event(
     ev_type = (event_type if event_type is not None else stored_event_type).strip().upper()
     if ev_type not in ALLOWED_EDIT_EVENT_TYPES:
         raise ValueError(f"Unsupported event_type '{event_type}'.")
+    edit_instrument_kind = str(row["instrument_kind"] or "").lower()
+    if ev_type == "VALUATION" and edit_instrument_kind not in ("epf", "ppf", "custom"):
+        raise ValueError("VALUATION is only for EPF, PPF and custom assets.")
+    if edit_instrument_kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
+        raise ValueError(
+            "EPF and PPF accounts don't support transfers. Enter a WITHDRAWAL or an "
+            "OPENING_LOT balance instead."
+        )
     type_changed = ev_type != stored_event_type
 
     if trade_date is not None:

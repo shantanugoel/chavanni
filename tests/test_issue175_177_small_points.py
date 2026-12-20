@@ -27,7 +27,7 @@ from chavanni.core.feeds.amfi import parse_nav_all, sync_amfi_nav
 from chavanni.core.feeds.nse_bhavcopy import parse_bhavcopy_csv, sync_nse_bhavcopy
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.jobs import run_job
-from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.mutations import remove_instrument_events
 from chavanni.core.tax.gains import realized_gains
 from chavanni.core.tax.rules import rules_for
@@ -62,7 +62,9 @@ def _env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
 # ----------------------------------------------------------------------------------------------
 
 
-def test_manual_form_server_accepts_stated_balance_withdrawal_and_transfers(tmp_path: Path) -> None:
+def test_manual_form_server_accepts_stated_balance_withdrawal_and_refuses_provident_transfers(
+    tmp_path: Path,
+) -> None:
     cfg, conn = ig.setup(tmp_path)
     with ig.client_for(cfg, conn) as client:
         base = {
@@ -80,8 +82,6 @@ def test_manual_form_server_accepts_stated_balance_withdrawal_and_transfers(tmp_
             ("custom", "VALUATION", "100000"),
             ("epf", "WITHDRAWAL", "500"),
             ("ppf", "WITHDRAWAL", "500"),
-            ("epf", "TRANSFER_IN", "500"),
-            ("ppf", "TRANSFER_OUT", "500"),
             ("equity", "TRANSFER_IN", "500"),
         ):
             body = {
@@ -97,6 +97,23 @@ def test_manual_form_server_accepts_stated_balance_withdrawal_and_transfers(tmp_
                 body["price"] = "1"
             r = client.post("/api/manual-events", json=body, headers=ORIGIN)
             assert r.status_code == 200, (kind, ev_type, r.text)
+        for kind, ev_type in (("epf", "TRANSFER_IN"), ("ppf", "TRANSFER_OUT")):
+            r = client.post(
+                "/api/manual-events",
+                json={
+                    **base,
+                    "kind": kind,
+                    "name": f"{kind} transfer",
+                    "event_type": ev_type,
+                    "trade_date": "2024-04-10",
+                    "quantity": "500",
+                    "amount": "500",
+                },
+                headers=ORIGIN,
+            )
+            assert r.status_code == 400
+            detail = r.json()["detail"]
+            assert "WITHDRAWAL" in detail and "OPENING_LOT" in detail
         bad = client.post(
             "/api/manual-events",
             json={
@@ -114,19 +131,32 @@ def test_manual_form_server_accepts_stated_balance_withdrawal_and_transfers(tmp_
     conn.close()
 
 
-def test_event_edit_accepts_valuation_type(tmp_path: Path) -> None:
+def test_chavanni_csv_refuses_provident_transfer_with_plain_message(tmp_path: Path) -> None:
+    cfg, conn = ig.setup(tmp_path)
+    raw = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+        f"ACC-1,{PAN},epf,,,EPF,TRANSFER_IN,2025-04-10,500,1,500,0\n"
+    ).encode()
+    with pytest.raises(ValueError) as excinfo:
+        preview_import(conn, raw, "epf.csv")
+    text = str(excinfo.value)
+    assert "WITHDRAWAL" in text and "OPENING_LOT" in text
+    conn.close()
+
+
+def test_event_edit_accepts_valuation_for_ppf_and_refuses_it_for_a_share(tmp_path: Path) -> None:
     cfg, conn = ig.setup(tmp_path)
     with write_tx(conn):
         conn.execute(
             "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Me', 1, '2026-01-01')",
             (PAN,),
         )
-        acc = conn.execute(
+        ppf_acc = conn.execute(
             "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
             "VALUES ('fixed_income', 'EPFO', 'P1', ?, '2026-01-01')",
             (PAN,),
         ).lastrowid
-        inst = conn.execute(
+        ppf = conn.execute(
             "INSERT INTO instruments (kind, name) VALUES ('ppf', 'PPF')"
         ).lastrowid
         ev = conn.execute(
@@ -134,11 +164,34 @@ def test_event_edit_accepts_valuation_type(tmp_path: Path) -> None:
             "quantity, price, amount, fees, source_kind, dedup_key, detail, created_at) "
             "VALUES ('VALUATION', ?, ?, '2025-03-31', '1', '1000', '1000', '0', 'manual', "
             "'v1', '{}', '2026-01-01')",
-            (acc, inst),
+            (ppf_acc, ppf),
+        ).lastrowid
+        share_acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('demat', 'Broker', 'D1', ?, '2026-01-01')",
+            (PAN,),
+        ).lastrowid
+        share = conn.execute(
+            "INSERT INTO instruments (kind, isin, name) VALUES ('equity', 'INE002A01018', 'Reliance')"
+        ).lastrowid
+        buy = conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, "
+            "quantity, price, amount, fees, source_kind, dedup_key, detail, created_at) "
+            "VALUES ('BUY', ?, ?, '2025-04-10', '10', '100', '1000', '0', 'manual', "
+            "'b1', '{}', '2026-01-01')",
+            (share_acc, share),
         ).lastrowid
     with ig.client_for(cfg, conn) as client:
         r = client.patch(f"/api/events/{ev}", json={"amount": "1500"}, headers=ORIGIN)
         assert r.status_code == 200, r.text
+        r2 = client.patch(
+            f"/api/events/{buy}", json={"event_type": "VALUATION"}, headers=ORIGIN
+        )
+        assert r2.status_code == 400
+        assert "VALUATION" in r2.json()["detail"]
+        # The share is still held; it did not disappear through an edit.
+        holdings = client.get("/api/holdings").json()
+        assert any(h["instrument_id"] == share and D(h["units"]) == D("10") for h in holdings)
     conn.close()
 
 
@@ -221,7 +274,9 @@ def test_withdrawal_larger_than_balance_warns_even_when_holding_is_gone(
 # ----------------------------------------------------------------------------------------------
 
 
-def test_removed_holding_without_ignore_comes_back_on_reimport(tmp_path: Path) -> None:
+def test_removed_holding_reimport_says_already_imported_with_get_back_message(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
     cfg, conn = ig.setup(tmp_path)
     raw = (
         "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
@@ -234,23 +289,17 @@ def test_removed_holding_without_ignore_comes_back_on_reimport(tmp_path: Path) -
     )
     inst = int(conn.execute("SELECT id FROM instruments WHERE isin = 'INE002A01018'").fetchone()["id"])
     remove_instrument_events(conn, inst, ignore_future_imports=False)
-    assert int(
-        conn.execute(
-            "SELECT COUNT(*) FROM ledger_events le WHERE le.event_type != 'REVERSAL' "
-            "AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' "
-            "AND r.related_event_id = le.id)"
-        ).fetchone()[0]
-    ) == 0
     prev2 = preview_import(conn, raw, "hold.csv")
-    assert prev2.duplicate_count == 0 and prev2.new_count == 1
-    res2 = commit_import(
-        conn, cfg, prev2, raw,
-        pan_confirmations={u.account_key: PAN for u in prev2.unconfirmed_accounts},
-    )
-    assert res2.inserted_events == 1
-    ledger = load_ledger(conn, as_of=TODAY)
-    lots = [lot for lot in replay_lots(ledger).open_lots if lot.instrument_id == inst]
-    assert sum(lot.remaining_units for lot in lots) == D("1")
+    # Main's behaviour for this point: the same file is still already imported.
+    assert prev2.already_imported is True
+    path = tmp_path / "hold.csv"
+    path.write_bytes(raw)
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
+    cli_main(["import", str(path), "--pan", PAN])
+    out = capsys.readouterr().out
+    assert "already imported" in out.lower()
+    assert "Remove holding" in out and "Import history" in out and "by hand" in out
     conn.close()
 
 
@@ -278,16 +327,47 @@ def test_sync_nav_with_html_or_no_rows_is_recorded_failed(tmp_path: Path, monkey
     conn.close()
 
 
-def test_nav_future_date_and_exponent_are_not_stored(tmp_path: Path) -> None:
+def _seed_held_instrument(conn, *, isin: str, kind: str, name: str) -> None:
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Me', 1, '2026-01-01')",
+            (PAN,),
+        )
+        acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('demat', 'Broker', 'D1', ?, '2026-01-01')",
+            (PAN,),
+        ).lastrowid
+        inst = conn.execute(
+            "INSERT INTO instruments (kind, isin, name) VALUES (?, ?, ?)", (kind, isin, name)
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, "
+            "quantity, price, amount, fees, source_kind, dedup_key, detail, created_at) "
+            "VALUES ('BUY', ?, ?, '2025-04-10', '10', '100', '1000', '0', 'manual', "
+            "'buy1', '{}', '2026-01-01')",
+            (acc, inst),
+        )
+
+
+def test_nav_future_date_row_is_skipped_and_counted_not_whole_file(tmp_path: Path) -> None:
     cfg, conn = ig.setup(tmp_path)
-    future_nav = (
+    _seed_held_instrument(
+        conn, isin="INF879O01027", kind="mutual_fund",
+        name="Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+    )
+    nav = (
         "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)\n"
         "PPFAS Mutual Fund\n"
-        "122639;INF879O01027;-;Parag Parikh Flexi Cap Fund - Direct Plan - Growth;85.1234;18-Dec-2027\n"
+        "122639;INF879O01027;-;Parag Parikh Flexi Cap Fund - Direct Plan - Growth;85.1234;15-Dec-2026\n"
+        "122640;INF879O01028;-;Future Fund - Direct Plan - Growth;99.0000;18-Dec-2027\n"
     )
-    with pytest.raises(ValueError):
-        sync_amfi_nav(conn, raw_text=future_nav)
-    assert conn.execute("SELECT COUNT(*) FROM prices").fetchone()[0] == 0
+    res = sync_amfi_nav(conn, raw_text=nav)
+    assert res["future_dated_rows_skipped"] == 1
+    rows = conn.execute(
+        "SELECT as_of, price FROM prices WHERE source = 'amfi_nav' ORDER BY as_of"
+    ).fetchall()
+    assert [(r["as_of"], D(r["price"])) for r in rows] == [("2026-12-15", D("85.1234"))]
     exponent_nav = (
         "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)\n"
         "PPFAS Mutual Fund\n"
@@ -299,13 +379,15 @@ def test_nav_future_date_and_exponent_are_not_stored(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_bhavcopy_future_date_and_exponent_are_not_stored(tmp_path: Path) -> None:
+def test_bhavcopy_future_date_row_is_skipped_and_counted_not_whole_file(tmp_path: Path) -> None:
     cfg, conn = ig.setup(tmp_path)
+    _seed_held_instrument(conn, isin="INE040A01034", kind="equity", name="HDFC Bank Ltd")
     header = (
         "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric\n"
     )
-    future = (
+    both = (
         header
+        + "2026-12-15,2026-12-15,CM,NSE,STK,1332,INE040A01034,HDFCBANK,EQ,1700.00,1690.00\n"
         + "2027-12-18,2027-12-18,CM,NSE,STK,1333,INE040A01034,HDFCBANK,EQ,1792.40,1780.10\n"
     )
 
@@ -315,9 +397,12 @@ def test_bhavcopy_future_date_and_exponent_are_not_stored(tmp_path: Path) -> Non
             zf.writestr("BhavCopy_NSE_CM_0_0_0_20271218_F_0000.csv", txt)
         return buf.getvalue()
 
-    with pytest.raises(ValueError):
-        sync_nse_bhavcopy(conn, zip_bytes=z(future))
-    assert conn.execute("SELECT COUNT(*) FROM prices").fetchone()[0] == 0
+    res = sync_nse_bhavcopy(conn, zip_bytes=z(both), as_of=date(2026, 12, 15))
+    assert res["future_dated_rows_skipped"] == 1
+    rows = conn.execute(
+        "SELECT as_of, price FROM prices WHERE source = 'nse_bhavcopy' ORDER BY as_of"
+    ).fetchall()
+    assert [(r["as_of"], D(r["price"])) for r in rows] == [("2026-12-15", D("1700.00"))]
     assert parse_bhavcopy_csv(
         header
         + "2026-12-15,2026-12-15,CM,NSE,STK,1333,INE040A01034,HDFCBANK,EQ,1e5,1780.10\n"
@@ -368,6 +453,7 @@ def test_secret_set_no_input_and_empty_name_are_clean_errors(
     assert excinfo.value.code == 1
     err = capsys.readouterr().err
     assert "Traceback" not in err and "No secret value" in err
+    assert "Enter value" not in err or err.splitlines()[-1].startswith("Error:")
     with pytest.raises(SystemExit) as excinfo2:
         cli_main(["secret", "set", ""])
     assert excinfo2.value.code == 1
@@ -431,10 +517,12 @@ def test_cli_port_and_poll_seconds_validation(tmp_path, monkeypatch, capsys) -> 
 
 def test_mcp_token_revoke_missing_exits_nonzero(tmp_path, monkeypatch, capsys) -> None:
     _env(tmp_path, monkeypatch)
-    with pytest.raises(SystemExit) as excinfo:
-        cli_main(["mcp-token", "revoke", "77"])
-    assert excinfo.value.code == 1
-    assert "not found" in capsys.readouterr().err
+    for token_id in ("77", "99999999999999999999"):
+        with pytest.raises(SystemExit) as excinfo:
+            cli_main(["mcp-token", "revoke", token_id])
+        assert excinfo.value.code == 1
+        err = capsys.readouterr().err
+        assert "not found" in err and "Traceback" not in err
 
 
 def test_backup_encrypted_refuses_existing_file_without_overwrite(
@@ -475,6 +563,7 @@ def test_cli_import_include_conflicts_says_force_reparse(
     assert excinfo.value.code == 1
     err = capsys.readouterr().err
     assert "--force-reparse" in err
+    assert "conflicts were skipped" not in err
     cli_main(
         ["import", str(csv_path), "--commit", "--include-conflicts", "--force-reparse", "--pan", PAN]
     )
@@ -507,5 +596,26 @@ def test_transfer_from_another_person_cites_gift_rule_and_clubbing_note(tmp_path
         )
         docs = Path("docs/tax-rules.md").read_text(encoding="utf-8").lower()
         assert "clubbing" in docs and "does not work out clubbing" in docs
+    finally:
+        w.conn.close()
+
+
+def test_unmatched_own_transfer_cites_own_account_rule_not_gift(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    try:
+        own_other = w.account(PAN_B, "B2")
+        inst = w.instrument()
+        # The credit is a day before its own-account debit, so the app does not match the pair.
+        w.event(
+            w.acc_b, inst, "TRANSFER_IN", "2025-06-10", "10", "0",
+            detail={"cost_known": False, "acquired_known": False},
+        )
+        w.event(own_other, inst, "TRANSFER_OUT", "2025-06-11", "10", "0")
+        w.sell(w.acc_b, inst, "2025-07-01", "10", "6000")
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        rep = realized_gains(ledger, "2025-26", PAN_B)
+        (row,) = rep.incomplete_rows
+        assert "own_account_transfer" in row.rule_ids
+        assert "gift_or_inheritance" not in row.rule_ids
     finally:
         w.conn.close()

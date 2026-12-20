@@ -827,7 +827,10 @@ def _run_command(
                     f"PANs: {'only ' + ', '.join(args.pan_id) if args.pan_id else 'all'}."
                 )
             elif args.tok_cmd == "revoke":
-                ok = revoke_mcp_token(conn, args.token_id)
+                try:
+                    ok = revoke_mcp_token(conn, args.token_id)
+                except (OverflowError, sqlite3.Error):
+                    ok = False
                 if ok:
                     print("Revoked.")
                 else:
@@ -925,6 +928,12 @@ def _run_command(
                 f"~{prev.settles_count} settle broker trades, ?{prev.question_count} unmatched"
                 + (" [already imported]" if prev.already_imported else "")
             )
+            if prev.already_imported:
+                print(
+                    "This file is already imported. Importing it again does not bring back rows "
+                    "removed with Remove holding; to bring them back, undo this import in Inbox → "
+                    "Import history and import the file again, or enter the transactions by hand."
+                )
             for g in prev.depository_groups:
                 group_label = (
                     f"{g.instrument_name} ({mask_pan(g.pan)})" if g.pan else g.instrument_name
@@ -977,8 +986,8 @@ def _run_command(
             if args.commit:
                 if prev.already_imported and args.include_conflicts and not args.force_reparse:
                     print(
-                        "Import not done: this file was already imported and its conflicts were "
-                        "skipped. Add --force-reparse to re-read it and include conflicts.",
+                        "Import not done: this file was already imported and was not read again. "
+                        "Add --force-reparse to re-read it and include conflicts.",
                         file=sys.stderr,
                     )
                     raise SystemExit(1)
@@ -1037,6 +1046,8 @@ def _run_command(
                 warnings.simplefilter("ignore", getpass.GetPassWarning)
                 val = getpass.getpass(f"Enter value for secret '{secret_name}': ")
         except (EOFError, KeyboardInterrupt) as exc:
+            if isinstance(exc, EOFError):
+                print("", file=sys.stderr)
             print("Error: No secret value was provided. Nothing was changed.", file=sys.stderr)
             raise SystemExit(1) from exc
         conn = connect_rw(cfg.db_path)

@@ -35,26 +35,10 @@ const EVENT_TYPES_BY_KIND: Record<string, string[]> = {
   equity: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
   etf: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
   mutual_fund: ["BUY", "SELL", "OPENING_LOT", "DIVIDEND", "TRANSFER_IN", "TRANSFER_OUT"],
-  custom: ["BUY", "SELL", "VALUATION", "TRANSFER_IN", "TRANSFER_OUT"],
+  custom: ["BUY", "SELL", "VALUATION"],
   sgb: ["SGB_ISSUE", "BUY", "SELL", "OPENING_LOT", "INTEREST", "TRANSFER_IN", "TRANSFER_OUT"],
-  epf: [
-    "CONTRIBUTION",
-    "INTEREST",
-    "VALUATION",
-    "OPENING_LOT",
-    "WITHDRAWAL",
-    "TRANSFER_IN",
-    "TRANSFER_OUT",
-  ],
-  ppf: [
-    "CONTRIBUTION",
-    "INTEREST",
-    "VALUATION",
-    "OPENING_LOT",
-    "WITHDRAWAL",
-    "TRANSFER_IN",
-    "TRANSFER_OUT",
-  ],
+  epf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT", "WITHDRAWAL"],
+  ppf: ["CONTRIBUTION", "INTEREST", "VALUATION", "OPENING_LOT", "WITHDRAWAL"],
   nps: ["BUY"],
 };
 
@@ -70,4 +54,41 @@ export function eventTypeForKind(kind: string, current: string): string {
   if (allowed.includes(current)) return current;
   if (kind === "epf" || kind === "ppf") return "CONTRIBUTION";
   return "BUY";
+}
+
+const EDIT_EVENT_TYPES = [
+  "OPENING_LOT",
+  "BUY",
+  "SELL",
+  "SWITCH_IN",
+  "SWITCH_IN_MERGER",
+  "SEGREGATION",
+  "SWITCH_OUT",
+  "REDEMPTION",
+  "DIVIDEND",
+  "DIVIDEND_REINVEST",
+  "INTEREST",
+  "CONTRIBUTION",
+  "WITHDRAWAL",
+  "TRANSFER_IN",
+  "TRANSFER_OUT",
+  "SGB_ISSUE",
+  "RSU_VEST",
+];
+
+/** Event types the edit form offers for one asset kind; keeps the row's current type visible. */
+export function editEventTypesForKind(
+  kind: string | null | undefined,
+  current: string,
+  baseTypes: readonly string[] = EDIT_EVENT_TYPES
+): string[] {
+  const k = (kind ?? "").toLowerCase();
+  const usesValuation = ["epf", "ppf", "custom"].includes(k);
+  const cash = ["epf", "ppf", "custom"].includes(k);
+  const types = baseTypes.filter(
+    (t) => !(cash && (t === "TRANSFER_IN" || t === "TRANSFER_OUT"))
+  );
+  if (usesValuation) types.push("VALUATION");
+  if (current && !types.includes(current)) types.push(current);
+  return types;
 }

@@ -98,11 +98,9 @@ describe("ManualEventPanel", () => {
       "VALUATION",
       "OPENING_LOT",
       "WITHDRAWAL",
-      "TRANSFER_IN",
-      "TRANSFER_OUT",
     ]);
     fireEvent.change(kind, { target: { value: "custom" } });
-    expect(options()).toEqual(["BUY", "SELL", "VALUATION", "TRANSFER_IN", "TRANSFER_OUT"]);
+    expect(options()).toEqual(["BUY", "SELL", "VALUATION"]);
     expect(eventType.value).toBe("BUY");
   });
 });

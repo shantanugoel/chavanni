@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chosenAccountId,
+  editEventTypesForKind,
   eventTypeForKind,
   eventTypesForKind,
   manualAccountChoices,
@@ -52,18 +53,15 @@ describe("event types offered in the manual entry form", () => {
       "VALUATION",
       "OPENING_LOT",
       "WITHDRAWAL",
-      "TRANSFER_IN",
-      "TRANSFER_OUT",
     ]);
     expect(eventTypesForKind("ppf")).toContain("WITHDRAWAL");
     expect(eventTypesForKind("ppf")).toContain("VALUATION");
-    expect(eventTypesForKind("custom")).toEqual([
-      "BUY",
-      "SELL",
-      "VALUATION",
-      "TRANSFER_IN",
-      "TRANSFER_OUT",
-    ]);
+    expect(eventTypesForKind("ppf")).not.toContain("TRANSFER_IN");
+    expect(eventTypesForKind("custom")).toEqual(["BUY", "SELL", "VALUATION"]);
+    expect(editEventTypesForKind("equity", "BUY")).not.toContain("VALUATION");
+    expect(editEventTypesForKind("epf", "VALUATION")).toContain("VALUATION");
+    expect(editEventTypesForKind("custom", "BUY")).not.toContain("TRANSFER_IN");
+    expect(editEventTypesForKind("epf", "TRANSFER_OUT")).toContain("TRANSFER_OUT");
     expect(eventTypesForKind("equity")).toContain("TRANSFER_IN");
     expect(eventTypesForKind("equity")).toContain("TRANSFER_OUT");
     expect(eventTypesForKind("equity")).not.toContain("VALUATION");

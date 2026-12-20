@@ -10,8 +10,7 @@ import {
   type EventFormValues,
 } from "../../lib/eventEdit";
 import { ShortfallNotice } from "../common/ShortfallNotice";
-
-type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
+import { editEventTypesForKind } from "../../lib/manualAccounts";
 
 const EDIT_EVENT_TYPES = [
   "OPENING_LOT",
@@ -31,8 +30,10 @@ const EDIT_EVENT_TYPES = [
   "TRANSFER_OUT",
   "SGB_ISSUE",
   "RSU_VEST",
-  "VALUATION",
 ];
+
+
+type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 
 export const HoldingEventEditForm: React.FC<{
   detail: HoldingDetailResponse;
@@ -113,7 +114,7 @@ export const HoldingEventEditForm: React.FC<{
                           onChange={(e) => setEvDraft({ ...evDraft, event_type: e.target.value })}
                           className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
                         >
-                          {EDIT_EVENT_TYPES.map((t) => (
+                          {editEventTypesForKind(detail.holding.kind, evDraft.event_type, EDIT_EVENT_TYPES).map((t) => (
                             <option key={t} value={t}>
                               {t}
                             </option>

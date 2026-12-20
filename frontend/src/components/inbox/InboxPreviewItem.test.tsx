@@ -86,6 +86,25 @@ describe("InboxPreviewItem privacy", () => {
     );
     expect(container.textContent).toContain(reason);
   });
+
+  it("explains where removed rows can be brought back when a file is already imported", () => {
+    const item = batchItem(reason);
+    (item.preview as unknown as { already_imported: boolean }).already_imported = true;
+    const { container } = render(
+      <InboxPreviewItem
+        item={item}
+        privacy={false}
+        setAnswers={noop}
+        setDiffFilter={setDiffFilter}
+        diffFilter={{}}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("already imported");
+    expect(text).toContain("Remove holding");
+    expect(text).toContain("Import history");
+    expect(text).toContain("by hand");
+  });
 });
 
 

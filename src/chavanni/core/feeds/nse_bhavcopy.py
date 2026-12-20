@@ -51,7 +51,9 @@ class BhavcopyRow:
     prev_close: Decimal | None
 
 
-def parse_bhavcopy_csv(text: str) -> list[BhavcopyRow]:
+def parse_bhavcopy_csv(
+    text: str, *, stats: dict[str, int] | None = None
+) -> list[BhavcopyRow]:
     """Parse NSE UDiFF CM Bhavcopy CSV text."""
     reader = csv.DictReader(io.StringIO(text))
     out: list[BhavcopyRow] = []
@@ -80,7 +82,11 @@ def parse_bhavcopy_csv(text: str) -> list[BhavcopyRow]:
         except ValueError:
             continue
         if td > today_ist():
-            raise ValueError(f"Bhavcopy contains a trade date in the future ({td.isoformat()}); refusing it.")
+            if stats is not None:
+                stats["future_dated_rows_skipped"] = (
+                    stats.get("future_dated_rows_skipped", 0) + 1
+                )
+            continue
         out.append(
             BhavcopyRow(
                 trade_date=td,
@@ -386,7 +392,8 @@ def sync_nse_bhavcopy(
                 f"Could not download NSE CM Bhavcopy within {max_lookback_days} days of {target_date}"
             )
 
-        rows = parse_bhavcopy_csv(csv_text)
+        stats: dict[str, int] = {"future_dated_rows_skipped": 0}
+        rows = parse_bhavcopy_csv(csv_text, stats=stats)
         if not rows:
             raise ValueError(
                 "The NSE Bhavcopy file has no usable rows; refusing to record it as a price sync."
@@ -404,6 +411,7 @@ def sync_nse_bhavcopy(
         "data_date": data_date,
         "parsed_rows": len(rows),
         "prices_upserted": prices_upserted,
+        "future_dated_rows_skipped": stats["future_dated_rows_skipped"],
         **gaps,
     }
 

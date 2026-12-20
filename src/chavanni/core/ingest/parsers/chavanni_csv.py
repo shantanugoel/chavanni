@@ -187,6 +187,11 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         inst_kind = (row.get("kind") or "equity").lower()
         if inst_kind not in ALLOWED_KINDS:
             raise IngestionError(f"Chavanni CSV row {row_num}: unsupported asset kind '{inst_kind}'.")
+        if inst_kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: EPF and PPF accounts don't support transfers. "
+                "Enter a WITHDRAWAL or an OPENING_LOT balance instead."
+            )
 
         isin = row.get("isin", "").upper() or None
         ticker = row.get("ticker", "").upper() or None

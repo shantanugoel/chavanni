@@ -700,9 +700,10 @@ def test_epf_withdrawal_proportional_invested_and_gain_percentage(tmp_path: Path
 @pytest.mark.parametrize(
     ("rows", "worth", "invested"),
     [
-        # More out than on record: the balance that day wasn't known, so neither is the split.
+        # More out than on record: the balance that day wasn't known, so neither is the split;
+        # a withdrawal can't take out more than the balance, so the later deposit is 100.
         ([("CONTRIBUTION", "2024-04-10", 100), ("WITHDRAWAL", "2025-06-01", 120),
-          ("CONTRIBUTION", "2025-07-01", 100)], 80, None),
+          ("CONTRIBUTION", "2025-07-01", 100)], 100, None),
         # A stated balance is the balance on its day; a later withdrawal counts from it.
         ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-31", 200),
           ("WITHDRAWAL", "2025-06-01", 60)], 140, None),
@@ -713,10 +714,10 @@ def test_epf_withdrawal_proportional_invested_and_gain_percentage(tmp_path: Path
         ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-31", 200),
           ("CONTRIBUTION", "2025-04-10", 500), ("WITHDRAWAL", "2025-06-01", 60),
           ("VALUATION", "2025-06-02", 640)], 640, None),
-        # Interest entered later explains the stated balance for invested, and adds to the
-        # balance: 150 stated + 50 interest = 200, less 120 = 80; 100 - 100*120/200 = 40.
+        # Interest entered after the stated balance only adds to the balance; it does not explain
+        # the 50 that the 150 stated balance lacked on its day: 150 + 50 = 200, less 120 = 80.
         ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-30", 150),
-          ("INTEREST", "2025-03-31", 50), ("WITHDRAWAL", "2025-06-01", 120)], 80, 40),
+          ("INTEREST", "2025-03-31", 50), ("WITHDRAWAL", "2025-06-01", 120)], 80, None),
         # A stated balance that the rows do explain changes nothing.
         ([("CONTRIBUTION", "2024-04-10", 100), ("INTEREST", "2025-03-31", 50),
           ("VALUATION", "2025-04-01", 150), ("WITHDRAWAL", "2025-06-01", 120)], 30, 20),

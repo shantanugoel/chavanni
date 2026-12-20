@@ -48,6 +48,8 @@ NPS_SCHEME_CHANGE = "nps_scheme_change"
 # An EPF or PPF account whose rows don't explain a withdrawal or stated balance: invested is
 # unknown, not a cost the user can enter (the missing interest or stated balance fixes it).
 PROVIDENT_INVESTED_UNKNOWN = "provident_invested_unknown"
+# More than one matching of transfers between family members fits, so a return would be a guess.
+GIFT_MATCH_AMBIGUOUS = "gift_match_ambiguous"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -238,6 +240,7 @@ RETURN_LEFT_OUT_LABELS = {
     CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
     NPS_SCHEME_CHANGE: "units moved between NPS schemes",
     PROVIDENT_INVESTED_UNKNOWN: "a provident fund stated balance does not match its rows",
+    GIFT_MATCH_AMBIGUOUS: "a transfer between family members matches more than one other transfer",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
@@ -249,6 +252,7 @@ TWR_LEFT_OUT_REASONS = frozenset(
         UNMATCHED_DISPOSAL,
         CORPORATE_ACTION_SIDE,
         PROVIDENT_INVESTED_UNKNOWN,
+        GIFT_MATCH_AMBIGUOUS,
     }
 )
 
@@ -794,6 +798,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/holdings",
         "Open holding",
     ),
+    GIFT_MATCH_AMBIGUOUS: ReasonSpec(
+        GIFT_MATCH_AMBIGUOUS,
+        "Gift match unclear",
+        "Transfers between family members fit more than one matching, so the return cannot be "
+        "worked out without guessing which units went to whom. Check the transfer dates and units "
+        "from Holdings.",
+        UNKNOWN,
+        "/holdings",
+        "Open holding",
+    ),
     BONUS_STRIPPING: ReasonSpec(
         BONUS_STRIPPING,
         "Bonus stripping",
@@ -846,6 +860,7 @@ REASON_ORDER: tuple[str, ...] = (
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
     PROVIDENT_INVESTED_UNKNOWN,
+    GIFT_MATCH_AMBIGUOUS,
     BONUS_STRIPPING,
     NO_DISCLOSURE,
     DISCLOSURE_STALE,

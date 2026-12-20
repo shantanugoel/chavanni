@@ -16,6 +16,7 @@ import test_issue37_import_guidance as ig
 from ca_world import PAN_A, PAN_B, World
 from chavanni.core import clock
 from chavanni.core.analytics.returns import (
+    family_gift_match,
     portfolio_cashflows,
     returns_left_out,
     twr_and_series,
@@ -210,7 +211,7 @@ def test_issue175_matching_stated_balance_changes_nothing(
 
 
 @pytest.mark.parametrize("kind", ["epf", "ppf"])
-def test_issue175_interest_entered_later_explains_higher_balance(
+def test_issue175_interest_entered_later_does_not_explain_higher_balance(
     tmp_path: Path, kind: str
 ) -> None:
     cfg, conn, inst = _provident(
@@ -225,10 +226,215 @@ def test_issue175_interest_entered_later_explains_higher_balance(
     try:
         ledger = load_ledger(conn, as_of=TODAY)
         (h,) = [h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == inst]
+        # The stated 1500 on 30 Mar after 1000 paid in leaves 500 unexplained; the later 500
+        # interest only adds to the balance (2000), it cannot pay in the old 500.
         assert D(h.market_value) == D("2000")
-        assert D(h.cost_basis) == D("1000")
-        assert D(h.unrealized_gain) == D("1000")
+        assert h.cost_basis is None and h.unrealized_gain is None
+        assert h.xirr_pct is None
+        assert inst in returns_left_out(ledger).xirr_ids
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", ["epf", "ppf"])
+def test_issue175_balance_only_with_later_interest_stays_unknown(
+    tmp_path: Path, kind: str
+) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        kind,
+        [
+            ("VALUATION", "2015-03-31", 100000, {}),
+            ("INTEREST", "2020-03-31", 60000, {}),
+            ("INTEREST", "2025-03-31", 60000, {}),
+        ],
+    )
+    try:
+        with ig.client_for(cfg, conn) as client:
+            h = next(x for x in client.get("/api/holdings").json() if x["instrument_id"] == inst)
+            assert D(h["market_value"]) == D("220000")
+            assert h["cost_basis"] is None and h["unrealized_gain"] is None
+            assert h["xirr_pct"] is None
+            assert h["quality"]["state"] != "exact"
+            ov = client.get("/api/overview").json()
+            assert ov["total_gain"] is None
+            assert "gain is ₹2.20 L" not in ov["lead_sentence"]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", ["epf", "ppf"])
+def test_issue175_equal_balance_after_contribution_and_interest_is_exact(
+    tmp_path: Path, kind: str
+) -> None:
+    rows = [
+        ("CONTRIBUTION", "2022-04-10", 100000,
+         {"employee_amount": "100000", "employer_amount": "0"}),
+        ("INTEREST", "2025-03-31", 50000, {}),
+        ("VALUATION", "2025-04-01", 150000, {}),
+    ]
+    cfg, conn, inst = _provident(tmp_path, kind, rows)
+    try:
+        ledger = load_ledger(conn, as_of=TODAY)
+        (h,) = [h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == inst]
+        assert D(h.market_value) == D("150000")
+        assert D(h.cost_basis) == D("100000")
+        assert D(h.unrealized_gain) == D("50000")
         assert h.xirr_pct is not None
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", ["epf", "ppf"])
+def test_issue175_interest_on_the_stated_day_counts_before_the_valuation(
+    tmp_path: Path, kind: str
+) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        kind,
+        [
+            ("CONTRIBUTION", "2022-04-10", 100000,
+             {"employee_amount": "100000", "employer_amount": "0"}),
+            ("INTEREST", "2025-03-31", 50000, {}),
+            ("VALUATION", "2025-03-31", 150000, {}),
+        ],
+    )
+    try:
+        ledger = load_ledger(conn, as_of=TODAY)
+        (h,) = [h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == inst]
+        assert D(h.market_value) == D("150000")
+        assert D(h.cost_basis) == D("100000")
+        assert D(h.unrealized_gain) == D("50000")
+        assert h.cost_known is True
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", ["epf", "ppf"])
+def test_issue175_second_matching_balance_does_not_clear_earlier_mismatch(
+    tmp_path: Path, kind: str
+) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        kind,
+        [
+            ("CONTRIBUTION", "2024-04-10", 100000, {}),
+            ("VALUATION", "2025-03-31", 150000, {}),
+            ("CONTRIBUTION", "2025-04-10", 50000, {}),
+            ("VALUATION", "2025-06-02", 150000, {}),
+        ],
+    )
+    try:
+        ledger = load_ledger(conn, as_of=TODAY)
+        (h,) = [h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == inst]
+        assert D(h.market_value) == D("150000")
+        assert h.cost_basis is None and h.unrealized_gain is None
+        assert inst in returns_left_out(ledger).xirr_ids
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", ["epf", "ppf"])
+def test_issue175_valuation_lower_than_rows_is_unknown(tmp_path: Path, kind: str) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        kind,
+        [
+            ("CONTRIBUTION", "2024-04-10", 100000, {}),
+            ("INTEREST", "2025-03-31", 20000, {}),
+            ("VALUATION", "2025-04-01", 100000, {}),
+        ],
+    )
+    try:
+        ledger = load_ledger(conn, as_of=TODAY)
+        (h,) = [h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == inst]
+        assert D(h.market_value) == D("100000")
+        assert h.cost_basis is None and h.unrealized_gain is None
+    finally:
+        conn.close()
+
+
+def test_issue175_epf_full_withdrawal_ends_unknown_composition_for_new_money(
+    tmp_path: Path,
+) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        "epf",
+        [
+            ("VALUATION", "2022-03-31", 2000000, {}),
+            ("WITHDRAWAL", "2023-06-01", 2000000, {}),
+            (
+                "CONTRIBUTION",
+                "2024-04-10",
+                100000,
+                {"employee_amount": "50000", "employer_amount": "50000"},
+            ),
+            ("INTEREST", "2025-03-31", 8000, {}),
+        ],
+    )
+    try:
+        with ig.client_for(cfg, conn) as client:
+            pid = client.get("/api/meta").json()["pans"][0]["pan_id"]
+            inc = client.get(f"/api/income?fy=2024-25&pan_id={pid}").json()
+            assert D(inc["taxable_interest"]) == D("0")
+            assert D(inc["exempt_interest"]) == D("8000")
+            assert D(inc["unknown_interest"]) == D("0")
+            h = next(
+                x for x in client.get("/api/holdings").json()
+                if x["instrument_id"] == inst
+            )
+            assert D(h["market_value"]) == D("108000")
+            assert h["cost_basis"] is None
+    finally:
+        conn.close()
+
+
+def test_issue175_epf_zero_stated_balance_ends_unknown_composition(tmp_path: Path) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        "epf",
+        [
+            ("CONTRIBUTION", "2021-04-10", 70000, {}),
+            ("VALUATION", "2022-03-31", 0, {}),
+            (
+                "CONTRIBUTION",
+                "2024-04-10",
+                100000,
+                {"employee_amount": "50000", "employer_amount": "50000"},
+            ),
+            ("INTEREST", "2025-03-31", 8000, {}),
+        ],
+    )
+    try:
+        with ig.client_for(cfg, conn) as client:
+            pid = client.get("/api/meta").json()["pans"][0]["pan_id"]
+            inc = client.get(f"/api/income?fy=2024-25&pan_id={pid}").json()
+            assert D(inc["taxable_interest"]) == D("0")
+            assert D(inc["exempt_interest"]) == D("8000")
+            h = next(
+                x for x in client.get("/api/holdings").json()
+                if x["instrument_id"] == inst
+            )
+            assert D(h["market_value"]) == D("108000")
+    finally:
+        conn.close()
+
+
+def test_issue175_over_withdrawal_does_not_make_later_deposit_smaller(tmp_path: Path) -> None:
+    cfg, conn, inst = _provident(
+        tmp_path,
+        "ppf",
+        [
+            ("CONTRIBUTION", "2024-04-10", 100000, {}),
+            ("WITHDRAWAL", "2025-06-01", 150000, {}),
+            ("CONTRIBUTION", "2025-07-01", 200000, {}),
+        ],
+    )
+    try:
+        ledger = load_ledger(conn, as_of=TODAY)
+        (h,) = [h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == inst]
+        assert D(h.market_value) == D("200000")
+        assert h.cost_basis is None
     finally:
         conn.close()
 
@@ -329,7 +535,7 @@ def test_issue177_gift_to_outside_stays_main_treatment(tmp_path: Path) -> None:
         w.conn.close()
 
 
-def test_issue177_partly_matching_gift_stays_main_treatment(tmp_path: Path) -> None:
+def test_issue177_partial_gift_leaves_only_the_outside_part_as_a_flow(tmp_path: Path) -> None:
     w = World(tmp_path)
     try:
         inst = w.instrument()
@@ -342,11 +548,14 @@ def test_issue177_partly_matching_gift_stays_main_treatment(tmp_path: Path) -> N
         w.price(inst, "2200", on=TODAY.isoformat())
         ledger = load_ledger(w.conn, as_of=TODAY)
         flows = portfolio_cashflows(ledger, current_value=D("60") * D("2200"))
-        # Units differ (100 out, 60 in), so the gift is not proven and both legs stay.
-        assert (date(2024, 1, 10), D("200000")) in flows
-        assert (date(2023, 1, 10), D("-100000")) in flows
-        assert (date(2023, 1, 10), D("-100000")) in flows
-        assert len(flows) == 4
+        # 60 of the 100 units stay in the family; the other 40 leave at 40% of the stated value,
+        # 80,000, and the 132,000 of units left are worth 132,000 today.
+        assert flows == [
+            (date(2023, 1, 10), D("-100000")),
+            (date(2024, 1, 10), D("80000.00")),
+            (TODAY, D("132000")),
+        ]
+        assert xirr(flows).rate_pct == D("34.8")
     finally:
         w.conn.close()
 
@@ -391,6 +600,234 @@ def test_issue177_view_of_one_person_keeps_its_own_cashflows(tmp_path: Path) -> 
             (date(2023, 1, 10), D("-100000")),
             (TODAY, D("220000")),
         ]
+    finally:
+        w.conn.close()
+
+
+PAN_C = "WWWWW1234W"
+
+
+def _add_third_person(w: World) -> int:
+    with write_tx(w.conn):
+        w.conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'C', 0, '2026-01-01')",
+            (PAN_C,),
+        )
+    return w.account(PAN_C, "C1")
+
+
+def _transfer_in(w: World, acc: int, inst: int, day: str, qty: str, amount: str) -> None:
+    w.event(
+        acc, inst, "TRANSFER_IN", day, qty, amount,
+        detail={"cost_known": True, "acquired_known": True, "original_acq_date": "2023-01-10"},
+    )
+
+
+def _gift_prices(w: World, inst: int) -> None:
+    w.price(inst, "1000", on="2023-01-10")
+    w.price(inst, "2000", on="2024-01-10")
+    w.price(inst, "2200", on=TODAY.isoformat())
+
+
+def test_issue177_two_gifts_same_day_to_two_people_are_both_internal(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    try:
+        acc_c = _add_third_person(w)
+        inst = w.instrument()
+        w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "50", "100000")
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "50", "100000")
+        _transfer_in(w, w.acc_b, inst, "2024-01-10", "50", "50000")
+        _transfer_in(w, acc_c, inst, "2024-01-10", "50", "50000")
+        _gift_prices(w, inst)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        flows = portfolio_cashflows(ledger, current_value=D("220000"))
+        assert flows == [(date(2023, 1, 10), D("-100000")), (TODAY, D("220000"))]
+        assert xirr(flows).rate_pct == D("22.1")
+        left = returns_left_out(ledger)
+        assert inst not in left.xirr_ids and inst not in left.twr_ids
+        assert twr_and_series(ledger, date(2023, 1, 10), TODAY).twr_pct == D("22.1")
+    finally:
+        w.conn.close()
+
+
+def test_issue177_two_gifts_to_one_person_same_day_and_days_apart(tmp_path: Path) -> None:
+    for label, in_days in (("same", ("2024-01-10", "2024-01-10")),
+                           ("apart", ("2024-01-12", "2024-01-15"))):
+        w = World(tmp_path / label)
+        try:
+            inst = w.instrument()
+            w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
+            w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
+            for day in in_days:
+                _transfer_in(w, w.acc_b, inst, day, "50", "50000")
+            _gift_prices(w, inst)
+            w.price(inst, "2000", on="2024-01-12")
+            w.price(inst, "2000", on="2024-01-15")
+            ledger = load_ledger(w.conn, as_of=TODAY)
+            flows = portfolio_cashflows(ledger, current_value=D("220000"))
+            assert flows == [(date(2023, 1, 10), D("-100000")), (TODAY, D("220000"))]
+            assert xirr(flows).rate_pct == D("22.1")
+            assert inst not in returns_left_out(ledger).xirr_ids
+            assert twr_and_series(ledger, date(2023, 1, 10), TODAY).twr_pct == D("22.1")
+        finally:
+            w.conn.close()
+
+
+def test_issue177_one_row_split_between_two_people_is_fully_internal(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    try:
+        acc_c = _add_third_person(w)
+        inst = w.instrument()
+        w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
+        _transfer_in(w, w.acc_b, inst, "2024-01-10", "60", "60000")
+        _transfer_in(w, acc_c, inst, "2024-01-10", "40", "40000")
+        _gift_prices(w, inst)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        flows = portfolio_cashflows(ledger, current_value=D("220000"))
+        assert flows == [(date(2023, 1, 10), D("-100000")), (TODAY, D("220000"))]
+        assert xirr(flows).rate_pct == D("22.1")
+        assert twr_and_series(ledger, date(2023, 1, 10), TODAY).twr_pct == D("22.1")
+    finally:
+        w.conn.close()
+
+
+def test_issue177_one_row_of_200_gifted_in_two_rows_keeps_both_purchase_costs(
+    tmp_path: Path,
+) -> None:
+    w = World(tmp_path)
+    try:
+        acc_c = _add_third_person(w)
+        inst = w.instrument()
+        w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
+        w.buy(w.acc_a, inst, "2023-06-10", "100", "150000")
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "200", "400000")
+        _transfer_in(w, w.acc_b, inst, "2024-01-10", "100", "100000")
+        _transfer_in(w, acc_c, inst, "2024-01-10", "100", "150000")
+        _gift_prices(w, inst)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        flows = portfolio_cashflows(ledger, current_value=D("440000"))
+        assert flows == [
+            (date(2023, 1, 10), D("-100000")),
+            (date(2023, 6, 10), D("-150000")),
+            (TODAY, D("440000")),
+        ]
+        assert xirr(flows).rate_pct == D("16.5")
+    finally:
+        w.conn.close()
+
+
+def test_issue177_gift_passed_on_to_a_third_member_is_internal(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    try:
+        acc_c = _add_third_person(w)
+        inst = w.instrument()
+        w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
+        _transfer_in(w, w.acc_b, inst, "2024-01-10", "100", "100000")
+        w.event(w.acc_b, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
+        _transfer_in(w, acc_c, inst, "2024-01-10", "100", "100000")
+        _gift_prices(w, inst)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        flows = portfolio_cashflows(ledger, current_value=D("220000"))
+        assert flows == [(date(2023, 1, 10), D("-100000")), (TODAY, D("220000"))]
+        assert xirr(flows).rate_pct == D("22.1")
+        assert inst not in returns_left_out(ledger).xirr_ids
+    finally:
+        w.conn.close()
+
+
+def test_issue177_credit_four_days_after_and_one_day_before_still_match(tmp_path: Path) -> None:
+    for label, in_day in (("after4", "2024-01-14"), ("before1", "2024-01-09")):
+        w = World(tmp_path / label)
+        try:
+            inst = w.instrument()
+            w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
+            w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
+            _transfer_in(w, w.acc_b, inst, in_day, "100", "100000")
+            _gift_prices(w, inst)
+            ledger = load_ledger(w.conn, as_of=TODAY)
+            flows = portfolio_cashflows(ledger, current_value=D("220000"))
+            assert flows == [(date(2023, 1, 10), D("-100000")), (TODAY, D("220000"))]
+            assert xirr(flows).rate_pct == D("22.1")
+        finally:
+            w.conn.close()
+
+
+def test_issue177_matched_own_move_is_not_used_up_as_a_gift(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    try:
+        own_second = w.account(PAN_A, "A2")
+        inst = w.instrument()
+        w.buy(w.acc_a, inst, "2023-01-10", "200", "200000")
+        # A matched own move (Jan 8-9) and a gift to Bala (Jan 10) on the same share.
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-08", "100", "0")
+        w.event(
+            own_second, inst, "TRANSFER_IN", "2024-01-09", "100", "0",
+            detail={"cost_known": True, "acquired_known": True, "original_acq_date": "2023-01-10"},
+        )
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
+        _transfer_in(w, w.acc_b, inst, "2024-01-10", "100", "100000")
+        _gift_prices(w, inst)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        match = family_gift_match(ledger, TODAY)
+        assert not match.ambiguous_instruments
+        flows = portfolio_cashflows(ledger, current_value=D("440000"))
+        assert flows == [(date(2023, 1, 10), D("-200000")), (TODAY, D("440000"))]
+        assert xirr(flows).rate_pct == D("22.1")
+        left = returns_left_out(ledger)
+        assert inst not in left.xirr_ids and inst not in left.twr_ids
+    finally:
+        w.conn.close()
+
+
+def test_issue177_gift_back_and_receiver_sale_stay_consistent(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    try:
+        inst = w.instrument()
+        w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
+        _transfer_in(w, w.acc_b, inst, "2024-01-10", "100", "100000")
+        w.event(w.acc_b, inst, "TRANSFER_OUT", "2024-06-10", "100", "220000")
+        _transfer_in(w, w.acc_a, inst, "2024-06-10", "100", "100000")
+        w.event(w.acc_a, inst, "SELL", "2025-01-10", "40", "100000")
+        w.price(inst, "1000", on="2023-01-10")
+        w.price(inst, "2000", on="2024-01-10")
+        w.price(inst, "2200", on="2024-06-10")
+        w.price(inst, "2500", on="2025-01-10")
+        w.price(inst, "2200", on=TODAY.isoformat())
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        flows = portfolio_cashflows(ledger, current_value=D("60") * D("2200"))
+        # Purchase and final sale proceeds plus remaining value; both gifts and the sale are
+        # external only at the real sale.
+        assert flows == [
+            (date(2023, 1, 10), D("-100000")),
+            (date(2025, 1, 10), D("100000")),
+            (TODAY, D("132000")),
+        ]
+        assert inst not in returns_left_out(ledger).xirr_ids
+        assert family_gift_match(ledger, TODAY).ambiguous_instruments == frozenset()
+    finally:
+        w.conn.close()
+
+
+def test_issue177_ambiguous_partial_gift_is_not_exact_and_leaves_return_out(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    try:
+        acc_c = _add_third_person(w)
+        inst = w.instrument()
+        w.buy(w.acc_a, inst, "2023-01-10", "100", "100000")
+        w.event(w.acc_a, inst, "TRANSFER_OUT", "2024-01-10", "100", "200000")
+        _transfer_in(w, w.acc_b, inst, "2024-01-10", "60", "60000")
+        _transfer_in(w, acc_c, inst, "2024-01-10", "60", "60000")
+        w.price(inst, "2200", on=TODAY.isoformat())
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        assert inst in returns_left_out(ledger).xirr_ids
+        assert "gift_match_ambiguous" in returns_left_out(ledger).reasons[inst]
+        with w.client() as client:
+            h = next(x for x in client.get("/api/holdings").json() if x["instrument_id"] == inst)
+            assert h["quality"]["state"] != "exact"
     finally:
         w.conn.close()
 
@@ -532,21 +969,21 @@ def test_issue175_two_stated_balances_and_later_earlier_date_and_interest(
     finally:
         conn.close()
 
-    # Interest entered before and after can explain a higher stated balance.
+    # A stated balance equal to rows before it is known; interest before it counts in the rows.
     cfg2, conn2, inst2 = _provident(
         tmp_path / "explained",
         kind,
         [
             ("CONTRIBUTION", "2024-04-10", 1000, {}),
             ("INTEREST", "2025-03-31", 200, {}),
-            ("VALUATION", "2025-04-01", 1500, {}),
+            ("VALUATION", "2025-04-01", 1200, {}),
             ("INTEREST", "2025-04-02", 300, {}),
         ],
     )
     try:
         ledger = load_ledger(conn2, as_of=TODAY)
         (h,) = [h for h in compute_holdings(ledger, pan=PAN) if h.instrument_id == inst2]
-        assert D(h.market_value) == D("1800")
+        assert D(h.market_value) == D("1500")
         assert D(h.cost_basis) == D("1000")
         assert h.cost_known is True
     finally:

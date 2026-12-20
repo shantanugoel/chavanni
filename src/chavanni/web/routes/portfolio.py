@@ -1099,6 +1099,11 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             )
         if ev_type == "VALUATION" and kind not in ("epf", "ppf", "custom"):
             raise ValueError("VALUATION is only for EPF, PPF and custom assets.")
+        if kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
+            raise ValueError(
+                "EPF and PPF accounts don't support transfers. Enter a WITHDRAWAL or an "
+                "OPENING_LOT balance instead."
+            )
         qty_d = parse_event_decimal("quantity", body.quantity)
         costly_acq = ev_type in {
             "OPENING_LOT",
