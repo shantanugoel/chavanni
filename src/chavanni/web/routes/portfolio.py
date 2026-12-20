@@ -1311,6 +1311,23 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             )
             if body.cost_known is not None:
                 epf_detail["cost_known"] = bool(body.cost_known)
+            if (
+                kind == "custom"
+                and amt_d == ZERO
+                and ev_type
+                in (
+                    "BUY",
+                    "OPENING_LOT",
+                    "SWITCH_IN",
+                    "DIVIDEND_REINVEST",
+                    "SGB_ISSUE",
+                    "RSU_VEST",
+                    "SEGREGATION",
+                )
+                and "cost_known" not in epf_detail
+            ):
+                # Entering 0 in the amount field says nothing was paid: a known zero cost.
+                epf_detail["cost_known"] = True
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

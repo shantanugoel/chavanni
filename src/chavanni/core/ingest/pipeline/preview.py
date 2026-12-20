@@ -74,7 +74,8 @@ from chavanni.core.ingest.pipeline.common import (
     number_repeated_rows,
 )
 from chavanni.core.ledger.action_notes import share_action_statement_notes
-from chavanni.core.ledger.isin_history import link_resolution
+from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
+from chavanni.core.ledger.isin_history import link_resolution, resolve_isin_row
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
@@ -474,6 +475,7 @@ def preview_statement(
     ignored_list = list_ignored_instruments(conn)
     ignored_ev_counts: dict[str, int] = {}
     ignored_inst_keys: set[str] = set()
+    problem_inst_keys: set[str] = set()
     link_groups = link_resolution(conn)
     group_cache: dict[int, tuple[int, ...]] = {}
 
@@ -495,6 +497,66 @@ def preview_statement(
         if key not in inst_row_cache:
             inst_row_cache[key] = _find_existing_instrument(conn, inst)
         return inst_row_cache[key]
+
+    kind_problem_cache: dict[str, str | None] = {}
+
+    def _known_listing_kind(isin: str) -> str | None:
+        code = str(isin or "").strip().upper()
+        if not code:
+            return None
+        if listed_fmv_for_isin(code) is not None:
+            return "listed share"
+        try:
+            found = conn.execute(
+                "SELECT 1 FROM price_feed_candidates WHERE upper(isin) = ? LIMIT 1",
+                (code,),
+            ).fetchone()
+        except sqlite3.Error:
+            found = None
+        if found is not None:
+            return "known security"
+        if code.startswith("INF"):
+            try:
+                from casparser_isin import MFISINDb
+
+                with MFISINDb() as isin_db:
+                    if isin_db.direct_isin_lookup(code):
+                        return "known fund"
+            except Exception:
+                pass
+        return None
+
+    def _kind_problem(inst: object) -> str | None:
+        if str(getattr(inst, "kind", "") or "").lower() != "custom":
+            return None
+        inst_key = str(getattr(inst, "instrument_key", id(inst)))
+        if inst_key in kind_problem_cache:
+            return kind_problem_cache[inst_key]
+        isin = str(getattr(inst, "isin", "") or "").strip().upper()
+        existing = _cached_inst_row(inst)
+        if existing is None and isin:
+            try:
+                existing = resolve_isin_row(conn, isin)
+            except sqlite3.Error:
+                existing = None
+        reason: str | None = None
+        if existing is not None:
+            existing_kind = str(existing["kind"] or "").lower()
+            if existing_kind != "custom":
+                reason = (
+                    f"This row says kind 'custom', but ISIN {isin} is already recorded as "
+                    f"'{existing_kind}' ({existing['name']}). The kind isn't changed; correct "
+                    "this row's kind or use a different ISIN."
+                )
+        if reason is None and existing is None and isin:
+            known = _known_listing_kind(isin)
+            if known is not None:
+                reason = (
+                    f"This row says kind 'custom', but ISIN {isin} is a {known} in the app's "
+                    "known listings. The kind isn't changed; correct this row's kind."
+                )
+        kind_problem_cache[inst_key] = reason
+        return reason
     event_partners = parsed_event_partners(parsed.events)
     used_conflict_ids: set[int] = set()
     linked_duplicate_rows: dict[int, int] = {}
@@ -644,6 +706,8 @@ def preview_statement(
         eff_pan = effective_pan_by_key.get(ev.account_key)
         inst_row = _cached_inst_row(inst)
         inst_group = _group_for(int(inst_row["id"])) if inst_row is not None else None
+        if _kind_problem(inst) is not None:
+            continue
         if ignored_list and (
             match_ignored_instrument(
                 ignored_list,
@@ -753,6 +817,32 @@ def preview_statement(
         else:
             acc_label = format_account_label(acc.institution, acc.external_id, acc.kind)
 
+        kind_problem = _kind_problem(inst)
+        if kind_problem is not None:
+            problem_inst_keys.add(ev.instrument_key)
+            diff_events.append(
+                DiffEvent(
+                    status="problem",
+                    reason=kind_problem,
+                    account_key=ev.account_key,
+                    account_label=acc_label,
+                    instrument_key=ev.instrument_key,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    event_type=ev.event_type,
+                    trade_date=ev.trade_date,
+                    quantity=ev.quantity,
+                    price=ev.price,
+                    amount=ev.amount,
+                    fees=ev.fees,
+                    dedup_key=ev.dedup_key,
+                    occurrence_index=ev.occurrence_index,
+                    event=ev,
+                    row_index=row_idx,
+                    conflicting_event_id=None,
+                )
+            )
+            continue
         if ev.account_key in secondary_joint_keys:
             diff_events.append(
                 DiffEvent(
@@ -992,6 +1082,8 @@ def preview_statement(
             if snap_inst:
                 ignored_snap_names.add(snap_inst.name)
             continue
+        if snap.instrument_key in problem_inst_keys:
+            continue
         if ignored_list and snap_inst is not None:
             snap_inst_row = _find_existing_instrument(conn, snap_inst)
             if (
@@ -1132,7 +1224,7 @@ def _dry_run_import(
         return outcome
 
 
-_CASH_KINDS = frozenset({"epf", "ppf", "custom"})
+_CASH_KINDS = frozenset({"epf", "ppf"})
 
 
 def _delta_words(change: Decimal, kind: str | None = None) -> str:

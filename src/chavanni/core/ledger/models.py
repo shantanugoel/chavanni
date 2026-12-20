@@ -917,9 +917,6 @@ class ReplayResult:
     )
     # sale event id -> (not verified note, broker account id) when a demat link is unknown (#154).
     link_notes: dict[int, tuple[str, int]] = field(default_factory=dict)
-    # statement opening event id -> units removed by a custom asset's newer statement balance
-    # (#174): the units fell without a sale row, so returns and tax stay unknown.
-    custom_statement_trimmed: dict[int, Decimal] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

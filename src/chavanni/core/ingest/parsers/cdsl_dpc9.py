@@ -94,12 +94,20 @@ def _dec(val: object) -> Decimal | None:
     return dec if dec.is_finite() else None
 
 
+_BOND_NAME_RE = re.compile(
+    r"\b(?:bond|bonds|debenture|debentures|ncd|ncds|tax\s*-?\s*free|g\s*-?\s*sec|treasury|sdl|t\s*-?\s*bill)\b",
+    re.IGNORECASE,
+)
+
+
 def _infer_kind(isin: str, name: str) -> tuple[str, str | None]:
     up = name.upper()
     if isin.startswith("IN0020") or "SGB" in up or "SOVEREIGN GOLD" in up:
         return "sgb", "NSE"
     if "ETF" in up or "BEES" in up:
         return "etf", "NSE"
+    if _BOND_NAME_RE.search(name or ""):
+        return "custom", None
     if isin.startswith("INF"):
         return "mutual_fund", "AMFI"
     return "equity", "NSE"

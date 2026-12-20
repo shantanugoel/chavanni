@@ -99,6 +99,7 @@ from chavanni.core.ledger.quality import (
     is_opening_balance,
     segregation_inherited_date,
     segregation_parent_instrument,
+    validated_custom_value_order,
 )
 from chavanni.core.ledger.sale_order import (
     Companies,
@@ -3253,7 +3254,6 @@ def _solve_demat_balances(
     broker_assigned: dict[int, Decimal],
     account_rank: dict[int, int],
     next_lot_id: list[int],
-    custom_trim_targets: dict[int, tuple[int, Decimal]] | None = None,
 ) -> dict[int, tuple[Decimal, Decimal, Decimal]]:
     """Work out every demat statement balance on one day together (fix122c rule 2)."""
     decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
@@ -3319,14 +3319,6 @@ def _solve_demat_balances(
         added = needs[aid]
         decisions[best_ev.id] = (added, q - added, q)
         broker_assigned[aid] = broker_used.get(aid, ZERO)
-        inst = ledger.instruments.get(best_ev.instrument_id)
-        if (
-            custom_trim_targets is not None
-            and inst is not None
-            and inst.kind == "custom"
-            and is_demat_security(inst)
-        ):
-            custom_trim_targets[aid] = (best_ev.id, q)
     return decisions
 
 
@@ -4203,67 +4195,6 @@ def _split_opening_bonus_lots(
     return rebuilt_lots
 
 
-def _trim_lots_to_units(lots: deque[OpenLot], target_units: Decimal) -> None:
-    """Take custom statement lots down to the stated balance, oldest lots first, no sale row."""
-    excess = _units_in_lots(lots) - target_units
-    while excess > ZERO and lots:
-        lot = lots[0]
-        take = min(excess, lot.remaining_units)
-        if take >= lot.remaining_units:
-            lots.popleft()
-        else:
-            left = lot.remaining_units - take
-            frac = left / lot.remaining_units
-            lot.remaining_units = left
-            lot.remaining_cost = lot.remaining_cost * frac
-            lot.remaining_fees = lot.remaining_fees * frac
-            lot.bonus_stripping_adjustment = lot.bonus_stripping_adjustment * frac
-            lot.unit_cost = lot.remaining_cost / left if left > ZERO else ZERO
-        excess -= take
-
-
-def _trim_custom_total(
-    lots_by_acc: dict[int, deque[OpenLot]],
-    all_account_ids: list[int],
-    target_units: Decimal,
-) -> Decimal:
-    """Take a custom asset's lots across all its accounts down to target, oldest lots first."""
-    held: list[tuple[object, int, OpenLot]] = []
-    total = ZERO
-    for aid in all_account_ids:
-        for lot in lots_by_acc[aid]:
-            if lot.remaining_units > ZERO:
-                held.append((lot_queue_date(lot), aid, lot))
-                total += lot.remaining_units
-    excess = total - target_units
-    if excess <= ZERO:
-        return ZERO
-    removed = excess
-    held.sort(key=lambda item: (item[0], item[1], item[2].lot_id))
-    touched: set[int] = set()
-    for _day, aid, lot in held:
-        if excess <= ZERO:
-            break
-        take = min(excess, lot.remaining_units)
-        if take <= ZERO:
-            continue
-        touched.add(aid)
-        if take >= lot.remaining_units:
-            lot.remaining_units = ZERO
-        else:
-            left = lot.remaining_units - take
-            frac = left / lot.remaining_units
-            lot.remaining_units = left
-            lot.remaining_cost = lot.remaining_cost * frac
-            lot.remaining_fees = lot.remaining_fees * frac
-            lot.bonus_stripping_adjustment = lot.bonus_stripping_adjustment * frac
-            lot.unit_cost = lot.remaining_cost / left if left > ZERO else ZERO
-        excess -= take
-    for aid in touched:
-        lots_by_acc[aid] = deque(lot for lot in lots_by_acc[aid] if lot.remaining_units > ZERO)
-    return removed
-
-
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -4641,7 +4572,6 @@ def _replay_core(
     )
     companies = Companies(ledger, cycle_action_ids)
     sale_books: list[SaleBook] = []
-    custom_statement_trimmed: dict[int, Decimal] = {}
     book_matches: list[int] = []  # where each book's rows start in `closed_matches`
     books_by_person: dict[str, list[SaleBook]] = defaultdict(list)
     for gkey in ordered_gkeys:
@@ -5075,7 +5005,6 @@ def _replay_core(
                 day_end += 1
             day_events = events_all[ev_idx:day_end]
             day_opening_decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
-            day_custom_trim_targets: dict[int, tuple[int, Decimal]] = {}
             demat_solved = False
             # On one day: first the target's own splits/bonuses (older actions never touch
             # shares arriving from a merger/demerger), then the arriving shares of a merger or
@@ -5134,7 +5063,6 @@ def _replay_core(
                             broker_assigned,
                             account_rank,
                             next_lot_id,
-                            day_custom_trim_targets,
                         )
                     )
                     demat_solved = True
@@ -5152,7 +5080,6 @@ def _replay_core(
                                 broker_assigned,
                                 account_rank,
                                 next_lot_id,
-                                day_custom_trim_targets,
                             )
                         )
                     if ev.id not in day_opening_decisions:
@@ -5948,43 +5875,6 @@ def _replay_core(
                             )
                         )
 
-            # A custom asset's depository statement balance is authoritative: when the newest
-            # statement shows fewer units than the records and the day's own rows did not
-            # explain it, remove the surplus (oldest lots first). The units fell without a
-            # recorded sale, so returns and tax stay unknown (CUSTOM_STATEMENT_UNITS_REDUCED).
-            if day_custom_trim_targets:
-                statement_accounts = {
-                    ev.account_id
-                    for ev in events_all[:day_end]
-                    if _is_statement_opening(ev)
-                }
-                if (
-                    len(day_custom_trim_targets) == 1
-                    and len(statement_accounts) == 1
-                ):
-                    trim_aid, (trim_event_id, trim_target) = next(
-                        iter(day_custom_trim_targets.items())
-                    )
-                    if trim_aid in statement_accounts:
-                        removed = _trim_custom_total(
-                            lots_by_acc, all_account_ids, trim_target
-                        )
-                        if removed > ZERO:
-                            custom_statement_trimmed[trim_event_id] = (
-                                custom_statement_trimmed.get(trim_event_id, ZERO) + removed
-                            )
-                else:
-                    for trim_aid, (trim_event_id, trim_target) in day_custom_trim_targets.items():
-                        trim_lots = lots_by_acc[trim_aid]
-                        trim_before = _units_in_lots(trim_lots)
-                        if trim_before > trim_target:
-                            _trim_lots_to_units(trim_lots, trim_target)
-                            removed = trim_before - _units_in_lots(trim_lots)
-                            if removed > ZERO:
-                                custom_statement_trimmed[trim_event_id] = (
-                                    custom_statement_trimmed.get(trim_event_id, ZERO) + removed
-                                )
-
             if day in capture_dates:
                 boundary = _capture_boundary()
                 if not pre_taken and pre_boundary_sink is not None:
@@ -6163,7 +6053,6 @@ def _replay_core(
             statement_share_credit_linked_units=statement_share_credit_linked_units,
             statement_share_credit_remaining_units=statement_share_credit_remaining_units,
             statement_share_credit_totals_by_action=statement_share_credit_totals_by_action,
-            custom_statement_trimmed=custom_statement_trimmed,
         ),
         cp_out,
     )
@@ -7104,10 +6993,12 @@ def _custom_candidates(
 
     def order_of(detail: Mapping[str, object], ev: LedgerEvent) -> tuple[int, int]:
         raw = detail.get(CUSTOM_VALUE_ORDER_KEY)
-        try:
-            return (int(raw) if raw is not None else int(ev.id), int(ev.id))
-        except (TypeError, ValueError):
-            return (int(ev.id), int(ev.id))
+        if raw is not None:
+            try:
+                return (validated_custom_value_order(raw), int(ev.id))
+            except (TypeError, ValueError, OverflowError):
+                pass
+        return (int(ev.id), int(ev.id))
 
     for ev in ledger.events:
         if ev.instrument_id != instrument_id:
@@ -7145,7 +7036,12 @@ def _custom_candidates(
             raw_value = detail.get("statement_value")
             if raw_value not in (None, ""):
                 try:
-                    stated_price = Decimal(str(raw_value)) / q
+                    raw_number = Decimal(str(raw_value))
+                    stated_price = (
+                        raw_number / q
+                        if raw_number.is_finite() and raw_number >= ZERO
+                        else None
+                    )
                 except (ArithmeticError, ValueError):
                     stated_price = None
             if stated_price is None:
@@ -7156,7 +7052,12 @@ def _custom_candidates(
                 raw_price = detail.get("statement_price")
                 if raw_price not in (None, ""):
                     try:
-                        stated_price = Decimal(str(raw_price))
+                        raw_number = Decimal(str(raw_price))
+                        stated_price = (
+                            raw_number
+                            if raw_number.is_finite() and raw_number >= ZERO
+                            else None
+                        )
                     except (ArithmeticError, ValueError):
                         stated_price = None
             if stated_price is None and not detail.get(USER_ENTERED_COST_KEY):
@@ -8083,6 +7984,8 @@ def compute_holdings(
 
         basis_now = scheme_class_on(ledger, inst_id, ledger.as_of)
         display_pt: PricePoint | None = None
+        price_display_date: date | None = None
+        price_display_source: str | None = None
         market_val: Decimal | None
         if inst.kind == "custom":
             # Price every holding in its own scope: per account without an ISIN, per person with
@@ -8129,6 +8032,10 @@ def compute_holdings(
                 scope_pts.append(pt_scope)
                 total_market += scope_units * pt_scope.price
             market_val = total_market
+            if scope_pts:
+                oldest_pt = min(scope_pts, key=lambda p: p.as_of)
+                price_display_date = oldest_pt.as_of
+                price_display_source = oldest_pt.source
             if scope_pts and all(
                 p.as_of == scope_pts[0].as_of and p.price == scope_pts[0].price
                 for p in scope_pts
@@ -8143,6 +8050,8 @@ def compute_holdings(
             market_val = (
                 valued_units * display_pt.price if display_pt is not None else None
             )
+            price_display_date = display_pt.as_of if display_pt is not None else None
+            price_display_source = display_pt.source if display_pt is not None else None
         price_val = display_pt.price if display_pt is not None else None
         day_chg: Decimal | None = None
         day_chg_pct: Decimal | None = None
@@ -8213,8 +8122,8 @@ def compute_holdings(
                 avg_cost=avg_cost,
                 cost_basis=cost_basis,
                 latest_price=price_val,
-                price_date=display_pt.as_of if display_pt is not None else None,
-                price_source=display_pt.source if display_pt is not None else None,
+                price_date=price_display_date,
+                price_source=price_display_source,
                 prev_close=prev_price,
                 market_value=market_val,
                 day_change=day_chg,

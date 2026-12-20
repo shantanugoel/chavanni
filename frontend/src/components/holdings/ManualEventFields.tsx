@@ -255,13 +255,13 @@ export const ManualEventFields: React.FC<{
             <input
               value={mForm.amount}
               onChange={(e) => setMForm({ ...mForm, amount: e.target.value })}
-              placeholder="Auto qty × price"
+              placeholder={mForm.kind === "custom" ? "Enter amount" : "Auto qty × price"}
               className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
             />
           </label>
         </div>
 
-        {!mForm.amount && computedAmount !== null && (
+        {mForm.kind !== "custom" && !mForm.amount && computedAmount !== null && (
           <div className="text-[11px] text-[var(--cv-ink-muted)]">
             Computed total:{" "}
             <span className="font-semibold font-mono-code text-[var(--cv-ink)]">

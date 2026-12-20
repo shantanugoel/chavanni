@@ -1146,6 +1146,12 @@ def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
         validate_custom_amount_present,
         validate_custom_event,
     )
+    from chavanni.core.ledger.quality import (
+        CUSTOM_VALUE_ORDER_KEY,
+        STATEMENT_DETAIL_NUMBER_KEYS,
+        validated_custom_value_order,
+        validated_detail_number,
+    )
 
     inst_kind = {int(r["id"]): str(r["kind"]) for r in tables["instruments"]}
     active_accounts = {
@@ -1166,6 +1172,24 @@ def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
             continue
         if int(row["account_id"]) not in active_accounts:
             continue
+        try:
+            raw_detail = row.get("detail_json")
+            if raw_detail is None:
+                raw_detail = row.get("detail")
+            try:
+                detail_obj = json.loads(raw_detail or "{}")
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"detail_json is not valid JSON: {exc}") from exc
+            if isinstance(detail_obj, dict):
+                if CUSTOM_VALUE_ORDER_KEY in detail_obj:
+                    validated_custom_value_order(detail_obj[CUSTOM_VALUE_ORDER_KEY])
+                for key in STATEMENT_DETAIL_NUMBER_KEYS:
+                    if key in detail_obj:
+                        validated_detail_number(key, detail_obj[key])
+        except (ValueError, ArithmeticError) as exc:
+            raise IngestionError(
+                f"ledger_events.csv: row #{row['id']} ({event_type}): {exc}"
+            ) from exc
         if inst_kind.get(int(row["instrument_id"])) != "custom":
             if str(event_type).strip().upper() == "VALUATION" and inst_kind.get(
                 int(row["instrument_id"])

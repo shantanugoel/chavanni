@@ -453,14 +453,14 @@ def _bond_units(conn: sqlite3.Connection) -> Decimal:
     return h.units if h is not None else D("0")
 
 
-def test_bond_three_nsdl_statements_newest_balance_units_cost_and_reconcile(tmp_path: Path) -> None:
+def test_bond_three_nsdl_statements_keep_units_and_show_reconcile_mismatch(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path / "nsdl")
     steps = [
-        ("2026-08-31", 10, 1050, D("10500")),
-        ("2026-09-30", 10, 1080, D("10800")),
-        ("2026-10-31", 4, 1100, D("4400")),
+        ("2026-08-31", 10, 1050),
+        ("2026-09-30", 10, 1080),
+        ("2026-10-31", 4, 1100),
     ]
-    for day, qty, px, expected_value in steps:
+    for day, qty, px in steps:
         import_file(
             conn,
             cfg,
@@ -474,19 +474,25 @@ def test_bond_three_nsdl_statements_newest_balance_units_cost_and_reconcile(tmp_
         )
         ledger, h = _bond_holding(conn)
         assert h is not None
-        assert h.units == D(qty)
+        # A bond with an ISIN has no units rule of its own: a later statement does not remove
+        # units, exactly as for a share. Reconcile reports the difference.
+        assert h.units == D("10")
         assert h.latest_price == D(px)
         assert h.price_date == date.fromisoformat(day)
-        assert h.market_value == expected_value
+        assert h.market_value == D("10") * D(px)
         assert h.cost_basis is None and h.cost_known is False
         assert h.acquired_known is False
         reconcile = [r for r in compute_reconcile(ledger) if r.isin == BOND]
         assert len(reconcile) == 1
-        assert reconcile[0].status == "match"
-        assert reconcile[0].computed_units == D(qty)
-        assert reconcile[0].reported_units == D(qty)
+        if qty == 10:
+            assert reconcile[0].status == "match"
+            assert reconcile[0].computed_units == D("10")
+            assert reconcile[0].reported_units == D("10")
+        else:
+            assert reconcile[0].status == "mismatch"
+            assert reconcile[0].computed_units == D("10")
+            assert reconcile[0].reported_units == D("4")
     conn.close()
-
 
 def test_bond_three_cdsl_statements_in_wrong_order_and_zero_balance(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path / "cdsl")
@@ -497,27 +503,27 @@ def test_bond_three_cdsl_statements_in_wrong_order_and_zero_balance(tmp_path: Pa
         ("2026-09-30", 10, 1080),
     ]:
         import_file(conn, cfg, _bond_cas(f"cdsl-{day}", day, qty=qty, price=px))
-    assert _bond_units(conn) == D("4")
+    assert _bond_units(conn) == D("10")
     _ledger, h = _bond_holding(conn)
-    assert h.market_value == D("4400")
+    assert h.market_value == D("11000")
     assert h.price_date == date(2026, 10, 31)
-    assert [r.status for r in compute_reconcile(_ledger) if r.isin == BOND] == ["match"]
+    assert [r.status for r in compute_reconcile(_ledger) if r.isin == BOND] == ["mismatch"]
 
-    # A later complete statement without the bond makes the balance zero.
+    # A later complete statement without the bond leaves the units, as for a share, and
+    # Reconcile reports the difference.
     no_bond = demat_cas_model(
         "2026-11-30",
         [{"client_id": "12345678", "equities": []}],
         file_type=FileType.CDSL,
     )
     import_file(conn, cfg, cas_spec_122d("cdsl-zero", no_bond))
-    assert _bond_units(conn) == D("0")
-    assert _bond_holding(conn)[1] is None
+    assert _bond_units(conn) == D("10")
     ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+    assert _bond_holding(conn)[1] is not None
     rec = [r for r in compute_reconcile(ledger) if r.isin == BOND]
     assert len(rec) == 1
-    assert rec[0].status == "match" and rec[0].reported_units == D("0")
+    assert rec[0].status == "mismatch" and rec[0].reported_units == D("0")
     conn.close()
-
 
 def test_bond_two_demats_nsdl_and_cdsl_sum_duplicates_and_undo(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path / "two")
@@ -580,9 +586,9 @@ def test_bond_three_statements_undo_middle_and_latest(tmp_path: Path) -> None:
     ]:
         _, res = import_file(conn, cfg, _bond_cas(f"b-{day}", day, qty=qty, price=px))
         results.append(res)
-    assert _bond_units(conn) == D("4")
+    assert _bond_units(conn) == D("10")
     reverse_import(conn, results[1].import_file_id)
-    assert _bond_units(conn) == D("4")
+    assert _bond_units(conn) == D("10")
     reverse_import(conn, results[2].import_file_id)
     assert _bond_units(conn) == D("10")
     ledger, h = _bond_holding(conn)
@@ -855,7 +861,9 @@ def test_custom_isin_shares_price_within_person_not_across_people_and_gift_inher
     assert client3.get(f"/api/holdings?pan_id={id_b3}").json()[0]["market_value"] == "100.00"
 
 
-def test_bond_statement_fall_is_unknown_and_cost_entry_keeps_statement_price(tmp_path: Path) -> None:
+def test_bond_statement_fall_keeps_units_and_cost_entry_keeps_statement_price(tmp_path: Path) -> None:
+    from chavanni.core.ledger.quality import holding_quality
+
     cfg, conn = setup(tmp_path / "unknown_returns")
     for day, qty, px in [
         ("2026-08-31", 10, 1050),
@@ -864,13 +872,18 @@ def test_bond_statement_fall_is_unknown_and_cost_entry_keeps_statement_price(tmp
     ]:
         import_file(conn, cfg, _bond_cas(f"u-{day}", day, qty=qty, price=px))
     ledger, h = _bond_holding(conn)
-    assert (h.units, h.market_value, h.cost_basis) == (D("4"), D("4400"), None)
-    series = twr_and_series(ledger, date(2020, 1, 1), date(2026, 12, 20))
-    assert series.twr_pct is None
+    assert (h.units, h.market_value, h.cost_basis) == (D("10"), D("11000"), None)
+    assert twr_and_series(ledger, date(2020, 1, 1), date(2026, 12, 20)).twr_pct is not None
     inst = next(i.id for i in ledger.instruments.values() if i.isin == BOND_ISIN)
     assert xirr_for_instrument(ledger, inst, current_value=h.market_value).rate_pct is None
+    rec = [r for r in compute_reconcile(ledger) if r.isin == BOND_ISIN]
+    assert rec and rec[0].status == "mismatch"
+    q = holding_quality(ledger, h, reconcile_rows=rec)
+    assert "units_mismatch" in {r.code for r in q.reasons}
+    assert q.state != "exact"
 
-    # A CSV buy followed by a statement with 4 of 10 units is unknown for XIRR/TWR too.
+    # A CSV buy followed by a lower statement keeps 10 units and shows the same kind of
+    # Reconcile mismatch as a share; the return carries the mismatch quality state.
     cfg2, conn2 = setup(tmp_path / "csv_fall")
     header = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
     csv_bytes = (
@@ -880,12 +893,17 @@ def test_bond_statement_fall_is_unknown_and_cost_entry_keeps_statement_price(tmp
     commit_import(conn2, cfg2, prev, csv_bytes)
     import_file(conn2, cfg2, _bond_cas("csv-fall", "2026-10-31", qty=4, price=1100))
     ledger2, h2 = _bond_holding(conn2)
-    assert h2.units == D("4")
-    assert twr_and_series(ledger2, date(2025, 1, 1), date(2026, 12, 20)).twr_pct is None
+    assert (h2.units, h2.market_value, h2.cost_basis) == (D("10"), D("11000"), D("10000"))
+    assert twr_and_series(ledger2, date(2025, 1, 1), date(2026, 12, 20)).twr_pct is not None
     assert xirr_for_instrument(
         ledger2, next(i.id for i in ledger2.instruments.values() if i.isin == BOND_ISIN),
         current_value=h2.market_value,
-    ).rate_pct is None
+    ).rate_pct is not None
+    rec2 = [r for r in compute_reconcile(ledger2) if r.isin == BOND_ISIN]
+    assert rec2 and rec2[0].status == "mismatch"
+    q2 = holding_quality(ledger2, h2, reconcile_rows=rec2)
+    assert "units_mismatch" in {r.code for r in q2.reasons}
+    assert q2.state != "exact"
 
     # Entering a cost does not overwrite the statement price.
     cfg3, conn3 = setup(tmp_path / "cost")
@@ -899,7 +917,6 @@ def test_bond_statement_fall_is_unknown_and_cost_entry_keeps_statement_price(tmp
     ledger3, h3 = _bond_holding(conn3)
     assert (h3.units, h3.latest_price, h3.market_value) == (D("10"), D("1050"), D("10500"))
     assert (h3.cost_basis, h3.unrealized_gain) == (D("8000"), D("2500"))
-
 
 def test_bond_csv_and_cdsl_transaction_file_count_once(tmp_path: Path) -> None:
     header = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
@@ -999,7 +1016,7 @@ def test_bond_confirmation_cost_gain_demats_and_cdsl_file_order(tmp_path: Path) 
     assert (h4.units, h4.cost_basis, h4.cost_known) == (D("10"), D("10000"), True)
     assert [r.status for r in compute_reconcile(ledger4) if r.isin == BOND_ISIN] == ["match"]
 
-    # A CDSL transaction file first then the three statements gives the same 4 units and value.
+    # A CDSL transaction file first then the three statements keeps 10 units, as a share does.
     cfg5, conn5 = setup(tmp_path / "cdsl_first")
     raw_credit = udiff_credit_file(
         "1208160012345678", "10-07-2026", 10, "Market Buy", isin=BOND_ISIN, name=BOND_NAME
@@ -1013,8 +1030,10 @@ def test_bond_confirmation_cost_gain_demats_and_cdsl_file_order(tmp_path: Path) 
     ]:
         import_file(conn5, cfg5, _bond_cas(f"order-{day}", day, qty=qty, price=px))
     ledger5, h5 = _bond_holding(conn5)
-    assert (h5.units, h5.market_value) == (D("4"), D("4400"))
-    assert [r.status for r in compute_reconcile(ledger5) if r.isin == BOND_ISIN] == ["match"]
+    assert (h5.units, h5.market_value) == (D("10"), D("11000"))
+    rec5 = [r for r in compute_reconcile(ledger5) if r.isin == BOND_ISIN]
+    assert rec5 and rec5[0].status == "mismatch"
+    assert rec5[0].computed_units == D("10") and rec5[0].reported_units == D("4")
 
 
 def test_custom_split_and_bonus_adjust_price_and_refuse_bad_valuation_and_archive(

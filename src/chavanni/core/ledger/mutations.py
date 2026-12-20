@@ -1609,9 +1609,22 @@ def edit_event(
             and not is_bonus_credit(new_detail)
         ):
             # An edit that turns the amount/fees to zero means cost unknown unless the user
-            # explicitly says it is known (#165). Edits that leave an already-known zero cost
-            # untouched keep it.
-            new_cost_known = False
+            # explicitly says it is known (#165). For a custom asset, entering 0 says nothing
+            # was paid and is a known cost of 0 (Review B note). Edits that leave an
+            # already-known zero cost untouched keep it.
+            new_cost_known = bool(
+                instrument_kind == "custom"
+                and ev_type
+                in (
+                    "BUY",
+                    "OPENING_LOT",
+                    "SWITCH_IN",
+                    "DIVIDEND_REINVEST",
+                    "SGB_ISSUE",
+                    "RSU_VEST",
+                    "SEGREGATION",
+                )
+            )
         else:
             new_cost_known = old_facts.cost_known
         new_detail[COST_KNOWN_KEY] = new_cost_known

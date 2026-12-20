@@ -468,6 +468,22 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                             if low not in ("true", "false"):
                                 raise ValueError(f"{optional_key} must be true or false.")
                             detail[optional_key] = low == "true"
+                if (
+                    inst_kind == "custom"
+                    and amount == 0
+                    and ev_type
+                    in (
+                        "BUY",
+                        "OPENING_LOT",
+                        "SWITCH_IN",
+                        "DIVIDEND_REINVEST",
+                        "SGB_ISSUE",
+                        "RSU_VEST",
+                        "SEGREGATION",
+                    )
+                    and "cost_known" not in detail
+                ):
+                    detail["cost_known"] = True
         except ValueError as exc:
             raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
 

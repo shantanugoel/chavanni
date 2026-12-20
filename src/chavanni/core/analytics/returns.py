@@ -34,7 +34,6 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     CORPORATE_ACTION_SIDE,
     COST_UNKNOWN,
-    CUSTOM_STATEMENT_UNITS_REDUCED,
     DISPOSAL_VALUE_UNKNOWN,
     NPS_SCHEME_CHANGE,
     PRICE_MISSING,
@@ -546,21 +545,6 @@ def _scope_return_reasons(
         )
         if codes:
             base[ev.instrument_id].update(codes)
-    for eid, trimmed in (getattr(replay, "custom_statement_trimmed", {}) or {}).items():
-        if trimmed <= ZERO:
-            continue
-        ev = events_by_id.get(int(eid))
-        if ev is None or ev.trade_date > cutoff or not instrument_ok(ev.instrument_id):
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if (
-            acc is None
-            or acc.status == "superseded"
-            or acc.superseded_by is not None
-            or (pan and acc.owner_pan != pan)
-        ):
-            continue
-        base[ev.instrument_id].add(CUSTOM_STATEMENT_UNITS_REDUCED)
     if not twr:
         for merged_id in uncertain_merged:
             if instrument_ok(merged_id):

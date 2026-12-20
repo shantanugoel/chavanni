@@ -49,9 +49,6 @@ NPS_SCHEME_CHANGE = "nps_scheme_change"
 CUSTOM_ASSET_TAX_UNSUPPORTED = "custom_asset_tax_unsupported"
 # A custom asset's latest price is from an earlier date than today.
 CUSTOM_PRICE_OLD = "custom_price_old"
-# A custom asset statement lowered the units without a sale or transfer row, so nobody knows
-# what left or what it fetched; returns and tax stay unknown.
-CUSTOM_STATEMENT_UNITS_REDUCED = "custom_statement_units_reduced"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -65,6 +62,46 @@ USER_ENTERED_COST_KEY = "cost_entered_by_user"
 # Stable entry order of a custom asset stated value (VALUATION), kept across edits so editing a
 # row does not move it to the end of its day.
 CUSTOM_VALUE_ORDER_KEY = "custom_value_order"
+CUSTOM_VALUE_ORDER_MAX = 1_000_000_000_000
+_CUSTOM_VALUE_ORDER_RE = re.compile(r"^[0-9]+$")
+STATEMENT_DETAIL_NUMBER_KEYS = ("statement_value", "statement_price")
+
+
+def validated_custom_value_order(value: object) -> int:
+    """Plain whole number in the archive's sensible range, or a plain ValueError."""
+    message = (
+        f"{CUSTOM_VALUE_ORDER_KEY} must be a plain whole number from 0 to "
+        f"{CUSTOM_VALUE_ORDER_MAX}."
+    )
+    if isinstance(value, bool) or value is None:
+        raise ValueError(message)
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and _CUSTOM_VALUE_ORDER_RE.fullmatch(value.strip()):
+        text = value.strip()
+        if len(text) > 13:
+            raise ValueError(message)
+        number = int(text)
+    else:
+        raise ValueError(message)
+    if number < 0 or number > CUSTOM_VALUE_ORDER_MAX:
+        raise ValueError(message)
+    return number
+
+
+def validated_detail_number(key: str, value: object) -> Decimal:
+    """A finite non-negative plain number the engine reads from event detail."""
+    if value == "":
+        return _ZERO
+    if isinstance(value, (bool, list, dict)) or value is None:
+        raise ValueError(f"{key} must be a finite non-negative number.")
+    try:
+        number = Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        raise ValueError(f"{key} must be a finite non-negative number.") from None
+    if not number.is_finite() or number < _ZERO or number > Decimal("1e15"):
+        raise ValueError(f"{key} must be a finite non-negative number.")
+    return number
 
 OPENING_BALANCE_NOTE = (
     "Opening balance from a statement that lists units and value, not what was paid or when."
@@ -244,7 +281,6 @@ RETURN_LEFT_OUT_LABELS = {
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
     CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
     NPS_SCHEME_CHANGE: "units moved between NPS schemes",
-    CUSTOM_STATEMENT_UNITS_REDUCED: "a statement shows fewer units than the records, with no sale recorded",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
@@ -255,7 +291,6 @@ TWR_LEFT_OUT_REASONS = frozenset(
         PRICE_MISSING,
         UNMATCHED_DISPOSAL,
         CORPORATE_ACTION_SIDE,
-        CUSTOM_STATEMENT_UNITS_REDUCED,
     }
 )
 
@@ -630,16 +665,6 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
-    CUSTOM_STATEMENT_UNITS_REDUCED: ReasonSpec(
-        CUSTOM_STATEMENT_UNITS_REDUCED,
-        "Statement lowered the units",
-        "A depository statement shows fewer units than your records, with no sale or transfer "
-        "recorded. Nobody knows what left or what it fetched, so returns and tax are left out. "
-        "Record the sale or transfer to make them known.",
-        UNKNOWN,
-        "/holdings",
-        "Record the sale or transfer",
-    ),
     NPS_SCHEME_CHANGE: ReasonSpec(
         NPS_SCHEME_CHANGE,
         "Units moved between NPS schemes",
@@ -875,7 +900,6 @@ REASON_ORDER: tuple[str, ...] = (
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
-    CUSTOM_STATEMENT_UNITS_REDUCED,
     FMV_2018_MISSING,
     UNITS_MISMATCH,
     PRICE_STALE,
@@ -2419,16 +2443,17 @@ def holding_quality(
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         reasons.append(make_reason(PRICE_MISSING))
-    elif price is not None:
+    else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
             reasons.append(make_reason(CUSTOM_PRICE_OLD, value=market_value))
         elif (
-            price_date is not None
+            price is not None
+            and price_date is not None
             and price_source != "ledger"
             and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
         ):
             reasons.append(make_reason(PRICE_STALE, value=market_value))
-        if sgb_price_estimated_for(ledger, h.instrument_id, price_source):
+        if price is not None and sgb_price_estimated_for(ledger, h.instrument_id, price_source):
             reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=market_value))
 
     # Event/disposal reasons come from the same rule as returns_left_out(), never a second scan.

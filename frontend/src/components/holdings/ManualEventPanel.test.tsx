@@ -51,6 +51,22 @@ describe("ManualEventPanel", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("does not show a computed total for a custom asset", () => {
+    render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={vi.fn()}
+      />
+    );
+    fireEvent.change(screen.getByLabelText("Asset kind"), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText("Price / NAV"), { target: { value: "1000" } });
+    expect(screen.queryByText(/Computed total/)).toBeNull();
+    expect(screen.getByPlaceholderText("Enter amount")).toBeTruthy();
+  });
+
   it("resets the event type to one that fits when the asset kind goes EPF and back to stock", () => {
     render(
       <ManualEventPanel

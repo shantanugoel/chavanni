@@ -183,18 +183,6 @@ def _upsert_account(
 def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
     row = _find_existing_instrument(conn, inst)
     if row is not None:
-        if (
-            inst.kind == "custom"
-            and str(inst.isin or "").strip()
-            and str(row["kind"] or "").lower() in ("equity", "etf")
-        ):
-            # A CDSL transaction file books a bond as a share (it knows only the ISIN). A later
-            # depository statement names it in the bonds section, which makes it a custom asset
-            # with an ISIN (demat security). Reclassify the row so import order cannot change
-            # how the holding is handled (Review A finding 6).
-            conn.execute(
-                "UPDATE instruments SET kind = 'custom' WHERE id = ?", (int(row["id"]),)
-            )
         if inst.kind == "nps":
             from chavanni.core.nps import nps_details_from_metadata
 
@@ -777,7 +765,15 @@ def _import_transaction(
         )
 
     instrument_ids: dict[str, int] = {}
+    problem_inst_keys = {
+        d.instrument_key for d in preview.diff_events if d.status == "problem"
+    }
+    needed_inst_keys = {
+        d.instrument_key for d in preview.diff_events if d.status != "problem"
+    } | {s.instrument_key for s in preview.snapshots}
     for inst_key, inst in preview.instruments.items():
+        if inst_key in problem_inst_keys and inst_key not in needed_inst_keys:
+            continue
         instrument_ids[inst_key] = _upsert_instrument(conn, inst)
 
     active_count_cache: dict[tuple[str, int, str], int] = {}
@@ -957,6 +953,8 @@ def _import_transaction(
 
     for diff in preview.diff_events:
         ev = diff.event
+        if diff.status == "problem":
+            continue
         if diff.status == "duplicate" and not _duplicate_row_is_now_new(diff):
             continue
         is_dep_candidate = _is_depository_event(ev)
@@ -1189,6 +1187,9 @@ def _import_transaction(
 
     inserted_event_ids: dict[int, int] = {}
     for diff in preview.diff_events:
+        if diff.status == "problem":
+            skipped_dups += 1
+            continue
         if diff.status == "duplicate" and not _duplicate_row_is_now_new(diff):
             continue
         action = "insert"
