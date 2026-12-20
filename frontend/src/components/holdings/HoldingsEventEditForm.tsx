@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { ApiError } from "../../lib/api";
 import {
   beforeEpfTaxableStart,
@@ -9,6 +9,7 @@ import {
 } from "../../lib/eventEdit";
 import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
+import { makeSaveKey } from "../../lib/saveKey";
 import type { HoldingsEventsState } from "../../hooks/useHoldingsEvents";
 
 const EDIT_EVENT_TYPES = [
@@ -48,6 +49,10 @@ export const HoldingsEventEditForm: React.FC<{
     setActionMsg,
     setEditingEv,
   } = ev;
+  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
+  useEffect(() => {
+    setSaveKey(makeSaveKey());
+  }, [editingEv?.id]);
   if (!editingEv) return null;
   return (
             <form
@@ -58,9 +63,10 @@ export const HoldingsEventEditForm: React.FC<{
                 setActionErr(null);
                 setEditShortfall(null);
                 const original = eventFormValues(editingEv);
-                const payload = changedEventFields(original, editDraft);
+                const payload = { ...changedEventFields(original, editDraft), save_key: saveKey };
                 try {
                   await onEditEvent(editingEv.id, payload);
+                  setSaveKey(makeSaveKey());
                   setActionMsg(
                     eventEditSavedMessage(
                       original,
@@ -250,6 +256,7 @@ export const HoldingsEventEditForm: React.FC<{
                       const payload = {
                         ...changedEventFields(original, editDraft),
                         confirm_shortfall: true,
+                        save_key: saveKey,
                       };
                       await onEditEvent(editShortfall.eventId, payload);
                       setActionMsg(

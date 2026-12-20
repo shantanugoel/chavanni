@@ -260,10 +260,13 @@ def test_limited_token_cannot_reach_another_pans_instruments(env, tool: str) -> 
     only_b = _b_only_instruments(conn)
     assert only_b, "the demo data should have instruments only the second PAN holds"
     owner_saw_some = False
+    missing_err, missing_text, _ = _call(client, env["a"], tool, {"instrument_id": 99999999})
+    assert missing_err and "Unknown instrument_id" in missing_text
     for inst in only_b:
-        err, text, payload = _call(client, env["a"], tool, {"instrument_id": inst})
-        assert not err, text
-        assert payload == []
+        err, text, _payload = _call(client, env["a"], tool, {"instrument_id": inst})
+        # A hidden instrument must read exactly like one that does not exist (#166 review).
+        assert err, text
+        assert text == missing_text, (text, missing_text)
         _err_b, _t, payload_b = _call(client, env["b"], tool, {"instrument_id": inst})
         owner_saw_some = owner_saw_some or bool(payload_b)
     assert owner_saw_some, "the owner's own token should see them (test would prove nothing otherwise)"

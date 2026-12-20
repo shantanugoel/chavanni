@@ -1,6 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import React, { useState } from "react";
-import { maskPan } from "../../lib/pan";
+import { maskPan, maskPanText } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
 import { Money } from "../money/Money";
 import type { InboxImportState } from "../../hooks/useInboxImport";
@@ -76,7 +76,7 @@ export const InboxPreviewItem: React.FC<{
                           {mappingOpen && previewWithMapping && (
                             <ColumnMappingPanel
                               file={item.file}
-                              fileName={item.fileName ?? item.file.name}
+                              fileName={maskPanText(item.fileName ?? item.file.name)}
                               initialMapping={
                                 item.mapping ??
                                 (prev?.column_mapping as Record<string, unknown> | null | undefined) ??
@@ -182,8 +182,8 @@ export const InboxPreviewItem: React.FC<{
                                   <ul className="list-disc pl-5 space-y-0.5">
                                     {prev.reread.undo_decisions.map((d, idx) => (
                                       <li key={`${d.import_file_id}-${idx}`}>
-                                        {d.what_was_done}{" "}
-                                        <span className="text-[var(--cv-ink-muted)]">{d.if_wrong}</span>
+                                        {maskPanText(d.what_was_done)}{" "}
+                                        <span className="text-[var(--cv-ink-muted)]">{maskPanText(d.if_wrong)}</span>
                                       </li>
                                     ))}
                                   </ul>

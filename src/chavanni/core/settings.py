@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import PER_HOLDING_LOOKUPS_KEY
+from chavanni.core.ingest.accounts import normalize_account_name
 from chavanni.core.ledger.mutations import IGNORED_INSTRUMENTS_KEY
 from chavanni.core.scheduler import SCHEDULED_JOBS, scheduler_setting_keys, validate_cron
 
@@ -159,7 +160,7 @@ def create_mcp_token(
     `expires_at` (timezone-aware) makes the token stop working then. `allowed_pan_ids` limits it to
     those PANs (opaque `pan_id` values, which must exist); None means every PAN.
     """
-    clean_label = label.strip() or "Remote AI Agent"
+    clean_label = normalize_account_name(label, field="Token label") or "Remote AI Agent"
     allowed_json: str | None = None
     if allowed_pan_ids is not None:
         wanted = list(dict.fromkeys(str(p) for p in allowed_pan_ids))

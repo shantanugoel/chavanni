@@ -400,6 +400,7 @@ test("keyboard focus is visible and not hidden under fixed bars; popup notes are
     await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))
   ).toBe(targetLabel);
   const tooltip = page.locator('[role="tooltip"]');
+  await expect(tooltip).toHaveCount(1);
   await expect(tooltip).toBeVisible();
   await page.waitForTimeout(250);
   await expect(tooltip).toBeVisible();

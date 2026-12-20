@@ -1,6 +1,7 @@
 import { HelpCircle } from "lucide-react";
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { getTopFocusTrapRoot } from "../../hooks/useFocusTrap";
 
 export const GLOSSARY = {
   TWR: {
@@ -72,6 +73,39 @@ export interface InfoTipProps {
 }
 
 const EDGE_GAP = 8;
+
+const FOCUSABLE_SELECTOR =
+  'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+/** The next focusable control after `trigger` in page order, never anything inside `tip`. */
+function focusAfter(trigger: HTMLButtonElement, tip: HTMLElement | null): void {
+  // Inside a modal panel the popover is a portal outside the trap, so stay within the panel and
+  // wrap there instead of handing focus to an element the trap would reject.
+  const trapRoot = getTopFocusTrapRoot();
+  const scope: ParentNode = trapRoot && trapRoot.contains(trigger) ? trapRoot : document;
+  const candidates = Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => {
+      if (tip?.contains(el)) return false;
+      const rect = el.getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+      return (
+        el.tabIndex >= 0 &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        style.display !== "none" &&
+        style.visibility !== "hidden"
+      );
+    }
+  );
+  const index = candidates.indexOf(trigger);
+  if (index < 0) {
+    (document.activeElement as HTMLElement | null)?.blur();
+    return;
+  }
+  const next = candidates[index + 1] ?? candidates[0];
+  if (next) next.focus();
+  else (document.activeElement as HTMLElement | null)?.blur();
+}
 
 // Only one explanation popover is open at a time (tabbing to one and hovering another must not
 // show both). Each open popover registers how to close itself here.
@@ -344,6 +378,9 @@ export const InfoTip: React.FC<InfoTipProps> = ({
                   } else if (e.key === "Tab" && e.shiftKey) {
                     e.preventDefault();
                     buttonRef.current?.focus();
+                  } else if (e.key === "Tab" && !e.shiftKey) {
+                    e.preventDefault();
+                    focusAfter(buttonRef.current as HTMLButtonElement, tipRef.current);
                   }
                 }}
                 className="mt-1.5 shrink-0 inline-block text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"

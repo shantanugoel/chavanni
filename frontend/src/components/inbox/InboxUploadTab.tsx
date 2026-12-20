@@ -4,6 +4,7 @@ import { InboxErrorBanner } from "./InboxErrorBanner";
 import { InboxPreview } from "./InboxPreview";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { fileId, type AccountDto, type PanDto } from "../../lib/inbox";
+import { maskPanText } from "../../lib/pan";
 import { CDSL_CSV_SOURCE_KIND, CDSL_TILDE_SOURCE_KIND, STATEMENT_FILE_ACCEPT } from "../../lib/sourceLabels";
 
 export const InboxUploadTab: React.FC<{
@@ -148,13 +149,13 @@ export const InboxUploadTab: React.FC<{
                         key={id}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px]"
                       >
-                        <span className="font-semibold max-w-[220px] truncate">{f.name}</span>
+                        <span className="font-semibold max-w-[220px] truncate">{maskPanText(f.name)}</span>
                         <span className="text-[11px] text-[var(--cv-ink-muted)]">
                           ({(f.size / 1024).toFixed(1)} KB)
                         </span>
                         <button
                           type="button"
-                          aria-label={`Remove ${f.name}`}
+                          aria-label={`Remove ${maskPanText(f.name)}`}
                           onClick={() => removeFile(id)}
                           className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
                         >

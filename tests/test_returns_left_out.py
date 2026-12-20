@@ -45,7 +45,7 @@ ORIGIN = {"Origin": "https://localhost"}
 
 TCS = "INE467B01029"  # the clean stock
 INFY = "INE009A01021"  # the stock that gets a sale with no purchase, or a transfer out
-FUND = "INF999Z01AB1"  # a clean mutual fund held by the second PAN
+FUND = "INF999Z01AB9"  # a clean mutual fund held by the second PAN
 REL = "INE002A01018"  # bought at a broker, sold on the market (CDSL)
 
 PERIODS = ("ALL", "1Y", "6M", "1M")
@@ -274,7 +274,7 @@ def test_sold_out_instrument_detail_and_mcp_overview_say_why(tmp_path: Path) -> 
         assert detail["xirr_pct"] is None
         assert detail["xirr_left_out_reasons"] == ["unmatched_disposal"]
 
-        # MCP's TWR runs over the financial year so far; it must equal the portfolio without the instrument.
+        # MCP's TWR runs over the whole history, like the API default.
         ov, want = env.mcp("get_overview", {"pan": PAN1}), base.mcp("get_overview", {"pan": PAN1})
         assert (ov["xirr_pct"], ov["twr_pct"]) == ("10.0", want["twr_pct"])
         assert ov["twr_pct"] is not None
@@ -551,7 +551,10 @@ def test_twr_is_empty_when_no_counted_instrument_was_held_in_the_period(tmp_path
             assert any(Decimal(p["portfolio_value"]) > 0 for p in ov["twr_series"])
             assert "TWR · portfolio is —;" in ov["lead_sentence"]
         mcp = env.mcp("get_overview", {"pan": PAN1})
-        assert mcp["twr_pct"] is None
+        # MCP uses the whole-history period (the same as /api/overview without a period), and says so.
+        assert mcp["twr_pct"] == env.overview(PAN1, period="ALL")["twr_pct"]
+        assert mcp["twr_period_start"] == "2000-01-01"
+        assert mcp["twr_period_end"] == "2026-12-10"
 
 
 def test_twr_is_empty_when_everything_counted_was_bought_today(tmp_path: Path) -> None:

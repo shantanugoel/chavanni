@@ -1011,6 +1011,8 @@ def edit_event(
     taxable_corpus: str | None = None,
     confirm_shortfall: bool = False,
     origin: str | None = None,
+    save_key: str | None = None,
+    save_fingerprint: str | None = None,
 ) -> dict[str, object]:
     """Reverse an active event and append a corrected replacement row atomically.
 
@@ -1561,6 +1563,11 @@ def edit_event(
         )
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
+    new_detail.pop("save_key", None)
+    new_detail.pop("save_fingerprint", None)
+    if save_key and save_fingerprint:
+        new_detail["save_key"] = save_key
+        new_detail["save_fingerprint"] = save_fingerprint
     if instrument_kind == "custom":
         # An edit keeps the row's original entry place among same-day stated values.
         new_detail.setdefault(CUSTOM_VALUE_ORDER_KEY, int(row["id"]))

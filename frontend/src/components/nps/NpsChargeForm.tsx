@@ -3,6 +3,7 @@ import { apiJson, ApiError, type Shortfall } from "../../lib/api";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { accountsForHolding, field, labelCls, todayIstDate, type NpsAccount, type NpsHolding } from "./npsShared";
 import { accountNameWithOwner } from "../../lib/pan";
+import { makeSaveKey } from "../../lib/saveKey";
 
 export interface NpsChargeFormProps {
   accounts: NpsAccount[];
@@ -24,6 +25,7 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
     quantity: "",
   });
   const [busy, setBusy] = useState(false);
+  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const [shortfall, setShortfall] = useState<{
     shortfalls: Shortfall[];
     message: string;
@@ -54,10 +56,12 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
           instrument_id: Number(form.instrument_id),
           trade_date: form.trade_date,
           quantity: form.quantity,
+          save_key: saveKey,
           ...(confirmShortfall ? { confirm_shortfall: true } : {}),
         }),
       });
       setShortfall(null);
+      setSaveKey(makeSaveKey());
       await onSaved("Charge recorded. Units were cancelled with no taxable sale.");
       setForm((prev) => ({ ...prev, quantity: "" }));
     } catch (err) {

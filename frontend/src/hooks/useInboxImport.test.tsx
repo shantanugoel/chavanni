@@ -996,3 +996,63 @@ describe("answers of other files, saved matching and unreadable files", () => {
     expect(result.current.commitBlockedReason).toContain("No file could be read");
   });
 });
+
+describe("a Commit click during a preview never commits by itself", () => {
+  it("does not remember the click after Preview diff and a PAN change", async () => {
+    let resolveSecond: ((value: ImportPreviewResponse) => void) | null = null;
+    let calls = 0;
+    const onPreview = vi.fn(async (_form: FormData) => {
+      calls += 1;
+      if (calls === 2) {
+        return await new Promise<ImportPreviewResponse>((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      return previewOf(ASHA);
+    });
+    const onCommit = vi.fn(async () => ({
+      inserted_events: 1,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["x"], "made-up.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    // Press Preview diff again, then press Commit while it is still reading.
+    let pendingPreview: Promise<void> = Promise.resolve();
+    act(() => {
+      pendingPreview = hook.result.current.handlePreview({
+        preventDefault: () => {},
+      } as React.FormEvent);
+    });
+    await vi.waitFor(() => expect(resolveSecond).not.toBeNull());
+    await act(async () => {
+      await hook.result.current.handleCommit();
+    });
+    resolveSecond!(previewOf(ASHA));
+    await act(async () => {
+      await pendingPreview;
+    });
+    await act(async () =>
+      hook.result.current.repreviewWithPanMap(hook.result.current.choosePan(KEY, RAVI))
+    );
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // If the re-preview after the PAN change fails, the remembered click still does nothing.
+    onPreview.mockRejectedValueOnce(new Error("network gone"));
+    await act(async () =>
+      hook.result.current.repreviewWithPanMap(hook.result.current.choosePan(KEY, ASHA))
+    );
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+});

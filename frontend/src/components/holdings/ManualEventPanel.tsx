@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
+import { makeSaveKey } from "../../lib/saveKey";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { RightPanel } from "../shell/RightPanel";
 import { chosenAccountId, eventTypeForKind } from "../../lib/manualAccounts";
@@ -59,7 +60,11 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const [searchResults, setSearchResults] = useState<InstrumentSearchDto[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [customPanMode, setCustomPanMode] = useState(false);
+  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  // The key stays the same until a save is answered, also when fields change: after a lost answer
+  // the first version may be saved already, and only the server can tell. Closing the form removes
+  // it, so the next one starts with a new key.
 
   const [mForm, setMForm] = useState({
     pan: pans[0]?.pan || "",
@@ -108,7 +113,10 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       }
       setTimeout(() => searchInputRef.current?.focus(), 50);
     }
-  }, [open, prefill, pans.length]);
+    // Deliberately not keyed on pans/accounts: a data refresh while this form is open keeps the
+    // same save key, so pressing Save again after a lost answer does not record a second entry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, prefill]);
 
   // Editing any form field while a shortfall notice is open clears the notice, so confirming
   // always sends the values currently in the form.
@@ -171,6 +179,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     if (!(mForm.kind === "epf" && mForm.event_type === "OPENING_LOT")) {
       delete payload.taxable_corpus;
     }
+    payload.save_key = saveKey;
     return payload;
   };
 
@@ -179,6 +188,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     setFormErr(null);
     try {
       const result = await onAddManualEvent(payload);
+      setSaveKey(makeSaveKey());
       const accountLabel = result?.account_label?.trim();
       if (accountLabel) onSaved?.(`Saved in ${accountLabel}`);
       setManualShortfall(null);

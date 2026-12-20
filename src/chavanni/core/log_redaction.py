@@ -476,6 +476,26 @@ def mask_pans_in_text(value: object) -> str:
     return redact_prans(redact_secrets(text))
 
 
+def mask_pans_in_filename(value: object, known_pans: Iterable[str] = ()) -> str:
+    """The masker for user file names and undo text that repeats them.
+
+    Masks the PANs of the people the app knows in any spelling and every PAN-shaped run, even
+    glued inside a longer file name (`idAAAPZ5454Q01011990.csv`).
+    """
+    with masking_known_pans(known_pans):
+        text = mask_pans_in_text(value)
+    return _PAN_COMPACT_RE.sub(lambda m: "******" + m.group(0)[-4:].upper(), text)
+
+
+def mask_pans_in_filename_keep_example(
+    value: object, known_pans: Iterable[str] = ()
+) -> str:
+    """File-name masking for an error message, keeping the allow-listed example PAN."""
+    marker = "\x00CHAVANNI_PAN_EXAMPLE\x00"
+    protected = _PAN_EXAMPLE.sub(lambda m: m.group(1) + marker, str(value))
+    return mask_pans_in_filename(protected, known_pans).replace(marker, "ABCDE1234F")
+
+
 def mask_pans_in_label(value: object) -> str:
     """The stricter masker for a person's label (part of a file name) and an account number.
 
