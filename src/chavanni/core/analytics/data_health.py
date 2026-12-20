@@ -1195,6 +1195,11 @@ def _folio_scope_ledger(ledger: Ledger, owner_pan: str, instrument_id: int) -> L
             for item in ledger.skipped_folio_purchases
             if item[1] in account_ids and item[2] == instrument_id
         ),
+        paired_folio_sales=tuple(
+            item
+            for item in ledger.paired_folio_sales
+            if item[1] in account_ids and item[3] == instrument_id
+        ),
         source_events=source_events,
         settlement_matches={
             eid: match

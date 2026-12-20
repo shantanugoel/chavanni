@@ -12,7 +12,9 @@ from chavanni.core.ingest.models import ParsedEvent, _norm_dec
 
 # Made up anew each time a file is read (the id that pairs the two rows of an NPS scheme change),
 # so it says nothing about whether two rows are the same.
-GENERATED_DETAIL_KEYS = frozenset({"change_id", "_row_index", "_order_key"})
+GENERATED_DETAIL_KEYS = frozenset(
+    {"change_id", "_row_index", "_order_key", "kept_both_conflict_origin"}
+)
 
 
 def _detail_text(detail: Any) -> str:

@@ -1240,12 +1240,22 @@ def _import_transaction(
                 ):
                     skipped_dups += 1
                     continue
+                replaced_by_origin = (
+                    origin_of(diff.row_index) if origin_of is not None else None
+                )
                 if _append_reversal_for_event(
                     conn,
                     replace_target,
                     import_file_id,
                     now,
-                    {"reason": "replace_existing"},
+                    {
+                        "reason": "replace_existing",
+                        **(
+                            {"replaced_by_origin": replaced_by_origin}
+                            if replaced_by_origin is not None
+                            else {}
+                        ),
+                    },
                 ):
                     active_count_cache.clear()
 
@@ -1270,6 +1280,13 @@ def _import_transaction(
         detail = dict(ev.detail)
         if diff.status == "conflict" and action == "keep_both":
             detail["kept_both_conflict"] = True
+            if diff.conflicting_event_id is not None:
+                origin_row = conn.execute(
+                    "SELECT origin FROM ledger_events WHERE id = ?",
+                    (int(diff.conflicting_event_id),),
+                ).fetchone()
+                if origin_row is not None and origin_row[0] is not None:
+                    detail["kept_both_conflict_origin"] = str(origin_row[0])
         if is_dep and gkey is not None and not dry_run:
             pg = expected_by_current.get(gkey)
             if (

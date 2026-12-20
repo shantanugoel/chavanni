@@ -200,6 +200,11 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
             for item in ledger.skipped_folio_purchases
             if item[1] in accounts
         ),
+        paired_folio_sales=tuple(
+            item
+            for item in ledger.paired_folio_sales
+            if item[1] in accounts
+        ),
         source_events={
             eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts
         },
