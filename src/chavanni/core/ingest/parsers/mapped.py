@@ -31,6 +31,10 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.csv_guard import (
+    heading_column_is_strict,
+    validate_unquoted_quotes,
+)
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ingest.parsers.mapped_columns import (
     ALLOWED_MEANINGS,
@@ -325,6 +329,20 @@ def _evaluate(
                 "left out."
             )
     status_columns = list(status_result.columns)
+    strict_scan = {
+        idx for idx, field_name in enumerate(fields) if field_name not in ("ignore", "name")
+    }
+    strict_scan |= {
+        idx for idx, heading in enumerate(columns) if heading_column_is_strict(heading)
+    }
+    strict_scan |= set(status_columns)
+    validate_unquoted_quotes(
+        columns,
+        table.rows,
+        label="CSV" if table.kind == "csv" else "Excel",
+        strict_columns=strict_scan,
+        row_word="line" if table.kind == "csv" else "row",
+    )
     status_questions: list[dict[str, Any]] = []
     status_meaning: dict[tuple[int, str], str | None] = {}
     status_word_display: dict[tuple[int, str], str] = {}
@@ -356,6 +374,9 @@ def _evaluate(
             if key in supplied_col:
                 value = str(supplied_col[key]).strip().lower()
                 if value not in ("use", "leave_out"):
+                    value = None
+                if from_saved and suggested == "leave_out" and value == "use":
+                    # A saved "use" answer must never turn a closed word into a trade silently.
                     value = None
             else:
                 value = suggested

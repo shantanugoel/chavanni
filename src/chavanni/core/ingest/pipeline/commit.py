@@ -39,6 +39,7 @@ from chavanni.core.ingest.depository import (
     select_settled_rows,
     stored_settlements_from_states,
 )
+from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import (
     CommitBlockedError,
     DepositoryGroupPreview,
@@ -181,8 +182,18 @@ def _upsert_account(
 
 
 def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
+    wanted_kind = kind_for_isin(inst.kind, inst.isin)
+    if wanted_kind != inst.kind:
+        inst = replace(inst, kind=wanted_kind)
     row = _find_existing_instrument(conn, inst)
     if row is not None:
+        stored_kind = str(row["kind"] or "")
+        corrected = kind_for_isin(stored_kind, inst.isin or row["isin"])
+        if corrected != stored_kind:
+            conn.execute(
+                "UPDATE instruments SET kind = ? WHERE id = ?",
+                (corrected, int(row["id"])),
+            )
         if inst.kind == "nps":
             from chavanni.core.nps import nps_details_from_metadata
 

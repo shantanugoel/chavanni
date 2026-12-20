@@ -269,14 +269,7 @@ def _events_are(raw: bytes, expected: list[tuple[str, str, str]]) -> bool:
         ("BUY", "2026-04-10", qty, price, f"{int(qty) * int(price)}.00")
         for _symbol, qty, price in expected
     )
-    if got == want:
-        return True
-    # A literal quote inside a cell (for example a date) is read as written; a row that no
-    # longer parses is skipped with a visible warning, never silently dropped (#192).
-    return any(
-        "skipped" in warning.lower() or "malformed" in warning.lower()
-        for warning in parsed.warnings
-    )
+    return got == want
 
 
 def test_one_wrong_quotation_mark_all_quoted_or_some_quoted_never_loses_or_changes_rows() -> None:

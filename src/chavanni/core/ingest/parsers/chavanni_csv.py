@@ -27,7 +27,11 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
-from chavanni.core.ingest.parsers.csv_guard import read_csv_strict, validate_csv_rows
+from chavanni.core.ingest.parsers.csv_guard import (
+    normalize_heading_cells,
+    read_csv_strict,
+    validate_csv_rows,
+)
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
@@ -81,9 +85,10 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     records = read_csv_strict(text, ",", "Chavanni CSV")
     if not records:
         raise IngestionError("Chavanni CSV is empty or missing a header row.")
-    raw_header = [str(h) for h in records[0].cells]
-    if not raw_header or not any(h.strip() for h in raw_header):
+    raw_header_original = [str(h) for h in records[0].cells]
+    if not raw_header_original or not any(h.strip() for h in raw_header_original):
         raise IngestionError("Chavanni CSV is empty or missing a header row.")
+    raw_header = normalize_heading_cells(raw_header_original)
     data_records = records[1:]
     fieldnames = [h.strip().lower() for h in raw_header]
     headers = {h for h in fieldnames if h}
@@ -93,12 +98,25 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         raise IngestionError("Chavanni CSV missing required 'trade_date' column.")
     if not (headers & {"name", "ticker", "isin"}):
         raise IngestionError("Chavanni CSV must contain at least one of 'name', 'ticker', or 'isin'.")
+    used_fields = {
+        "account", "amfi_code", "amount", "asset_class", "change_id", "employee_amount",
+        "employer_amount", "event_type", "exchange", "fees", "institution", "isin", "kind",
+        "name", "nps_change_id", "nps_charge", "nps_scheme_change", "nps_tier", "pan",
+        "pension_fund_manager", "pran", "price", "quantity", "scheme_code", "taxable_corpus",
+        "ticker", "tier", "trade_date", "voluntary_amount", "original_acq_date",
+        "cost_known", "acquired_known",
+    }
+    strict_columns = {
+        idx for idx, name in enumerate(fieldnames) if name in used_fields and name != "name"
+    }
     validate_csv_rows(
-        raw_header,
-        ((record.line, record.cells) for record in data_records),
+        raw_header_original,
+        data_records,
         label="Chavanni CSV",
         delimiter=",",
         heading_line=records[0].line,
+        heading_quote_cells=records[0].unquoted_quotes,
+        strict_columns=strict_columns,
     )
 
     accounts_map: dict[str, ParsedAccount] = {}

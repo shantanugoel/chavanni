@@ -24,6 +24,8 @@ from chavanni.core.ingest.file_guidance import (
 )
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.csv_guard import (
+    heading_column_is_strict,
+    normalize_heading_cells,
     read_csv_strict,
     validate_csv_rows,
 )
@@ -136,6 +138,7 @@ class RawRow:
     row_number: int
     cells: list[str]
     cell_types: list[str] = field(default_factory=list)
+    unquoted_quotes: tuple[int, ...] = ()
 
 
 @dataclass(slots=True)
@@ -216,6 +219,7 @@ def _read_csv(raw_bytes: bytes) -> LoadedTable:
         RawRow(
             row_number=record.line,
             cells=[str(cell).strip() for cell in record.cells],
+            unquoted_quotes=record.unquoted_quotes,
         )
         for record in records
     ]
@@ -357,12 +361,15 @@ def _table_from_raw_rows(
     header = raw_rows[best_index]
     data_rows = raw_rows[best_index + 1 :]
     if csv_delimiter is not None:
+        strict_columns = _inferred_strict_columns(header.cells)
         validate_csv_rows(
             header.cells,
-            ((row.row_number, row.cells) for row in data_rows),
+            data_rows,
             label="CSV",
             delimiter=csv_delimiter,
             heading_line=header.row_number,
+            heading_quote_cells=header.unquoted_quotes,
+            strict_columns=strict_columns,
         )
     width = max(
         len(header.cells),
@@ -370,7 +377,13 @@ def _table_from_raw_rows(
     )
     if width <= 0:
         return LoadedTable(kind=kind, kind_label=label)
-    columns = _unique_columns(header, width)
+    normalized_header = RawRow(
+        row_number=header.row_number,
+        cells=normalize_heading_cells(header.cells),
+        cell_types=list(header.cell_types),
+        unquoted_quotes=header.unquoted_quotes,
+    )
+    columns = _unique_columns(normalized_header, width)
     padded_rows: list[RawRow] = []
     for row in data_rows:
         cells = list(row.cells) + [""] * max(0, width - len(row.cells))
@@ -378,8 +391,14 @@ def _table_from_raw_rows(
         if len(cells) > width:
             cells = cells[:width]
             cell_types = cell_types[:width]
+        quotes = tuple(idx for idx in row.unquoted_quotes if idx < width)
         padded_rows.append(
-            RawRow(row_number=row.row_number, cells=cells, cell_types=cell_types)
+            RawRow(
+                row_number=row.row_number,
+                cells=cells,
+                cell_types=cell_types,
+                unquoted_quotes=quotes,
+            )
         )
     return LoadedTable(
         kind=kind,
@@ -742,6 +761,16 @@ def _suggest_field(name: str) -> str:
     if any(t in token_set for t in ("cost", "average")):
         return "price"
     return "ignore"
+
+
+def _inferred_strict_columns(cells: list[str]) -> set[int]:
+    """Columns whose heading names a used/code/number field, before the user maps them."""
+    strict: set[int] = set()
+    for idx, cell in enumerate(cells):
+        field_name = _suggest_field(str(cell))
+        if field_name not in ("name", "ignore") or heading_column_is_strict(cell):
+            strict.add(idx)
+    return strict
 
 
 def _suggest_fields(columns: list[str]) -> list[str]:
