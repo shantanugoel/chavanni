@@ -100,6 +100,17 @@ class MappingParseContext:
 _CUT_MARK = " (text cut)"
 
 
+def _cut_cell(text: str) -> str:
+    if len(text) <= MAX_FIELD_CHARS:
+        return text
+    if _status_word_known(text):
+        # Only a known status word and blanks or punctuation, as after a stray quotation mark:
+        # it keeps its meaning.
+        return _norm_key(text)
+    # The mark keeps the start of a longer text from passing for a known word such as "Complete".
+    return text[: MAX_FIELD_CHARS - len(_CUT_MARK)] + _CUT_MARK
+
+
 class MappingQuestionsError(IngestionError):
     """A saved or supplied mapping still has questions or errors to answer."""
 
@@ -196,15 +207,7 @@ def _evaluate(
             used = [idx for idx in long_cols if idx < len(fields) and fields[idx] != "ignore"]
             if used:
                 cut_cells[row.row_number] = used[0]
-            # The added word keeps the rest from passing for a known word such as "Complete".
-            row = replace(
-                row,
-                cells=[
-                    text if len(text) <= MAX_FIELD_CHARS
-                    else text[: MAX_FIELD_CHARS - len(_CUT_MARK)] + _CUT_MARK
-                    for text in row.cells
-                ],
-            )
+            row = replace(row, cells=[_cut_cell(text) for text in row.cells])
         rows.append(row)
     table = replace(table, rows=rows)
 
