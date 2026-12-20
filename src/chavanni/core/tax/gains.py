@@ -65,6 +65,7 @@ from chavanni.core.tax.fund_class import (
     SOURCE_AMFI,
     SOURCE_GUESS,
     elss_status,
+    requires_manual_tax,
 )
 from chavanni.core.tax.rules import (
     ESTIMATE_OMISSION_ORDER,
@@ -1499,7 +1500,7 @@ def realized_gains(
             continue
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
-        if inst.kind == "custom":
+        if requires_manual_tax(inst.kind, inst.isin):
             # The app has no tax rule for custom assets or bonds: list the sale with what is
             # known, leave it out of every total and ask the person to work it out by hand.
             custom_cost = (
@@ -2040,7 +2041,7 @@ def realized_gains(
         inst = ledger.instruments[ud.instrument_id]
         if inst.kind == NPS_KIND or inst.effective_kind == NPS_KIND:
             continue
-        if inst.kind == "custom":
+        if requires_manual_tax(inst.kind, inst.isin):
             custom_sale = to_paisa(ud.sale_amount) if ud.sale_price_known else None
             custom_fees = to_paisa(ud.sell_fees) if ud.sale_price_known else ZERO
             custom_stt = to_paisa(ud.stt) if ud.sale_price_known else ZERO
@@ -3898,7 +3899,7 @@ def tax_harvesting(
                 + (" (Tier I is locked until retirement)" if (acc.institution or "").endswith("Tier I") else ""),
             )
             continue
-        if inst.kind == "custom":
+        if requires_manual_tax(inst.kind, inst.isin):
             acc_total[key] = total_units
             add_reason(
                 key,

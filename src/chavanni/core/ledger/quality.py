@@ -1599,6 +1599,10 @@ def fmv_2018_applies(
     inst = ledger.instruments.get(instrument_id)
     if inst is None:
         return False
+    from chavanni.core.tax.fund_class import requires_manual_tax
+
+    if requires_manual_tax(inst.kind, inst.isin):
+        return False
     # Section 112A equity LTCG: listed equity/ETF or an equity-oriented fund. The engine's own
     # scheme basis decides (one place); gold/debt funds are not 112A.
     return _scheme_basis_for_quality(ledger, instrument_id, acq_date) == "equity_oriented"
