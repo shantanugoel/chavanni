@@ -3883,6 +3883,40 @@ def _release_part_settled_units(
             continue
         released = _release_provisional_lots(lots_by_acc, aid, provisional, excess)
         own[aid] -= released
+def _empty_linked_demats(
+    ledger: Ledger, links: AccountLinks, pairs: Iterable[tuple[int, int]], cutoff: date
+) -> list[tuple[int, int]]:
+    """(demat, instrument) pairs without a row that a complete CAS list still says are empty.
+
+    When a broker's linked demat never had a row of a share, its 0 on a complete list is the only
+    sign that the broker's units went to the person's other demat (issue #183).
+    """
+    listed = {
+        item.account_id
+        for item in ledger.statement_account_lists
+        if item.complete and item.as_of <= cutoff and item.source_kind in ("cas_cdsl", "cas_nsdl")
+    }
+    if not listed:
+        return []
+    have = set(pairs)
+    found: dict[tuple[int, int], None] = {}
+    for aid, iid in sorted(have):
+        if _account_role(ledger.accounts[aid]) != "broker":
+            continue
+        target = _broker_link_target(links, aid)[1]
+        if target is None or target not in listed or (target, iid) in have:
+            continue
+        demat = ledger.accounts.get(target)
+        if (
+            demat is not None
+            and demat.status == "active"
+            and demat.superseded_by is None
+            and demat.owner_pan == ledger.accounts[aid].owner_pan
+            and is_demat_security(ledger.instruments.get(iid))
+            and _has_second_demat(ledger, demat.owner_pan)
+        ):
+            found[(target, iid)] = None
+    return list(found)
 
 
 def _solve_demat_balances(
@@ -4271,7 +4305,9 @@ def _proven_late_settlements(
     return out
 
 
-def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
+def _build_statement_cut_plan(
+    ledger: Ledger, cutoff: date, account_links_found: AccountLinks
+) -> _CutPlan:
     """Work out the initial weekday settlement cut point for every demat statement day.
 
     The holiday fallback (an earlier cut point whose units equal the statement) is resolved by
@@ -4310,6 +4346,8 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
         keyword = (snap.account_id, snap.instrument_id)
         if keyword not in grouped:
             grouped[keyword] = []
+    for keyword in _empty_linked_demats(ledger, account_links_found, grouped, cutoff):
+        grouped[keyword] = []
 
     group_accounts: dict[tuple[object], set[int]] = defaultdict(set)
     group_instrument: dict[tuple[object], int] = {}
@@ -5029,6 +5067,8 @@ def _replay_core(
         key = (snap.account_id, snap.instrument_id)
         if key not in grouped_events:
             grouped_events[key] = []
+    for key in _empty_linked_demats(ledger, links, grouped_events, cutoff):
+        grouped_events[key] = []
 
     # A share merger or demerger moves lots into the new company on its ex-date, even when that
     # company has no rows yet. Create a replay group for every account that can receive them.
@@ -7157,7 +7197,7 @@ def _replay_with_links(
     carry_moves: bool = True,
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
     """Replay with statement cut points resolved against settlement and holidays (fix122d point 2)."""
-    plan = _build_statement_cut_plan(ledger, cutoff)
+    plan = _build_statement_cut_plan(ledger, cutoff, links)
     schedule = dict(plan.schedule)
     nps_passes = _nps_replay_passes(ledger)
     while True:
