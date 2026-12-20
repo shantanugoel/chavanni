@@ -271,16 +271,31 @@ def compute_risk_notes(
                     ),
                 )
             ]
+            work_by_hand = [
+                r
+                for r in g.incomplete_rows
+                if getattr(r, "status", None) == "work_this_out_by_hand"
+                or "custom_asset_tax_unsupported" in getattr(r, "reasons", ())
+            ]
+            if work_by_hand and len(work_by_hand) == len(g.incomplete_rows):
+                body = (
+                    f"{n} custom asset or bond sale{'' if n == 1 else 's'} in FY {fy} for "
+                    f"PAN ••••{p[-4:]} {'has' if n == 1 else 'have'} no checked tax rule; "
+                    f"work {'it' if n == 1 else 'them'} out by hand. The {ltcg_section} room "
+                    "left stays unknown until resolved."
+                )
+            else:
+                body = (
+                    f"{n} sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
+                    f"need{'s' if n == 1 else ''} a cost, purchase date or earlier purchase on "
+                    f"record, so the {ltcg_section} room left is unknown until they are resolved."
+                )
             notes.append(
                 RiskNote(
                     note_key=f"tax:headroom_unknown:{pid}:{fy}:{n}:{_fingerprint(unknown_parts)}",
                     severity="warning",
                     title=f"Tax-free LTCG room unknown ({label})",
-                    body=(
-                        f"{n} sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
-                        f"need{'s' if n == 1 else ''} a cost, purchase date or earlier purchase on "
-                        f"record, so the {ltcg_section} room left is unknown until they are resolved."
-                    ),
+                    body=body,
                     link_path=f"/tax?pan_id={pid}",
                     link_label="Review sales",
                 )

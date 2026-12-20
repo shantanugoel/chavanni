@@ -384,7 +384,9 @@ export const InboxPreviewItem: React.FC<{
                                                   ? "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
                                                   : d.status === "settles"
                                                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
-                                                  : d.status === "conflict" || d.status === "question"
+                                                  : d.status === "conflict" ||
+                                                      d.status === "question" ||
+                                                      d.status === "problem"
                                                   ? d.skipped_before
                                                     ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink)]"
                                                     : "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
@@ -399,6 +401,8 @@ export const InboxPreviewItem: React.FC<{
                                                 ? "≈ Settles trades"
                                                 : d.status === "question"
                                                 ? "? Needs answer"
+                                                : d.status === "problem"
+                                                ? "! Problem"
                                                 : d.status === "conflict"
                                                 ? d.skipped_before
                                                   ? "Skipped before"

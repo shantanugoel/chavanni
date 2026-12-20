@@ -19,11 +19,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from chavanni.core.account_labels import account_label as format_account_label
-from chavanni.core.ledger.models import Account, Ledger
+from chavanni.core.ledger.models import Account, Ledger, is_demat_security, is_demat_security_kind
 from chavanni.core.ledger.quality import folio_covers, is_unnumbered_folio
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
-    POOLED_INSTRUMENT_KINDS,
     match_live_events,
 )
 
@@ -339,6 +338,7 @@ class AccountLinks:
         two: int,
         *,
         instrument_kind: str | None = None,
+        instrument_isin: str | None = None,
     ) -> bool:
         """Whether two accounts are one demat queue (or covering folios)."""
         if one == two:
@@ -352,7 +352,9 @@ class AccountLinks:
             return folio_covers(first.external_id, second.external_id) or folio_covers(
                 second.external_id, first.external_id
             )
-        if instrument_kind is not None and instrument_kind not in POOLED_INSTRUMENT_KINDS:
+        if instrument_kind is not None and not is_demat_security_kind(
+            instrument_kind, instrument_isin
+        ):
             return False
         if (
             not first.owner_pan
@@ -376,6 +378,7 @@ class AccountLinks:
         two: int,
         *,
         instrument_kind: str | None = None,
+        instrument_isin: str | None = None,
     ) -> bool:
         """Whether two accounts may be one demat queue when a broker link is still unknown.
 
@@ -383,7 +386,9 @@ class AccountLinks:
         unknown broker could settle into either of its possible demats, while two known separate
         demats are never merged.
         """
-        if self.same_demat(one, two, instrument_kind=instrument_kind):
+        if self.same_demat(
+            one, two, instrument_kind=instrument_kind, instrument_isin=instrument_isin
+        ):
             return True
         first = self.ledger.accounts.get(one)
         second = self.ledger.accounts.get(two)
@@ -392,7 +397,9 @@ class AccountLinks:
         roles = {account_role(first), account_role(second)}
         if roles <= {"numbered_folio", "unnumbered_folio"}:
             return False
-        if instrument_kind is not None and instrument_kind not in POOLED_INSTRUMENT_KINDS:
+        if instrument_kind is not None and not is_demat_security_kind(
+            instrument_kind, instrument_isin
+        ):
             return False
         if (
             not first.owner_pan
@@ -691,7 +698,7 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
             or inst is None
             or not acc.owner_pan
             or not _live(acc)
-            or inst.kind not in POOLED_INSTRUMENT_KINDS
+            or not is_demat_security(inst)
             or account_role(acc) not in ("demat", "broker")
         ):
             continue
