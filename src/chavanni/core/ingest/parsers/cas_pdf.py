@@ -33,6 +33,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
+from chavanni.core.ledger.disclosure_rows import isin_security_kind
 from chavanni.core.ledger.models import is_etf_instrument
 
 PARSER_VERSION = "cas-v3"
@@ -632,14 +633,16 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                     or "SOVEREIGN GOLD" in name.upper()
                     or isin.startswith("IN0020")
                 )
+                # A share or trust unit by its ISIN stays one in whatever section it is listed.
+                is_share = isin_security_kind(isin) in ("share", "trust")
                 if isin not in instruments:
                     instruments[isin] = ParsedInstrument(
                         instrument_key=isin,
-                        kind="sgb" if is_sgb else "custom",
+                        kind="sgb" if is_sgb else "equity" if is_share else "custom",
                         isin=isin,
                         amfi_code=None,
                         ticker=None,
-                        exchange="NSE" if is_sgb else None,
+                        exchange="NSE" if is_sgb or is_share else None,
                         name=name,
                     )
                 if qty > Decimal("0"):

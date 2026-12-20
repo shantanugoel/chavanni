@@ -573,7 +573,7 @@ def test_bond_unsettled_purchase_before_statement_and_later_sale(tmp_path: Path)
     conn.close()
 
 
-def test_bond_statement_against_existing_share_is_problem_not_kind_change(tmp_path: Path) -> None:
+def test_a_share_in_a_statements_bond_section_stays_a_share(tmp_path: Path) -> None:
     cfg, client = _api(tmp_path)
     _manual(
         client,
@@ -599,7 +599,6 @@ def test_bond_statement_against_existing_share_is_problem_not_kind_change(tmp_pa
 
         with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
             prev = preview_import(conn, raw, spec["name"])
-        assert any("calls HDFC BANK LTD" in w and "share" in w.lower() for w in prev.warnings)
         assert not any(d.status == "problem" for d in prev.diff_events)
         with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=model):
             res = commit_import(conn, cfg, prev, raw)
@@ -997,6 +996,26 @@ def test_new_isin_and_new_company_never_become_custom(
     assert len(_import_csv(conn, cfg, sale, "sell.csv")) == 1
     assert _kind_of(conn, new_isin) == "equity"
     _assert_share_sale(conn, new_isin, units, cost, gain)
+    conn.close()
+
+
+@pytest.mark.parametrize("statement", [False, True])
+def test_a_share_isin_is_a_share_whatever_a_file_calls_it(tmp_path: Path, statement: bool) -> None:
+    """A wrong file for a share the app doesn't know yet, undone, must not leave a custom asset."""
+    cfg, conn = setup(tmp_path)
+    isin, name = "INE758T01015", "ZOMATO LIMITED NCD"
+    if statement:
+        bonds = [(isin, name, 10, 100)]
+        model = demat_cas_model("2024-01-31", [{"client_id": "12345678", "bonds": bonds}])
+        _prev, res = _import_cas_with_model(conn, cfg, "wrong", model, "wrong.pdf")
+    else:
+        raw = udiff_credit_file("1208160012345678", "02-01-2024", 10, "Market Buy", isin=isin, name=name)
+        res = commit_import(conn, cfg, preview_import(conn, raw, "wrong.csv"), raw)
+    assert _kind_of(conn, isin) == "equity"
+    reverse_import(conn, res.import_file_id)
+    assert _import_csv(conn, cfg, _csv_row("equity", isin, "Zomato", "BUY", "2024-01-01", 10, 100), "buy.csv") == []
+    _import_csv(conn, cfg, _csv_row("equity", isin, "Zomato", "SELL", "2026-06-01", 6, 200), "sell.csv")
+    _assert_share_sale(conn, isin, "4", "400", "600")
     conn.close()
 
 

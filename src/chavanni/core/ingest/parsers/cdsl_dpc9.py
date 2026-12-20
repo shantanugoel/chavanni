@@ -25,6 +25,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
+from chavanni.core.ledger.disclosure_rows import isin_security_kind
 from chavanni.core.ledger.quality import is_bonus_credit, normalize_demat_id
 from chavanni.core.ledger.settlement import classify_narration
 
@@ -110,7 +111,8 @@ def _infer_kind(isin: str, name: str) -> tuple[str, str | None]:
         return "etf", "NSE"
     if isin.startswith("INF"):
         return "mutual_fund", "AMFI"
-    if listed_fmv_for_isin(isin) is not None:
+    # The ISIN says what the security is; a name with a bond word in it doesn't make a share a bond.
+    if isin_security_kind(isin) in ("share", "trust") or listed_fmv_for_isin(isin) is not None:
         return "equity", "NSE"
     if _BOND_NAME_RE.search(name or ""):
         return "custom", None
