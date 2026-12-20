@@ -7399,11 +7399,18 @@ def _per_unit_on(ledger: Ledger, pt: PricePoint, target: date) -> PricePoint:
 
 
 def _statement_price_points(ledger: Ledger, instrument_id: int) -> list[PricePoint]:
-    """Opening-statement prices for any instrument whose statement detail carries a value/price."""
+    """Prices of a bond in a statement when the app keeps the bond as a share (issue #174).
+
+    Only the statement's bond section stores them. SGBs, ETFs and funds have their own prices.
+    """
     key = ("statement_price_points", instrument_id)
     cached = ledger.memo.get(key)
     if cached is not None:
         return cached
+    inst = ledger.instruments.get(instrument_id)
+    if inst is None or inst.kind != "equity":
+        ledger.memo[key] = []
+        return []
     by_day: dict[date, PricePoint] = {}
     for ev in ledger.events:
         if ev.instrument_id != instrument_id:

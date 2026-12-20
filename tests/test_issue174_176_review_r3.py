@@ -782,7 +782,7 @@ def test_sale_from_account_without_units_behaves_like_a_share(tmp_path: Path) ->
 
 
 # ----------------------------------------------------------------------------------------------
-# Round 4: existing instrument kind is kept (with warning), never refused; dead rows reset;
+# Round 4: an instrument the app has keeps its kind (with a warning), never refused;
 # CDSL INF priority; statement price may price a kept share.
 # ----------------------------------------------------------------------------------------------
 
@@ -897,32 +897,126 @@ def test_debt_fund_cdsl_file_stays_mutual_fund_and_bond_name_never_makes_it_cust
     conn2.close()
 
 
-def test_dead_instrument_after_undo_takes_new_kind_on_next_import(tmp_path: Path) -> None:
+def test_instrument_keeps_its_kind_after_an_undo_and_the_next_file_counts_right(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
-    wrong = (
-        CHAV_HEADER
-        + f"Broker,{PAN},equity,{BOND_ISIN},,{BOND_NAME},BUY,2025-01-01,10,1000,10000,0\n"
-    ).encode()
+    row = f"Broker,{PAN},{{kind}},{BOND_ISIN},,{BOND_NAME},BUY,2025-01-01,10,1000,10000,0\n"
+    wrong = (CHAV_HEADER + row.format(kind="equity")).encode()
     prev = preview_import(conn, wrong, "wrong.csv")
     res = commit_import(conn, cfg, prev, wrong)
-    assert conn.execute("SELECT kind FROM instruments WHERE isin = ?", (BOND_ISIN,)).fetchone()["kind"] == "equity"
     reverse_import(conn, res.import_file_id)
-    # The old row has no live event or statement row and has no say.
-    right = (
-        CHAV_HEADER
-        + f"Broker,{PAN},custom,{BOND_ISIN},,{BOND_NAME},BUY,2025-01-01,10,1000,10000,0\n"
-    ).encode()
+    right = (CHAV_HEADER + row.format(kind="custom")).encode()
     prev2 = preview_import(conn, right, "right.csv")
-    assert not any("calls" in w and "share" in w.lower() for w in prev2.warnings)
+    assert len([w for w in prev2.warnings if "the app keeps it as a share" in w]) == 1
     commit_import(conn, cfg, prev2, right)
-    row = conn.execute("SELECT kind FROM instruments WHERE isin = ?", (BOND_ISIN,)).fetchone()
-    assert row["kind"] == "custom"
+    assert _kind_of(conn, BOND_ISIN) == "equity"
     import_file(conn, cfg, _bond_cas("stmt", "2026-10-31", qty=10, price=1100))
     ledger = load_ledger(conn, as_of=date(2026, 12, 20))
-    h = compute_holdings(ledger)[0]
+    (h,) = compute_holdings(ledger)
     assert (h.units, h.cost_basis, h.market_value) == (D("10"), D("10000"), D("11000"))
     rec = [r for r in compute_reconcile(ledger) if r.isin == BOND_ISIN]
     assert rec and rec[0].status == "match"
+    conn.close()
+
+
+def _kind_of(conn, isin: str) -> str:
+    return str(conn.execute("SELECT kind FROM instruments WHERE isin = ?", (isin,)).fetchone()["kind"])
+
+
+def _csv_row(kind: str, isin: str, name: str, side: str, day: str, qty: int, price: int) -> bytes:
+    return (
+        CHAV_HEADER + f"Broker,{PAN},{kind},{isin},,{name},{side},{day},{qty},{price},{qty * price},0\n"
+    ).encode()
+
+
+def _import_csv(conn, cfg, raw: bytes, name: str) -> list[str]:
+    prev = preview_import(conn, raw, name)
+    commit_import(conn, cfg, prev, raw)
+    return [w for w in prev.warnings if w.startswith("The file calls ")]
+
+
+def _assert_share_sale(conn, isin: str, units: str, cost: str, gain: str) -> None:
+    ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+    held = {h.isin: h for h in compute_holdings(ledger)}
+    assert (held[isin].units, held[isin].cost_basis) == (D(units), D(cost))
+    report = realized_gains(ledger, "2026-27", PAN)
+    assert [r.gain for r in report.rows] == [D(gain)]
+    assert not report.incomplete_rows
+
+
+def test_catalogue_share_and_fund_never_become_custom(tmp_path: Path) -> None:
+    """The price feeds store every listed share and fund before any file mentions them."""
+    cfg, conn = setup(tmp_path)
+    fund = "INF999Z01AB9"
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
+            "VALUES ('equity', ?, 'HDFCBANK', 'NSE', 'HDFC Bank', 'INR')",
+            (HDFC,),
+        )
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, exchange, name, currency) "
+            "VALUES ('mutual_fund', ?, 'AMFI', 'Test Corporate Bond Fund', 'INR')",
+            (fund,),
+        )
+    buy = _csv_row("custom", HDFC, "HDFC Bank", "BUY", "2024-01-01", 10, 1000)
+    assert len(_import_csv(conn, cfg, buy, "buy.csv")) == 1
+    sell = _csv_row("equity", HDFC, "HDFC Bank", "SELL", "2026-06-01", 4, 1600)
+    assert _import_csv(conn, cfg, sell, "sell.csv") == []
+    assert _kind_of(conn, HDFC) == "equity"
+    _assert_share_sale(conn, HDFC, "6", "6000", "2400")
+    units = _csv_row("custom", fund, "Test Corporate Bond Fund", "BUY", "2024-01-01", 100, 10)
+    assert len(_import_csv(conn, cfg, units, "fund.csv")) == 1
+    assert _kind_of(conn, fund) == "mutual_fund"
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("action", "old_isin", "new_isin", "sold", "price", "units", "cost", "gain"),
+    [
+        # 10 bought at 1,000; 4 sold at 1,600 under the new ISIN: 6,400 - 4,000.
+        ({"action_kind": "ISIN_CHANGE"}, "INE040A01026", HDFC, 4, 1600, "6", "6000", "2400"),
+        # 20% of 10,000 goes to 10 new shares: 5 sold at 300 is 1,500 - 1,000.
+        (
+            {"action_kind": "DEMERGER", "retained_cost_pct": "80", "new_name": "NewCo"},
+            HDFC, "INE999Z01012", 5, 300, "5", "1000", "500",
+        ),
+    ],
+)  # fmt: skip
+def test_new_isin_and_new_company_never_become_custom(
+    tmp_path: Path, action: dict, old_isin: str, new_isin: str, sold: int, price: int, units: str, cost: str, gain: str
+) -> None:
+    cfg, client = _api(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    _import_csv(conn, cfg, _csv_row("equity", old_isin, "HDFC Bank", "BUY", "2018-06-01", 10, 1000), "buy.csv")
+    old = conn.execute("SELECT id FROM instruments WHERE isin = ?", (old_isin,)).fetchone()["id"]
+    body = {"instrument_id": old, "ex_date": "2019-09-19", "ratio_num": "1", "ratio_den": "1", "new_isin": new_isin}
+    r = client.post("/api/corporate-actions", json={**body, **action}, headers=HDRS)
+    assert r.status_code == 200, r.text
+    name = str(action.get("new_name") or "HDFC Bank")
+    sale = _csv_row("custom", new_isin, name, "SELL", "2026-06-01", sold, price)
+    assert len(_import_csv(conn, cfg, sale, "sell.csv")) == 1
+    assert _kind_of(conn, new_isin) == "equity"
+    _assert_share_sale(conn, new_isin, units, cost, gain)
+    conn.close()
+
+
+def test_new_listed_etf_called_custom_is_an_etf_and_statement_price_never_values_an_sgb(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    etf = "INF109KA1962"
+    assert len(_import_csv(conn, cfg, _csv_row("custom", etf, "Some ETF", "BUY", "2024-01-01", 10, 100), "etf.csv")) == 1
+    assert _kind_of(conn, etf) == "etf"
+    sgb = "IN0020200153"
+    bonds = [(sgb, "Sovereign Gold Bond 2.5% Sep 2028", 10, 3050)]
+    model = demat_cas_model("2026-10-31", [{"client_id": "12345678", "bonds": bonds}])
+    import_file(conn, cfg, cas_spec_122d("sgb", model))
+    iid = conn.execute("SELECT id FROM instruments WHERE isin = ?", (sgb,)).fetchone()["id"]
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, price, source) VALUES (?, '2026-10-30', '3010', 'nse_bhavcopy')",
+            (iid,),
+        )
+    held = {h.isin: h for h in compute_holdings(load_ledger(conn, as_of=date(2026, 12, 20)))}
+    assert held[sgb].market_value == D("30100")  # the exchange price, as before
     conn.close()
 
 
@@ -1024,7 +1118,7 @@ def test_archive_roundtrip_keeps_tradebook_share_kind_and_statement_price(tmp_pa
     conn2.close()
 
 
-def test_dead_instrument_keeps_user_classification_and_actions_after_kind_reset(tmp_path: Path) -> None:
+def test_classification_and_actions_stay_after_undo_and_a_file_with_another_kind(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     wrong = (
         CHAV_HEADER
@@ -1051,7 +1145,7 @@ def test_dead_instrument_keeps_user_classification_and_actions_after_kind_reset(
     ).encode()
     prev2 = preview_import(conn, right, "right.csv")
     commit_import(conn, cfg, prev2, right)
-    assert conn.execute("SELECT kind FROM instruments WHERE id = ?", (iid,)).fetchone()["kind"] == "custom"
+    assert conn.execute("SELECT kind FROM instruments WHERE id = ?", (iid,)).fetchone()["kind"] == "equity"
     assert conn.execute(
         "SELECT basis, source FROM scheme_classification WHERE instrument_id = ?", (iid,)
     ).fetchone() is not None

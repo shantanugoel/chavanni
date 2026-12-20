@@ -71,7 +71,6 @@ from chavanni.core.ingest.pipeline.common import (
     _same_day_conflicts,
     _same_dedup_conflict_from_other_source,
     _user_suppressed_count_for_dedup,
-    instrument_has_live_rows,
     number_repeated_rows,
 )
 from chavanni.core.ledger.action_notes import share_action_statement_notes
@@ -355,7 +354,7 @@ def _kind_label(kind: str) -> str:
 
 
 def _known_app_kind(conn: sqlite3.Connection, inst: object) -> str | None:
-    """Kind the app's own share/fund lists know for this ISIN, if any."""
+    """Kind of a share, ETF or fund in the app's own lists that a file calls a custom asset."""
     isin = str(getattr(inst, "isin", "") or "").strip().upper()
     if not isin:
         return None
@@ -375,7 +374,8 @@ def _known_app_kind(conn: sqlite3.Connection, inst: object) -> str | None:
         except Exception:
             etf_like = False
     if listed_fmv_for_isin(isin) is not None:
-        return "etf" if etf_like else "equity"
+        # The 2018 list holds shares and exchange-traded units; an INF ISIN is never a share.
+        return "etf" if etf_like or isin.startswith("INF") else "equity"
     try:
         found = conn.execute(
             "SELECT kind FROM price_feed_candidates WHERE upper(isin) = ? ORDER BY trade_date DESC LIMIT 1",
@@ -406,19 +406,21 @@ def _normalise_file_kinds(
     parsed: ParsedStatement,
     warnings: list[str],
 ) -> ParsedStatement:
-    """Keep an existing instrument's kind and give a known new one its list kind, with warnings."""
+    """A file never changes the kind of an instrument the app already has, with or without rows.
+
+    A new instrument takes the file's kind, except that a share, ETF or fund of the app's own
+    lists never becomes a custom asset. Each difference is a short warning; no row is refused.
+    """
     changed: dict[str, object] = {}
     kind_warnings: dict[str, str] = {}
     for key, inst in parsed.instruments.items():
         file_kind = str(inst.kind or "").strip().lower()
         existing = _find_existing_instrument(conn, inst)
-        if existing is not None and not instrument_has_live_rows(conn, int(existing["id"])):
-            existing = None
+        chosen = file_kind
         if existing is not None:
             chosen = str(existing["kind"] or "").strip().lower() or file_kind
-        else:
-            app_kind = _known_app_kind(conn, inst)
-            chosen = app_kind if app_kind and app_kind != file_kind else file_kind
+        elif file_kind == "custom":
+            chosen = _known_app_kind(conn, inst) or file_kind
         if chosen != file_kind:
             kind_warnings[key] = (
                 f"The file calls {inst.name} {_kind_label(file_kind)}; "

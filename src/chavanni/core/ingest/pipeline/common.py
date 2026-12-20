@@ -168,34 +168,6 @@ def commit_blockers(
     _ = conflict_resolutions
     return missing
 
-def instrument_has_live_rows(conn: sqlite3.Connection, instrument_id: int) -> bool:
-    """Whether an instrument still has an active ledger event or committed statement row."""
-    if conn.execute(
-        """
-        SELECT 1 FROM ledger_events le
-        WHERE le.instrument_id = ?
-          AND le.event_type != 'REVERSAL'
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events rev
-              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-          )
-        LIMIT 1
-        """,
-        (int(instrument_id),),
-    ).fetchone():
-        return True
-    if conn.execute(
-        """
-        SELECT 1 FROM statement_snapshots s
-        JOIN import_files f ON f.id = s.import_file_id
-        WHERE s.instrument_id = ? AND f.status = 'committed'
-        LIMIT 1
-        """,
-        (int(instrument_id),),
-    ).fetchone():
-        return True
-    return False
-
 
 def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> sqlite3.Row | None:
     if inst.kind == "nps":
