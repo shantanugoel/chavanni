@@ -1111,6 +1111,7 @@ export const App: React.FC = () => {
                 skipRefresh
               ) => {
                 const res = await apiJson<{
+                  already_imported: boolean;
                   inserted_events: number;
                   skipped_duplicates: number;
                   inserted_snapshots: number;

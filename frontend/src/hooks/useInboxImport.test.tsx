@@ -1057,3 +1057,323 @@ describe("a Commit click during a preview never commits by itself", () => {
     expect(onCommit).not.toHaveBeenCalled();
   });
 });
+
+describe("a batch that meets an outdated preview", () => {
+  function batchPreview(
+    token: string,
+    filename: string,
+    overrides: Partial<ImportPreviewResponse> = {}
+  ): ImportPreviewResponse {
+    return {
+      preview_token: token,
+      file_sha256: token,
+      filename,
+      source_kind: "chavanni_csv",
+      parser_version: "v1",
+      already_imported: false,
+      existing_import_id: null,
+      new_count: 1,
+      duplicate_count: 0,
+      conflict_count: 0,
+      skipped_before_count: 0,
+      settles_count: 0,
+      question_count: 0,
+      snapshot_count: 0,
+      unconfirmed_accounts: [
+        {
+          account_key: KEY,
+          institution: "Manual",
+          external_id: "ACC-1",
+          kind: "demat",
+          detected_pan: ASHA,
+          existing_pan: null,
+          holding_pattern: "single",
+          needs_confirmation: false,
+          is_secondary_joint_copy: false,
+          pan_required: false,
+          pan_required_message: null,
+          owner_conflict: false,
+          linked_account_without_pan: false,
+          owner_choice_required: false,
+        },
+      ],
+      diff_events: [],
+      depository_groups: [],
+      settled_depository: [],
+      warnings: [],
+      used_saved_mapping: false,
+      column_mapping: null,
+      reread: null,
+      ...overrides,
+    } as unknown as ImportPreviewResponse;
+  }
+
+  const staleGroup = {
+    group_key: "g1",
+    pan: "******234F",
+    instrument_key: "INE040A01034",
+    instrument_name: "HDFC Bank Ltd",
+    isin: "INE040A01034",
+    row_indices: [0],
+    add_units: "3.0000",
+    skip_units: "0.0000",
+    question_kind: "credit",
+    needs_answer: true,
+    reason: "This file adds 3 units of HDFC Bank Ltd that no broker trade explains.",
+    has_broker_trades: true,
+    question_prompt:
+      "Answer: choose Add or Skip for the unmatched depository rows of HDFC Bank Ltd (******234F): this file adds 3 units.",
+    suggested_answer: null,
+  };
+
+  it("reads the later file again, keeps answers that fit and waits for the click", async () => {
+    let rePreviews = 0;
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      if (name === "a.csv") return batchPreview("a-old", name);
+      const reread = rePreviews > 0;
+      if (reread) rePreviews += 1;
+      return batchPreview(reread ? "b-new" : "b-old", name, {
+        question_count: 1,
+        depository_groups: [staleGroup],
+      });
+    });
+    const onCommit = vi.fn(async (...args: unknown[]) => {
+      const token = args[0];
+      if (token === "a-old") {
+        return { inserted_events: 1, skipped_duplicates: 0, inserted_snapshots: 0 };
+      }
+      if (token === "b-old") {
+        throw new ApiError(
+          400,
+          "Commit refused: the preview no longer matches the ledger.",
+          {
+            code: "preview_outdated",
+            message: "Commit refused: the preview no longer matches the ledger.",
+          },
+          {}
+        );
+      }
+      return {
+        inserted_events: 0,
+        skipped_duplicates: 0,
+        inserted_snapshots: 1,
+        settled_events: 1,
+      };
+    });
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() =>
+      hook.result.current.addFiles([
+        new File(["a"], "a.csv"),
+        new File(["bb"], "b.csv"),
+      ])
+    );
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const b = hook.result.current.batchItems.find((it) => it.file.name === "b.csv")!;
+    act(() =>
+      hook.result.current.setAnswers(b.id, {
+        depositoryAnswers: { g1: "skip" },
+      })
+    );
+    // The next preview is the automatic re-read, not the initial batch preview.
+    rePreviews = 1;
+    await act(async () => hook.result.current.handleCommit());
+
+    expect(onCommit.mock.calls.map((c) => c[0])).toEqual(["a-old", "b-old"]);
+    expect(onPreview).toHaveBeenCalledTimes(3);
+    const rereadForm = onPreview.mock.calls[2][0];
+    expect((rereadForm.get("file") as File).name).toBe("b.csv");
+    expect(JSON.parse(String(rereadForm.get("pan_confirmations")))).toEqual({
+      [KEY]: ASHA,
+    });
+
+    expect(hook.result.current.batchItems).toHaveLength(1);
+    const waiting = hook.result.current.batchItems[0];
+    expect(waiting.file.name).toBe("b.csv");
+    expect(waiting.preview?.preview_token).toBe("b-new");
+    expect(waiting.previewNotice).toBe(
+      "A file you just imported changed what this one adds. Check it and press Commit again."
+    );
+    expect(waiting.commitError).toBeNull();
+    expect(waiting.depositoryAnswers).toEqual({ g1: "skip" });
+    expect(hook.result.current.error).toBeNull();
+    expect(hook.result.current.previewReady).toBe(true);
+    expect(hook.result.current.committableItems).toHaveLength(1);
+    expect(hook.result.current.commitResult).toContain("Committed 1 file");
+    expect(hook.result.current.commitResult).toContain("1 file waits");
+
+    // The new preview waits for a fresh click even though its answer still fits.
+    await act(async () => hook.result.current.handleCommit());
+    expect(onCommit.mock.calls.map((c) => c[0])).toEqual([
+      "a-old",
+      "b-old",
+      "b-new",
+    ]);
+    expect((onCommit.mock.calls[2] as unknown[])[4]).toEqual({ g1: "skip" });
+    expect(hook.result.current.batchItems).toEqual([]);
+    expect(hook.result.current.commitResult).toContain("Committed 1 file");
+  });
+
+  it("keeps an outdated refusal as an error when nothing was committed yet", async () => {
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      return batchPreview("b-old", name);
+    });
+    const onCommit = vi.fn(async () => {
+      throw new ApiError(
+        400,
+        "Commit refused: the preview no longer matches the ledger.",
+        {
+          code: "preview_outdated",
+          message: "Commit refused: the preview no longer matches the ledger.",
+        },
+        {}
+      );
+    });
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["bb"], "b.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    await act(async () => hook.result.current.handleCommit());
+    expect(onPreview).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.batchItems[0].commitError).toContain("preview");
+    expect(hook.result.current.batchItems[0].previewNotice).toBeUndefined();
+  });
+});
+
+describe("whose file a broker tradebook is", () => {
+  function previewWithAccount(overrides: Record<string, unknown> = {}): ImportPreviewResponse {
+    return {
+      preview_token: "tok",
+      file_sha256: "sha",
+      filename: "a_zerodha.csv",
+      source_kind: "zerodha_tradebook",
+      parser_version: "v2",
+      already_imported: false,
+      existing_import_id: null,
+      new_count: 1,
+      duplicate_count: 0,
+      conflict_count: 0,
+      skipped_before_count: 0,
+      settles_count: 0,
+      question_count: 0,
+      snapshot_count: 0,
+      unconfirmed_accounts: [
+        {
+          account_key: KEY,
+          institution: "Zerodha",
+          external_id: "ZERODHA-PRIMARY",
+          kind: "demat",
+          detected_pan: null,
+          existing_pan: ASHA,
+          holding_pattern: "single",
+          needs_confirmation: true,
+          is_secondary_joint_copy: false,
+          pan_required: true,
+          pan_required_message: "Choose whose file this is: Zerodha · ZERODHA-PRIMARY.",
+          owner_conflict: false,
+          linked_account_without_pan: false,
+          owner_choice_required: true,
+          ...overrides,
+        },
+      ],
+      diff_events: [],
+      depository_groups: [],
+      settled_depository: [],
+      warnings: [],
+    } as unknown as ImportPreviewResponse;
+  }
+
+  it("does not preselect the first person's existing account when two people exist", async () => {
+    const onPreview = vi.fn(async () => previewWithAccount());
+    const onCommit = vi.fn();
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["a"], "a_zerodha.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(hook.result.current.panMap[KEY]).toBe("");
+    expect(hook.result.current.missingPoints).toEqual([
+      "Choose whose file this is: Zerodha · ZERODHA-PRIMARY.",
+    ]);
+    await act(async () => hook.result.current.handleCommit());
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("still fills in the only person on the file", async () => {
+    const onPreview = vi.fn(async () =>
+      previewWithAccount({ owner_choice_required: false })
+    );
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans: [pans[1]],
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["a"], "a_zerodha.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(hook.result.current.panMap[KEY]).toBe(ASHA);
+    expect(hook.result.current.missingPoints).toEqual([]);
+  });
+});
+
+describe("a file already imported in another tab", () => {
+  it("says it was already imported instead of 0 transactions inserted", async () => {
+    const onPreview = vi.fn(async () => previewOf(ASHA));
+    const onCommit = vi.fn(async () => ({
+      already_imported: true,
+      inserted_events: 0,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["a"], "made-up.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    await act(async () => hook.result.current.handleCommit());
+    expect(hook.result.current.commitResult).toBe(
+      "This file was already imported; nothing was added."
+    );
+  });
+});

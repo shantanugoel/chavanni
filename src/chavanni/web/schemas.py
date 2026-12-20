@@ -1889,6 +1889,10 @@ class UnconfirmedAccountDto(BaseModel):
         default=False,
         description="True when the account belongs to another person than the file names and nobody has chosen its owner yet; never preselect a PAN then.",
     )
+    owner_choice_required: bool = Field(
+        default=False,
+        description="True when the file names no person and more than one exists, so the existing account's owner is only a guess and the user must choose the person.",
+    )
 
 
 class DiffEventDto(BaseModel):
@@ -1958,6 +1962,10 @@ class DepositoryGroupDto(BaseModel):
     question_prompt: str | None = Field(
         default=None,
         description="The exact missing-point sentence when this group still needs an answer.",
+    )
+    suggested_answer: str | None = Field(
+        default=None,
+        description="Answer that fits when the units are already held there or at a linked broker (skip), never preselected.",
     )
 
 
@@ -2224,6 +2232,13 @@ class CommitBlockedDto(BaseModel):
     missing: list[str]
 
 
+class PreviewOutdatedDto(BaseModel):
+    """Commit refused because the ledger changed since this preview (issue #138)."""
+
+    code: str = "preview_outdated"
+    message: str
+
+
 class OwnerConflictDto(BaseModel):
     """The chosen PAN belongs to another person for this real account number."""
 
@@ -2240,6 +2255,7 @@ class ImportPreviewErrorResponse(BaseModel):
         str
         | UnknownFileDto
         | CommitBlockedDto
+        | PreviewOutdatedDto
         | MappingQuestionsDto
         | OwnerConflictDto
         | ColumnMappingSuggestedDto

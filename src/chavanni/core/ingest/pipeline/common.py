@@ -90,6 +90,8 @@ def pan_confirmation_required(u: object) -> bool:
     existing_pan = getattr(u, "existing_pan", None)
     if getattr(u, "is_secondary_joint_copy", False):
         return False
+    if getattr(u, "owner_choice_required", False):
+        return True
     if getattr(u, "linked_account_without_pan", False) or getattr(u, "owner_conflict", None):
         return True
     if external_id == "ZERODHA-PRIMARY" and detected_pan is None:
@@ -108,6 +110,8 @@ def _unconfirmed_label(u: object) -> str:
 def pan_required_message(u: object) -> str:
     if conflict := getattr(u, "owner_conflict", None):
         return str(conflict)
+    if getattr(u, "owner_choice_required", False):
+        return f"Choose whose file this is: {_unconfirmed_label(u)}."
     return f"Choose a PAN for {_unconfirmed_label(u)}."
 
 

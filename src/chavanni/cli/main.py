@@ -940,10 +940,13 @@ def _run_command(
                     f"{g.instrument_name} ({mask_pan(g.pan)})" if g.pan else g.instrument_name
                 )
                 if g.needs_answer:
+                    suggested = (
+                        f", suggested {g.suggested_answer}" if g.suggested_answer else ""
+                    )
                     print(
                         redact_text(
                             f"  question {group_label}: {g.reason} "
-                            f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
+                            f"(add {g.add_units:+f}, skip {g.skip_units:+f}{suggested})"
                         )
                     )
                 else:

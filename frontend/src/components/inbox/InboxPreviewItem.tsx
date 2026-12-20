@@ -113,6 +113,14 @@ export const InboxPreviewItem: React.FC<{
                               }}
                             />
                           )}
+                          {item.previewNotice && (
+                            <div
+                              role="status"
+                              className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                            >
+                              {item.previewNotice}
+                            </div>
+                          )}
                           {item.answerNotice && (
                             <div
                               role="status"
@@ -318,11 +326,13 @@ export const InboxPreviewItem: React.FC<{
                                             : g.question_kind === "market_sale"
                                             ? "Add as a sale (price unknown)"
                                             : "Add as transfer out"}
+                                          {g.suggested_answer === "add" ? " (suggested)" : ""}
                                         </option>
                                         <option value="skip">
                                           {g.question_kind === "credit" || g.question_kind === "bonus"
                                             ? "Skip (already counted)"
                                             : "Skip (leave the units)"}
+                                          {g.suggested_answer === "skip" ? " (suggested)" : ""}
                                         </option>
                                       </select>
                                     </>

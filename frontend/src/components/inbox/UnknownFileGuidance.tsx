@@ -16,6 +16,12 @@ export const UnknownFileGuidance: React.FC<{
           ? `This looks like a ${info.brand} export (${info.file_kind_label}).`
           : `Chavanni can't read this ${info.file_kind_label} yet.`}
       </div>
+      {info.file_kind === "damaged_pdf" && (
+        <div>
+          This PDF looks damaged or incomplete. Download it again from the source and import
+          the new file.
+        </div>
+      )}
       {info.columns.length > 0 ? (
         <div>
           <div className="font-semibold">Columns found</div>

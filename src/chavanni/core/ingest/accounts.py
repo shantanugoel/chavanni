@@ -1626,6 +1626,30 @@ def match_accounts(
             planned_accounts.append(
                 _planned_row(resolved_acc, target_inst, target_ext, effective_pan)
             )
+        if parsed.source_kind == "zerodha_tradebook":
+            # A client id in the file names the broker account; the generic fallback does not.
+            generic_account = _is_placeholder_account_name(acc.external_id)
+        else:
+            compact_ext = (
+                normalize_demat_id(acc.external_id)
+                if acc.kind in ("demat", "broker")
+                else ""
+            )
+            real_number = bool(
+                (compact_ext and DEPOSITORY_NUMBER_RE.match(compact_ext))
+                or (acc.kind == "nps" and PRAN_ACCOUNT_RE.match(str(acc.external_id).strip()))
+            )
+            generic_account = _is_placeholder_account_name(acc.external_id) or not real_number
+        owner_choice = bool(
+            len(known_pans) > 1
+            and confirmed is None
+            and real_row is not None
+            and existing_pan is not None
+            and acc.detected_pan is None
+            and not acc.holder_pans
+            and not is_secondary
+            and generic_account
+        )
         unconfirmed.append(
             UnconfirmedAccount(
                 account_key=key,
@@ -1639,6 +1663,7 @@ def match_accounts(
                 is_secondary_joint_copy=is_secondary,
                 confirmed_pan=confirmed,
                 owner_conflict=" ".join(account_warnings[warned_before:]) or None,
+                owner_choice_required=owner_choice,
             )
         )
 

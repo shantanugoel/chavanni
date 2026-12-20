@@ -88,6 +88,7 @@ export interface BatchItem {
   conflictResolutions: Record<number, string>;
   depositoryAnswers: Record<string, string>;
   commitResult: {
+    already_imported?: boolean;
     inserted_events: number;
     skipped_duplicates: number;
     inserted_snapshots: number;
@@ -105,6 +106,8 @@ export interface BatchItem {
   previewVersion?: number;
   /** A visible note when a saved conflict or depository answer no longer fits a changed row. */
   answerNotice?: string | null;
+  /** A plain note when an earlier file in the batch changed this file's preview. */
+  previewNotice?: string | null;
 }
 
 export const PAN_PATTERN = /^[A-Z]{5}\d{4}[A-Z]$/;
@@ -260,6 +263,7 @@ export interface InboxPageProps {
     confirmLostEdits?: boolean,
     skipRefresh?: boolean
   ) => Promise<{
+    already_imported?: boolean;
     inserted_events: number;
     skipped_duplicates: number;
     inserted_snapshots: number;

@@ -28,6 +28,7 @@ from chavanni.core.ingest.models import (
     ImportPreview,
     IngestionError,
     OwnerConflictError,
+    PreviewOutdatedError,
 )
 from chavanni.core.ingest.parsers.mapped import (
     MappingQuestionsError,
@@ -84,6 +85,7 @@ from chavanni.web.schemas import (
     ImportPreviewResponse,
     LostEditDto,
     OwnerConflictDto,
+    PreviewOutdatedDto,
     RereadPreviewDto,
     ReverseImportDto,
     SavedColumnMappingDto,
@@ -386,6 +388,7 @@ def _cache_preview_response(
                 confirmed_pan=u.confirmed_pan,
                 linked_account_without_pan=u.linked_account_without_pan,
                 owner_conflict=u.owner_conflict is not None,
+                owner_choice_required=u.owner_choice_required,
             )
             for u in prev.unconfirmed_accounts
         ],
@@ -438,6 +441,7 @@ def _cache_preview_response(
                 reason=redact_text(g.reason),
                 has_broker_trades=g.has_broker_trades,
                 question_prompt=group_question_prompt(g) if g.needs_answer else None,
+                suggested_answer=g.suggested_answer,
             )
             for g in prev.depository_groups
         ],
@@ -720,6 +724,13 @@ def api_import_commit(
                     for m in exc.missing
                 ],
             },
+        ) from exc
+    except PreviewOutdatedError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=PreviewOutdatedDto(
+                message=_file_error_text(str(exc), _known_pans(conn))
+            ).model_dump(),
         ) from exc
     except IngestionError as exc:
         raise HTTPException(

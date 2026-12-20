@@ -166,3 +166,100 @@ describe("InboxPreviewItem column mapping refusal", () => {
     expect(screen.getByRole("button", { name: "Match the columns yourself" })).toBeTruthy();
   });
 });
+
+describe("own-demat question and batch re-preview notice", () => {
+  it("marks the suggested answer without preselecting it", () => {
+    const item = batchItem("no conflicts");
+    const preview = item.preview as unknown as {
+      new_count: number;
+      conflict_count: number;
+      question_count: number;
+      diff_events: unknown[];
+      depository_groups: unknown[];
+    };
+    preview.new_count = 0;
+    preview.conflict_count = 0;
+    preview.question_count = 1;
+    preview.diff_events = [];
+    preview.depository_groups = [
+      {
+        group_key: "g1",
+        pan: "******234F",
+        instrument_key: "INE040A01034",
+        instrument_name: "HDFC Bank Ltd",
+        isin: "INE040A01034",
+        row_indices: [0],
+        add_units: "4.0000",
+        skip_units: "0.0000",
+        question_kind: "credit",
+        needs_answer: true,
+        reason:
+          "This file adds 4 units of HDFC Bank Ltd from your demat CDSL · IN30123411112222. Skip keeps the units with their cost; Add would count them twice because they are already in the records.",
+        has_broker_trades: true,
+        question_prompt: "Choose Add or Skip.",
+        suggested_answer: "skip",
+      },
+    ];
+    item.depositoryAnswers = {};
+    const { container } = render(
+      <InboxPreviewItem
+        item={item}
+        privacy={false}
+        setAnswers={noop}
+        setDiffFilter={setDiffFilter}
+        diffFilter={{}}
+      />
+    );
+    const select = container.querySelector("select") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    const options = Array.from(select.options).map((o) => [o.value, o.textContent]);
+    const skip = options.find(([value]) => value === "skip")?.[1] ?? "";
+    const add = options.find(([value]) => value === "add")?.[1] ?? "";
+    expect(skip).toContain("suggested");
+    expect(add).not.toContain("suggested");
+    expect(container.textContent).toContain("CDSL · IN30123411112222");
+  });
+
+  it("shows the batch re-preview notice as plain status text", () => {
+    const item = batchItem("no conflicts");
+    item.previewNotice =
+      "A file you just imported changed what this one adds. Check it and press Commit again.";
+    render(
+      <InboxPreviewItem
+        item={item}
+        privacy={false}
+        setAnswers={noop}
+        setDiffFilter={setDiffFilter}
+        diffFilter={{}}
+      />
+    );
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toBe(
+      "A file you just imported changed what this one adds. Check it and press Commit again."
+    );
+  });
+});
+
+describe("UnknownFileGuidance for a damaged PDF", () => {
+  it("says it looks damaged and to download it again", () => {
+    const { container } = render(
+      <UnknownFileGuidance
+        info={{
+          code: "unknown_file",
+          message:
+            "This looks like a damaged PDF document. It looks damaged or incomplete. Download it again.",
+          file_kind: "damaged_pdf",
+          file_kind_label: "damaged PDF document",
+          brand: null,
+          columns: [],
+          supported_formats: [],
+          recommended_downloads: [],
+        }}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("damaged");
+    expect(text).toContain("Download it again");
+    expect(text).not.toContain("does not look like a CAMS");
+  });
+});

@@ -56,6 +56,10 @@ class SharedFolioConfirmationRequired(IngestionError):
     """A hand entry names a folio another person already holds; the user must confirm."""
 
 
+class PreviewOutdatedError(IngestionError):
+    """Commit is refused because the ledger changed since the preview (issue #138)."""
+
+
 class CommitBlockedError(IngestionError):
     """Commit is refused because required PANs or answers are still missing (issue #37)."""
 
@@ -192,6 +196,9 @@ class UnconfirmedAccount:
     # Why the account can't be filed yet: it belongs to another person than the file names, and
     # the person has not chosen its present owner.
     owner_conflict: str | None = None
+    # The file names no person and more than one exists: the existing account's owner is only a
+    # guess, so the user must choose the person before commit even though an owner is on record.
+    owner_choice_required: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,6 +276,8 @@ class DepositoryGroupPreview:
     has_broker_trades: bool = False
     add_snapshot: GroupSnapshot | None = None
     skip_snapshot: GroupSnapshot | None = None
+    # The answer that fits when the own-demat transfer's units are already in the records.
+    suggested_answer: str | None = None
 
     @property
     def needs_answer(self) -> bool:

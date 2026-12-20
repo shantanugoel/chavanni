@@ -50,6 +50,7 @@ from chavanni.core.ingest.models import (
     ParsedAccount,
     ParsedEvent,
     ParsedInstrument,
+    PreviewOutdatedError,
     statement_to_json,
 )
 from chavanni.core.ingest.pipeline.common import (
@@ -1107,7 +1108,7 @@ def _import_transaction(
                 remaining_preview.pop(pg.group_key, None)
         if remaining_preview:
             pg = next(iter(remaining_preview.values()))
-            raise IngestionError(
+            raise PreviewOutdatedError(
                 f"Commit refused: the preview no longer matches the ledger for "
                 f"{pg.instrument_name}: this depository group is no longer in the import. "
                 "Preview the file again."
@@ -1115,13 +1116,13 @@ def _import_transaction(
         for gkey, ginfo in current_groups.items():
             pg = expected_by_current.get(gkey)
             if pg is None:
-                raise IngestionError(
+                raise PreviewOutdatedError(
                     f"Commit refused: the preview no longer matches the ledger for "
                     f"{ginfo.instrument_name}: this depository group was not in the preview. "
                     "Preview the file again."
                 )
             if tuple(sorted(pg.row_indices)) != tuple(sorted(ginfo.row_indices)):
-                raise IngestionError(
+                raise PreviewOutdatedError(
                     f"Commit refused: the preview no longer matches the ledger for "
                     f"{ginfo.instrument_name}: the rows in this depository group changed. "
                     "Preview the file again."
@@ -1358,13 +1359,13 @@ def _import_transaction(
                 else ginfo.instrument_name
             )
             if expected_snap is None or actual_snap != expected_snap:
-                raise IngestionError(
+                raise PreviewOutdatedError(
                     f"Commit refused: the preview no longer matches the ledger for "
                     f"{group_label} ({chosen}). Preview the file again."
                 )
             if chosen == "skip" and pg.question_kind is not None:
                 if tuple(sorted(ginfo.kept_row_indices)) != tuple(sorted(pg.skip_row_indices)):
-                    raise IngestionError(
+                    raise PreviewOutdatedError(
                         f"Commit refused: the preview no longer matches the ledger for "
                         f"{group_label} (skip). Preview the file again."
                     )

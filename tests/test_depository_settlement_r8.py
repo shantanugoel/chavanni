@@ -618,9 +618,10 @@ def test_r8_stale_commit_http_detail_masks_pan(env) -> None:
         )
         assert r2.status_code == 400, r2.text
         detail = r2.json()["detail"]
-        assert PAN not in detail and PAN not in r2.text
-        assert "******234F" in detail
-        assert "preview" in detail.lower()
+        assert detail["code"] == "preview_outdated"
+        assert PAN not in detail["message"] and PAN not in r2.text
+        assert "******234F" in detail["message"]
+        assert "preview" in detail["message"].lower()
 
 
 def test_r8_cli_preview_masks_pan(env, monkeypatch, capsys) -> None:

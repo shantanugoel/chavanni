@@ -282,6 +282,7 @@ describe("InboxPreview account owners", () => {
       is_secondary_joint_copy: false,
       linked_account_without_pan: false,
       owner_conflict: false,
+      owner_choice_required: false,
       pan_required: false,
       pan_required_message: null,
     };
@@ -326,6 +327,7 @@ describe("InboxPreview account owners", () => {
       is_secondary_joint_copy: false,
       linked_account_without_pan: false,
       owner_conflict: false,
+      owner_choice_required: false,
       pan_required: true,
       pan_required_message: "Choose a PAN for Manual · ACC-1.",
     };
@@ -373,6 +375,7 @@ describe("InboxPreview account owners", () => {
       is_secondary_joint_copy: false,
       linked_account_without_pan: false,
       owner_conflict: true,
+      owner_choice_required: false,
       pan_required: true,
       pan_required_message: "This account belongs to another PAN.",
     };

@@ -2997,6 +2997,11 @@ export interface components {
              * @description The exact missing-point sentence when this group still needs an answer.
              */
             question_prompt?: string | null;
+            /**
+             * Suggested Answer
+             * @description Answer that fits when the units are already held there or at a linked broker (skip), never preselected.
+             */
+            suggested_answer?: string | null;
         };
         /** DiffEventDto */
         DiffEventDto: {
@@ -3967,7 +3972,7 @@ export interface components {
         /** ImportPreviewErrorResponse */
         ImportPreviewErrorResponse: {
             /** Detail */
-            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"] | components["schemas"]["MappingQuestionsDto"] | components["schemas"]["OwnerConflictDto"] | components["schemas"]["ColumnMappingSuggestedDto"];
+            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"] | components["schemas"]["PreviewOutdatedDto"] | components["schemas"]["MappingQuestionsDto"] | components["schemas"]["OwnerConflictDto"] | components["schemas"]["ColumnMappingSuggestedDto"];
         };
         /** ImportPreviewResponse */
         ImportPreviewResponse: {
@@ -5471,6 +5476,19 @@ export interface components {
             warning?: string | null;
             second_backup?: components["schemas"]["SecondBackupFolderDto"] | null;
         };
+        /**
+         * PreviewOutdatedDto
+         * @description Commit refused because the ledger changed since this preview (issue #138).
+         */
+        PreviewOutdatedDto: {
+            /**
+             * Code
+             * @default preview_outdated
+             */
+            code: string;
+            /** Message */
+            message: string;
+        };
         /** PricePointDto */
         PricePointDto: {
             /** As Of */
@@ -6656,6 +6674,12 @@ export interface components {
              * @default false
              */
             owner_conflict: boolean;
+            /**
+             * Owner Choice Required
+             * @description True when the file names no person and more than one exists, so the existing account's owner is only a guess and the user must choose the person.
+             * @default false
+             */
+            owner_choice_required: boolean;
         };
         /** UncoveredHoldingDto */
         UncoveredHoldingDto: {

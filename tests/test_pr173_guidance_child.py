@@ -50,7 +50,7 @@ def test_server_process_never_opens_the_file_for_guidance(monkeypatch, raw, name
 
     monkeypatch.setattr(file_guidance, "_excel_inspect", opened_here)
     monkeypatch.setattr(file_guidance, "_pdf_inspect", opened_here)
-    assert file_guidance.inspect_file(raw, name).kind in ("excel", "pdf")
+    assert file_guidance.inspect_file(raw, name).kind in ("excel", "pdf", "damaged_pdf")
 
 
 def test_guidance_still_names_the_columns_of_a_workbook():

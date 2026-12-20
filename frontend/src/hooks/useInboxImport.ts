@@ -42,6 +42,12 @@ function mappingOfferFromError(err: unknown): ColumnMappingSuggestedDetail | nul
   return null;
 }
 
+function previewOutdatedFromError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  const detail = err.detail;
+  return !!detail && typeof detail === "object" && (detail as { code?: string }).code === "preview_outdated";
+}
+
 function ownerConflictFromError(err: unknown): { accountKey: string | null; message: string } | null {
   if (!(err instanceof ApiError)) return null;
   const detail = err.detail;
@@ -561,10 +567,11 @@ export function useInboxImport({
     for (const acc of res.unconfirmed_accounts) {
       const key = cardKey(acc);
       // Another person's account: the owner must be picked, never filled in (#150).
-      const pan = acc.owner_conflict
-        ? ""
-        : panMap[key] ??
-          (acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : ""));
+      const pan =
+        acc.owner_conflict || acc.owner_choice_required
+          ? ""
+          : panMap[key] ??
+            (acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : ""));
       filled.panMap[key] = pan;
       if (pan && !(key in panMap) && !pans.some((p) => p.pan === pan)) filled.customPan[key] = true;
     }
@@ -800,9 +807,12 @@ export function useInboxImport({
           for (const acc of res.unconfirmed_accounts) {
             if (!(cardKey(acc) in nextPanMap)) {
               // Another person's account: the owner must be picked, never filled in (#150).
-              const candidate = acc.owner_conflict
-                ? ""
-                : acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : "");
+              const candidate =
+                acc.owner_conflict || acc.owner_choice_required
+                  ? ""
+                  : acc.existing_pan ||
+                    acc.detected_pan ||
+                    (pans.length === 1 ? pans[0].pan : "");
               nextPanMap[cardKey(acc)] = candidate;
               if (candidate && !pans.some((p) => p.pan === candidate)) {
                 nextCustomPan[cardKey(acc)] = true;
@@ -889,9 +899,10 @@ export function useInboxImport({
       const nextPanMap: Record<string, string> = {};
       const nextCustomPan: Record<string, boolean> = {};
       for (const acc of res.unconfirmed_accounts) {
-        const candidate = acc.owner_conflict
-          ? ""
-          : acc.confirmed_pan || acc.existing_pan || acc.detected_pan || "";
+        const candidate =
+          acc.owner_conflict || (acc.owner_choice_required && !acc.confirmed_pan)
+            ? ""
+            : acc.confirmed_pan || acc.existing_pan || acc.detected_pan || "";
         nextPanMap[cardKey(acc)] = candidate;
         if (candidate && !pans.some((p) => p.pan === candidate)) {
           nextCustomPan[cardKey(acc)] = true;
@@ -989,8 +1000,11 @@ export function useInboxImport({
     let totalSkipped = 0;
     let totalSnapshots = 0;
     let totalSettled = 0;
-    let committedFiles = 0;
+    let succeededFiles = 0;
+    let alreadyImportedFiles = 0;
     let failedCommits = 0;
+    let waitingFiles = 0;
+    const waitingIds = new Set<string>();
     const updated = [...batchItems];
 
     try {
@@ -1007,7 +1021,7 @@ export function useInboxImport({
         setStepText(
           commitTargets.length === 1
             ? `Committing ${maskPanText(item.fileName ?? item.file.name)}…`
-            : `Committing file ${committedFiles + failedCommits + 1} of ${commitTargets.length}: ${maskPanText(item.fileName ?? item.file.name)}…`
+            : `Committing file ${succeededFiles + failedCommits + 1} of ${commitTargets.length}: ${maskPanText(item.fileName ?? item.file.name)}…`
         );
         try {
           const res = await onCommit(
@@ -1020,44 +1034,142 @@ export function useInboxImport({
             confirmLostEdits,
             true
           );
-          updated[i] = { ...item, commitResult: res, commitError: null };
+          updated[i] = { ...item, commitResult: res, commitError: null, previewNotice: null };
           totalInserted += res.inserted_events;
           totalSkipped += res.skipped_duplicates;
           totalSnapshots += res.inserted_snapshots;
           totalSettled += (res.settled_events ?? 0) + (res.settled_stored_rows ?? 0);
-          committedFiles += 1;
+          succeededFiles += 1;
+          if (res.already_imported) alreadyImportedFiles += 1;
         } catch (err) {
-          failedCommits += 1;
-          updated[i] = {
-            ...item,
-            commitError: err instanceof Error ? err.message : "Commit failed",
-          };
-          setExpandedIds((prev) => ({ ...prev, [item.id]: true }));
+          const newlyCommitted = succeededFiles - alreadyImportedFiles;
+          if (previewOutdatedFromError(err) && newlyCommitted > 0) {
+            // An earlier file of this batch changed the ledger: read this file again with the
+            // same choices and answers that still fit, then wait for a fresh Commit click.
+            try {
+              const current = updated[i].preview;
+              if (!current) throw err;
+              const fd = new FormData();
+              if (updated[i].rereadImportId == null) {
+                fd.append("file", updated[i].file);
+              }
+              const pw =
+                updated[i].rereadImportId != null
+                  ? updated[i].rereadPassword ?? password
+                  : password;
+              if (pw) fd.append("password", pw);
+              if (sourceKind && updated[i].rereadImportId == null) fd.append("source_kind", sourceKind);
+              const itemMapping = updated[i].mapping ?? current.column_mapping ?? null;
+              if (itemMapping && updated[i].rereadImportId == null) {
+                fd.append("mapping", JSON.stringify(itemMapping));
+              }
+              const { confs, links } = choicesToSend(current, panMap, accountOverrides);
+              if (Object.keys(confs).length > 0) {
+                fd.append("pan_confirmations", JSON.stringify(confs));
+              }
+              if (Object.keys(links).length > 0) {
+                fd.append("account_overrides", JSON.stringify(links));
+              }
+              if (updated[i].rereadImportId != null) {
+                fd.append("use_saved_choices", "false");
+                fd.append("conflict_resolutions", JSON.stringify(updated[i].conflictResolutions));
+                fd.append("depository_answers", JSON.stringify(updated[i].depositoryAnswers));
+              }
+              const res =
+                updated[i].rereadImportId != null
+                  ? await onRereadImport(updated[i].rereadImportId!, fd)
+                  : await onPreview(fd);
+              const carried = carryPreviewAnswers(updated[i], res);
+              updated[i] = {
+                ...updated[i],
+                preview: res,
+                previewVersion: version,
+                error: null,
+                unknownFile: null,
+                mappingOffer: null,
+                commitError: null,
+                commitResult: null,
+                ...carried,
+                previewNotice:
+                  "A file you just imported changed what this one adds. Check it and press Commit again.",
+              };
+              waitingIds.add(updated[i].id);
+              waitingFiles += 1;
+              setExpandedIds((prev) => ({ ...prev, [updated[i].id]: true }));
+            } catch (rereadErr) {
+              failedCommits += 1;
+              updated[i] = {
+                ...updated[i],
+                commitError:
+                  rereadErr instanceof Error ? rereadErr.message : "Commit failed",
+              };
+              setExpandedIds((prev) => ({ ...prev, [updated[i].id]: true }));
+            }
+          } else {
+            failedCommits += 1;
+            updated[i] = {
+              ...item,
+              commitError: err instanceof Error ? err.message : "Commit failed",
+            };
+            setExpandedIds((prev) => ({ ...prev, [item.id]: true }));
+          }
         }
         setBatchItems([...updated]);
       }
 
-      if (committedFiles > 0) {
+      if (succeededFiles > 0) {
         if (onBatchComplete) {
           await onBatchComplete();
         }
         const unreadable = batchItems
           .filter((it) => !it.preview && it.error !== null)
           .map((it) => it.fileName ?? it.file.name);
-        setCommitResult(
-          `Committed ${committedFiles} file${committedFiles === 1 ? "" : "s"}: ` +
-            `${totalInserted} transaction${totalInserted === 1 ? "" : "s"} inserted, ` +
-            `${totalSettled} depository row${totalSettled === 1 ? "" : "s"} settled broker trades, ` +
-            `${totalSkipped} duplicates skipped, ${totalSnapshots} snapshots saved.` +
-            (unreadable.length > 0
-              ? ` Could not read: ${unreadable.join(", ")}.`
-              : "")
-        );
+        const unreadableText =
+          unreadable.length > 0 ? ` Could not read: ${unreadable.join(", ")}.` : "";
+        if (succeededFiles === alreadyImportedFiles && waitingFiles === 0) {
+          setCommitResult(
+            (alreadyImportedFiles === 1
+              ? "This file was already imported; nothing was added."
+              : `${alreadyImportedFiles} files were already imported; nothing was added.`) +
+              unreadableText
+          );
+        } else {
+          const alreadyText =
+            alreadyImportedFiles > 0
+              ? ` ${alreadyImportedFiles} file${alreadyImportedFiles === 1 ? " was" : "s were"} already imported; nothing was added.`
+              : "";
+          const waitText =
+            waitingFiles > 0
+              ? ` ${waitingFiles} file${waitingFiles === 1 ? " waits" : "s wait"} for you to check and press Commit again.`
+              : "";
+          setCommitResult(
+            `Committed ${succeededFiles} file${succeededFiles === 1 ? "" : "s"}: ` +
+              `${totalInserted} transaction${totalInserted === 1 ? "" : "s"} inserted, ` +
+              `${totalSettled} depository row${totalSettled === 1 ? "" : "s"} settled broker trades, ` +
+              `${totalSkipped} duplicates skipped, ${totalSnapshots} snapshots saved.` +
+              alreadyText +
+              waitText +
+              unreadableText
+          );
+        }
       }
       if (failedCommits > 0) {
+        setBatchItems([...updated]);
         setError(
           `${failedCommits} file${failedCommits === 1 ? "" : "s"} failed to commit — see details below.`
         );
+      } else if (waitingFiles > 0) {
+        const remaining = updated.filter((it) => waitingIds.has(it.id));
+        const remainingFileIds = new Set(remaining.map((it) => fileId(it.file)));
+        setBatchItems(remaining);
+        setFiles((prev) => prev.filter((f) => remainingFileIds.has(fileId(f))));
+        setExpandedIds((prev) =>
+          Object.fromEntries(
+            Object.entries(prev).filter(([id]) => waitingIds.has(id))
+          )
+        );
+        setAccountErrors({});
+        setConfirmLostEdits(false);
       } else {
         setFiles([]);
         if (fileInputRef.current) {
@@ -1178,7 +1290,7 @@ export function useInboxImport({
     bumpPreviewState();
     setSourceKind(value);
   };
-  const currentStep = commitResult ? 3 : batchItems.length > 0 ? 2 : 1;
+  const currentStep = batchItems.length > 0 ? 2 : commitResult ? 3 : 1;
   const panIdFor = (pan: string | undefined) =>
     pans.find((p) => p.pan === pan)?.pan_id ?? "";
 

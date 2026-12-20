@@ -179,12 +179,17 @@ export const InboxPreview: React.FC<{
                               <div className="text-[13px] font-semibold break-words">
                                 {accountNameWithOwner(
                                   `${acc.institution} · ${acc.external_id}`,
-                                  panMap[key] || acc.existing_pan || acc.detected_pan || acc.confirmed_pan
+                                  panMap[key] ||
+                                    (acc.owner_choice_required ? "" : acc.existing_pan) ||
+                                    acc.detected_pan ||
+                                    acc.confirmed_pan
                                 )}
                               </div>
                               <div className="text-[11px] text-[var(--cv-ink-muted)]">
                                 {acc.is_secondary_joint_copy
                                   ? "Secondary joint copy (skipped)"
+                                  : acc.owner_choice_required
+                                  ? "Choose whose file this is"
                                   : acc.needs_confirmation
                                   ? "Confirm PAN before commit"
                                   : "Matched existing PAN"}

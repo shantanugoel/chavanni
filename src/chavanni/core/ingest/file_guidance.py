@@ -131,7 +131,14 @@ _KNOWN_BRANDS = (
     "NSDL",
     "CDSL",
 )
-_ARTICLE = {"csv": "a", "excel": "an", "pdf": "a", "locked_pdf": "a", "other": "an"}
+_ARTICLE = {
+    "csv": "a",
+    "excel": "an",
+    "pdf": "a",
+    "locked_pdf": "a",
+    "damaged_pdf": "a",
+    "other": "an",
+}
 
 # Every word of a cell must be one of these for the cell to be shown as a column heading.
 COLUMN_WORDS = frozenset(
@@ -191,6 +198,7 @@ def _header_from_rows(rows: list[list[str]]) -> tuple[tuple[str, ...], int, int 
 
 def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     locked = False
+    damaged = False
     try:
         import pypdfium2 as pdfium
 
@@ -199,13 +207,34 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
         except Exception as exc:  # noqa: BLE001 - pdfium raises PdfiumError with message
             if "PASSWORD" in str(exc).upper():
                 locked = True
+            else:
+                damaged = True
             doc = None
         if doc is not None:
-            doc.close()
+            try:
+                pages = len(doc)
+                if pages <= 0:
+                    damaged = True
+                else:
+                    for idx in range(pages):
+                        page = doc[idx]
+                        try:
+                            text = page.get_textpage()
+                            text.close()
+                        finally:
+                            page.close()
+            except Exception:  # noqa: BLE001 - a page that cannot load means the PDF is damaged
+                damaged = True
+            finally:
+                doc.close()
     except Exception:  # noqa: BLE001 - a damaged PDF is still a PDF for guidance
         pass
-    kind = "locked_pdf" if locked else "pdf"
-    label = "locked PDF document" if locked else "PDF document"
+    if locked:
+        kind, label = "locked_pdf", "locked PDF document"
+    elif damaged:
+        kind, label = "damaged_pdf", "damaged PDF document"
+    else:
+        kind, label = "pdf", "PDF document"
     return FileInspection(kind=kind, kind_label=label, brand=_brand_in([filename]))
 
 
@@ -699,7 +728,7 @@ def inspect_file(raw_bytes: bytes, filename: str) -> FileInspection:
 
 def _recommended_for(inspection: FileInspection) -> tuple[SupportedFormat, ...]:
     cols = " ".join(inspection.raw_columns).lower()
-    if inspection.kind in ("pdf", "locked_pdf"):
+    if inspection.kind in ("pdf", "locked_pdf", "damaged_pdf"):
         return (
             _BY_NAME["CAMS / KFintech mutual fund CAS"],
             _BY_NAME["NSDL / CDSL demat CAS"],
@@ -761,6 +790,11 @@ def build_unknown_file_info(raw_bytes: bytes, filename: str) -> UnknownFileInfo:
         parts.append("No column headings were found.")
     elif inspection.kind == "locked_pdf":
         parts.append("It is locked with a password.")
+    elif inspection.kind == "damaged_pdf":
+        parts.append(
+            "It looks damaged or incomplete. Download it again from the source and import "
+            "the new file."
+        )
     elif inspection.kind == "pdf":
         parts.append("It does not look like a CAMS/KFintech or NSDL/CDSL CAS statement.")
     if inspection.kind in ("csv", "excel"):
