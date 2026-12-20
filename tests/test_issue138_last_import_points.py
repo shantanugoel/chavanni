@@ -425,6 +425,36 @@ def test_skip_is_suggested_when_enough_units_stay_after_a_later_sale(tmp_path: P
     conn.close()
 
 
+@pytest.mark.parametrize(
+    ("kind", "ex_date", "allotment", "suggested"),
+    [
+        ("SPLIT", "2025-10-01", None, None),
+        ("BONUS", "2025-10-01", None, None),
+        ("BONUS", "2025-09-01", "2025-10-01", None),
+        ("SPLIT", "2025-07-01", None, "skip"),
+    ],
+)
+def test_skip_is_not_suggested_after_a_later_split_or_bonus(
+    tmp_path: Path, kind: str, ex_date: str, allotment: str | None, suggested: str | None
+) -> None:
+    """After 2:1 the 4 units sent are 8, so 4 units left at the source don't cover them."""
+    from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+
+    _cfg, conn, _source, raw, _prev, _group = _own_demat_preview(tmp_path, broker_holds=True)
+    row = conn.execute("SELECT instrument_id FROM ledger_events LIMIT 1").fetchone()
+    create_action(
+        conn,
+        parse_draft(
+            instrument_id=int(row[0]), action_kind=kind, ex_date=ex_date,
+            ratio_num="2" if kind == "SPLIT" else "1", ratio_den="1", allotment_date=allotment,
+        ),
+    )
+    again = preview_import(conn, raw, "target_cdsl.csv")
+    group = next(g for g in again.depository_groups if g.needs_answer)
+    assert group.suggested_answer == suggested
+    conn.close()
+
+
 def test_own_demat_credit_without_held_units_keeps_old_wording(tmp_path: Path) -> None:
     _cfg, conn, _source, _raw, _prev, group = _own_demat_preview(tmp_path, held=False)
     assert group.suggested_answer is None

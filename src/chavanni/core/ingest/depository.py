@@ -237,7 +237,8 @@ def own_demat_held_units(
 
     `credits` are (source account, transfer date, units). From each transfer date until now the
     records must show at least the units sent so far: units that came later, or that were sold
-    there since, aren't the credited ones, and Skip would lose them. Nothing is suggested then.
+    there since, aren't the credited ones, and Skip would lose them. Nothing is suggested then,
+    nor after a split, bonus or other action since, when old and new units can't be compared.
     """
     if ledger is None or not credits:
         return False
@@ -252,6 +253,14 @@ def own_demat_held_units(
             if demat in places:
                 places[demat].add(int(aid))
     first_day = min(day for _source, day, _units in credits)
+    if any(
+        ca.ex_date >= first_day or (ca.allotment_date is not None and ca.allotment_date >= first_day)
+        for actions in ledger.corporate_actions.values()
+        for ca in actions
+    ) or any(
+        ev.event_type in ("BONUS", "SPLIT") and ev.trade_date >= first_day for ev in ledger.events
+    ):
+        return False
     accounts_of_interest = {aid for accounts in places.values() for aid in accounts}
     days = sorted(
         {day for _source, day, _units in credits}
