@@ -145,6 +145,18 @@ class AccountDematChoiceDto(BaseModel):
     label: str
 
 
+class AccountFolioLinkDto(BaseModel):
+    instrument_id: int
+    instrument_name: str
+    folio_choices: list[AccountDematChoiceDto] = Field(default_factory=list)
+    settles_into_folio_account_id: int | None = None
+    settles_into_folio_label: str | None = None
+    settles_into_folio_source: str | None = None
+    stored_folio_account_id: int | None = None
+    proven_folio_account_id: int | None = None
+    blocked: bool = False
+
+
 class AccountDto(BaseModel):
     id: int
     kind: str
@@ -175,15 +187,10 @@ class AccountDto(BaseModel):
         description="The demat proven by the files for this broker account, or null.",
     )
     proven_link_label: str | None = None
-    folio_choices: list[AccountDematChoiceDto] = Field(default_factory=list)
-    settles_into_folio_account_ids: list[int] = Field(default_factory=list)
-    settles_into_folio_labels: list[str] = Field(default_factory=list)
-    settles_into_folio_source: str | None = Field(
-        default=None,
-        description="user | files for the fund folio links of this broker account, or null.",
+    folio_links: list[AccountFolioLinkDto] = Field(
+        default_factory=list,
+        description="For a broker account: per mutual fund, the linked fund folio choice (issue #138).",
     )
-    stored_folio_link_account_ids: list[int] = Field(default_factory=list)
-    proven_folio_link_account_ids: list[int] = Field(default_factory=list)
 
 
 class AccountLinkUpdateRequest(BaseModel):
@@ -197,13 +204,18 @@ class AccountLinkUpdateRequest(BaseModel):
     )
     target_kind: Literal["demat", "folio"] | None = Field(
         default=None,
-        description="Which link to remove when holds_in_account_id is null; inferred from the target account otherwise.",
+        description="Demat link or per-fund folio link; inferred from the target account otherwise.",
+    )
+    instrument_id: SqliteId | None = Field(
+        default=None,
+        description="For a fund folio link: the mutual fund instrument id.",
     )
 
 
 class AccountLinkResponse(BaseModel):
     account_id: int
     target_kind: str | None = None
+    instrument_id: int | None = None
     holds_in_account_id: int | None
     outside_demat: bool | None = None
     message: str

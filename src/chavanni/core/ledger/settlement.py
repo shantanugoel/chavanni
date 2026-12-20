@@ -34,7 +34,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -52,6 +52,7 @@ POOLED_INSTRUMENT_KINDS = frozenset({"equity", "etf", "sgb", "mutual_fund"})
 # Keys in `ledger_events.detail`.
 DEPOSITORY_TXN_KEY = "cdsl_depository_txn"
 USER_ADDED_KEY = "user_added"
+KEPT_BOTH_KEY = "kept_both_conflict"
 
 KIND_MARKET = "market"
 KIND_OFF_MARKET = "off_market"
@@ -279,6 +280,7 @@ _VOLATILE_DETAIL_KEYS = frozenset(
         "replaced_by_import_file_id",
         "reversed_event_id",
         "edited_from_event_id",
+        KEPT_BOTH_KEY,
         "_row_index",
         "_order_key",
     }
@@ -322,6 +324,8 @@ def event_content_hash(ev: LedgerEvent, acc: Account | None) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+MAX_REF_DIGITS = 32
+MAX_ROW_INDEX = 10_000_000
 _EVENT_CONTENT_RANK = {
     "OPENING_LOT": 0,
     "TRANSFER_IN": 1,
@@ -338,108 +342,256 @@ _EVENT_CONTENT_RANK = {
     "SWITCH_OUT_MERGER": 13,
     "TRANSFER_OUT": 14,
 }
+_EMPTY_CONTENT = (0, 0, 9, "", ZERO, ZERO, ZERO, ZERO, "", "", "", "")
 
 
-def event_order_fields(
-    account_kind: str,
-    institution: str,
-    external_id: str,
-    event_type: str,
-    quantity: Decimal,
-    price: Decimal,
-    amount: Decimal,
-    fees: Decimal,
-    currency: str,
-    detail: Mapping[str, Any] | None,
-) -> tuple[object, ...]:
-    """Fixed content order of one hand-entered or untimed row (issue #138).
-
-    Same rows entered in another order get the same key. Larger amounts come first within one
-    event kind (so a bonus transfer-in of ₹0.01 follows a real purchase or transfer), then units,
-    price, fees and the row's own detail.
-    """
-    detail = dict(detail or {})
-    extra = {
-        str(key): value
-        for key, value in detail.items()
-        if str(key) not in _VOLATILE_DETAIL_KEYS and str(key) != "_order_key"
-    }
-    _ = (account_kind, institution, external_id)
-    acq = str(detail.get("original_acq_date") or detail.get("acquired_on") or "")
-    return (
-        _EVENT_CONTENT_RANK.get(event_type, 9),
-        event_type,
-        acq,
-        abs(amount),
-        abs(quantity),
-        abs(price),
-        abs(fees),
-        currency,
-        json.dumps(extra, sort_keys=True, separators=(",", ":"), default=str) if extra else "",
-    )
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def event_order_key_text(
-    account_kind: str,
-    institution: str,
-    external_id: str,
-    event_type: str,
-    quantity: Decimal,
-    price: Decimal,
-    amount: Decimal,
-    fees: Decimal,
-    currency: str,
-    detail: Mapping[str, Any] | None,
-) -> str:
-    fields = event_order_fields(
-        account_kind,
-        institution,
-        external_id,
-        event_type,
-        quantity,
-        price,
-        amount,
-        fees,
-        currency,
-        detail,
-    )
-    return json.dumps(
-        [
-            fields[0],
-            str(fields[1]),
-            str(fields[2]),
-            _norm_decimal_text(fields[3]),
-            _norm_decimal_text(fields[4]),
-            _norm_decimal_text(fields[5]),
-            _norm_decimal_text(fields[6]),
-            str(fields[7]),
-            str(fields[8]),
-        ],
-        separators=(",", ":"),
-    )
-
-
-def parse_event_order_key(text: str) -> tuple[object, ...] | None:
-    try:
-        raw = json.loads(text)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(raw, list) or len(raw) != 9:
+def parse_trade_time_seconds(value: object) -> int | None:
+    """Seconds since IST midnight of a trade time written any way; None when unreadable."""
+    text = str(value or "").strip()
+    if not text:
         return None
     try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        dt = None
+    if dt is not None:
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(_IST)
+        return dt.hour * 3600 + dt.minute * 60 + dt.second
+    m = re.search(
+        r"(?<![0-9])([0-9]{1,2}):([0-5][0-9])(?::([0-5][0-9]))?(?:\.\d+)?\s*(am|pm)?",
+        text,
+        re.IGNORECASE,
+    )
+    if m is None:
+        return None
+    hour = int(m.group(1))
+    minute = int(m.group(2))
+    second = int(m.group(3) or 0)
+    ampm = (m.group(4) or "").lower()
+    if ampm:
+        if hour < 1 or hour > 12:
+            return None
+        if ampm == "am":
+            hour = 0 if hour == 12 else hour
+        else:
+            hour = hour if hour == 12 else hour + 12
+    elif hour > 23:
+        return None
+    return hour * 3600 + minute * 60 + second
+
+
+def natural_ref_key(value: object) -> tuple[tuple[int, object], ...]:
+    """Natural order of an order/trade id (ASCII digits only, bounded); () when unusable."""
+    text = str(value or "").strip()
+    if not text:
+        return ()
+    parts: list[tuple[int, object]] = []
+    pos = 0
+    while pos < len(text):
+        ch = text[pos]
+        if "0" <= ch <= "9":
+            end = pos
+            while end < len(text) and "0" <= text[end] <= "9":
+                end += 1
+            chunk = text[pos:end]
+            if len(chunk) > MAX_REF_DIGITS:
+                return ()
+            parts.append((0, int(chunk)))
+            pos = end
+        else:
+            end = pos
+            while end < len(text) and not ("0" <= text[end] <= "9"):
+                end += 1
+            parts.append((1, text[pos:end].casefold()))
+            pos = end
+    return tuple(parts)
+
+
+def safe_row_index(detail: Mapping[str, Any] | None) -> int | None:
+    detail = detail or {}
+    raw = detail.get("_row_index", detail.get("row_index"))
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 0 <= raw <= MAX_ROW_INDEX else None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text and text.isascii() and text.isdigit() and len(text) <= 9:
+            value = int(text)
+            return value if value <= MAX_ROW_INDEX else None
+    return None
+
+
+def _detail_order_text(detail: Mapping[str, Any] | None) -> str:
+    detail = detail or {}
+    relevant = [key for key in detail if str(key) not in _VOLATILE_DETAIL_KEYS]
+    if not relevant:
+        return ""
+    extra = {str(key): detail[key] for key in relevant}
+    return json.dumps(extra, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def event_content_order(ev: LedgerEvent) -> tuple[object, ...]:
+    """Fixed content key: market-sale/depository flags, price, units, amount, fees, date, row."""
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    dep = is_depository_row(ev)
+    market_sale = depository_says_market_sale(ev) if dep else is_market_sale(ev.event_type, detail)
+    flags = (1 if market_sale else 0, 1 if dep else 0)
+    rank = _EVENT_CONTENT_RANK.get(ev.event_type, 9)
+    if ev.event_type == "TRANSFER_IN" and detail.get("nps_scheme_change"):
+        # Same-day NPS pay-ins precede a scheme-change credit arriving into the same scheme.
+        rank = 3
+    if not detail:
         return (
-            int(raw[0]),
-            str(raw[1]),
-            str(raw[2]),
-            Decimal(str(raw[3])),
-            Decimal(str(raw[4])),
-            Decimal(str(raw[5])),
-            Decimal(str(raw[6])),
-            str(raw[7]),
-            str(raw[8]),
+            *flags,
+            rank,
+            ev.event_type,
+            abs(ev.price),
+            abs(ev.amount),
+            -abs(ev.quantity),
+            abs(ev.fees),
+            "",
+            ev.currency,
+            "",
+            "",
         )
-    except (ArithmeticError, ValueError, TypeError):
-        return None
+    acq = str(detail.get("original_acq_date") or detail.get("acquired_on") or "")
+    desc = str(detail.get("narration") or detail.get("description") or "")
+    return (
+        *flags,
+        rank,
+        ev.event_type,
+        abs(ev.price),
+        abs(ev.amount),
+        -abs(ev.quantity),
+        abs(ev.fees),
+        acq,
+        ev.currency,
+        desc,
+        _detail_order_text(detail),
+    )
+
+
+def account_key_fields(acc: Account | None) -> tuple[str, str, str, int]:
+    if acc is None:
+        return ("", "", "", 0)
+    return (str(acc.kind), str(acc.institution), str(acc.external_id), int(acc.id))
+
+
+_ACQ_EVENT_TYPES = frozenset(
+    {
+        "BUY",
+        "DIVIDEND_REINVEST",
+        "SWITCH_IN",
+        "SWITCH_IN_MERGER",
+        "SEGREGATION",
+        "SGB_ISSUE",
+        "TRANSFER_IN",
+        "RSU_VEST",
+    }
+)
+_DISP_EVENT_TYPES = frozenset(
+    {"SELL", "SWITCH_OUT", "SWITCH_OUT_MERGER", "REDEMPTION", "TRANSFER_OUT"}
+)
+
+
+def event_priority(ev: LedgerEvent) -> int:
+    if ev.event_type == "OPENING_LOT":
+        return 0
+    if ev.event_type in _ACQ_EVENT_TYPES:
+        return 1
+    if ev.event_type in _DISP_EVENT_TYPES:
+        return 2
+    return 3
+
+
+def event_source_natural_key(
+    ev: LedgerEvent,
+    acc: Account | None,
+    *,
+    use_time: bool,
+    date_override: date | None = None,
+    rank: int | None = None,
+    account_key: tuple[str, str, str, int] | None = None,
+) -> tuple[object, ...]:
+    """The one comparable key of an event (and of the lot it opens), same types everywhere."""
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    time_s = (
+        parse_trade_time_seconds(detail.get("order_execution_time")) or 0
+        if use_time
+        else 0
+    )
+    if rank is None:
+        rank = event_priority(ev)
+    raw_order = detail.get("order_id")
+    order_key = natural_ref_key(raw_order) if raw_order else ()
+    trade_raw = detail.get("trade_id")
+    if trade_raw in (None, ""):
+        trade_raw = detail.get("transaction_id")
+    trade_key = natural_ref_key(trade_raw) if trade_raw else ()
+    if account_key is None:
+        account_key = account_key_fields(acc)
+    return (
+        date_override or ev.trade_date,
+        rank,
+        time_s,
+        order_key,
+        trade_key,
+        event_content_order(ev),
+        account_key,
+        (),
+    )
+
+
+def produced_lot_key(day: date, action_id: int) -> tuple[object, ...]:
+    """Key of a bonus/action lot of one day: before ordinary rows of that day, in action order."""
+    return (
+        day,
+        -1,
+        0,
+        (),
+        (),
+        _EMPTY_CONTENT,
+        ("", "", "", 0),
+        (int(action_id),),
+    )
+
+
+def default_lot_key(day: date, lot_id: int) -> tuple[object, ...]:
+    return (
+        day,
+        0,
+        0,
+        (),
+        (),
+        _EMPTY_CONTENT,
+        ("", "", "", 0),
+        (int(lot_id),),
+    )
+
+
+def use_trade_time_by_group(
+    events: Sequence[LedgerEvent],
+) -> dict[tuple[date, int], bool]:
+    """Whether every row of one day and account in this set has a readable trade time."""
+    groups: dict[tuple[date, int], bool] = {}
+    for ev in events:
+        key = (ev.trade_date, ev.account_id)
+        if groups.get(key) is False:
+            continue
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        raw_time = detail.get("order_execution_time")
+        ok = bool(raw_time) and parse_trade_time_seconds(raw_time) is not None
+        if ok:
+            groups[key] = True
+        else:
+            groups[key] = False
+    return groups
+
 
 def depository_row_hash(ev: LedgerEvent, acc: Account) -> str:
     return event_content_hash(ev, acc)

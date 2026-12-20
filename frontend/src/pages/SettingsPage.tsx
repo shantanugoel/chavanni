@@ -49,7 +49,8 @@ export interface SettingsPageProps {
   onSetAccountLink: (
     accountId: number,
     dematAccountId: number | "outside" | null,
-    targetKind?: "demat" | "folio"
+    targetKind?: "demat" | "folio",
+    instrumentId?: number | null
   ) => Promise<void>;
   /** Resolves to how many other sessions were signed out with the passkey. */
   onDeletePasskey: (id: number) => Promise<number>;

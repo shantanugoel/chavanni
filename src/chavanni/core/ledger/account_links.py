@@ -26,6 +26,7 @@ from chavanni.core.ledger.quality import folio_covers, is_unnumbered_folio
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     POOLED_INSTRUMENT_KINDS,
+    is_depository_row,
     match_live_events,
 )
 
@@ -122,7 +123,9 @@ class AccountLinks:
         self._reasons: dict[int, str] = {}
         self._holding_reasons: dict[int, str] = {}
         self._folio_insts: dict[int, frozenset[int]] | None = None
-        self._folio_targets_cache: dict[int, tuple[int, ...]] = {}
+        self._demat_funds_cache: dict[str, set[int]] | None = None
+        self._broker_insts_cache: dict[int, frozenset[int]] | None = None
+        self._folio_link_cache: dict[tuple[int, int], int | None] = {}
 
     def _demats_for(self, pan: str | None) -> tuple[int, ...]:
         if not pan:
@@ -338,7 +341,7 @@ class AccountLinks:
         return self._demats_for(acc.owner_pan)
 
     def holder_folios(self, account_id: int) -> tuple[int, ...]:
-        """All active mutual fund folios of the broker account's holder (Settings choices)."""
+        """All active mutual fund folios of the broker account's holder."""
         acc = self.ledger.accounts.get(account_id)
         if acc is None or account_role(acc) != "broker" or not acc.owner_pan:
             return ()
@@ -351,6 +354,27 @@ class AccountLinks:
         ]
         found.sort(key=_account_key)
         return tuple(a.id for a in found)
+
+    def holder_folios_for_instrument(
+        self, account_id: int, instrument_id: int
+    ) -> tuple[int, ...]:
+        """Holder folios that hold this fund (the Settings choices for one fund)."""
+        insts = self._folio_instruments()
+        out = [
+            fid
+            for fid in self.holder_folios(account_id)
+            if instrument_id in insts.get(fid, ())
+        ]
+        # Include a stored/proven target even if its rows were edited away.
+        for target in (
+            self.ledger.folio_links.get((account_id, instrument_id)),
+            self.ledger.proven_folio_links.get((account_id, instrument_id)),
+        ):
+            if target is not None and target not in out:
+                folio = self.ledger.accounts.get(target)
+                if folio is not None and _live(folio):
+                    out.append(target)
+        return tuple(out)
 
     def _folio_instruments(self) -> dict[int, frozenset[int]]:
         if self._folio_insts is not None:
@@ -367,6 +391,62 @@ class AccountLinks:
         self._folio_insts = {aid: frozenset(ids) for aid, ids in grouped.items()}
         return self._folio_insts
 
+    def _broker_instruments(self) -> dict[int, frozenset[int]]:
+        if self._broker_insts_cache is not None:
+            return self._broker_insts_cache
+        grouped: dict[int, set[int]] = defaultdict(set)
+        events = (
+            list(self.ledger.source_events.values())
+            if self.ledger.source_events
+            else self.ledger.events
+        )
+        for ev in events:
+            acc = self.ledger.accounts.get(ev.account_id)
+            if acc is not None and account_role(acc) == "broker":
+                grouped[acc.id].add(ev.instrument_id)
+        for snap in self.ledger.snapshots:
+            acc = self.ledger.accounts.get(snap.account_id)
+            if acc is not None and account_role(acc) == "broker":
+                grouped[acc.id].add(snap.instrument_id)
+        self._broker_insts_cache = {aid: frozenset(ids) for aid, ids in grouped.items()}
+        return self._broker_insts_cache
+
+    def _demat_funds(self) -> dict[str, set[int]]:
+        """Funds that a demat statement, depository file or demat balance shows for a person."""
+        if self._demat_funds_cache is not None:
+            return self._demat_funds_cache
+        found: dict[str, set[int]] = defaultdict(set)
+        events = (
+            list(self.ledger.source_events.values())
+            if self.ledger.source_events
+            else self.ledger.events
+        )
+        for ev in events:
+            acc = self.ledger.accounts.get(ev.account_id)
+            if (
+                acc is None
+                or not acc.owner_pan
+                or account_role(acc) != "demat"
+                or ev.event_type == "REVERSAL"
+            ):
+                continue
+            if abs(ev.quantity) > 0 or is_depository_row(ev):
+                found[acc.owner_pan].add(ev.instrument_id)
+        for snap in self.ledger.snapshots:
+            acc = self.ledger.accounts.get(snap.account_id)
+            if (
+                acc is not None
+                and acc.owner_pan
+                and account_role(acc) == "demat"
+                and abs(snap.reported_units) > 0
+            ):
+                found[acc.owner_pan].add(snap.instrument_id)
+        self._demat_funds_cache = {pan: set(ids) for pan, ids in found.items()}
+        return self._demat_funds_cache
+
+    def demat_has_fund(self, pan: str | None, instrument_id: int) -> bool:
+        return bool(pan) and instrument_id in self._demat_funds().get(pan, set())
+
     def _live_folio(self, broker: Account, target_id: int) -> Account | None:
         target = self.ledger.accounts.get(int(target_id))
         if (
@@ -379,66 +459,93 @@ class AccountLinks:
             return None
         return target
 
-    def folio_targets(self, account_id: int) -> tuple[int, ...]:
-        """All live fund folios linked to this broker (stored choice first, else proven)."""
-        cached = self._folio_targets_cache.get(account_id)
-        if cached is not None:
-            return cached
-        acc = self.ledger.accounts.get(account_id)
-        if acc is None or not _live(acc) or account_role(acc) != "broker":
-            self._folio_targets_cache[account_id] = ()
-            return ()
-        for mapping in (self.ledger.folio_links, self.ledger.proven_folio_links):
-            found: list[int] = []
-            for raw in mapping.get(account_id, ()):
-                target = self._live_folio(acc, int(raw))
-                if target is not None and target.id not in found:
-                    found.append(target.id)
-            if found:
-                found.sort(key=lambda aid: _account_key(self.ledger.accounts[aid]))
-                self._folio_targets_cache[account_id] = tuple(found)
-                return self._folio_targets_cache[account_id]
-        self._folio_targets_cache[account_id] = ()
-        return ()
-
-    def folio_source(self, account_id: int) -> str | None:
-        acc = self.ledger.accounts.get(account_id)
-        if acc is None or not _live(acc) or account_role(acc) != "broker":
-            return None
-        if any(
-            self._live_folio(acc, int(raw)) is not None
-            for raw in self.ledger.folio_links.get(account_id, ())
-        ):
-            return "user"
-        if any(
-            self._live_folio(acc, int(raw)) is not None
-            for raw in self.ledger.proven_folio_links.get(account_id, ())
-        ):
-            return "files"
-        return None
-
-    def folio_of(self, account_id: int, instrument_id: int) -> int | None:
-        """The linked fund folio for this broker and instrument, when exactly one fits."""
+    def stored_folio(self, account_id: int, instrument_id: int) -> int | None:
         acc = self.ledger.accounts.get(account_id)
         if acc is None or account_role(acc) != "broker":
             return None
-        targets = self.folio_targets(account_id)
-        if not targets:
+        raw = self.ledger.folio_links.get((account_id, instrument_id))
+        if raw is None:
             return None
-        insts = self._folio_instruments()
-        matched = [fid for fid in targets if instrument_id in insts.get(fid, ())]
-        if len(matched) == 1:
-            return matched[0]
-        if len(targets) == 1 and not matched:
-            # A single chosen folio still takes the broker's units of a fund it already holds
-            # through its own statement/rows; otherwise another fund's folio is never used.
+        target = self._live_folio(acc, raw)
+        return target.id if target is not None else None
+
+    def proven_folio(self, account_id: int, instrument_id: int) -> int | None:
+        acc = self.ledger.accounts.get(account_id)
+        if acc is None or account_role(acc) != "broker":
             return None
+        raw = self.ledger.proven_folio_links.get((account_id, instrument_id))
+        if raw is None:
+            return None
+        target = self._live_folio(acc, raw)
+        return target.id if target is not None else None
+
+    def folio_of(self, account_id: int, instrument_id: int) -> int | None:
+        """The linked fund folio for this broker and fund, or None (also when demat data blocks it)."""
+        key = (account_id, instrument_id)
+        if key in self._folio_link_cache:
+            return self._folio_link_cache[key]
+        acc = self.ledger.accounts.get(account_id)
+        if (
+            acc is None
+            or not _live(acc)
+            or account_role(acc) != "broker"
+            or not acc.owner_pan
+        ):
+            self._folio_link_cache[key] = None
+            return None
+        if self.demat_has_fund(acc.owner_pan, instrument_id):
+            # Units a demat statement or depository row shows are never counted as folio units,
+            # even with a chosen link; main's answer stays and Data Health/Reconcile say so.
+            self._folio_link_cache[key] = None
+            return None
+        target = self.stored_folio(account_id, instrument_id)
+        if target is None:
+            target = self.proven_folio(account_id, instrument_id)
+        self._folio_link_cache[key] = target
+        return target
+
+    def folio_choice_blocked(self, account_id: int, instrument_id: int) -> bool:
+        """True when the person chose a folio link but demat data contradicts it."""
+        acc = self.ledger.accounts.get(account_id)
+        if acc is None or not _live(acc) or account_role(acc) != "broker" or not acc.owner_pan:
+            return False
+        if self.stored_folio(account_id, instrument_id) is None:
+            return False
+        return self.demat_has_fund(acc.owner_pan, instrument_id)
+
+    def folio_source(self, account_id: int, instrument_id: int) -> str | None:
+        acc = self.ledger.accounts.get(account_id)
+        if acc is None or not _live(acc) or account_role(acc) != "broker":
+            return None
+        if self.stored_folio(account_id, instrument_id) is not None:
+            return "user"
+        if self.proven_folio(account_id, instrument_id) is not None:
+            return "files"
         return None
 
-    def same_folio_queue(
-        self, broker_id: int, folio_id: int, instrument_id: int
-    ) -> bool:
-        return self.folio_of(broker_id, instrument_id) == folio_id
+    def folio_pairs(self, account_id: int) -> tuple[tuple[int, tuple[int, ...]], ...]:
+        """Broker + fund pairs where the fund is in the broker and in a holder folio."""
+        acc = self.ledger.accounts.get(account_id)
+        if acc is None or not _live(acc) or account_role(acc) != "broker":
+            return ()
+        broker_insts = self._broker_instruments().get(account_id, frozenset())
+        folio_insts = {
+            iid
+            for fid, insts in self._folio_instruments().items()
+            if (folio := self.ledger.accounts.get(fid)) is not None
+            and _live(folio)
+            and folio.owner_pan == acc.owner_pan
+            for iid in insts
+        }
+        stored_insts = {
+            iid for (bid, iid) in self.ledger.folio_links if bid == account_id
+        } | {
+            iid for (bid, iid) in self.ledger.proven_folio_links if bid == account_id
+        }
+        out: list[tuple[int, tuple[int, ...]]] = []
+        for iid in sorted(broker_insts & (folio_insts | stored_insts)):
+            out.append((iid, self.holder_folios_for_instrument(account_id, iid)))
+        return tuple(out)
 
     def same_demat(
         self,
@@ -446,6 +553,7 @@ class AccountLinks:
         two: int,
         *,
         instrument_kind: str | None = None,
+        instrument_id: int | None = None,
     ) -> bool:
         """Whether two accounts are one demat queue (or covering folios)."""
         if one == two:
@@ -465,11 +573,10 @@ class AccountLinks:
         ):
             broker_acc = first if account_role(first) == "broker" else second
             folio_acc = second if broker_acc is first else first
-            # The caller has no instrument here; this is used only for conservative undated-unit
-            # marks, so any single linked/covered folio of this broker counts as the same queue.
-            targets = self.folio_targets(broker_acc.id)
-            if len(targets) == 1 and targets[0] == folio_acc.id:
-                return True
+            return (
+                instrument_id is not None
+                and self.folio_of(broker_acc.id, instrument_id) == folio_acc.id
+            )
         if instrument_kind is not None and instrument_kind not in POOLED_INSTRUMENT_KINDS:
             return False
         if (
@@ -494,6 +601,7 @@ class AccountLinks:
         two: int,
         *,
         instrument_kind: str | None = None,
+        instrument_id: int | None = None,
     ) -> bool:
         """Whether two accounts may be one demat queue when a broker link is still unknown.
 
@@ -501,7 +609,7 @@ class AccountLinks:
         unknown broker could settle into either of its possible demats, while two known separate
         demats are never merged.
         """
-        if self.same_demat(one, two, instrument_kind=instrument_kind):
+        if self.same_demat(one, two, instrument_kind=instrument_kind, instrument_id=instrument_id):
             return True
         first = self.ledger.accounts.get(one)
         second = self.ledger.accounts.get(two)
@@ -518,7 +626,10 @@ class AccountLinks:
         ):
             broker_acc = first if account_role(first) == "broker" else second
             folio_acc = second if broker_acc is first else first
-            return folio_acc.id in self.folio_targets(broker_acc.id)
+            return (
+                instrument_id is not None
+                and self.folio_of(broker_acc.id, instrument_id) == folio_acc.id
+            )
         if (
             not first.owner_pan
             or first.owner_pan != second.owner_pan
@@ -633,13 +744,14 @@ def set_account_link(
     *,
     outside: bool = False,
     target_kind: str | None = None,
+    instrument_id: int | None = None,
 ) -> dict[str, object]:
-    """Store, replace or remove one broker account's demat or folio choice as a user action.
+    """Store, replace or remove one broker account's demat or per-fund folio choice.
 
-    `outside=True` stores a choice of a demat that isn't in Chavanni (the broker's own queue).
-    A folio target stores the fund folio link for mutual funds; a demat target (or outside) stores
-    the demat link. Other kinds' links stay. Passing None removes the chosen kind, or all links
-    when no kind is given.
+    A demat link (or `outside`) is for every instrument. A folio link belongs to one broker
+    account AND one mutual fund (`instrument_id`); choosing one fund's folio never changes
+    another fund's link. Passing None with `instrument_id` removes that fund's folio link;
+    passing None without it removes the demat link.
     """
     from chavanni.core.db.connect import write_tx
     from chavanni.core.ledger.user_actions import record_user_action
@@ -657,8 +769,6 @@ def set_account_link(
     if outside and holds_in_account_id is not None:
         raise ValueError("Choose either a demat account or a demat outside Chavanni, not both.")
     target = None
-    remove_all = not outside and target_kind is None and holds_in_account_id is None
-    kind = target_kind or ("demat" if outside or holds_in_account_id is None else None)
     if not outside and holds_in_account_id is not None:
         target = conn.execute(
             "SELECT * FROM accounts WHERE id = ?", (int(holds_in_account_id),)
@@ -676,38 +786,63 @@ def set_account_link(
             inferred = "demat"
         else:
             raise ValueError("A broker account can only be linked to a demat or fund folio account.")
-        if kind is not None and kind != inferred:
+        if target_kind is not None and target_kind != inferred:
             raise ValueError("A broker account can only be linked to a demat or fund folio account.")
         kind = inferred
         if target["owner_pan"] != owner:
             raise ValueError("Only accounts of the same holder can be linked.")
-    if kind is None:
+    elif outside:
+        kind = "demat"
+    elif instrument_id is not None or target_kind == "folio":
+        kind = "folio"
+    else:
         kind = "demat"
     if kind not in ("demat", "folio"):
         raise ValueError("Unknown link kind.")
+    if kind == "folio":
+        if instrument_id is None:
+            raise ValueError("Choose the mutual fund for this fund folio link.")
+        inst = conn.execute(
+            "SELECT * FROM instruments WHERE id = ?", (int(instrument_id),)
+        ).fetchone()
+        if inst is None:
+            raise ValueError("Mutual fund not found.")
+        if str(inst["kind"]) != "mutual_fund":
+            raise ValueError("A fund folio link is only for a mutual fund.")
+        inst_id: int | None = int(inst["id"])
+    else:
+        inst_id = None
     keep_row = outside or target is not None
     if keep_row and kind == "folio" and target is None:
         raise ValueError("Choose a fund folio account to link.")
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
-        if remove_all:
+        if kind == "demat":
             conn.execute(
-                "DELETE FROM account_links WHERE account_id = ?", (int(account_id),)
+                "DELETE FROM account_links WHERE account_id = ? AND target_kind = 'demat'",
+                (int(account_id),),
             )
         else:
             conn.execute(
-                "DELETE FROM account_links WHERE account_id = ? AND target_kind = ?",
-                (int(account_id), kind),
+                "DELETE FROM account_links WHERE account_id = ? AND target_kind = 'folio' AND instrument_id = ?",
+                (int(account_id), inst_id),
             )
         if keep_row:
             conn.execute(
-                "INSERT INTO account_links (account_id, target_kind, holds_in_account_id, created_at) "
-                "VALUES (?, ?, ?, ?)",
-                (int(account_id), kind, None if outside else int(target["id"]), now),
+                "INSERT INTO account_links (account_id, target_kind, instrument_id, holds_in_account_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    int(account_id),
+                    kind,
+                    inst_id,
+                    None if outside else int(target["id"]),
+                    now,
+                ),
             )
         content: dict[str, object] = {
             "account_id": int(account_id),
             "target_kind": kind,
+            "instrument_id": inst_id,
             "holds_in_account_id": None if outside or target is None else int(target["id"]),
         }
         if outside:
@@ -716,210 +851,376 @@ def set_account_link(
     return {
         "account_id": int(account_id),
         "target_kind": kind,
+        "instrument_id": inst_id,
         "holds_in_account_id": None if outside or target is None else int(target["id"]),
         "outside_demat": outside,
     }
 
 
-def derive_folio_links(conn: sqlite3.Connection) -> dict[int, tuple[int, ...]]:
-    """Fund folio links proven by skipped same-trade purchases (issue #138).
+def derive_folio_links(conn: sqlite3.Connection) -> dict[tuple[int, int], int]:
+    """Fund folio links proven by the files (issue #138).
 
-    A broker's purchase row that was skipped as a conflict with a fund folio purchase (same fund,
-    day, units to 3 decimals and amount) proves that broker settles into that folio, when exactly
-    one folio has such a purchase. Nothing is stored; it is worked out from the committed files.
+    A broker account and one fund link to a folio only when: every purchase of that fund in the
+    broker account that falls in the period the folio's detailed statement covers is the same
+    purchase as a row in that one folio (one-to-one, same day, units to 3 decimals, amount within
+    ₹1 or either zero), no second folio matches any of the broker's purchases, and no demat
+    statement, depository file or demat balance of the same person has that fund. A skipped
+    same-trade conflict identifies candidate pairs; all committed source rows are then checked.
     """
     from chavanni.core.ingest.conflicts import incoming_fingerprint, parsed_event_partners
     from chavanni.core.ingest.models import statement_from_json
     from chavanni.core.ledger.isin_history import link_resolution as _link_resolution
 
+    # Fast path: no skipped conflicts means no proof candidate.
+    if conn.execute("SELECT 1 FROM skipped_conflicts LIMIT 1").fetchone() is None:
+        return {}
     try:
         resolution = _link_resolution(conn)
     except Exception:  # pragma: no cover - damaged archive is refused before this
         resolution = None
-    accounts = {
-        int(r["id"]): (str(r["kind"]), str(r["owner_pan"] or ""), str(r["status"]), r["superseded_by"])
-        for r in conn.execute("SELECT id, kind, owner_pan, status, superseded_by FROM accounts")
+
+    def _canon(iid: int) -> int:
+        if resolution is None:
+            return iid
+        try:
+            return int(resolution.survivor(int(iid)))
+        except Exception:
+            return iid
+
+    account_rows = {
+        int(r["id"]): r
+        for r in conn.execute("SELECT * FROM accounts")
     }
 
-    rows = conn.execute(
-        """
-        SELECT sc.pan, sc.account_kind, sc.account_institution, sc.account_external_id,
-               sc.incoming_fingerprint, sc.ledger_origin, sc.import_file_id,
-               f.source_kind, f.parser_version, c.content
-        FROM skipped_conflicts sc
-        JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
-        JOIN import_commits c ON c.seq = (
-            SELECT MAX(c2.seq) FROM import_commits c2 WHERE c2.import_file_id = sc.import_file_id
-        )
-        ORDER BY sc.import_file_id, c.seq
-        """
-    ).fetchall()
-    if not rows:
-        return {}
-    by_file: dict[int, list[sqlite3.Row]] = defaultdict(list)
-    for row in rows:
-        by_file[int(row["import_file_id"])].append(row)
-    proof: dict[int, set[int]] = defaultdict(set)
-    for file_rows in by_file.values():
-        first = file_rows[0]
+    def _role(acc_id: int) -> str:
+        r = account_rows.get(acc_id)
+        if r is None:
+            return ""
+        return account_role_of_fields(r["kind"], r["institution"], r["external_id"])
+
+    def _live_acc(acc_id: int) -> bool:
+        r = account_rows.get(acc_id)
+        return r is not None and r["status"] == "active" and r["superseded_by"] is None
+
+    parsed_files: dict[int, tuple[object, dict[str, int], dict[str, int], dict[str, str]]] = {}
+
+    def _load_file(file_id: int):
+        if file_id in parsed_files:
+            return parsed_files[file_id]
+        row = conn.execute(
+            """
+            SELECT f.source_kind, f.parser_version, c.content
+            FROM import_files f JOIN import_commits c
+              ON c.import_file_id = f.id
+             AND c.seq = (SELECT MAX(c2.seq) FROM import_commits c2 WHERE c2.import_file_id = f.id)
+            WHERE f.id = ? AND f.status = 'committed'
+            """,
+            (int(file_id),),
+        ).fetchone()
+        if row is None:
+            parsed_files[file_id] = None  # type: ignore[assignment]
+            return None
         try:
-            content = json.loads(str(first["content"]))
+            content = json.loads(str(row["content"]))
             stmt = statement_from_json(
                 content["statement"],
-                source_kind=str(first["source_kind"]),
-                parser_version=str(first["parser_version"]),
+                source_kind=str(row["source_kind"]),
+                parser_version=str(row["parser_version"]),
             )
+            acc_ids = {str(k): int(v) for k, v in (content.get("account_ids") or {}).items()}
+            inst_ids = {str(k): int(v) for k, v in (content.get("instrument_ids") or {}).items()}
         except Exception:
-            continue
+            parsed_files[file_id] = None  # type: ignore[assignment]
+            return None
+        parsed_files[file_id] = (stmt, acc_ids, inst_ids, {})
+        return parsed_files[file_id]
+
+    def _file_events(file_id: int):
+        loaded = _load_file(file_id)
+        if loaded is None:
+            return []
+        stmt, acc_ids, inst_ids, _ = loaded
         partners = parsed_event_partners(stmt.events)
-        by_fp: dict[str, object] = {}
+        out = []
         for ev in stmt.events:
-            by_fp.setdefault(incoming_fingerprint(ev, partner=partners.get(id(ev))), ev)
-        account_ids = {str(k): int(v) for k, v in (content.get("account_ids") or {}).items()}
-        instrument_ids = {str(k): int(v) for k, v in (content.get("instrument_ids") or {}).items()}
-        for sc in file_rows:
-            ev = by_fp.get(str(sc["incoming_fingerprint"]))
-            if ev is None or str(getattr(ev, "event_type", "")) != "BUY":
+            acc_id = acc_ids.get(str(ev.account_key))
+            inst_id = inst_ids.get(str(ev.instrument_key))
+            if acc_id is None or inst_id is None:
                 continue
-            detail = ev.detail if isinstance(ev.detail, dict) else {}
-            if detail.get("opening_balance_only") or detail.get("demat_opening_balance"):
-                continue
-            acc_id = account_ids.get(ev.account_key)
-            if acc_id is None:
-                continue
-            acc_info = accounts.get(int(acc_id))
-            if acc_info is None:
-                continue
-            acc_kind, acc_pan, acc_status, acc_sup = acc_info
-            if acc_status != "active" or acc_sup is not None:
-                continue
-            # Only the broker's own purchase being skipped proves the link (CAS first). A
-            # skipped folio copy (tradebook first) needs no link: the broker already holds units.
-            row_acc = conn.execute(
-                "SELECT * FROM accounts WHERE id = ?", (int(acc_id),)
-            ).fetchone()
-            if row_acc is None:
-                continue
-            role = account_role_of_fields(
-                row_acc["kind"], row_acc["institution"], row_acc["external_id"]
+            out.append(
+                (
+                    ev,
+                    int(acc_id),
+                    _canon(int(inst_id)),
+                    incoming_fingerprint(ev, partner=partners.get(id(ev))),
+                )
             )
-            if role == "broker":
-                skipped_side = "broker"
-            elif role in ("numbered_folio", "unnumbered_folio"):
-                skipped_side = "folio"
-            else:
+        return out
+
+    def _is_purchase(ev: object) -> bool:
+        if str(getattr(ev, "event_type", "")) != "BUY":
+            return False
+        detail = getattr(ev, "detail", None) or {}
+        return not (
+            isinstance(detail, dict)
+            and (detail.get("opening_balance_only") or detail.get("demat_opening_balance"))
+        )
+
+    def _same_purchase(a: object, b: object) -> bool:
+        if getattr(a, "trade_date", None) != getattr(b, "trade_date", None):
+            return False
+        qa = abs(Decimal(str(getattr(a, "quantity", "0")))).quantize(Decimal("0.001"))
+        qb = abs(Decimal(str(getattr(b, "quantity", "0")))).quantize(Decimal("0.001"))
+        if qa != qb:
+            return False
+        aa = abs(Decimal(str(getattr(a, "amount", "0"))))
+        ab = abs(Decimal(str(getattr(b, "amount", "0"))))
+        return abs(aa - ab) <= Decimal("1.00") or aa == 0 or ab == 0
+
+    # 1. Candidate (broker account, canonical instrument) -> folios from skipped same-trade rows.
+    sc_rows = conn.execute(
+        """
+        SELECT sc.import_file_id, sc.ledger_origin, sc.incoming_fingerprint, sc.pan
+        FROM skipped_conflicts sc
+        JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
+        ORDER BY sc.import_file_id, sc.id
+        """
+    ).fetchall()
+    candidates: dict[tuple[int, int], set[int]] = defaultdict(set)
+    for sc in sc_rows:
+        file_events = _file_events(int(sc["import_file_id"]))
+        if not file_events:
+            continue
+        skipped_ev = next(
+            (item for item in file_events if item[3] == str(sc["incoming_fingerprint"])),
+            None,
+        )
+        if skipped_ev is None:
+            continue
+        sev, sacc_id, sinst_id, _ = skipped_ev
+        if not _is_purchase(sev):
+            continue
+        inst_row = conn.execute(
+            "SELECT kind FROM instruments WHERE id = ?", (sinst_id,)
+        ).fetchone()
+        if inst_row is None or str(inst_row["kind"]) != "mutual_fund":
+            continue
+        srole = _role(sacc_id)
+        if srole == "broker":
+            skipped_side = "broker"
+        elif srole in ("numbered_folio", "unnumbered_folio"):
+            skipped_side = "folio"
+        else:
+            continue
+        if not _live_acc(sacc_id):
+            continue
+        ledger_row = conn.execute(
+            """
+            SELECT le.*, a.kind AS a_kind, a.institution AS a_inst,
+                   a.external_id AS a_ext, a.owner_pan AS a_pan,
+                   a.status AS a_status, a.superseded_by AS a_sup
+            FROM ledger_events le JOIN accounts a ON a.id = le.account_id
+            WHERE le.origin = ? AND le.event_type = 'BUY'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+            LIMIT 1
+            """,
+            (sc["ledger_origin"],),
+        ).fetchone()
+        if ledger_row is None:
+            continue
+        other_role = account_role_of_fields(
+            ledger_row["a_kind"], ledger_row["a_inst"], ledger_row["a_ext"]
+        )
+        if ledger_row["a_pan"] != account_rows[sacc_id]["owner_pan"]:
+            continue
+        if skipped_side == "broker":
+            if other_role not in ("numbered_folio", "unnumbered_folio"):
                 continue
-            inst_id = instrument_ids.get(str(ev.instrument_key))
-            if inst_id is None:
+            broker_id, folio_id = sacc_id, int(ledger_row["account_id"])
+        else:
+            if other_role != "broker":
                 continue
-            inst_row = conn.execute(
-                "SELECT kind, isin FROM instruments WHERE id = ?", (int(inst_id),)
-            ).fetchone()
-            if inst_row is None or str(inst_row["kind"]) != "mutual_fund":
+            broker_id, folio_id = int(ledger_row["account_id"]), sacc_id
+        other_inst = _canon(int(ledger_row["instrument_id"]))
+        if other_inst != sinst_id:
+            # Permit linked ISIN groups only.
+            if resolution is None or _canon(int(ledger_row["instrument_id"])) != sinst_id:
                 continue
-            ledger_row = conn.execute(
-                """
-                SELECT le.*, a.kind AS a_kind, a.institution AS a_inst,
-                       a.external_id AS a_ext, a.owner_pan AS a_pan,
-                       a.status AS a_status, a.superseded_by AS a_sup
-                FROM ledger_events le JOIN accounts a ON a.id = le.account_id
-                WHERE le.origin = ? AND le.event_type != 'REVERSAL'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                LIMIT 1
-                """,
-                (sc["ledger_origin"],),
-            ).fetchone()
-            if ledger_row is None or str(ledger_row["event_type"]) != "BUY":
-                continue
-            if str(ledger_row["a_status"]) != "active" or ledger_row["a_sup"] is not None:
-                continue
-            other_role = account_role_of_fields(
-                ledger_row["a_kind"], ledger_row["a_inst"], ledger_row["a_ext"]
+        if not (
+            str(ledger_row["trade_date"]) == sev.trade_date.isoformat()
+            and abs(Decimal(str(sev.quantity))).quantize(Decimal("0.001"))
+            == abs(Decimal(str(ledger_row["quantity"]))).quantize(Decimal("0.001"))
+            and (
+                abs(abs(Decimal(str(sev.amount))) - abs(Decimal(str(ledger_row["amount"]))))
+                <= Decimal("1.00")
+                or abs(Decimal(str(sev.amount))) == 0
+                or abs(Decimal(str(ledger_row["amount"]))) == 0
             )
-            if row_acc["owner_pan"] != ledger_row["a_pan"]:
+        ):
+            continue
+        candidates[(int(broker_id), int(sinst_id))].add(int(folio_id))
+
+    if not candidates:
+        return {}
+
+    # 2. Demat data of the same person for these funds blocks proof completely.
+    for (broker_id, inst_id), _folios in list(candidates.items()):
+        owner = account_rows[broker_id]["owner_pan"]
+        if not owner:
+            candidates.pop((broker_id, inst_id))
+            continue
+        demat_hit = conn.execute(
+            """
+            SELECT 1
+            FROM ledger_events le JOIN accounts a ON a.id = le.account_id
+            WHERE a.owner_pan = ? AND a.kind = 'demat'
+              AND UPPER(TRIM(a.institution)) IN ('CDSL', 'NSDL')
+              AND le.account_id NOT IN (SELECT id FROM accounts WHERE kind = 'broker')
+              AND (le.instrument_id = ? OR le.instrument_id IN (SELECT id FROM instruments WHERE isin IN (SELECT isin FROM instruments WHERE id = ?)))
+              AND le.event_type != 'REVERSAL'
+              AND (ABS(CAST(le.quantity AS REAL)) > 0 OR json_extract(le.detail, '$.cdsl_depository_txn') = 1)
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+            LIMIT 1
+            """,
+            (owner, inst_id, inst_id),
+        ).fetchone()
+        snap_hit = conn.execute(
+            """
+            SELECT 1
+            FROM statement_snapshots s JOIN accounts a ON a.id = s.account_id
+            WHERE a.owner_pan = ? AND a.kind = 'demat'
+              AND UPPER(TRIM(a.institution)) IN ('CDSL', 'NSDL')
+              AND s.instrument_id = ? AND ABS(CAST(s.reported_units AS REAL)) > 0
+            LIMIT 1
+            """,
+            (owner, inst_id),
+        ).fetchone()
+        if demat_hit is not None or snap_hit is not None:
+            candidates.pop((broker_id, inst_id))
+
+    if not candidates:
+        return {}
+
+    # 3. Gathered committed file rows for the candidate accounts.
+    accounts_needed = {b for b, _i in candidates} | {
+        f for folios in candidates.values() for f in folios
+    }
+    marks = ",".join("?" for _ in accounts_needed)
+    files_needed = {
+        int(r["import_file_id"])
+        for r in conn.execute(
+            f"SELECT DISTINCT import_file_id FROM import_file_coverage WHERE account_id IN ({marks})",
+            tuple(sorted(accounts_needed)),
+        )
+    }
+    # Include files whose rows touch these accounts even without coverage.
+    for file_id in list(parsed_files):
+        files_needed.add(file_id)
+    rows_by_file: dict[int, list[tuple[object, int, int]]] = {}
+    for fid in sorted(files_needed):
+        rows = []
+        for ev, acc_id, inst_id, _fp in _file_events(fid):
+            if acc_id in accounts_needed and _is_purchase(ev):
+                rows.append((ev, acc_id, inst_id))
+        rows_by_file[fid] = rows
+    # Purchases per (account, instrument), carrying file id.
+    purchases: dict[tuple[int, int], list[tuple[object, int]]] = defaultdict(list)
+    for fid, rows in rows_by_file.items():
+        for ev, acc_id, inst_id in rows:
+            purchases[(acc_id, inst_id)].append((ev, fid))
+
+    # Detailed statement periods per (folio account, instrument): files having any non-opening
+    # transaction row for that account and fund.
+    detailed_files: dict[tuple[int, int], set[int]] = defaultdict(set)
+    for fid, loaded in parsed_files.items():
+        if loaded is None:
+            continue
+        stmt, acc_ids, inst_ids, _ = loaded
+        for ev in stmt.events:
+            if str(getattr(ev, "event_type", "")) == "OPENING_LOT":
                 continue
-            if skipped_side == "broker":
-                if other_role not in ("numbered_folio", "unnumbered_folio"):
-                    continue
-                broker_id = int(acc_id)
-                skipped_folio_id: int | None = None
-            else:
-                if other_role != "broker":
-                    continue
-                broker_id = int(ledger_row["account_id"])
-                skipped_folio_id = int(acc_id)
-            # Match the purchase: same fund (or linked ISIN group), day, units to 3 decimals, amount.
-            ledger_inst = int(ledger_row["instrument_id"])
-            if ledger_inst != int(inst_id):
-                if resolution is None or resolution.group_of(ledger_inst) != resolution.group_of(int(inst_id)):
-                    continue
-            if str(ledger_row["trade_date"]) != ev.trade_date.isoformat():
+            acc_id = acc_ids.get(str(ev.account_key))
+            inst_id = inst_ids.get(str(ev.instrument_key))
+            if acc_id is None or inst_id is None:
                 continue
-            q_skip = abs(Decimal(str(ev.quantity))).quantize(Decimal("0.001"))
-            q_row = abs(Decimal(str(ledger_row["quantity"]))).quantize(Decimal("0.001"))
-            if q_skip != q_row:
+            detailed_files[(int(acc_id), _canon(int(inst_id)))].add(int(fid))
+    coverage_rows = conn.execute(
+        "SELECT import_file_id, account_id, coverage_start, coverage_end FROM import_file_coverage"
+    ).fetchall()
+    coverage: dict[tuple[int, int], list[tuple[object, object]]] = defaultdict(list)
+    from datetime import date as _date
+
+    for r in coverage_rows:
+        start = _date.fromisoformat(r["coverage_start"]) if r["coverage_start"] else _date.min
+        end = _date.fromisoformat(r["coverage_end"]) if r["coverage_end"] else None
+        if end is not None:
+            coverage[(int(r["import_file_id"]), int(r["account_id"]))].append((start, end))
+
+    def _periods(folio_id: int, inst_id: int) -> list[tuple[object, object]]:
+        periods: list[tuple[object, object]] = []
+        for fid in detailed_files.get((folio_id, inst_id), set()):
+            periods.extend(coverage.get((fid, folio_id), ()))
+        return periods
+
+    proof: dict[tuple[int, int], int] = {}
+    for (broker_id, inst_id), _folios in candidates.items():
+        broker_purchases = [
+            item for (aid, iid), items in purchases.items() if aid == broker_id and iid == inst_id
+            for item in items
+        ]
+        if not broker_purchases:
+            continue
+        # No second folio may match any broker purchase.
+        matching_folios: set[int] = set()
+        all_folio_purchases: dict[int, list[object]] = {}
+        for cand_folio in {
+            aid
+            for (aid, iid) in purchases
+            if iid == inst_id
+            and aid != broker_id
+            and _role(aid) in ("numbered_folio", "unnumbered_folio")
+            and _live_acc(aid)
+            and account_rows[aid]["owner_pan"] == account_rows[broker_id]["owner_pan"]
+        }:
+            fp_list = [ev for ev, _fid in purchases.get((cand_folio, inst_id), ())]
+            all_folio_purchases[cand_folio] = fp_list
+            if any(_same_purchase(bev, fev) for bev, _bf in broker_purchases for fev in fp_list):
+                matching_folios.add(cand_folio)
+        if len(matching_folios) != 1:
+            continue
+        folio_id = next(iter(matching_folios))
+        periods = _periods(folio_id, inst_id)
+        if not periods:
+            continue
+        folio_purchases = list(all_folio_purchases.get(folio_id, ()))
+        # Every broker purchase in the statement period must match a distinct folio purchase.
+        used: set[int] = set()
+        ok = True
+        matched_in_period = 0
+        for bev, _bfid in sorted(broker_purchases, key=lambda item: (item[0].trade_date, item[1])):
+            in_period = any(start <= bev.trade_date <= end for start, end in periods)
+            if not in_period:
                 continue
-            a_skip = abs(Decimal(str(ev.amount)))
-            a_row = abs(Decimal(str(ledger_row["amount"])))
-            if not (
-                abs(a_skip - a_row) <= Decimal("1.00")
-                or a_skip == 0
-                or a_row == 0
-            ):
-                continue
-            # Exactly one folio must hold this purchase row; two equal folios prove nothing.
-            candidates = conn.execute(
-                """
-                SELECT DISTINCT a.id
-                FROM ledger_events le JOIN accounts a ON a.id = le.account_id
-                WHERE a.kind = 'mf_folio' AND a.owner_pan = ? AND a.status = 'active'
-                  AND a.superseded_by IS NULL
-                  AND le.event_type = 'BUY' AND le.trade_date = ?
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                """,
-                (row_acc["owner_pan"], ev.trade_date.isoformat()),
-            ).fetchall()
-            folios: set[int] = set()
-            if skipped_folio_id is not None:
-                folios.add(skipped_folio_id)
-            for cand in candidates:
-                evs = conn.execute(
-                    """
-                    SELECT le.instrument_id, le.quantity, le.amount, le.event_type
-                    FROM ledger_events le
-                    WHERE le.account_id = ? AND le.event_type = 'BUY' AND le.trade_date = ?
-                      AND NOT EXISTS (
-                          SELECT 1 FROM ledger_events rev
-                          WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                      )
-                    """,
-                    (int(cand["id"]), ev.trade_date.isoformat()),
-                ).fetchall()
-                for cer in evs:
-                    c_inst = int(cer["instrument_id"])
-                    if c_inst != int(inst_id):
-                        if resolution is None or resolution.group_of(c_inst) != resolution.group_of(int(inst_id)):
-                            continue
-                    if abs(Decimal(str(cer["quantity"]))).quantize(Decimal("0.001")) != q_skip:
-                        continue
-                    camt = abs(Decimal(str(cer["amount"])))
-                    if not (
-                        abs(camt - a_skip) <= Decimal("1.00")
-                        or camt == 0
-                        or a_skip == 0
-                    ):
-                        continue
-                    folios.add(int(cand["id"]))
-            if len(folios) != 1:
-                continue
-            proof[broker_id].add(next(iter(folios)))
-    return {broker: tuple(sorted(targets)) for broker, targets in proof.items()}
+            found = None
+            for idx, fev in enumerate(folio_purchases):
+                if idx not in used and _same_purchase(bev, fev):
+                    found = idx
+                    break
+            if found is None:
+                ok = False
+                break
+            used.add(found)
+            matched_in_period += 1
+        if not ok or matched_in_period == 0:
+            continue
+        proof[(broker_id, inst_id)] = folio_id
+    return proof
 
 
 @dataclass(frozen=True, slots=True)

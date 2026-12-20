@@ -121,6 +121,7 @@ from chavanni.web.routes.common import (
 from chavanni.web.schemas import (
     AccountDematChoiceDto,
     AccountDto,
+    AccountFolioLinkDto,
     BonusCreditPrefillDto,
     BulkDeleteEventsRequest,
     BulkDeleteEventsResponse,
@@ -277,27 +278,33 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                     if broker and (proven := links.proven_demat(int(r["id"]))) is not None
                     else None
                 ),
-                folio_choices=[
-                    AccountDematChoiceDto(account_id=f_id, label=links.label(f_id))
-                    for f_id in (links.holder_folios(int(r["id"])) if broker else ())
+                folio_links=[
+                    AccountFolioLinkDto(
+                        instrument_id=iid,
+                        instrument_name=(
+                            ledger.instruments[iid].name
+                            if iid in ledger.instruments
+                            else str(iid)
+                        ),
+                        folio_choices=[
+                            AccountDematChoiceDto(account_id=fid, label=links.label(fid))
+                            for fid in folio_ids
+                        ],
+                        settles_into_folio_account_id=links.folio_of(int(r["id"]), iid),
+                        settles_into_folio_label=(
+                            links.label(active)
+                            if (active := links.folio_of(int(r["id"]), iid)) is not None
+                            else None
+                        ),
+                        settles_into_folio_source=links.folio_source(int(r["id"]), iid),
+                        stored_folio_account_id=links.stored_folio(int(r["id"]), iid),
+                        proven_folio_account_id=links.proven_folio(int(r["id"]), iid),
+                        blocked=links.folio_choice_blocked(int(r["id"]), iid),
+                    )
+                    for iid, folio_ids in (
+                        links.folio_pairs(int(r["id"])) if broker else ()
+                    )
                 ],
-                settles_into_folio_account_ids=(
-                    list(links.folio_targets(int(r["id"]))) if broker else []
-                ),
-                settles_into_folio_labels=(
-                    [links.label(fid) for fid in links.folio_targets(int(r["id"]))]
-                    if broker
-                    else []
-                ),
-                settles_into_folio_source=(
-                    links.folio_source(int(r["id"])) if broker else None
-                ),
-                stored_folio_link_account_ids=(
-                    list(ledger.folio_links.get(int(r["id"]), ())) if broker else []
-                ),
-                proven_folio_link_account_ids=(
-                    list(ledger.proven_folio_links.get(int(r["id"]), ())) if broker else []
-                ),
             )
         )
     today = today_ist()

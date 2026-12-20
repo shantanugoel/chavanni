@@ -353,12 +353,14 @@ def put_account_link(
             target,
             outside=outside,
             target_kind=body.target_kind,
+            instrument_id=body.instrument_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return AccountLinkResponse(
         account_id=int(result["account_id"]),
         target_kind=result.get("target_kind"),
+        instrument_id=result.get("instrument_id"),
         holds_in_account_id=result["holds_in_account_id"],
         outside_demat=bool(result.get("outside_demat", False)),
         message=(
@@ -369,6 +371,8 @@ def put_account_link(
             and result["holds_in_account_id"] is not None
             else "Broker account link updated."
             if result["holds_in_account_id"] is not None
+            else "Broker account fund folio link removed."
+            if result.get("target_kind") == "folio"
             else "Broker account link removed."
         ),
     )

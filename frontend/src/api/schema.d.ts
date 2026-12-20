@@ -1540,21 +1540,35 @@ export interface components {
             proven_link_account_id?: number | null;
             /** Proven Link Label */
             proven_link_label?: string | null;
+            /**
+             * Folio Links
+             * @description For a broker account: per mutual fund, the linked fund folio choice (issue #138).
+             */
+            folio_links?: components["schemas"]["AccountFolioLinkDto"][];
+        };
+        /** AccountFolioLinkDto */
+        AccountFolioLinkDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
             /** Folio Choices */
             folio_choices?: components["schemas"]["AccountDematChoiceDto"][];
-            /** Settles Into Folio Account Ids */
-            settles_into_folio_account_ids?: number[];
-            /** Settles Into Folio Labels */
-            settles_into_folio_labels?: string[];
-            /**
-             * Settles Into Folio Source
-             * @description user | files for the fund folio links of this broker account, or null.
-             */
+            /** Settles Into Folio Account Id */
+            settles_into_folio_account_id?: number | null;
+            /** Settles Into Folio Label */
+            settles_into_folio_label?: string | null;
+            /** Settles Into Folio Source */
             settles_into_folio_source?: string | null;
-            /** Stored Folio Link Account Ids */
-            stored_folio_link_account_ids?: number[];
-            /** Proven Folio Link Account Ids */
-            proven_folio_link_account_ids?: number[];
+            /** Stored Folio Account Id */
+            stored_folio_account_id?: number | null;
+            /** Proven Folio Account Id */
+            proven_folio_account_id?: number | null;
+            /**
+             * Blocked
+             * @default false
+             */
+            blocked: boolean;
         };
         /** AccountLinkResponse */
         AccountLinkResponse: {
@@ -1562,6 +1576,8 @@ export interface components {
             account_id: number;
             /** Target Kind */
             target_kind?: string | null;
+            /** Instrument Id */
+            instrument_id?: number | null;
             /** Holds In Account Id */
             holds_in_account_id: number | null;
             /** Outside Demat */
@@ -1584,9 +1600,14 @@ export interface components {
             outside_demat: boolean;
             /**
              * Target Kind
-             * @description Which link to remove when holds_in_account_id is null; inferred from the target account otherwise.
+             * @description Demat link or per-fund folio link; inferred from the target account otherwise.
              */
             target_kind?: ("demat" | "folio") | null;
+            /**
+             * Instrument Id
+             * @description For a fund folio link: the mutual fund instrument id.
+             */
+            instrument_id?: number | null;
         };
         /** AllocationRowDto */
         AllocationRowDto: {

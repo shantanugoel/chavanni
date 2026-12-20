@@ -1607,12 +1607,13 @@ def build_data_health(
             )
 
         # A mutual fund sale in a broker account with no linked fund folio: the sale may really
-        # belong to the folio's units (issue #138), so name it and ask for the link.
+        # belong to the folio's units (issue #138), so name every sale and ask for the link.
         from chavanni.core.account_labels import account_label as _account_label
         from chavanni.core.ledger.account_links import account_links, account_role
 
         links_now = account_links(ledger)
         sale_events = {ev.id: ev for ev in ledger.events}
+        sale_groups: dict[tuple[str, int, int], list[object]] = defaultdict(list)
         for ud in rep.unmatched_disposals:
             acc = ledger.accounts.get(ud.account_id)
             if acc is None or not _live_account(acc):
@@ -1643,38 +1644,130 @@ def build_data_health(
             ]
             if not folio_accounts:
                 continue
-            ev = sale_events.get(ud.event_id)
-            sale_day = ud.date.isoformat() if ev is not None else ""
+            sale_groups[(acc.owner_pan, ud.instrument_id, acc.id)].append(ud)
+        for (owner_pan, instrument_id, broker_id), disposals in sale_groups.items():
+            acc = ledger.accounts[broker_id]
+            inst = ledger.instruments[instrument_id]
+            folio_accounts = [
+                a
+                for a in ledger.accounts.values()
+                if _live_account(a)
+                and a.owner_pan == owner_pan
+                and account_role(a) in ("numbered_folio", "unnumbered_folio")
+                and any(
+                    ev.instrument_id == instrument_id and ev.account_id == a.id
+                    for ev in ledger.events
+                )
+            ]
             broker_label = _account_label(acc.institution, acc.external_id, acc.kind)
             folio_label = ", ".join(
                 _account_label(a.institution, a.external_id, a.kind) for a in folio_accounts
             )
-            person_key = _pan_id_for(ledger, acc.owner_pan) or _people_key(
-                ledger, [acc.owner_pan]
-            )
+            person_key = _pan_id_for(ledger, owner_pan) or _people_key(ledger, [owner_pan])
+            sale_parts = [
+                f"{ud.date.isoformat()}: {ud.units.normalize():f} units"
+                for ud in sorted(disposals, key=lambda u: (u.date, u.event_id))
+            ]
+            count = len(disposals)
+            noun = "sale" if count == 1 else "sales"
+            blocked = links_now.folio_choice_blocked(broker_id, instrument_id)
+            if blocked:
+                explanation = (
+                    f"Your chosen link from {broker_label} to {folio_label} can't be used: a demat "
+                    f"statement or depository row of the same person shows units of {inst.name}, so "
+                    "those units are not counted as the folio's units. The figures stay as without "
+                    "the link. Check the folio choice in Settings."
+                )
+            else:
+                explanation = (
+                    f"The {noun} of {'; '.join(sale_parts)} in {broker_label} may be the same "
+                    f"{noun} as units held in {folio_label}. Link the broker to the fund folio in "
+                    f"Settings for {inst.name} so the sale uses the folio's units."
+                )
             items.append(
                 _item(
-                    key=f"folio_link_unverified:{person_key}:{ud.instrument_id}:{acc.id}",
+                    key=f"folio_link_unverified:{person_key}:{instrument_id}:{broker_id}",
                     category="tax",
                     code="folio_link_unverified",
                     label="Choose the fund folio",
                     state="incomplete",
                     subject=inst.name,
                     subject_kind="instrument",
-                    instrument_id=ud.instrument_id,
+                    instrument_id=instrument_id,
+                    count=count,
+                    value=None,
+                    explanation=explanation,
+                    detail=(
+                        f"{'; '.join(sale_parts)} in {broker_label}; fund folio: {folio_label}"
+                    ),
+                    account_label=broker_label,
+                    link_path=f"/settings?tab=family&account={broker_id}",
+                    link_label="Choose the fund folio",
+                )
+            )
+
+        # A chosen folio link contradicted by demat data is named even when no sale is unmatched.
+        checked_blocked: set[tuple[int, int]] = set()
+        for (broker_id, instrument_id) in list(ledger.folio_links):
+            if (broker_id, instrument_id) in checked_blocked:
+                continue
+            checked_blocked.add((broker_id, instrument_id))
+            acc = ledger.accounts.get(broker_id)
+            if acc is None or not _live_account(acc):
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            inst = ledger.instruments.get(instrument_id)
+            if inst is None or not inst.matches_bucket(bucket):
+                continue
+            if not links_now.folio_choice_blocked(broker_id, instrument_id):
+                continue
+            target = links_now.stored_folio(broker_id, instrument_id)
+            if target is None:
+                continue
+            if any(
+                key[0] == "folio_link_unverified"
+                and key.endswith(f":{instrument_id}:{broker_id}")
+                for key in []
+            ):
+                continue
+            already = any(
+                item.get("key", "").endswith(f":{instrument_id}:{broker_id}")
+                and item.get("code") == "folio_link_unverified"
+                for item in items
+            )
+            if already:
+                continue
+            folio_label = _account_label(
+                ledger.accounts[target].institution,
+                ledger.accounts[target].external_id,
+                ledger.accounts[target].kind,
+            )
+            broker_label = _account_label(acc.institution, acc.external_id, acc.kind)
+            person_key = _pan_id_for(ledger, acc.owner_pan) or _people_key(
+                ledger, [acc.owner_pan]
+            )
+            items.append(
+                _item(
+                    key=f"folio_link_unverified:{person_key}:{instrument_id}:{broker_id}",
+                    category="holding",
+                    code="folio_link_unverified",
+                    label="Choose the fund folio",
+                    state="incomplete",
+                    subject=inst.name,
+                    subject_kind="instrument",
+                    instrument_id=instrument_id,
                     count=1,
                     value=None,
                     explanation=(
-                        f"The sale of {ud.units.normalize():f} units on {sale_day} in {broker_label} "
-                        f"may be the same sale as units held in {folio_label}. Link the broker to "
-                        "the fund folio in Settings so this sale uses the folio's units."
+                        f"Your chosen link from {broker_label} to {folio_label} can't be used: a "
+                        f"demat statement or depository row of the same person shows units of "
+                        f"{inst.name}, so those units are never counted as the folio's units. The "
+                        "figures stay as without the link. Check the folio choice in Settings."
                     ),
-                    detail=(
-                        f"{sale_day}: {ud.units.normalize():f} units in {broker_label}; "
-                        f"fund folio: {folio_label}"
-                    ),
+                    detail=f"{broker_label} -> {folio_label} (blocked by demat data)",
                     account_label=broker_label,
-                    link_path=f"/settings?tab=family&account={acc.id}",
+                    link_path=f"/settings?tab=family&account={broker_id}",
                     link_label="Choose the fund folio",
                 )
             )

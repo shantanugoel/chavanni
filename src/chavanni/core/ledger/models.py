@@ -773,10 +773,11 @@ class Ledger:
     # The person's own choice for a broker account (issue #154), broker -> demat id, or None for
     # a demat that isn't in Chavanni (the broker's own queue).
     account_links: dict[int, int | None] = field(default_factory=dict)
-    # The person's chosen mutual fund folios for a broker account (issue #138), broker -> folio ids.
-    folio_links: dict[int, tuple[int, ...]] = field(default_factory=dict)
-    # Folio links proven by the imported files (a skipped same-trade purchase), worked out on read.
-    proven_folio_links: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    # The person's chosen fund folio for one broker account and fund (issue #138),
+    # (broker account id, instrument id) -> folio account id.
+    folio_links: dict[tuple[int, int], int] = field(default_factory=dict)
+    # Folio links proven by the imported files, worked out on read: (broker, instrument) -> folio.
+    proven_folio_links: dict[tuple[int, int], int] = field(default_factory=dict)
     # Live source rows before depository settlement hid matched rows, by id, and the settlement
     # matches (row event id -> RowMatch). Kept as real fields so copies of the ledger that clear
     # `memo` still know which demat a broker's trades settled into.

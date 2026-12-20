@@ -27,7 +27,8 @@ export const SettingsFamilyTab: React.FC<{
   onSetAccountLink: (
     accountId: number,
     dematAccountId: number | "outside" | null,
-    targetKind?: "demat" | "folio"
+    targetKind?: "demat" | "folio",
+    instrumentId?: number | null
   ) => Promise<void>;
   setErrMsg: React.Dispatch<React.SetStateAction<string | null>>;
   setStatusMsg: React.Dispatch<React.SetStateAction<string | null>>;
@@ -280,55 +281,61 @@ export const SettingsFamilyTab: React.FC<{
                               ))}
                               <option value="outside">A demat that isn&apos;t in Chavanni</option>
                             </select>
-                            {(a.folio_choices ?? []).length > 0 && (
-                              <div>
+                            {(a.folio_links ?? []).map((fl) => (
+                              <div key={fl.instrument_id} className="space-y-1">
                                 <div>
-                                  Fund folio:{" "}
-                                  {(a.settles_into_folio_labels ?? []).length > 0 ? (
+                                  Fund folio for {fl.instrument_name}:{" "}
+                                  {fl.settles_into_folio_account_id !== null &&
+                                  fl.settles_into_folio_label ? (
                                     <>
                                       <span className="font-semibold">
-                                        {(a.settles_into_folio_labels ?? []).join(", ")}
+                                        {fl.settles_into_folio_label}
                                       </span>{" "}
-                                      ({a.settles_into_folio_source === "user" ? "your choice" : "from your files"})
+                                      ({fl.settles_into_folio_source === "user" ? "your choice" : "from your files"})
                                     </>
                                   ) : (
                                     <>not linked</>
                                   )}
                                 </div>
+                                {fl.blocked && (
+                                  <div className="text-[11px] text-[var(--cv-warning)]">
+                                    Not used: a demat statement or depository row shows this fund.
+                                  </div>
+                                )}
                                 <select
-                                  aria-label={`Fund folio for ${a.institution} ${a.external_id}`}
+                                  aria-label={`Fund folio for ${a.institution} ${a.external_id} ${fl.instrument_name}`}
                                   value={
-                                    (a.stored_folio_link_account_ids ?? [])[0] !== undefined
-                                      ? String((a.stored_folio_link_account_ids ?? [])[0])
+                                    fl.stored_folio_account_id !== null
+                                      ? String(fl.stored_folio_account_id)
                                       : ""
                                   }
                                   onChange={async (e) => {
                                     const next = e.target.value === "" ? null : Number(e.target.value);
                                     setErrMsg(null);
                                     try {
-                                      await onSetAccountLink(a.id, next, "folio");
+                                      await onSetAccountLink(a.id, next, "folio", fl.instrument_id);
                                       setStatusMsg(
                                         next === null
-                                          ? `Cleared the fund folio link for ${a.institution} · ${a.external_id}.`
-                                          : `Set the fund folio for ${a.institution} · ${a.external_id}.`
+                                          ? `Cleared the fund folio link for ${a.institution} · ${a.external_id} (${fl.instrument_name}).`
+                                          : `Set the fund folio for ${a.institution} · ${a.external_id} (${fl.instrument_name}).`
                                       );
                                     } catch (err) {
                                       setErrMsg(err instanceof Error ? err.message : "Failed to save the link");
                                     }
                                   }}
-                                  className="mt-1 px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                                  className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
                                 >
                                   <option value="">
-                                    {a.settles_into_folio_source === "files" ? "From your files" : "Not linked"}
+                                    {fl.settles_into_folio_source === "files" ? "From your files" : "Not linked"}
                                   </option>
-                                  {(a.folio_choices ?? []).map((c) => (
+                                  {(fl.folio_choices ?? []).map((c) => (
                                     <option key={c.account_id} value={c.account_id}>
                                       {c.label}
                                     </option>
                                   ))}
                                 </select>
                               </div>
-                            )}
+                            ))}
                           </div>
                         ) : (
                           <span className="text-[var(--cv-ink-muted)]">—</span>

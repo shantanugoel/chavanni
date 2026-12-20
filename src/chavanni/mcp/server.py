@@ -170,14 +170,14 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
             if k in accounts and (v is None or v in accounts)
         },
         folio_links={
-            k: tuple(v for v in targets if v in accounts)
-            for k, targets in ledger.folio_links.items()
-            if k in accounts and any(v in accounts for v in targets)
+            k: v
+            for k, v in ledger.folio_links.items()
+            if k[0] in accounts and v in accounts
         },
         proven_folio_links={
-            k: tuple(v for v in targets if v in accounts)
-            for k, targets in ledger.proven_folio_links.items()
-            if k in accounts and any(v in accounts for v in targets)
+            k: v
+            for k, v in ledger.proven_folio_links.items()
+            if k[0] in accounts and v in accounts
         },
         source_events={
             eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts
@@ -836,23 +836,42 @@ def create_mcp_server(
                                         if (proven := links.proven_demat(a.id)) is not None
                                         else None
                                     ),
-                                    "folio_choices": [
-                                        {"account_id": fid, "label": links.label(fid)}
-                                        for fid in links.holder_folios(a.id)
+                                    "folio_links": [
+                                        {
+                                            "instrument_id": iid,
+                                            "instrument_name": (
+                                                ledger.instruments[iid].name
+                                                if iid in ledger.instruments
+                                                else str(iid)
+                                            ),
+                                            "folio_choices": [
+                                                {"account_id": fid, "label": links.label(fid)}
+                                                for fid in folio_ids
+                                            ],
+                                            "settles_into_folio_account_id": links.folio_of(
+                                                a.id, iid
+                                            ),
+                                            "settles_into_folio_label": (
+                                                links.label(active)
+                                                if (
+                                                    active := links.folio_of(a.id, iid)
+                                                )
+                                                is not None
+                                                else None
+                                            ),
+                                            "settles_into_folio_source": links.folio_source(
+                                                a.id, iid
+                                            ),
+                                            "stored_folio_account_id": links.stored_folio(
+                                                a.id, iid
+                                            ),
+                                            "proven_folio_account_id": links.proven_folio(
+                                                a.id, iid
+                                            ),
+                                            "blocked": links.folio_choice_blocked(a.id, iid),
+                                        }
+                                        for iid, folio_ids in links.folio_pairs(a.id)
                                     ],
-                                    "settles_into_folio_account_ids": list(
-                                        links.folio_targets(a.id)
-                                    ),
-                                    "settles_into_folio_labels": [
-                                        links.label(fid) for fid in links.folio_targets(a.id)
-                                    ],
-                                    "settles_into_folio_source": links.folio_source(a.id),
-                                    "stored_folio_link_account_ids": list(
-                                        ledger.folio_links.get(a.id, ())
-                                    ),
-                                    "proven_folio_link_account_ids": list(
-                                        ledger.proven_folio_links.get(a.id, ())
-                                    ),
                                 }
                                 if account_role(a) == "broker"
                                 else {}

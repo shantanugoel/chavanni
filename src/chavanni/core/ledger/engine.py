@@ -73,6 +73,7 @@ from chavanni.core.ledger.moves import (
     incoming_main_lot,
     lot_order_key,
     lot_queue_date,
+    lot_sell_order_key,
     move_matches,
     order_replay_groups,
 )
@@ -125,14 +126,16 @@ from chavanni.core.ledger.settlement import (
     account_order_key,
     apply_settlement,
     classify_narration,
-    depository_order_key,
-    depository_says_market_sale,
+    default_lot_key,
     depository_side,
     event_content_hash,
-    event_order_fields,
+    event_source_natural_key,
     is_depository_row,
     is_market_sale,
-    parse_event_order_key,
+    parse_trade_time_seconds,
+    produced_lot_key,
+    safe_row_index,
+    use_trade_time_by_group,
 )
 from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
@@ -957,14 +960,17 @@ def load_ledger(
         """
     ).fetchall()
     account_links_map: dict[int, int | None] = {}
-    folio_links_map: dict[int, tuple[int, ...]] = defaultdict(tuple)
+    folio_links_map: dict[tuple[int, int], int] = {}
     for r in conn.execute(
-        "SELECT account_id, target_kind, holds_in_account_id FROM account_links ORDER BY id"
+        "SELECT account_id, target_kind, instrument_id, holds_in_account_id "
+        "FROM account_links ORDER BY id"
     ):
         aid = int(r["account_id"])
         if str(r["target_kind"]) == "folio":
-            if r["holds_in_account_id"] is not None:
-                folio_links_map[aid] = (*folio_links_map.get(aid, ()), int(r["holds_in_account_id"]))
+            if r["holds_in_account_id"] is not None and r["instrument_id"] is not None:
+                folio_links_map.setdefault(
+                    (aid, _canon(int(r["instrument_id"]))), int(r["holds_in_account_id"])
+                )
         else:
             account_links_map[aid] = (
                 None if r["holds_in_account_id"] is None else int(r["holds_in_account_id"])
@@ -1579,7 +1585,7 @@ def _credit_bonus(
             remaining_fees=ZERO,
             cost_known=cost_known,
             quality_note=(effect.bonus_stripping_note if not cost_known else None),
-            fifo_key=(effect.credited_on, -1, effect.action_id),
+            fifo_key=produced_lot_key(effect.credited_on, effect.action_id),
             bonus_action_id=effect.action_id,
             bonus_stripping_adjustment=(adjustment if cost_known else ZERO),
             bonus_stripping_note=effect.bonus_stripping_note,
@@ -1730,7 +1736,7 @@ def _share_out_units(eligible: Sequence[OpenLot], credited: Decimal) -> dict[int
     The parts add up to `credited` exactly; the last purchase takes what rounding leaves over.
     """
     ordered = sorted(
-        eligible, key=lambda lot: (lot.fifo_key or (lot.acq_date, 0, lot.lot_id), lot.lot_id)
+        eligible, key=lambda lot: ( _lot_fifo_key(lot), lot.lot_id)
     )
     out: dict[int, Decimal] = {}
     with localcontext() as ctx:
@@ -1868,7 +1874,7 @@ def _apply_share_transition(
                                 else lot.lot_id
                             ),
                             transfer_rule_ids=lot.transfer_rule_ids,
-                            fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
+                            fifo_key=_lot_fifo_key(lot),
                         )
                     )
             share_effects.append(
@@ -1933,7 +1939,7 @@ def _apply_share_transition(
                     fmv_source if not before_reference else target_source
                 ),
                 transfer_rule_ids=rules,
-                fifo_key=(lot.fifo_key or (lot.acq_date, 0, lot.lot_id)),
+                fifo_key=_lot_fifo_key(lot),
                 fraction_note=fraction_note,
             )
             # Re-bind the target ISIN source for an action on or before 31 Jan 2018.
@@ -2087,7 +2093,7 @@ def _apply_share_transition(
             fmv_2018_source_instrument_id=child_source,
             transfer_rule_ids=child_rules,
             queue_date=ca.ex_date,
-            fifo_key=(lot.fifo_key or (lot.acq_date, 0, lot.lot_id)),
+            fifo_key=_lot_fifo_key(lot),
             fraction_note=fraction_note,
         )
         produced_lots[(target_id, account_id)].append(
@@ -2189,7 +2195,7 @@ def _convert_pending_bonus_on_merger(
             remaining_fees=ZERO,
             cost_known=cost_known,
             quality_note=(effect.bonus_stripping_note if not cost_known else None),
-            fifo_key=(effect.credited_on, -1, effect.action_id),
+            fifo_key=produced_lot_key(effect.credited_on, effect.action_id),
             bonus_action_id=effect.action_id,
             bonus_stripping_adjustment=(adjustment if cost_known else ZERO),
             bonus_stripping_note=effect.bonus_stripping_note,
@@ -2515,124 +2521,58 @@ def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int]:
     return (ev.trade_date, prio, exec_time, ev.id)
 
 
-def _natural_ref_key(text: str) -> tuple[tuple[int, object], ...]:
-    """Compare ids such as 2 and 10, or T2 and T10, in their natural order."""
-    parts: list[tuple[int, object]] = []
-    digits = ""
-    letters = ""
-    for ch in str(text or "").strip():
-        if ch.isdigit():
-            if letters:
-                parts.append((1, letters.casefold()))
-                letters = ""
-            digits += ch
-        else:
-            if digits:
-                parts.append((0, int(digits)))
-                digits = ""
-            letters += ch
-    if digits:
-        parts.append((0, int(digits)))
-    if letters:
-        parts.append((1, letters.casefold()))
-    return tuple(parts)
+def _event_keys_map(
+    ledger: Ledger, events: Sequence[LedgerEvent]
+) -> tuple[dict[int, tuple[object, ...]], dict[tuple[date, int], bool]]:
+    """Compute the one source key of every event once for this set of rows."""
+    use_by_group = use_trade_time_by_group(events)
+    keys: dict[int, tuple[object, ...]] = {}
+    acc_cache: dict[int, tuple[object, ...]] = {}
+    accounts = ledger.accounts
+    for ev in events:
+        use_time = use_by_group.get((ev.trade_date, ev.account_id), False)
+        aid = ev.account_id
+        acc_key = acc_cache.get(aid)
+        if acc_key is None:
+            acc = accounts.get(aid)
+            if acc is None:
+                acc_key = ("", "", "", 0)
+            else:
+                acc_key = (str(acc.kind), str(acc.institution), str(acc.external_id), int(acc.id))
+            acc_cache[aid] = acc_key
+        keys[ev.id] = event_source_natural_key(
+            ev, None, use_time=use_time, account_key=acc_key
+        )
+    return keys, use_by_group
 
 
-def _event_source_order(ev: LedgerEvent) -> tuple[int, str, object, int, int]:
-    """The fixed order of source rows on one day, never by row order across imports or ids.
-
-    Trade time when the file has it; else order id or trade id; else the row's place in its own
-    file; else nothing (the replay then prefers the selling account's own units, as in #154).
-    A row entered by hand (no file) keeps its entry order, which is its event id.
-    """
-    detail = ev.detail if isinstance(ev.detail, dict) else {}
-    exec_time = str(detail.get("order_execution_time") or "").strip()
-    ref_text = ""
-    for key in ("order_id", "trade_id", "transaction_id"):
-        ref_text = str(detail.get(key) or "").strip()
-        if ref_text:
-            break
-    ref_key = _natural_ref_key(ref_text) if ref_text else ()
-    row_raw = detail.get("_row_index", detail.get("row_index"))
-    has_row = row_raw is not None and str(row_raw).strip().isdigit()
-    row_key = int(str(row_raw).strip()) if has_row else 0
-    # Old manual tests and same-day intraday rows may carry a trade time and no id/row: keep the
-    # old entry order there. A hand-entered row without a time uses its fixed content order instead.
-    nps_change = bool(detail.get("nps_scheme_change"))
-    if ev.source_kind == "manual" and exec_time and not ref_text and not has_row:
-        fallback_id = int(ev.id)
-    elif not exec_time and not ref_text and not has_row and ev.source_kind not in (
-        "manual",
-        "manual_edit",
-    ):
-        fallback_id = int(ev.id)
-    elif nps_change and not exec_time and not ref_text and not has_row:
-        # NPS scheme changes pair and chain by change_id/entry order; keep that order.
-        fallback_id = int(ev.id)
-    else:
-        fallback_id = 0
-    if exec_time:
-        return (0, exec_time, ref_key, row_key, fallback_id)
-    if ref_text:
-        return (1, "", ref_key, row_key, fallback_id)
-    if has_row:
-        return (2, "", ref_key, row_key, fallback_id)
-    return (3, "", ref_key, row_key, fallback_id)
+def _sort_events_unified(
+    ledger: Ledger, events: Sequence[LedgerEvent]
+) -> list[LedgerEvent]:
+    rows = list(events)
+    if not rows:
+        return rows
+    keys, _use = _event_keys_map(ledger, rows)
+    pairs = [(keys[ev.id], ev) for ev in rows]
+    pairs.sort(key=lambda item: item[0])
+    return [ev for _key, ev in pairs]
 
 
-def _event_order_content(ev: LedgerEvent, acc: object | None) -> tuple[object, ...]:
-    """Fixed content order for rows tied on time/id/row (never a database id)."""
-    detail = ev.detail if isinstance(ev.detail, dict) else {}
-    stored = detail.get("_order_key")
-    if stored is not None:
-        parsed = parse_event_order_key(str(stored))
-        if parsed is not None:
-            return parsed
-    return event_order_fields(
-        acc.kind if acc is not None else "",
-        acc.institution if acc is not None else "",
-        acc.external_id if acc is not None else "",
-        ev.event_type,
-        ev.quantity,
-        ev.price,
-        ev.amount,
-        ev.fees,
-        ev.currency,
-        detail,
+def _lot_fifo_key(lot: OpenLot) -> tuple[object, ...]:
+    return lot.fifo_key or default_lot_key(lot.acq_date, lot.lot_id)
+
+
+def _event_lot_fifo_key(
+    ev: LedgerEvent,
+    acc: Account | None,
+    *,
+    acq_date: date,
+    use_time: bool,
+) -> tuple[object, ...]:
+    """FIFO key of a lot opened by an event: same key shape as the event, keyed by acq date."""
+    return event_source_natural_key(
+        ev, acc, use_time=use_time, date_override=acq_date
     )
-
-
-def _event_lot_fifo_key(ev: LedgerEvent, acc: object | None) -> tuple[object, ...]:
-    """FIFO tie key of a lot opened by an event (issue #138, fixed same-day order)."""
-    rank, time_s, ref_key, row_key, manual_id = _event_source_order(ev)
-    return (
-        ev.trade_date,
-        rank,
-        time_s,
-        ref_key,
-        row_key,
-        manual_id,
-        _event_order_content(ev, acc),
-    )
-
-
-def _stable_event_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
-    if ev.event_type == "OPENING_LOT":
-        prio = 0
-    elif ev.event_type in ACQUISITION_EVENTS:
-        prio = 1
-    elif ev.event_type in DISPOSAL_EVENTS:
-        prio = 2
-    else:
-        prio = 3
-    acc = ledger.accounts.get(ev.account_id)
-    return (
-        ev.trade_date,
-        prio,
-        _event_source_order(ev),
-        _event_order_content(ev, acc),
-    )
-
 
 PAISE = Decimal("0.01")
 
@@ -2734,9 +2674,20 @@ def match_same_day_trades(
     for (account_id, instrument_id, day), day_events in sorted(
         by_day.items(), key=lambda item: (item[0][2], item[0][0], item[0][1])
     ):
-        def _fill_key(ev: LedgerEvent) -> tuple[object, ...]:
-            acc = accounts.get(ev.account_id)
-            return (_event_source_order(ev), _event_order_content(ev, acc))
+        use_time = all(
+            parse_trade_time_seconds(
+                (ev.detail if isinstance(ev.detail, dict) else {}).get(
+                    "order_execution_time"
+                )
+            )
+            is not None
+            for ev in day_events
+        )
+
+        def _fill_key(ev: LedgerEvent, use_time: bool = use_time) -> tuple[object, ...]:
+            return event_source_natural_key(
+                ev, accounts.get(ev.account_id), use_time=use_time
+            )
 
         buys = sorted(
             (ev for ev in day_events if ev.event_type == "BUY"), key=_fill_key
@@ -3053,62 +3004,18 @@ def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, 
     return (0 if broker else 1, acc.kind, acc.institution, acc.external_id, account_id)
 
 
-def _deterministic_event_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
-    """A total content order used whenever a replay group contains depository rows.
-
-    Same-day depository rows are ordered by content (type, direction, quantity, normalized
-    narration, row hash), never by CSV position or `ev.id`. Other events in the same mixed group
-    also use stable content instead of ids, so import order and row order cannot change FIFO lots
-    or tax. Pure non-CDSL groups keep `_event_sort_key()` exactly as on main.
-    """
-    trade_date, prio, _exec_time, _ev_id = _event_sort_key(ev)
-    acc = ledger.accounts.get(ev.account_id)
-    if is_depository_row(ev):
-        if acc is not None:
-            dep = depository_order_key(ev, acc)
-        else:
-            dep = (
-                ev.trade_date,
-                1 if depository_says_market_sale(ev) else 0,
-                depository_side(ev),
-                abs(ev.quantity),
-                "",
-                0,
-                0,
-                (),
-                "",
-                event_content_hash(ev, None),
-            )
-        sub = dep[2:]
-        return (trade_date, prio, dep[1], (), 1, sub)
-    content_hash = _event_order_content(ev, acc)
-    return (
-        trade_date,
-        prio,
-        1 if is_market_sale(ev.event_type, ev.detail) else 0,
-        _event_source_order(ev),
-        0,
-        content_hash,
-    )
-
-
 def _merge_pool_events(
     ledger: Ledger,
     keys: list[tuple[int, int]],
     grouped_events: dict[tuple[int, int], list[LedgerEvent]],
     account_ids: list[int],
 ) -> list[LedgerEvent]:
-    """Sort every event in a pool with one total key (never merge differently sorted lists)."""
+    """Sort every event in a pool with the one source key (never merge differently sorted lists)."""
     _ = account_ids
     all_events: list[LedgerEvent] = []
     for key in keys:
         all_events.extend(grouped_events[key])
-    if any(is_depository_row(ev) for ev in all_events):
-        all_events.sort(key=lambda ev: _deterministic_event_sort_key(ledger, ev))
-    else:
-        all_events.sort(key=lambda ev: _stable_event_sort_key(ledger, ev))
     return all_events
-
 
 def _units_in_lots(lots: Iterable[OpenLot]) -> Decimal:
     return sum((lot.remaining_units for lot in lots), ZERO)
@@ -3193,31 +3100,38 @@ def _reorder_matched_day(
     adj: dict[int, list[int]] = defaultdict(list)
     indeg = {ev.id: 0 for ev in day_events}
 
-    def add_edge(u: int, v: int) -> None:
-        if u == v or v in adj.get(u, ()):
-            return
-        seen = {u}
-        stack = [u]
+    def reaches(start: int, target: int) -> bool:
+        seen = {start}
+        stack = [start]
         while stack:
             cur = stack.pop()
             for nxt in adj.get(cur, ()):
-                if nxt == v:
-                    return
+                if nxt == target:
+                    return True
                 if nxt not in seen:
                     seen.add(nxt)
                     stack.append(nxt)
+        return False
+
+    def add_edge(u: int, v: int) -> None:
+        if u == v or reaches(u, v) or reaches(v, u):
+            return
         adj[u].append(v)
         indeg[v] += 1
 
-    for a, b in zip(rest, rest[1:], strict=False):
-        add_edge(a.id, b.id)
     for out_id, in_id in links:
         add_edge(out_id, in_id)
     incoming = {in_id: out_id for out_id, in_id in links}
-    for in_id in incoming:
-        in_acc = by_id[in_id].account_id
+    for in_id, paired_out in incoming.items():
+        in_ev = by_id[in_id]
         for out_id in day_ids.intersection(matches.out_to_in):
-            if out_id in moving and by_id[out_id].account_id == in_acc:
+            out_ev = by_id[out_id]
+            if (
+                out_id in moving
+                and out_id != paired_out
+                and out_ev.account_id == in_ev.account_id
+                and out_ev.instrument_id == in_ev.instrument_id
+            ):
                 add_edge(in_id, out_id)
     for out_id in moving:
         out_acc = by_id[out_id].account_id
@@ -3228,6 +3142,21 @@ def _reorder_matched_day(
                 and not _is_statement_opening(ev)
             ):
                 add_edge(ev.id, out_id)
+    for ev in rest:
+        if (
+            matches.in_to_out
+            and ev.id in matches.in_to_out
+            and ev.event_type in ACQUISITION_EVENTS
+        ):
+            for other in rest:
+                if (
+                    other.id != ev.id
+                    and other.account_id == ev.account_id
+                    and other.event_type in ACQUISITION_EVENTS
+                    and not _is_statement_opening(other)
+                    and not (matches.in_to_out and other.id in matches.in_to_out)
+                ):
+                    add_edge(other.id, ev.id)
     for ev in rest:
         if ev.event_type in DISPOSAL_EVENTS:
             for moved_id in moving:
@@ -3249,35 +3178,56 @@ def _reorder_matched_day(
     return [by_id[eid] for eid in ordered]
 
 
+def _sort_event_part(
+    events: list[LedgerEvent], key_fn
+) -> list[LedgerEvent]:
+    """Sort by the unified key; row index only breaks ties inside one file."""
+    decorated = [(key_fn(ev), ev) for ev in events]
+    decorated.sort(key=lambda item: item[0])
+    out: list[LedgerEvent] = []
+    i = 0
+    while i < len(decorated):
+        j = i + 1
+        while j < len(decorated) and decorated[j][0] == decorated[i][0]:
+            j += 1
+        group = [item[1] for item in decorated[i:j]]
+        if len(group) > 1:
+            file_ids = {ev.import_file_id for ev in group}
+            if len(file_ids) == 1 and next(iter(file_ids)) is not None:
+                group.sort(
+                    key=lambda ev: (
+                        safe_row_index(ev.detail) if safe_row_index(ev.detail) is not None else 10**9
+                    )
+                )
+        out.extend(group)
+        i = j
+    return out
+
+
 def _ordered_replay_events(
     ledger: Ledger,
     events_all: list[LedgerEvent],
     matches: EventPairMatches | None = None,
     same_day_ids: set[int] | None = None,
+    *,
+    keys: Mapping[int, tuple[object, ...]] | None = None,
 ) -> list[LedgerEvent]:
     by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
     for ev in events_all:
         by_day[ev.trade_date].append(ev)
+    if keys is None:
+        keys, _use = _event_keys_map(ledger, events_all)
     out: list[LedgerEvent] = []
     for day in sorted(by_day):
+        day_rows = by_day[day]
         cats: dict[int, list[LedgerEvent]] = {0: [], 1: [], 2: [], 3: [], 4: []}
-        for ev in by_day[day]:
+        for ev in day_rows:
             cats[_event_day_category(ledger, ev)].append(ev)
-        cats[1].sort(key=lambda e: _opening_sort_key(ledger, e))
-        cats[3].sort(
-            key=lambda e: (
-                folio_exactness(ledger.accounts[e.account_id].external_id),
-                ledger.accounts[e.account_id].external_id or "",
-                ledger.accounts[e.account_id].institution or "",
-                ledger.accounts[e.account_id].kind or "",
-                _opening_q(e),
-                e.amount,
-                e.dedup_key,
-                e.source_kind,
-                e.occurrence_index,
-            )
+        for cat in (0, 1, 2, 3):
+            cats[cat] = _sort_event_part(cats[cat], lambda e: keys[e.id])
+        cats[4] = _sort_event_part(
+            cats[4], lambda e, day=day: (e.printed_date or day, keys[e.id])
         )
-        cats[4].sort(key=lambda e: e.printed_date or day)
         for part in ([*cats[0], *cats[1], *cats[2], *cats[3]], cats[4]):
             if matches is not None:
                 part = _reorder_matched_day(part, matches, same_day_ids or set())
@@ -4301,7 +4251,7 @@ def _split_opening_bonus_lots(
                     acquired_known=True,
                     split_date=bonus_split,
                     bonus_action_id=ca.id,
-                    fifo_key=(credited_on, -1, ca.id),
+                    fifo_key=produced_lot_key(credited_on, ca.id),
                     fmv_2018_source_instrument_id=(
                         _isin_instrument_on_reference(
                             ledger,
@@ -4471,7 +4421,7 @@ def _replay_core(
             # Interest credited on the day of a withdrawal was in the balance that was withdrawn.
             evs.sort(key=lambda ev: _epf_local_order_key(ledger, ev))
         else:
-            evs.sort(key=lambda ev: _stable_event_sort_key(ledger, ev))
+            evs = _sort_events_unified(ledger, evs)
 
         state = CashBalanceState(
             account_id=account_id,
@@ -4736,12 +4686,6 @@ def _replay_core(
                 events_pool = []
                 for key in keys:
                     events_pool.extend(grouped_events[key])
-                if any(is_depository_row(ev) for ev in events_pool):
-                    events_pool.sort(
-                        key=lambda ev: _deterministic_event_sort_key(ledger, ev)
-                    )
-                else:
-                    events_pool.sort(key=lambda ev: _stable_event_sort_key(ledger, ev))
             has_dep = any(is_depository_row(ev) for ev in events_pool)
             for aid in p_account_ids:
                 pool_by_account[aid] = (pooled, p_account_ids, has_dep)
@@ -4902,7 +4846,10 @@ def _replay_core(
                         )
                 transformed.append(ev)
             events_all = transformed
-        events_all = _ordered_replay_events(ledger, events_all, matches, same_day_ids)
+        event_keys, use_time_by_group = _event_keys_map(ledger, events_all)
+        events_all = _ordered_replay_events(
+            ledger, events_all, matches, same_day_ids, keys=event_keys
+        )
         actions = [
             ca
             for ca in ledger.corporate_actions.get(instrument_id, [])
@@ -4991,7 +4938,7 @@ def _replay_core(
             ),
             key=lambda item: (
                 item[0],
-                item[1].fifo_key or (item[1].acq_date, 0, item[1].lot_id),
+                _lot_fifo_key(item[1]),
             ),
         )
         # What each account was entitled to at the ex-date of a bonus not credited yet.
@@ -5077,6 +5024,7 @@ def _replay_core(
         if instrument_kind == "mutual_fund":
             sale_types = ("SELL", "REDEMPTION", "SWITCH_OUT", "SWITCH_OUT_MERGER")
             drop_ids: set[int] = set()
+            used_broker_sales: set[int] = set()
             for gk, members in group_members.items():
                 if gk[0] != "folio":
                     continue
@@ -5092,22 +5040,31 @@ def _replay_core(
                     if ev.account_id in broker_ids
                     and ev.event_type in sale_types
                     and abs(ev.quantity) > ZERO
+                    and not (isinstance(ev.detail, dict) and ev.detail.get("kept_both_conflict"))
                 ]
-                for fev in events_all:
-                    if (
-                        fev.account_id != folio_id
-                        or fev.event_type not in sale_types
-                        or abs(fev.quantity) <= ZERO
-                        or fev.id in drop_ids
-                    ):
+                folio_sales = [
+                    ev
+                    for ev in events_all
+                    if ev.account_id == folio_id
+                    and ev.event_type in sale_types
+                    and abs(ev.quantity) > ZERO
+                    and not (isinstance(ev.detail, dict) and ev.detail.get("kept_both_conflict"))
+                ]
+                # One broker sale replaces at most one folio sale and is then used up; rows the
+                # person chose to keep as separate sales ("keep both") are never merged.
+                for bev in broker_sales:
+                    if bev.id in used_broker_sales:
                         continue
-                    if any(
-                        bev.trade_date == fev.trade_date
-                        and abs(bev.quantity) == abs(fev.quantity)
-                        and bev.id not in drop_ids
-                        for bev in broker_sales
-                    ):
-                        drop_ids.add(fev.id)
+                    for fev in folio_sales:
+                        if fev.id in drop_ids:
+                            continue
+                        if (
+                            bev.trade_date == fev.trade_date
+                            and abs(bev.quantity) == abs(fev.quantity)
+                        ):
+                            drop_ids.add(fev.id)
+                            used_broker_sales.add(bev.id)
+                            break
             if drop_ids:
                 events_all = [ev for ev in events_all if ev.id not in drop_ids]
         timeline_dates = sorted(
@@ -5139,9 +5096,11 @@ def _replay_core(
                 for m in closed_matches[_start + len(_slices) :]
             )
 
-        def _same_demat(one: int, two: int, _kind=inst.kind) -> bool:
+        def _same_demat(one: int, two: int, _kind=inst.kind, _iid=instrument_id) -> bool:
             """Whether two accounts may be one demat queue (conservative for undated units)."""
-            return links.possibly_same_demat(one, two, instrument_kind=_kind)
+            return links.possibly_same_demat(
+                one, two, instrument_kind=_kind, instrument_id=_iid
+            )
 
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
@@ -5463,6 +5422,19 @@ def _replay_core(
                                 and ca.ratio_num > ZERO
                             ):
                                 split_date = ca.ex_date
+                    base_key = event_keys.get(ev.id)
+                    if base_key is None:
+                        use_time_here = use_time_by_group.get(
+                            (ev.trade_date, ev.account_id), False
+                        )
+                        base_key = _event_lot_fifo_key(
+                            ev,
+                            ledger.accounts.get(aid),
+                            acq_date=acq_date,
+                            use_time=use_time_here,
+                        )
+                    elif acq_date != base_key[0]:
+                        base_key = (acq_date, *base_key[1:])
                     new_lots: list[OpenLot]
                     if carry_moves and ev.id in matched_in_ids:
                         out_id = matches.in_to_out[ev.id]
@@ -5517,14 +5489,15 @@ def _replay_core(
                                 ),
                                 recorded_on=statement_original_date,
                                 queue_by_credit=carry_moves,
+                                fifo_key=base_key,
                             )
                         ]
-                    if not is_depository_row(ev):
-                        # Depository rows keep their existing content order (never row order);
-                        # ordinary trade/purchase rows get the fixed same-day key (issue #138).
-                        lot_fifo = _event_lot_fifo_key(ev, ledger.accounts.get(aid))
+                    if new_lots and (
+                        not new_lots[0].fifo_key
+                        or (len(new_lots) > 1 and not all(lot.fifo_key for lot in new_lots))
+                    ):
                         new_lots = [
-                            lot if lot.fifo_key else replace(lot, fifo_key=lot_fifo)
+                            lot if lot.fifo_key else replace(lot, fifo_key=base_key)
                             for lot in new_lots
                         ]
                     if (
@@ -5769,43 +5742,18 @@ def _replay_core(
                                     best_lot = lot
                                 elif qday == best_day:
                                     assert best_lot is not None
-                                    # Follow main's put_oldest_first: two lots that carry a FIFO
-                                    # key (moves, bonuses, mergers) compare those; otherwise only
-                                    # the day, then the selling account's own units first, then
-                                    # account rank, with the lot id (fifo_key fallback) last.
-                                    cand_fkey = lot.fifo_key
-                                    best_fkey = best_lot.fifo_key
-                                    both_plain = (
-                                        len(cand_fkey) >= 7
-                                        and len(best_fkey) >= 7
-                                        and isinstance(cand_fkey[0], date)
-                                        and isinstance(best_fkey[0], date)
-                                        and cand_fkey[:5] == best_fkey[:5]
+                                    # One comparable key: queue day, own account first on a
+                                    # same-day tie (#154), then the unified source/content key,
+                                    # then account order. Never a mixed-type fallback.
+                                    cand_key = (
+                                        *lot_sell_order_key(lot, aid),
+                                        account_rank.get(oid, 999999),
                                     )
-                                    if (
-                                        cand_fkey
-                                        and best_fkey
-                                        and cand_fkey != best_fkey
-                                        and not both_plain
-                                    ):
-                                        take = cand_fkey < best_fkey
-                                    else:
-                                        cand_own = 0 if oid == aid else 1
-                                        best_own = 0 if source_aid == aid else 1
-                                        rank = account_rank.get(oid, 999999)
-                                        best_rank = account_rank.get(source_aid, 999999)
-                                        if cand_own != best_own:
-                                            take = cand_own < best_own
-                                        elif rank != best_rank:
-                                            take = rank < best_rank
-                                        else:
-                                            tail = lot.fifo_key or (lot.acq_date, 0, lot.lot_id)
-                                            best_tail = best_lot.fifo_key or (
-                                                best_lot.acq_date,
-                                                0,
-                                                best_lot.lot_id,
-                                            )
-                                            take = tail < best_tail
+                                    best_key = (
+                                        *lot_sell_order_key(best_lot, aid),
+                                        account_rank.get(source_aid, 999999),
+                                    )
+                                    take = cand_key < best_key
                                     if take:
                                         source_aid = oid
                                         best_lot = lot
@@ -5951,7 +5899,7 @@ def _replay_core(
                                 else lot.lot_id
                             ),
                             transfer_rule_ids=lot.transfer_rule_ids,
-                            fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
+                            fifo_key=_lot_fifo_key(lot),
                             # The row to enter the date on, also after the units moved.
                             order_source_event_id=(
                                 None if lot.acquired_known else lot.origin_event_id
@@ -6625,7 +6573,7 @@ def _prepare_simple_group(
                     sale_nets.append((ev.amount - ev.fees - stt) / ev.quantity)
             if buy_costs and sale_nets and min(sale_nets) < max(buy_costs):
                 return None
-    live_events.sort(key=lambda ev: _stable_event_sort_key(ledger, ev))
+    live_events = _sort_events_unified(ledger, live_events)
     account_ids = sorted(
         {ev.account_id for ev in live_events}, key=lambda aid: _account_order_key(ledger, aid)
     )
@@ -8216,6 +8164,22 @@ def compute_reconcile(
                     if covered_labels
                     else ""
                 )
+                blocked_broker = next(
+                    (
+                        other
+                        for other in live_accounts
+                        if _account_role(other) == "broker"
+                        and folio_links_now.folio_choice_blocked(other.id, inst_id)
+                    ),
+                    None,
+                )
+                if blocked_broker is not None:
+                    status = "can't compare"
+                    note = (f"{note}. " if note else "") + (
+                        f"Your chosen link from "
+                        f"{format_account_label(blocked_broker.institution, blocked_broker.external_id, blocked_broker.kind)} "
+                        "can't be used because a demat statement or depository row shows units of this fund."
+                    )
                 elsewhere = [
                     (other, units)
                     for other in live_accounts
@@ -8341,17 +8305,76 @@ def compute_reconcile(
                     + ", ".join(d.isoformat() for d in dates)
                     + "); each is compared at its own date and the other accounts' units are the same at every date."
                 )
-                if status == "match" and changed_between_dates:
+                unexplained_by_statement = False
+                ambiguous_move = False
+                earliest_statement_date = dates[0]
+                for sn in sns:
+                    for ev in ledger.events:
+                        if ev.account_id != sn.account_id or ev.instrument_id != inst_id:
+                            continue
+                        if (
+                            _is_statement_opening(ev)
+                            and ev.statement_units is not None
+                            and abs(ev.quantity) > ZERO
+                        ):
+                            ev_day = ev.trade_date
+                            raw_day = (
+                                ev.detail.get("_statement_date")
+                                if isinstance(ev.detail, dict)
+                                else None
+                            )
+                            if raw_day:
+                                try:
+                                    ev_day = date.fromisoformat(str(raw_day))
+                                except ValueError:
+                                    pass
+                            if ev_day == sn.as_of:
+                                unexplained_by_statement = True
+                        if (
+                            ev.event_type in ACQUISITION_EVENTS
+                            and abs(ev.quantity) > ZERO
+                            and earliest_statement_date <= ev.trade_date <= sn.as_of
+                        ):
+                            purchase_explained = ev.event_type == "BUY" or (
+                                is_depository_row(ev)
+                                and ev.event_type == "TRANSFER_IN"
+                                and classify_narration(ev.detail) == KIND_MARKET
+                            ) or ev.event_type in (
+                                "BONUS",
+                                "DIVIDEND_REINVEST",
+                                "RSU_VEST",
+                                "SGB_ISSUE",
+                                "SPLIT",
+                            )
+                            if not purchase_explained:
+                                ambiguous_move = True
+                    if unexplained_by_statement and ambiguous_move:
+                        break
+                if status == "match" and (
+                    changed_between_dates or unexplained_by_statement or ambiguous_move
+                ):
                     # A statement of an earlier date includes units that may have moved to the
                     # other account before its later statement. The same files can fit another
                     # answer, so do not call this a match (issue #138).
                     status = "can't compare"
+                    parts_note: list[str] = []
+                    if changed_between_dates:
+                        parts_note.append(
+                            "the units of "
+                            + ", ".join(sorted(set(changed_between_dates)))
+                            + " changed between them"
+                        )
+                    if unexplained_by_statement or ambiguous_move:
+                        parts_note.append(
+                            "a statement adds units that no purchase on record explains, so those "
+                            "units may have moved from the earlier statement's account"
+                        )
                     note = (
                         "This can't be compared: the statements have different dates ("
                         + ", ".join(d.isoformat() for d in dates)
-                        + ") and the units of "
-                        + ", ".join(sorted(set(changed_between_dates)))
-                        + " changed between them. Statements of the same date would settle it."
+                        + ") and "
+                        + "; ".join(parts_note)
+                        + ". Statements of the same date would settle it."
                     )
                 rows.append(_with_open_questions(
                     ReconcileRow(
