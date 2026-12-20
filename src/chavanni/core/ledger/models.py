@@ -449,6 +449,7 @@ class ImportCoverage:
     coverage_start: date | None
     coverage_end: date | None
     import_date: date | None
+    import_file_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -776,8 +777,6 @@ class Ledger:
     # The person's chosen fund folio for one broker account and fund (issue #138),
     # (broker account id, instrument id) -> folio account id.
     folio_links: dict[tuple[int, int], int] = field(default_factory=dict)
-    # Folio links proven by the imported files, worked out on read: (broker, instrument) -> folio.
-    proven_folio_links: dict[tuple[int, int], int] = field(default_factory=dict)
     # Live source rows before depository settlement hid matched rows, by id, and the settlement
     # matches (row event id -> RowMatch). Kept as real fields so copies of the ledger that clear
     # `memo` still know which demat a broker's trades settled into.

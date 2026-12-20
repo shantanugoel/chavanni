@@ -1244,7 +1244,7 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             )
     account_rows = {r["id"]: r for r in tables["accounts"]}
     instrument_rows = {r["id"]: r for r in tables["instruments"]}
-    seen_links: set[tuple[int, str]] = set()
+    seen_links: set[int] = set()
     seen_folio_links: set[tuple[int, int]] = set()
     for link in tables["account_links"]:
         broker = link["account_id"]
@@ -1255,11 +1255,12 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an account link names an unknown broker account."
             )
-        if kind == "demat" and (broker, kind) in seen_links:
-            raise IngestionError(
-                "The ledger archive is damaged: a broker account has more than one link."
-            )
-        seen_links.add((broker, kind))
+        if kind == "demat":
+            if broker in seen_links:
+                raise IngestionError(
+                    "The ledger archive is damaged: a broker account has more than one link."
+                )
+            seen_links.add(broker)
         if kind == "folio":
             if target is None:
                 raise IngestionError(
@@ -1376,14 +1377,6 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                         raise IngestionError(
                             "The ledger archive is damaged: a row index must be digits."
                         )
-            for key in ("order_id", "trade_id", "transaction_id"):
-                val = detail_obj.get(key)
-                if isinstance(val, str) and any(
-                    len(run) > 32 for run in re.findall(r"[0-9]+", val)
-                ):
-                    raise IngestionError(
-                        "The ledger archive is damaged: an order or trade id has too many digits."
-                    )
     for row in tables["skipped_conflicts"]:
         if row["import_file_id"] not in import_files:
             raise IngestionError(
@@ -1962,14 +1955,14 @@ def commit_ledger_export(
                         "UPDATE accounts SET superseded_by = ? WHERE id = ?",
                         (row["superseded_by"], row["id"]),
                     )
+            instruments_rows = [dict(r) for r in tables["instruments"]]
+            _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], instruments_rows)
             _insert_rows(
                 conn,
                 "account_links",
                 TABLE_COLUMNS["account_links.csv"],
                 tables["account_links"],
             )
-            instruments_rows = [dict(r) for r in tables["instruments"]]
-            _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], instruments_rows)
             _insert_rows(conn, "import_files", TABLE_COLUMNS["import_files.csv"], tables["import_files"])
             _insert_rows(
                 conn,

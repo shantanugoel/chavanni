@@ -313,10 +313,9 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                             if (active := links.folio_of(int(r["id"]), iid)) is not None
                             else None
                         ),
-                        settles_into_folio_source=links.folio_source(int(r["id"]), iid),
                         stored_folio_account_id=links.stored_folio(int(r["id"]), iid),
-                        proven_folio_account_id=links.proven_folio(int(r["id"]), iid),
                         blocked=links.folio_choice_blocked(int(r["id"]), iid),
+                        blocked_reason=links.folio_choice_block_reason(int(r["id"]), iid),
                     )
                     for iid, folio_ids in (
                         links.folio_pairs(int(r["id"])) if broker else ()

@@ -191,11 +191,6 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
             for k, v in ledger.folio_links.items()
             if k[0] in accounts and v in accounts
         },
-        proven_folio_links={
-            k: v
-            for k, v in ledger.proven_folio_links.items()
-            if k[0] in accounts and v in accounts
-        },
         source_events={
             eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts
         },
@@ -952,16 +947,13 @@ def create_mcp_server(
                                                 is not None
                                                 else None
                                             ),
-                                            "settles_into_folio_source": links.folio_source(
-                                                a.id, iid
-                                            ),
                                             "stored_folio_account_id": links.stored_folio(
                                                 a.id, iid
                                             ),
-                                            "proven_folio_account_id": links.proven_folio(
+                                            "blocked": links.folio_choice_blocked(a.id, iid),
+                                            "blocked_reason": links.folio_choice_block_reason(
                                                 a.id, iid
                                             ),
-                                            "blocked": links.folio_choice_blocked(a.id, iid),
                                         }
                                         for iid, folio_ids in links.folio_pairs(a.id)
                                     ],

@@ -291,7 +291,7 @@ export const SettingsFamilyTab: React.FC<{
                                       <span className="font-semibold">
                                         {fl.settles_into_folio_label}
                                       </span>{" "}
-                                      ({fl.settles_into_folio_source === "user" ? "your choice" : "from your files"})
+                                      (your choice)
                                     </>
                                   ) : (
                                     <>not linked</>
@@ -299,7 +299,7 @@ export const SettingsFamilyTab: React.FC<{
                                 </div>
                                 {fl.blocked && (
                                   <div className="text-[11px] text-[var(--cv-warning)]">
-                                    Not used: a demat statement or depository row shows this fund.
+                                    Not used: {fl.blocked_reason ?? "the records contradict this choice."}
                                   </div>
                                 )}
                                 <select
@@ -325,9 +325,7 @@ export const SettingsFamilyTab: React.FC<{
                                   }}
                                   className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
                                 >
-                                  <option value="">
-                                    {fl.settles_into_folio_source === "files" ? "From your files" : "Not linked"}
-                                  </option>
+                                  <option value="">Not linked</option>
                                   {(fl.folio_choices ?? []).map((c) => (
                                     <option key={c.account_id} value={c.account_id}>
                                       {c.label}

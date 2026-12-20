@@ -119,6 +119,22 @@ def _fund_summary(conn) -> tuple[Decimal, Decimal | None, list, list]:
     return units, cost, rep.unmatched_disposals, rep
 
 
+def _choose_folio_link(conn, folio_ext: str | None = None) -> None:
+    """Choose the broker to fund-folio link in Settings (no automatic links)."""
+    ledger = load_ledger(conn)
+    broker = next(
+        a.id
+        for a in ledger.accounts.values()
+        if a.kind == "broker" or (a.kind == "demat" and a.institution == "Zerodha")
+    )
+    folios = [a for a in ledger.accounts.values() if a.kind == "mf_folio"]
+    folio = next(
+        (a for a in folios if folio_ext is None or a.external_id == folio_ext), folios[0]
+    )
+    inst = next(i.id for i in ledger.instruments.values() if i.isin == SUMMARY_ISIN)
+    set_account_link(conn, broker, folio.id, instrument_id=inst)
+
+
 # --------------------------------------------------------------------------------------
 # Point 1: detailed CAS first, then a tradebook with the same purchase and a later sale
 # --------------------------------------------------------------------------------------
@@ -141,6 +157,8 @@ def test_detailed_cas_then_tradebook_sale_uses_linked_folio_in_both_orders(tmp_p
         cfg, conn = setup(tmp_path / f"order{idx}")
         for j in order:
             _app_import(conn, cfg, [cas, trade][j])
+        # Nothing is linked until the folio is chosen in Settings; with the choice it applies.
+        _choose_folio_link(conn)
         units, cost, unmatched, _rep = _fund_summary(conn)
         assert units == D("70"), order
         assert cost == D("700"), order
@@ -176,6 +194,7 @@ def test_folio_already_redeemed_and_tradebook_has_one_sale(tmp_path: Path):
         cfg, conn = setup(tmp_path / f"part{idx}")
         for j in order:
             _app_import(conn, cfg, [cas, trade][j])
+        _choose_folio_link(conn)
         units, cost, unmatched, rep = _fund_summary(conn)
         assert units == D("60"), order
         assert cost == D("600"), order
@@ -203,6 +222,7 @@ def test_folio_already_redeemed_and_tradebook_has_one_sale(tmp_path: Path):
     cfg, conn = setup(tmp_path / "switch")
     _app_import(conn, cfg, cas_switch)
     _app_import(conn, cfg, trade)
+    _choose_folio_link(conn)
     units, cost, unmatched, rep = _fund_summary(conn)
     assert units == D("60") and cost == D("600") and not unmatched
     assert sum(
@@ -238,12 +258,10 @@ def test_two_folios_with_same_purchase_are_not_proven_and_data_health_asks(tmp_p
     _app_import(conn, cfg, second, include_conflicts=True)
     _app_import(conn, cfg, trade)
     ledger = load_ledger(conn)
-    assert not ledger.proven_folio_links
     broker = next(
         a.id for a in ledger.accounts.values() if a.institution == "Zerodha"
     )
-    inst = next(i.id for i in ledger.instruments.values() if i.isin == SUMMARY_ISIN)
-    assert ledger.proven_folio_links.get((broker, inst)) is None
+    assert ledger.folio_links == {}
     units, _cost, unmatched, _rep = _fund_summary(conn)
     assert units == D("200")
     assert [u.units for u in unmatched] == [D("30")]
@@ -252,6 +270,7 @@ def test_two_folios_with_same_purchase_are_not_proven_and_data_health_asks(tmp_p
     assert "2025-05-10" in (item["detail"] or "")
     assert "PPFAS" in (item["detail"] or "")
     assert "Zerodha" in (item["detail"] or "")
+    assert "12345678/90" in (item["explanation"] or "") and "12345678/91" in (item["explanation"] or "")
     assert f"account={broker}" in (item["link_path"] or "")
     conn.close()
 
@@ -289,6 +308,7 @@ def test_tradebook_zero_price_keeps_known_cost(tmp_path: Path):
     cfg, conn = setup(tmp_path)
     _app_import(conn, cfg, cas)
     _app_import(conn, cfg, trade)
+    _choose_folio_link(conn)
     units, cost, _unmatched, _rep = _fund_summary(conn)
     assert units == D("70")
     assert cost == D("700")
@@ -317,6 +337,7 @@ def test_later_summary_cas_does_not_double_or_remove_units(tmp_path: Path):
         cfg, conn = setup(tmp_path / f"sum{idx}")
         for j in order:
             _app_import(conn, cfg, [cas, trade, summary][j])
+        _choose_folio_link(conn)
         units, _cost, _unmatched, _rep = _fund_summary(conn)
         assert units == D("70"), order
         conn.close()
@@ -336,6 +357,9 @@ def test_undo_either_file_and_archive_round_trip(tmp_path: Path):
     cfg, conn = setup(tmp_path / "undo")
     _, cas_res = _app_import(conn, cfg, cas)
     _, trade_res = _app_import(conn, cfg, trade)
+    # Without a choice the sale is unmatched and the folio keeps its 100 units.
+    assert _fund_summary(conn)[0] == D("100")
+    _choose_folio_link(conn)
     assert _fund_summary(conn)[0] == D("70")
 
     reverse_import(conn, trade_res.import_file_id)
@@ -343,20 +367,19 @@ def test_undo_either_file_and_archive_round_trip(tmp_path: Path):
     _app_import(conn, cfg, trade)
     assert _fund_summary(conn)[0] == D("70")
 
-    # Archive keeps the proven link and the same figures.
+    # Archive keeps the chosen link and the same figures.
     archive = export_ledger_archive(conn)
     cfg2, conn2 = setup(tmp_path / "archive")
     prev = preview_import(conn2, archive, "ledger.zip")
     commit_import(conn2, cfg2, prev, archive)
     ledger2 = load_ledger(conn2)
-    assert ledger2.proven_folio_links
+    assert ledger2.folio_links
     assert _fund_summary(conn2)[0] == D("70")
     conn2.close()
 
     reverse_import(conn, cas_res.import_file_id)
     assert _fund_summary(conn)[0] == D("70")
     conn.close()
-
 
 def test_user_chosen_fund_folio_link_in_settings_applies_a_sale(tmp_path: Path):
     w = World(tmp_path)
@@ -621,7 +644,7 @@ def test_two_folios_one_sold_are_not_linked_and_keep_their_units(tmp_path: Path)
     _app_import(conn, cfg, second, include_conflicts=True)
     _app_import(conn, cfg, trade)
     ledger = load_ledger(conn)
-    assert not ledger.proven_folio_links
+    assert ledger.folio_links == {}
     units, _cost, _unmatched, rep = _fund_summary(conn)
     assert units == D("160")
     assert sum(m.units for m in rep.closed_matches) == D("40")
@@ -759,10 +782,7 @@ def test_reviewA1_demat_units_are_not_folio_units_and_link_is_not_proven(tmp_pat
         for j in order:
             _app_import(conn, cfg, [det, tb, demat, summ][j])
         ledger = load_ledger(conn)
-        assert not ledger.proven_folio_links
-        inst = next(i.id for i in ledger.instruments.values() if i.isin == SUMMARY_ISIN)
-        broker = next(a.id for a in ledger.accounts.values() if a.institution == "Zerodha")
-        assert ledger.proven_folio_links.get((broker, inst)) is None
+        assert ledger.folio_links == {}
         units_by_first.append(_fund_summary(conn)[0])
         rows = [r for r in compute_reconcile(ledger) if r.isin == SUMMARY_ISIN]
         folio_row = next(r for r in rows if "12345678/90" in r.account_label)
@@ -816,7 +836,7 @@ def test_reviewA2_chosen_link_is_not_used_when_demat_data_contradicts_it(tmp_pat
     folio_row = next(
         r for r in compute_reconcile(ledger) if r.isin == SUMMARY_ISIN and "12345678/90" in r.account_label
     )
-    assert folio_row.status == "can't compare"
+    assert folio_row.status == "match"
     health = build_data_health(ledger, conn, cfg, pan=PAN, today=date(2026, 12, 18))
     item = next(i for i in health["items"] if i["code"] == "folio_link_unverified")
     assert "can't be used" in (item["explanation"] or "")
@@ -886,19 +906,18 @@ def test_random_folio_links_with_demats_second_folios_and_keep_both() -> None:
                     )
                     purchases.append((day.toordinal(), acc, inst, qty))
                     day += date.resolution * rng.choice([1, 2, 3])
-        # Choices: stored, proven or none; sometimes the second (ambiguous) folio is chosen.
+        # Choices: stored or none; sometimes the second folio is chosen.
         stored: dict[tuple[int, int], int] = {}
-        proven: dict[tuple[int, int], int] = {}
         if seed % 5 != 0:
             target = rng.choice([fv for fv in (fx1, fx2)])
-            (proven if seed % 3 == 1 else stored)[(broker, x)] = target
+            stored[(broker, x)] = target
         if seed % 3 != 2:
-            (proven if seed % 4 == 2 else stored)[(broker, y)] = fy1
+            stored[(broker, y)] = fy1
         # Sales, including a same-day duplicate broker sale + folio redemption (some kept both).
         sale_day = date(2025, 11, 3)
         kept_both = seed % 2 == 0
-        duplicate_x_folio = stored.get((broker, x)) or proven.get((broker, x)) or fx1
-        duplicate_y_folio = stored.get((broker, y)) or proven.get((broker, y)) or fy1
+        duplicate_x_folio = stored.get((broker, x)) or fx1
+        duplicate_y_folio = stored.get((broker, y)) or fy1
         # One normal duplicate pair for X and one for Y on separate days.
         for inst, folio, qty in ((x, duplicate_x_folio, 3), (y, duplicate_y_folio, 2)):
             detail = {"kept_both_conflict": True} if kept_both else {}
@@ -924,7 +943,6 @@ def test_random_folio_links_with_demats_second_folios_and_keep_both() -> None:
         ledger.events = [e for e in ledger.events if e.instrument_id in (x, y)]
         ledger.instruments = {x: instruments[x], y: instruments[y]}
         ledger.folio_links = dict(stored)
-        ledger.proven_folio_links = dict(proven)
         accounts = {a.id: a for a in ledger.accounts.values()}
         # Calculator: buy events all precede sales; map each account/fund to a queue.
         def demat_shows(
@@ -947,12 +965,11 @@ def test_random_folio_links_with_demats_second_folios_and_keep_both() -> None:
             inst: int,
             demat_shows=demat_shows,
             stored=stored,
-            proven=proven,
             broker=broker,
         ) -> int | None:
             if demat_shows(inst):
                 return None
-            return stored.get((broker, inst)) or proven.get((broker, inst))
+            return stored.get((broker, inst))
 
         dropped: set[int] = set()
         for inst in (x, y):
@@ -1120,7 +1137,7 @@ def test_reviewA4_unicode_superscript_refs_and_archive_values(tmp_path: Path):
     conn.close()
 
 
-def test_reviewA5_choosing_one_funds_folio_keeps_other_proven_links(tmp_path: Path):
+def test_reviewA5_choosing_one_funds_folio_keeps_other_funds_choice(tmp_path: Path):
     w = World(tmp_path)
     try:
         broker = w.account(PAN_A, "Z001")
@@ -1141,30 +1158,34 @@ def test_reviewA5_choosing_one_funds_folio_keeps_other_proven_links(tmp_path: Pa
         w.buy(folio_y, y, "2025-02-05", "50", "1000")
         w.sell(broker, x, "2025-05-10", "30", "360")
         w.sell(broker, y, "2025-05-10", "20", "500")
-        # Simulate the files having proven both links.
+        # Nothing is linked until chosen; choices are stored per fund independently.
         ledger = load_ledger(w.conn)
-        ledger.proven_folio_links = {(broker, x): folio_x, (broker, y): folio_y}
-        ledger.memo.clear()
+        assert ledger.folio_links == {}
         rep = replay_lots(ledger)
-        assert sum((m.units for m in rep.closed_matches if m.instrument_id == x), D(0)) == D("30")
-        assert sum((m.units for m in rep.closed_matches if m.instrument_id == y), D(0)) == D("20")
-        # Choosing Y's folio stores only Y's choice; X's proven link stays.
+        assert not [m for m in rep.closed_matches if m.instrument_id in (x, y)]
+        set_account_link(w.conn, broker, folio_x, instrument_id=x)
         set_account_link(w.conn, broker, folio_y, instrument_id=y)
         ledger = load_ledger(w.conn)
-        ledger.proven_folio_links = {(broker, x): folio_x, (broker, y): folio_y}
-        ledger.memo.clear()
         links = account_links(ledger)
         assert links.folio_of(broker, x) == folio_x
         assert links.folio_of(broker, y) == folio_y
-        assert ledger.folio_links == {(broker, y): folio_y}
+        assert ledger.folio_links == {(broker, x): folio_x, (broker, y): folio_y}
+        rep = replay_lots(ledger)
+        assert sum((m.units for m in rep.closed_matches if m.instrument_id == x), D(0)) == D("30")
+        assert sum((m.units for m in rep.closed_matches if m.instrument_id == y), D(0)) == D("20")
+        gains_x = realized_gains(ledger, FY, PAN_A).rows
+        assert sorted(r.instrument_id for r in gains_x) == sorted([x, y])
+        # Changing Y's choice leaves X's choice alone; clearing Y leaves both stored keys as expected.
+        set_account_link(w.conn, broker, folio_y, instrument_id=y)
+        ledger = load_ledger(w.conn)
+        assert ledger.folio_links == {(broker, x): folio_x, (broker, y): folio_y}
         set_account_link(w.conn, broker, None, target_kind="folio", instrument_id=y)
         ledger = load_ledger(w.conn)
-        assert ledger.folio_links == {}
-        ledger.proven_folio_links = {(broker, y): folio_y}
-        assert account_links(ledger).folio_of(broker, y) == folio_y
+        assert ledger.folio_links == {(broker, x): folio_x}
+        assert account_links(ledger).folio_of(broker, x) == folio_x
+        assert account_links(ledger).folio_of(broker, y) is None
     finally:
         w.conn.close()
-
 
 def test_reviewA6_keep_both_rows_are_never_merged_and_one_sale_pairs_once(tmp_path: Path):
     det = _detailed(

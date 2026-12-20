@@ -26,7 +26,6 @@ from chavanni.core.ledger.account_links import (
     AccountLinks,
     LinkReplayPlan,
     account_links,
-    derive_folio_links,
     link_replay_plan,
 )
 from chavanni.core.ledger.account_links import account_role as _account_role
@@ -132,10 +131,8 @@ from chavanni.core.ledger.settlement import (
     event_source_natural_key,
     is_depository_row,
     is_market_sale,
-    parse_trade_time_seconds,
     produced_lot_key,
     safe_row_index,
-    use_trade_time_by_group,
 )
 from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
@@ -936,7 +933,8 @@ def load_ledger(
     import_coverage: list[ImportCoverage] = []
     for r in conn.execute(
         """
-        SELECT f.source_kind, c.account_id, c.coverage_start, c.coverage_end, f.imported_at
+        SELECT f.source_kind, c.account_id, c.coverage_start, c.coverage_end, f.imported_at,
+               c.import_file_id
         FROM import_file_coverage c JOIN import_files f ON f.id = c.import_file_id
         WHERE f.status = 'committed'
         """
@@ -950,6 +948,7 @@ def load_ledger(
                 ),
                 coverage_end=date.fromisoformat(r["coverage_end"]) if r["coverage_end"] else None,
                 import_date=to_ist_date(r["imported_at"]) if r["imported_at"] else None,
+                import_file_id=int(r["import_file_id"]),
             )
         )
 
@@ -963,7 +962,7 @@ def load_ledger(
     folio_links_map: dict[tuple[int, int], int] = {}
     for r in conn.execute(
         "SELECT account_id, target_kind, instrument_id, holds_in_account_id "
-        "FROM account_links ORDER BY id"
+        "FROM account_links ORDER BY id DESC"
     ):
         aid = int(r["account_id"])
         if str(r["target_kind"]) == "folio":
@@ -1017,7 +1016,6 @@ def load_ledger(
         settlement_remainders=settled.remainders,
         account_links=account_links_map,
         folio_links=dict(folio_links_map),
-        proven_folio_links=derive_folio_links(conn),
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
     for survivor in survivors:
@@ -2523,14 +2521,12 @@ def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int]:
 
 def _event_keys_map(
     ledger: Ledger, events: Sequence[LedgerEvent]
-) -> tuple[dict[int, tuple[object, ...]], dict[tuple[date, int], bool]]:
+) -> dict[int, tuple[object, ...]]:
     """Compute the one source key of every event once for this set of rows."""
-    use_by_group = use_trade_time_by_group(events)
     keys: dict[int, tuple[object, ...]] = {}
     acc_cache: dict[int, tuple[object, ...]] = {}
     accounts = ledger.accounts
     for ev in events:
-        use_time = use_by_group.get((ev.trade_date, ev.account_id), False)
         aid = ev.account_id
         acc_key = acc_cache.get(aid)
         if acc_key is None:
@@ -2540,10 +2536,8 @@ def _event_keys_map(
             else:
                 acc_key = (str(acc.kind), str(acc.institution), str(acc.external_id), int(acc.id))
             acc_cache[aid] = acc_key
-        keys[ev.id] = event_source_natural_key(
-            ev, None, use_time=use_time, account_key=acc_key
-        )
-    return keys, use_by_group
+        keys[ev.id] = event_source_natural_key(ev, None, account_key=acc_key)
+    return keys
 
 
 def _sort_events_unified(
@@ -2552,7 +2546,7 @@ def _sort_events_unified(
     rows = list(events)
     if not rows:
         return rows
-    keys, _use = _event_keys_map(ledger, rows)
+    keys = _event_keys_map(ledger, rows)
     pairs = [(keys[ev.id], ev) for ev in rows]
     pairs.sort(key=lambda item: item[0])
     return [ev for _key, ev in pairs]
@@ -2567,12 +2561,9 @@ def _event_lot_fifo_key(
     acc: Account | None,
     *,
     acq_date: date,
-    use_time: bool,
 ) -> tuple[object, ...]:
     """FIFO key of a lot opened by an event: same key shape as the event, keyed by acq date."""
-    return event_source_natural_key(
-        ev, acc, use_time=use_time, date_override=acq_date
-    )
+    return event_source_natural_key(ev, acc, date_override=acq_date)
 
 PAISE = Decimal("0.01")
 
@@ -2674,26 +2665,14 @@ def match_same_day_trades(
     for (account_id, instrument_id, day), day_events in sorted(
         by_day.items(), key=lambda item: (item[0][2], item[0][0], item[0][1])
     ):
-        use_time = all(
-            parse_trade_time_seconds(
-                (ev.detail if isinstance(ev.detail, dict) else {}).get(
-                    "order_execution_time"
-                )
-            )
-            is not None
-            for ev in day_events
-        )
+        def _fill_key(ev: LedgerEvent) -> tuple[object, ...]:
+            return event_source_natural_key(ev, accounts.get(ev.account_id))
 
-        def _fill_key(ev: LedgerEvent, use_time: bool = use_time) -> tuple[object, ...]:
-            return event_source_natural_key(
-                ev, accounts.get(ev.account_id), use_time=use_time
-            )
-
-        buys = sorted(
-            (ev for ev in day_events if ev.event_type == "BUY"), key=_fill_key
+        buys = _sort_event_part(
+            [ev for ev in day_events if ev.event_type == "BUY"], _fill_key
         )
-        sells = sorted(
-            (ev for ev in day_events if ev.event_type == "SELL"), key=_fill_key
+        sells = _sort_event_part(
+            [ev for ev in day_events if ev.event_type == "SELL"], _fill_key
         )
         if not buys or not sells:
             continue
@@ -3216,7 +3195,7 @@ def _ordered_replay_events(
     for ev in events_all:
         by_day[ev.trade_date].append(ev)
     if keys is None:
-        keys, _use = _event_keys_map(ledger, events_all)
+        keys = _event_keys_map(ledger, events_all)
     out: list[LedgerEvent] = []
     for day in sorted(by_day):
         day_rows = by_day[day]
@@ -4385,23 +4364,40 @@ def _replay_core(
             pan_candidates[(acc.owner_pan, instrument_id)].append(key)
         else:
             pools[("account", account_id, instrument_id)].append(key)
-    for (pan, instrument_id), keys in pan_candidates.items():
+    for (pan, instrument_id), original_keys in pan_candidates.items():
+        keys = list(original_keys)
         if ledger.instruments[instrument_id].kind == "mutual_fund":
-            # A broker linked to a fund folio and that folio are one queue for this fund.
-            linked_folios: list[int] = []
-            for aid, _iid in list(keys):
+            # A chosen broker-folio link is its own queue: the chosen folio and only the
+            # broker accounts that chose it for this fund. Other (unlinked) brokers and demats
+            # keep their own pan pool and never draw from, or give units to, that folio.
+            by_folio: dict[int, list[tuple[int, int]]] = defaultdict(list)
+            linked_brokers: set[int] = set()
+            for aid, iid in keys:
+                if _account_role(ledger.accounts[aid]) != "broker":
+                    continue
                 folio_id = links.folio_of(aid, instrument_id)
-                if folio_id is not None and folio_id not in linked_folios:
-                    linked_folios.append(folio_id)
-            for folio_id in linked_folios:
+                if folio_id is not None:
+                    by_folio[folio_id].append((aid, iid))
+                    linked_brokers.add(aid)
+            linked_folios = set(by_folio)
+            for folio_id, link_keys in by_folio.items():
+                pool_keys = list(link_keys)
                 fkey = (folio_id, instrument_id)
-                if fkey in grouped_events and fkey not in keys:
-                    keys.append(fkey)
-                    own_pool = pools.pop(("account", folio_id, instrument_id), None)
+                if fkey in grouped_events and fkey not in pool_keys:
+                    pool_keys.append(fkey)
+                pools[("folio_link", folio_id, pan, instrument_id)] = pool_keys
+                own_pool = pools.pop(("account", folio_id, instrument_id), None)
+                if own_pool:
+                    own_pool = [k for k in own_pool if k != fkey]
                     if own_pool:
-                        own_pool = [k for k in own_pool if k != fkey]
-                        if own_pool:
-                            pools[("account", folio_id, instrument_id)] = own_pool
+                        pools[("account", folio_id, instrument_id)] = own_pool
+            keys = [
+                key
+                for key in keys
+                if key[0] not in linked_brokers and key[0] not in linked_folios
+            ]
+        if not keys:
+            continue
         if len(keys) > 1:
             pools[("pan", pan, instrument_id)] = keys
         else:
@@ -4679,7 +4675,7 @@ def _replay_core(
             p_account_ids = sorted(
                 {aid for aid, _iid in keys}, key=lambda aid: _account_order_key(ledger, aid)
             )
-            pooled = pkey[0] == "pan"
+            pooled = pkey[0] in ("pan", "folio_link")
             if pooled:
                 events_pool = _merge_pool_events(ledger, keys, grouped_events, p_account_ids)
             else:
@@ -4846,7 +4842,7 @@ def _replay_core(
                         )
                 transformed.append(ev)
             events_all = transformed
-        event_keys, use_time_by_group = _event_keys_map(ledger, events_all)
+        event_keys = _event_keys_map(ledger, events_all)
         events_all = _ordered_replay_events(
             ledger, events_all, matches, same_day_ids, keys=event_keys
         )
@@ -5424,14 +5420,10 @@ def _replay_core(
                                 split_date = ca.ex_date
                     base_key = event_keys.get(ev.id)
                     if base_key is None:
-                        use_time_here = use_time_by_group.get(
-                            (ev.trade_date, ev.account_id), False
-                        )
                         base_key = _event_lot_fifo_key(
                             ev,
                             ledger.accounts.get(aid),
                             acq_date=acq_date,
-                            use_time=use_time_here,
                         )
                     elif acq_date != base_key[0]:
                         base_key = (acq_date, *base_key[1:])
@@ -8164,22 +8156,6 @@ def compute_reconcile(
                     if covered_labels
                     else ""
                 )
-                blocked_broker = next(
-                    (
-                        other
-                        for other in live_accounts
-                        if _account_role(other) == "broker"
-                        and folio_links_now.folio_choice_blocked(other.id, inst_id)
-                    ),
-                    None,
-                )
-                if blocked_broker is not None:
-                    status = "can't compare"
-                    note = (f"{note}. " if note else "") + (
-                        f"Your chosen link from "
-                        f"{format_account_label(blocked_broker.institution, blocked_broker.external_id, blocked_broker.kind)} "
-                        "can't be used because a demat statement or depository row shows units of this fund."
-                    )
                 elsewhere = [
                     (other, units)
                     for other in live_accounts
@@ -8204,6 +8180,18 @@ def compute_reconcile(
                         + f". {folio_label} and the other account may hold the same units; they may "
                         "be counted twice. Those units may be the same ones; the records can't tell "
                         "them apart."
+                    )
+                if status == "mismatch" and linked_brokers:
+                    # The statement total decides whether the linked broker's units are the same
+                    # units as the folio's. When it does not say so, keep the units and say so
+                    # honestly instead of calling it a mismatch or match.
+                    status = "can't compare"
+                    note = (f"{note}. " if note else "") + (
+                        f"This folio's statement has {_plain_decimal_text(sn.reported_units)} "
+                        f"units while the folio and its linked broker(s) have "
+                        f"{_plain_decimal_text(computed_units)}. The statement total does not say "
+                        "the linked broker's units are these units, so the units are kept and the "
+                        "records can't be compared."
                     )
                 if status == "mismatch" and diff_units < ZERO and exact > 0:
                     # An import skips a purchase the broker's tradebook already has, so the units
@@ -8269,9 +8257,44 @@ def compute_reconcile(
                         computed_acc = _computed(acc.id, inst_id, snap.as_of)
                         latest_acc = _computed(acc.id, inst_id, dates[-1])
                         if abs(computed_acc - latest_acc) > Decimal("0.005"):
-                            changed_between_dates.append(
-                                format_account_label(acc.institution, acc.external_id, acc.kind)
-                            )
+                            # A change explained by this account's own recorded purchases and
+                            # sales in the gap is not a hidden move between demats; only an
+                            # unexplained difference or a move/transfer can be one.
+                            gap_delta = latest_acc - computed_acc
+                            recorded_trade_delta = ZERO
+                            gap_has_move = False
+                            for ev in ledger.events:
+                                if (
+                                    ev.account_id != acc.id
+                                    or ev.instrument_id != inst_id
+                                    or not (snap.as_of < ev.trade_date <= dates[-1])
+                                    or ev.event_type == "REVERSAL"
+                                    or abs(ev.quantity) <= ZERO
+                                ):
+                                    continue
+                                if ev.event_type in ACQUISITION_EVENTS:
+                                    sign = ONE
+                                elif ev.event_type in DISPOSAL_EVENTS:
+                                    sign = -ONE
+                                else:
+                                    continue
+                                if is_depository_row(ev):
+                                    is_move = classify_narration(ev.detail) != KIND_MARKET
+                                else:
+                                    is_move = ev.event_type in (
+                                        "TRANSFER_IN",
+                                        "TRANSFER_OUT",
+                                        "SWITCH_IN_MERGER",
+                                        "SWITCH_OUT_MERGER",
+                                    ) or _is_statement_opening(ev)
+                                if is_move:
+                                    gap_has_move = True
+                                    continue
+                                recorded_trade_delta += sign * abs(ev.quantity)
+                            if gap_has_move or abs(gap_delta - recorded_trade_delta) > Decimal("0.005"):
+                                changed_between_dates.append(
+                                    format_account_label(acc.institution, acc.external_id, acc.kind)
+                                )
                         parts_list.append(
                             ReconcileAccountPart(
                                 account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
@@ -8366,8 +8389,9 @@ def compute_reconcile(
                         )
                     if unexplained_by_statement or ambiguous_move:
                         parts_note.append(
-                            "a statement adds units that no purchase on record explains, so those "
-                            "units may have moved from the earlier statement's account"
+                            "a statement shows units or an incoming move that no purchase on "
+                            "record explains, so those units may have moved from the earlier "
+                            "statement's account"
                         )
                     note = (
                         "This can't be compared: the statements have different dates ("

@@ -351,8 +351,8 @@ _EMPTY_CONTENT = (0, 0, 9, "", ZERO, ZERO, ZERO, ZERO, "", "", "", "")
 _IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def parse_trade_time_seconds(value: object) -> int | None:
-    """Seconds since IST midnight of a trade time written any way; None when unreadable."""
+def parse_trade_time_key(value: object) -> int | None:
+    """Microseconds since IST midnight of a trade time written any way; None when unreadable."""
     text = str(value or "").strip()
     if not text:
         return None
@@ -363,18 +363,26 @@ def parse_trade_time_seconds(value: object) -> int | None:
     if dt is not None:
         if dt.tzinfo is not None:
             dt = dt.astimezone(_IST)
-        return dt.hour * 3600 + dt.minute * 60 + dt.second
+        return (dt.hour * 3600 + dt.minute * 60 + dt.second) * 1_000_000 + dt.microsecond
     m = re.search(
-        r"(?<![0-9])([0-9]{1,2}):([0-5][0-9])(?::([0-5][0-9]))?(?:\.\d+)?\s*(am|pm)?",
+        r"(?<![0-9])([0-9]{1,2})[:.]([0-5][0-9])(?:[:.]([0-5][0-9]))?(?:[.,]([0-9]{1,9}))?\s*(am|pm)?",
         text,
         re.IGNORECASE,
     )
     if m is None:
+        m = re.search(r"(?<![0-9])([0-9]{2})([0-5][0-9])([0-5][0-9])(?![0-9])", text)
+        if m is not None:
+            hour, minute, second = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if hour > 23:
+                return None
+            return (hour * 3600 + minute * 60 + second) * 1_000_000
         return None
     hour = int(m.group(1))
     minute = int(m.group(2))
     second = int(m.group(3) or 0)
-    ampm = (m.group(4) or "").lower()
+    frac = m.group(4) or ""
+    micro = int((frac + "000000")[:6]) if frac else 0
+    ampm = (m.group(5) or "").lower()
     if ampm:
         if hour < 1 or hour > 12:
             return None
@@ -384,7 +392,13 @@ def parse_trade_time_seconds(value: object) -> int | None:
             hour = hour if hour == 12 else hour + 12
     elif hour > 23:
         return None
-    return hour * 3600 + minute * 60 + second
+    return (hour * 3600 + minute * 60 + second) * 1_000_000 + micro
+
+
+def parse_trade_time_seconds(value: object) -> int | None:
+    """Seconds since IST midnight of a trade time written any way; None when unreadable."""
+    key = parse_trade_time_key(value)
+    return None if key is None else key // 1_000_000
 
 
 def natural_ref_key(value: object) -> tuple[tuple[int, object], ...]:
@@ -516,18 +530,21 @@ def event_source_natural_key(
     ev: LedgerEvent,
     acc: Account | None,
     *,
-    use_time: bool,
     date_override: date | None = None,
     rank: int | None = None,
     account_key: tuple[str, str, str, int] | None = None,
 ) -> tuple[object, ...]:
-    """The one comparable key of an event (and of the lot it opens), same types everywhere."""
+    """The one comparable key of an event (and of the lot it opens), same types everywhere.
+
+    Plain lexicographic per row: date, event kind, timeness/time, order id, trade id, content
+    and account. Rows without a readable trade time come before timed rows; timed rows follow
+    their parsed time. No group-level decision changes a row's key.
+    """
     detail = ev.detail if isinstance(ev.detail, dict) else {}
-    time_s = (
-        parse_trade_time_seconds(detail.get("order_execution_time")) or 0
-        if use_time
-        else 0
-    )
+    raw_time = detail.get("order_execution_time")
+    parsed_time = parse_trade_time_key(raw_time) if raw_time else None
+    time_present = 0 if parsed_time is None else 1
+    time_s = parsed_time or 0
     if rank is None:
         rank = event_priority(ev)
     raw_order = detail.get("order_id")
@@ -541,6 +558,7 @@ def event_source_natural_key(
     return (
         date_override or ev.trade_date,
         rank,
+        time_present,
         time_s,
         order_key,
         trade_key,
@@ -556,6 +574,7 @@ def produced_lot_key(day: date, action_id: int) -> tuple[object, ...]:
         day,
         -1,
         0,
+        0,
         (),
         (),
         _EMPTY_CONTENT,
@@ -569,31 +588,13 @@ def default_lot_key(day: date, lot_id: int) -> tuple[object, ...]:
         day,
         0,
         0,
+        0,
         (),
         (),
         _EMPTY_CONTENT,
         ("", "", "", 0),
         (int(lot_id),),
     )
-
-
-def use_trade_time_by_group(
-    events: Sequence[LedgerEvent],
-) -> dict[tuple[date, int], bool]:
-    """Whether every row of one day and account in this set has a readable trade time."""
-    groups: dict[tuple[date, int], bool] = {}
-    for ev in events:
-        key = (ev.trade_date, ev.account_id)
-        if groups.get(key) is False:
-            continue
-        detail = ev.detail if isinstance(ev.detail, dict) else {}
-        raw_time = detail.get("order_execution_time")
-        ok = bool(raw_time) and parse_trade_time_seconds(raw_time) is not None
-        if ok:
-            groups[key] = True
-        else:
-            groups[key] = False
-    return groups
 
 
 def depository_row_hash(ev: LedgerEvent, acc: Account) -> str:

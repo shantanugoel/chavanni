@@ -1606,14 +1606,116 @@ def build_data_health(
                 )
             )
 
-        # A mutual fund sale in a broker account with no linked fund folio: the sale may really
-        # belong to the folio's units (issue #138), so name every sale and ask for the link.
+        # Open question for a broker account and a fund folio of the same person when the
+        # choice is open (issue #138). Nothing is linked until the person chooses a folio in
+        # Settings; the figures stay as without a link (what main gives) until then.
         from chavanni.core.account_labels import account_label as _account_label
         from chavanni.core.ledger.account_links import account_links, account_role
+        from chavanni.core.ledger.settlement import DEPOSITORY_ACCOUNT_KINDS
 
         links_now = account_links(ledger)
         sale_events = {ev.id: ev for ev in ledger.events}
-        sale_groups: dict[tuple[str, int, int], list[object]] = defaultdict(list)
+        live_accounts = [a for a in ledger.accounts.values() if _live_account(a)]
+        account_by_identity = {
+            (
+                a.owner_pan,
+                a.kind,
+                (a.institution or ""),
+                (a.external_id or ""),
+            ): a.id
+            for a in live_accounts
+        }
+        resolution = ledger.link_resolution or ledger.memo.get("_link_resolution")
+
+        def _canon_inst(iid: int) -> int:
+            if resolution is not None:
+                try:
+                    return int(resolution.survivor(int(iid)))
+                except Exception:
+                    pass
+            return int(iid)
+
+        # Skipped same-trade purchases stored at import: a plain query over the stored rows,
+        # never re-reading statement files.
+        skipped_pairs: set[tuple[int, int]] = set()
+        try:
+            sc_rows = conn.execute(
+                """
+                SELECT sc.pan, sc.account_kind, sc.account_institution,
+                       sc.account_external_id, le.account_id, le.instrument_id
+                FROM skipped_conflicts sc
+                JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
+                JOIN ledger_events le ON le.origin = sc.ledger_origin
+                WHERE sc.ledger_origin IS NOT NULL AND le.event_type = 'BUY'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ledger_events rev
+                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+                  )
+                """
+            ).fetchall()
+        except Exception:
+            sc_rows = []
+        for row in sc_rows:
+            incoming_id = account_by_identity.get(
+                (
+                    str(row["pan"] or ""),
+                    str(row["account_kind"] or ""),
+                    str(row["account_institution"] or ""),
+                    str(row["account_external_id"] or ""),
+                )
+            )
+            ledger_acc_id = int(row["account_id"])
+            if incoming_id is None or incoming_id == ledger_acc_id:
+                continue
+            in_acc = ledger.accounts.get(incoming_id)
+            le_acc = ledger.accounts.get(ledger_acc_id)
+            if in_acc is None or le_acc is None:
+                continue
+            in_role = account_role(in_acc)
+            le_role = account_role(le_acc)
+            if not in_acc.owner_pan or in_acc.owner_pan != le_acc.owner_pan:
+                continue
+            if not (
+                (in_role == "broker" and le_role in ("numbered_folio", "unnumbered_folio"))
+                or (le_role == "broker" and in_role in ("numbered_folio", "unnumbered_folio"))
+            ):
+                continue
+            broker_id = incoming_id if in_role == "broker" else ledger_acc_id
+            skipped_pairs.add((broker_id, _canon_inst(int(row["instrument_id"]))))
+
+        # Live activity per active account and fund.
+        activity: dict[tuple[int, int], str] = {}
+        open_units: dict[tuple[int, int], Decimal] = defaultdict(lambda: ZERO)
+        for lot in rep.open_lots:
+            if lot.remaining_units > ZERO:
+                open_units[(lot.account_id, lot.instrument_id)] += lot.remaining_units
+        for ev in ledger.events:
+            if ev.event_type == "REVERSAL" or abs(ev.quantity) <= ZERO:
+                continue
+            acc = ledger.accounts.get(ev.account_id)
+            if acc is None or not _live_account(acc):
+                continue
+            if acc.kind not in DEPOSITORY_ACCOUNT_KINDS and account_role(acc) not in (
+                "numbered_folio",
+                "unnumbered_folio",
+            ):
+                continue
+            key = (acc.id, ev.instrument_id)
+            if ev.event_type in ("SELL", "REDEMPTION", "SWITCH_OUT", "SWITCH_OUT_MERGER"):
+                activity[key] = "sold"
+            elif key not in activity:
+                activity[key] = "held"
+        for snap in ledger.snapshots:
+            if abs(snap.reported_units) <= ZERO:
+                continue
+            acc = ledger.accounts.get(snap.account_id)
+            if acc is None or not _live_account(acc):
+                continue
+            key = (acc.id, snap.instrument_id)
+            if key not in activity:
+                activity[key] = "held"
+
+        unmatched_sales: dict[tuple[int, int], list[object]] = defaultdict(list)
         for ud in rep.unmatched_disposals:
             acc = ledger.accounts.get(ud.account_id)
             if acc is None or not _live_account(acc):
@@ -1629,89 +1731,162 @@ def build_data_health(
                 or not inst.matches_bucket(bucket)
             ):
                 continue
-            if links_now.folio_of(acc.id, ud.instrument_id) is not None:
-                continue
-            folio_accounts = [
-                a
-                for a in ledger.accounts.values()
-                if _live_account(a)
-                and a.owner_pan == acc.owner_pan
-                and account_role(a) in ("numbered_folio", "unnumbered_folio")
-                and any(
-                    ev.instrument_id == ud.instrument_id and ev.account_id == a.id
-                    for ev in ledger.events
-                )
-            ]
-            if not folio_accounts:
-                continue
-            sale_groups[(acc.owner_pan, ud.instrument_id, acc.id)].append(ud)
-        for (owner_pan, instrument_id, broker_id), disposals in sale_groups.items():
-            acc = ledger.accounts[broker_id]
-            inst = ledger.instruments[instrument_id]
-            folio_accounts = [
-                a
-                for a in ledger.accounts.values()
-                if _live_account(a)
-                and a.owner_pan == owner_pan
-                and account_role(a) in ("numbered_folio", "unnumbered_folio")
-                and any(
-                    ev.instrument_id == instrument_id and ev.account_id == a.id
-                    for ev in ledger.events
-                )
-            ]
-            broker_label = _account_label(acc.institution, acc.external_id, acc.kind)
-            folio_label = ", ".join(
-                _account_label(a.institution, a.external_id, a.kind) for a in folio_accounts
-            )
-            person_key = _pan_id_for(ledger, owner_pan) or _people_key(ledger, [owner_pan])
-            sale_parts = [
-                f"{ud.date.isoformat()}: {ud.units.normalize():f} units"
-                for ud in sorted(disposals, key=lambda u: (u.date, u.event_id))
-            ]
-            count = len(disposals)
-            noun = "sale" if count == 1 else "sales"
-            blocked = links_now.folio_choice_blocked(broker_id, instrument_id)
-            if blocked:
-                explanation = (
-                    f"Your chosen link from {broker_label} to {folio_label} can't be used: a demat "
-                    f"statement or depository row of the same person shows units of {inst.name}, so "
-                    "those units are not counted as the folio's units. The figures stay as without "
-                    "the link. Check the folio choice in Settings."
-                )
-            else:
-                explanation = (
-                    f"The {noun} of {'; '.join(sale_parts)} in {broker_label} may be the same "
-                    f"{noun} as units held in {folio_label}. Link the broker to the fund folio in "
-                    f"Settings for {inst.name} so the sale uses the folio's units."
-                )
-            items.append(
-                _item(
-                    key=f"folio_link_unverified:{person_key}:{instrument_id}:{broker_id}",
-                    category="tax",
-                    code="folio_link_unverified",
-                    label="Choose the fund folio",
-                    state="incomplete",
-                    subject=inst.name,
-                    subject_kind="instrument",
-                    instrument_id=instrument_id,
-                    count=count,
-                    value=None,
-                    explanation=explanation,
-                    detail=(
-                        f"{'; '.join(sale_parts)} in {broker_label}; fund folio: {folio_label}"
-                    ),
-                    account_label=broker_label,
-                    link_path=f"/settings?tab=family&account={broker_id}",
-                    link_label="Choose the fund folio",
-                )
-            )
+            unmatched_sales[(acc.id, ud.instrument_id)].append(ud)
 
-        # A chosen folio link contradicted by demat data is named even when no sale is unmatched.
-        checked_blocked: set[tuple[int, int]] = set()
-        for (broker_id, instrument_id) in list(ledger.folio_links):
-            if (broker_id, instrument_id) in checked_blocked:
+        # Candidate brokers: those with a sale without purchase, a purchase skipped as the same
+        # trade, or open units that the same fund's folio also holds (same units counted twice).
+        candidate_brokers: set[int] = set()
+        for (broker_id, inst_id) in list(unmatched_sales) + list(skipped_pairs):
+            acc = ledger.accounts.get(broker_id)
+            if acc is None or not _live_account(acc) or account_role(acc) != "broker":
                 continue
-            checked_blocked.add((broker_id, instrument_id))
+            inst = ledger.instruments.get(inst_id)
+            if inst is None or inst.effective_kind != "mutual_fund" or not inst.matches_bucket(bucket):
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            candidate_brokers.add(broker_id)
+        for (aid, inst_id), units in open_units.items():
+            if units <= ZERO:
+                continue
+            acc = ledger.accounts.get(aid)
+            if acc is None or not _live_account(acc) or account_role(acc) != "broker":
+                continue
+            inst = ledger.instruments.get(inst_id)
+            if inst is None or inst.effective_kind != "mutual_fund" or not inst.matches_bucket(bucket):
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            owner = acc.owner_pan
+            if any(
+                f_id != aid
+                and _live_account(f_acc)
+                and f_acc.owner_pan == owner
+                and account_role(f_acc) in ("numbered_folio", "unnumbered_folio")
+                and open_units.get((f_id, inst_id), ZERO) > ZERO
+                for f_id, f_acc in ledger.accounts.items()
+            ):
+                candidate_brokers.add(aid)
+
+        asked: set[tuple[int, int, int]] = set()
+        for broker_id in sorted(candidate_brokers):
+            acc = ledger.accounts[broker_id]
+            owner_pan = acc.owner_pan
+            if not owner_pan:
+                continue
+            broker_activity = [
+                iid for (aid, iid), _state in activity.items() if aid == broker_id
+            ]
+            for instrument_id in sorted(set(broker_activity) | {
+                iid for (bid, iid) in skipped_pairs if bid == broker_id
+            } | {
+                iid for (bid, iid) in unmatched_sales if bid == broker_id
+            }):
+                if (owner_pan, instrument_id, broker_id) in asked:
+                    continue
+                if (broker_id, instrument_id) in ledger.folio_links:
+                    continue
+                inst = ledger.instruments.get(instrument_id)
+                if (
+                    inst is None
+                    or inst.effective_kind != "mutual_fund"
+                    or not inst.matches_bucket(bucket)
+                ):
+                    continue
+                folio_accounts = [
+                    a
+                    for a in live_accounts
+                    if a.owner_pan == owner_pan
+                    and account_role(a) in ("numbered_folio", "unnumbered_folio")
+                    and (
+                        (a.id, instrument_id) in activity
+                        or any(
+                            snap.account_id == a.id and snap.instrument_id == instrument_id
+                            for snap in ledger.snapshots
+                        )
+                    )
+                ]
+                if not folio_accounts:
+                    continue
+                disposals = unmatched_sales.get((broker_id, instrument_id), [])
+                skipped = (broker_id, instrument_id) in skipped_pairs
+                overlap = (
+                    open_units.get((broker_id, instrument_id), ZERO) > ZERO
+                    and any(
+                        open_units.get((f.id, instrument_id), ZERO) > ZERO
+                        for f in folio_accounts
+                    )
+                )
+                if not (disposals or skipped or overlap):
+                    continue
+                asked.add((owner_pan, instrument_id, broker_id))
+                folio_accounts.sort(key=lambda a: (a.kind, a.institution, a.external_id, a.id))
+                folio_label = ", ".join(
+                    _account_label(a.institution, a.external_id, a.kind)
+                    for a in folio_accounts
+                )
+                broker_label = _account_label(acc.institution, acc.external_id, acc.kind)
+                person_key = _pan_id_for(ledger, owner_pan) or _people_key(ledger, [owner_pan])
+                sale_parts = [
+                    f"{ud.date.isoformat()}: {ud.units.normalize():f} units"
+                    for ud in sorted(disposals, key=lambda u: (u.date, u.event_id))
+                ]
+                reasons: list[str] = []
+                if sale_parts:
+                    reasons.append(
+                        "The sale"
+                        + ("s" if len(sale_parts) > 1 else "")
+                        + f" of {'; '.join(sale_parts)} in {broker_label} has no purchase in that "
+                        "account and may belong to the folio's units."
+                    )
+                if skipped:
+                    reasons.append(
+                        "A purchase of this fund was skipped as the same trade between "
+                        f"{broker_label} and a fund folio."
+                    )
+                if overlap:
+                    reasons.append(
+                        f"{broker_label} and the fund folio(s) both hold units of this fund; the "
+                        "same units may be counted in both."
+                    )
+                detail_bits: list[str] = []
+                if sale_parts:
+                    detail_bits.append("; ".join(sale_parts))
+                if skipped:
+                    detail_bits.append("same purchase skipped as the same trade")
+                if overlap:
+                    detail_bits.append("both hold units")
+                detail_bits.append(f"fund folios: {folio_label}")
+                explanation = (
+                    f"Nothing is linked for {inst.name} until you choose one of its fund folios "
+                    f"({folio_label}) for {broker_label} in Settings. Until then the figures are "
+                    "unchanged from without a link. "
+                    + " ".join(reasons)
+                    + " Choose one of these folios in Settings if they are the same units."
+                )
+                items.append(
+                    _item(
+                        key=f"folio_link_unverified:{person_key}:{instrument_id}:{broker_id}",
+                        category="tax",
+                        code="folio_link_unverified",
+                        label="Choose a fund folio",
+                        state="incomplete",
+                        subject=inst.name,
+                        subject_kind="instrument",
+                        instrument_id=instrument_id,
+                        count=max(1, len(disposals)),
+                        value=None,
+                        explanation=explanation,
+                        detail=f"{broker_label}; " + "; ".join(detail_bits),
+                        account_label=broker_label,
+                        link_path=f"/settings?tab=family&account={broker_id}",
+                        link_label="Choose a fund folio",
+                    )
+                )
+
+        # A stored folio choice that can't be used (demat data or a detailed-period purchase
+        # the folio doesn't have) is named on its own item with the reason.
+        for (broker_id, instrument_id) in sorted(ledger.folio_links):
             acc = ledger.accounts.get(broker_id)
             if acc is None or not _live_account(acc):
                 continue
@@ -1720,39 +1895,29 @@ def build_data_health(
             inst = ledger.instruments.get(instrument_id)
             if inst is None or not inst.matches_bucket(bucket):
                 continue
-            if not links_now.folio_choice_blocked(broker_id, instrument_id):
+            reason = links_now.folio_choice_block_reason(broker_id, instrument_id)
+            if reason is None:
                 continue
             target = links_now.stored_folio(broker_id, instrument_id)
             if target is None:
                 continue
-            if any(
-                key[0] == "folio_link_unverified"
-                and key.endswith(f":{instrument_id}:{broker_id}")
-                for key in []
-            ):
-                continue
-            already = any(
-                item.get("key", "").endswith(f":{instrument_id}:{broker_id}")
-                and item.get("code") == "folio_link_unverified"
-                for item in items
-            )
-            if already:
-                continue
-            folio_label = _account_label(
-                ledger.accounts[target].institution,
-                ledger.accounts[target].external_id,
-                ledger.accounts[target].kind,
+            folio_acc = ledger.accounts.get(target)
+            folio_label = (
+                _account_label(folio_acc.institution, folio_acc.external_id, folio_acc.kind)
+                if folio_acc is not None
+                else links_now.label(target)
             )
             broker_label = _account_label(acc.institution, acc.external_id, acc.kind)
             person_key = _pan_id_for(ledger, acc.owner_pan) or _people_key(
                 ledger, [acc.owner_pan]
             )
+            tag = "(blocked by demat data)" if "demat" in reason else "(blocked by a purchase the folio doesn't have)"
             items.append(
                 _item(
-                    key=f"folio_link_unverified:{person_key}:{instrument_id}:{broker_id}",
+                    key=f"folio_choice_blocked:{person_key}:{instrument_id}:{broker_id}",
                     category="holding",
                     code="folio_link_unverified",
-                    label="Choose the fund folio",
+                    label="Fund folio choice not used",
                     state="incomplete",
                     subject=inst.name,
                     subject_kind="instrument",
@@ -1760,15 +1925,14 @@ def build_data_health(
                     count=1,
                     value=None,
                     explanation=(
-                        f"Your chosen link from {broker_label} to {folio_label} can't be used: a "
-                        f"demat statement or depository row of the same person shows units of "
-                        f"{inst.name}, so those units are never counted as the folio's units. The "
-                        "figures stay as without the link. Check the folio choice in Settings."
+                        f"Your chosen link from {broker_label} to {folio_label} for {inst.name} "
+                        f"can't be used: {reason}. The figures stay as without the link. Change "
+                        "or clear the choice in Settings."
                     ),
-                    detail=f"{broker_label} -> {folio_label} (blocked by demat data)",
+                    detail=f"{broker_label} -> {folio_label} {tag}",
                     account_label=broker_label,
                     link_path=f"/settings?tab=family&account={broker_id}",
-                    link_label="Choose the fund folio",
+                    link_label="Change the fund folio",
                 )
             )
 

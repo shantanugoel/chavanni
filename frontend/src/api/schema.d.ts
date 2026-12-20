@@ -1558,17 +1558,15 @@ export interface components {
             settles_into_folio_account_id?: number | null;
             /** Settles Into Folio Label */
             settles_into_folio_label?: string | null;
-            /** Settles Into Folio Source */
-            settles_into_folio_source?: string | null;
             /** Stored Folio Account Id */
             stored_folio_account_id?: number | null;
-            /** Proven Folio Account Id */
-            proven_folio_account_id?: number | null;
             /**
              * Blocked
              * @default false
              */
             blocked: boolean;
+            /** Blocked Reason */
+            blocked_reason?: string | null;
         };
         /** AccountLinkResponse */
         AccountLinkResponse: {

@@ -1456,21 +1456,9 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
     all_dates = sorted({ev.trade_date for ev in events})
 
     def fill_sort_key(ev: LedgerEvent) -> tuple[Any, ...]:
-        from chavanni.core.ledger.settlement import (
-            event_source_natural_key,
-            parse_trade_time_seconds,
-        )
+        from chavanni.core.ledger.settlement import event_source_natural_key
 
-        use_time = all(
-            parse_trade_time_seconds(
-                (e.detail if isinstance(e.detail, dict) else {}).get("order_execution_time")
-            )
-            is not None
-            for e in by_day.get(ev.trade_date, [])
-        )
-        return event_source_natural_key(
-            ev, ledger.accounts.get(ev.account_id), use_time=use_time
-        )
+        return event_source_natural_key(ev, ledger.accounts.get(ev.account_id))
 
     spec: list[tuple[Any, ...]] = []
     closed: list[tuple[Any, ...]] = []

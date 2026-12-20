@@ -151,10 +151,9 @@ class AccountFolioLinkDto(BaseModel):
     folio_choices: list[AccountDematChoiceDto] = Field(default_factory=list)
     settles_into_folio_account_id: int | None = None
     settles_into_folio_label: str | None = None
-    settles_into_folio_source: str | None = None
     stored_folio_account_id: int | None = None
-    proven_folio_account_id: int | None = None
     blocked: bool = False
+    blocked_reason: str | None = None
 
 
 class AccountDto(BaseModel):
