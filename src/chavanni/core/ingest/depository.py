@@ -233,18 +233,30 @@ def own_demat_held_units(
     credits: Sequence[tuple[int, date, Decimal]],
     instrument_id: int,
 ) -> bool:
-    """Whether each own source demat, with the brokers linked to it, still holds what it sent.
+    """Whether the records plainly hold the credited units at the own demats that sent them.
 
-    `credits` are (source account, transfer date, units). From each transfer date until now the
-    records must show at least the units sent so far: units that came later, or that were sold
-    there since, aren't the credited ones, and Skip would lose them. Nothing is suggested then,
-    nor after a split, bonus or other action since, when old and new units can't be compared.
+    `credits` are (source account, transfer date, units). Only the plain case counts: each source
+    demat with its linked brokers held at least what it sent by then, and nothing of this share
+    happened to the person since the first transfer day. After a later trade, split or bonus the
+    records can't tell whether the credited units are still the ones held, so nothing is suggested.
     """
     if ledger is None or not credits:
         return False
     from chavanni.core.ledger.account_links import account_links, account_role
     from chavanni.core.ledger.engine import replay_checkpoints
 
+    first_day = min(day for _source, day, _units in credits)
+    owners = {ledger.accounts[source].owner_pan for source, _day, _units in credits}
+    if any(
+        ca.ex_date >= first_day or (ca.allotment_date is not None and ca.allotment_date >= first_day)
+        for actions in ledger.corporate_actions.values()
+        for ca in actions
+    ) or any(
+        ev.trade_date >= first_day and ledger.accounts[ev.account_id].owner_pan in owners
+        for ev in ledger.events
+        if ev.account_id in ledger.accounts
+    ):
+        return False
     links = account_links(ledger)
     places: dict[int, set[int]] = {source: {source} for source, _day, _units in credits}
     for aid, acc in ledger.accounts.items():
@@ -252,38 +264,18 @@ def own_demat_held_units(
             demat = links.demat_of(aid)
             if demat in places:
                 places[demat].add(int(aid))
-    first_day = min(day for _source, day, _units in credits)
-    if any(
-        ca.ex_date >= first_day or (ca.allotment_date is not None and ca.allotment_date >= first_day)
-        for actions in ledger.corporate_actions.values()
-        for ca in actions
-    ) or any(
-        ev.event_type in ("BONUS", "SPLIT") and ev.trade_date >= first_day for ev in ledger.events
-    ):
-        return False
-    accounts_of_interest = {aid for accounts in places.values() for aid in accounts}
-    days = sorted(
-        {day for _source, day, _units in credits}
-        | {
-            ev.trade_date
-            for ev in ledger.events
-            if ev.account_id in accounts_of_interest and ev.trade_date > first_day
-        }
-    )
-    states = replay_checkpoints(ledger, days)
+    states = replay_checkpoints(ledger, [first_day])
     for source, accounts in places.items():
-        for index, day in enumerate(days):
-            sent = sum((u for s, on, u in credits if s == source and on <= day), ZERO)
-            held = sum(
-                (
-                    states[(aid, instrument_id)][index][0]
-                    for aid in accounts
-                    if (aid, instrument_id) in states
-                ),
-                ZERO,
-            )
-            if held < sent:
-                return False
+        held = sum(
+            (
+                states[(aid, instrument_id)][0][0]
+                for aid in accounts
+                if (aid, instrument_id) in states
+            ),
+            ZERO,
+        )
+        if held < sum((units for s, _day, units in credits if s == source), ZERO):
+            return False
     return True
 
 

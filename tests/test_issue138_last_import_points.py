@@ -410,18 +410,31 @@ def test_skip_is_not_suggested_when_the_units_were_sold_at_the_source_since(
     conn.close()
 
 
-def test_skip_is_suggested_when_enough_units_stay_after_a_later_sale(tmp_path: Path) -> None:
-    _cfg, conn, _source, raw, _prev, _group = _own_demat_preview(
-        tmp_path, broker_holds=True, held_units="6"
+@pytest.mark.parametrize("day", ["12-09-2025", "01-10-2025"])
+def test_skip_is_not_suggested_when_the_file_also_has_a_bonus(tmp_path: Path, day: str) -> None:
+    """The file shows 4 sent and 4 bonus units: Skip would drop both and lose the bonus."""
+    _cfg, conn, _source, raw, _prev, _group = _own_demat_preview(tmp_path, broker_holds=True)
+    raw += (
+        f'"{day}","S2","{HDFC}","HDFC BANK LTD EQ","CR","4.000","8.000","","BONUS CR"\n'
+    ).encode()
+    again = preview_import(conn, raw, "target_cdsl.csv")
+    assert len(again.diff_events) == 2
+    assert all(g.suggested_answer is None for g in again.depository_groups)
+    conn.close()
+
+
+def test_skip_is_not_suggested_after_a_bonus_credit_at_the_source(tmp_path: Path) -> None:
+    cfg, conn, _source, raw, _prev, _group = _own_demat_preview(tmp_path, broker_holds=True)
+    bonus = _udiff_file(
+        bo=SOURCE_BO, pan=PAN, day="01-10-2025", qty="4.000", narration="BONUS CR", counter_bo=""
     )
-    row = conn.execute("SELECT account_id, instrument_id FROM ledger_events LIMIT 1").fetchone()
-    _insert_event(
-        conn, account_id=int(row[0]), instrument_id=int(row[1]), day="2025-10-01",
-        quantity="2", price="1000.00", amount="2000.00", event_type="SELL",
+    prev = preview_import(conn, bonus, "source_cdsl.csv")
+    commit_import(
+        conn, cfg, prev, bonus, pan_confirmations=_confirm(prev),
+        depository_answers={g.group_key: "add" for g in prev.depository_groups if g.needs_answer},
     )
     again = preview_import(conn, raw, "target_cdsl.csv")
-    group = next(g for g in again.depository_groups if g.needs_answer)
-    assert group.suggested_answer == "skip"
+    assert all(g.suggested_answer is None for g in again.depository_groups)
     conn.close()
 
 

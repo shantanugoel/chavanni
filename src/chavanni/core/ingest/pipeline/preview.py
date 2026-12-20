@@ -1546,7 +1546,8 @@ def _preview_depository_groups(
                 reason = f"{base_reason} {_change_sentence(add_change, skip_change)}"
                 if qkind == QUESTION_CREDIT and own_sources and before_ledger is not None:
                     own_rows = [r for r in (dropped or dep_rows) if r.row_index in own_sources]
-                    if own_rows:
+                    # Only when the file says nothing else about this share, such as a bonus.
+                    if own_rows and len(own_rows) == len(dep_rows):
                         own_accounts = {
                             own_sources[r.row_index].id: own_sources[r.row_index]
                             for r in own_rows
