@@ -25,6 +25,15 @@ def test_parse_trade_time_refuses_impossible_offsets():
     assert parse("2024-01-10T09:30:00+14:00") == 3600 * 1_000_000
     assert parse("10-01-2024 09:30:00 +14:00") == 3600 * 1_000_000
     assert parse("10-01-2024 09:30:00 -14:00") == 18000 * 1_000_000
+    # Converting at the date limits can overflow: treat as no readable time, never crash.
+    for text in (
+        "0001-01-01T00:00:00+14:00",
+        "9999-12-31T23:59:59-14:00",
+    ):
+        assert parse(text) is None, text
+    # The opposite edge offsets stay within the date range and still parse.
+    assert parse("0001-01-01T00:00:00-14:00") == 70200 * 1_000_000
+    assert parse("9999-12-31T23:59:59+14:00") == 55799 * 1_000_000
 
 
 def test_parse_trade_time_collapses_whitespace_and_ignores_overlong_text():

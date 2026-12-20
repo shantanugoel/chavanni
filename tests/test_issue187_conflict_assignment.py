@@ -6,6 +6,8 @@ All PANs, names and statements are made up. Expected figures are worked out by h
 from __future__ import annotations
 
 import random
+import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -393,3 +395,43 @@ def test_issue187_random_files_without_conflict_pairs_keep_plain_new_rows(tmp_pa
             assert [d.status for d in prev2.diff_events] == ["new"] * len(rows)
         finally:
             conn.close()
+
+def test_issue187_equal_rows_are_grouped_and_fast(tmp_path: Path):
+    """Many equal daily rows (the slow review case) stay correct and complete quickly."""
+    per_day, days = 10, 100
+    start = date(2024, 1, 1)
+    trade_rows = []
+    txns = []
+    for day_idx in range(days):
+        day = start + timedelta(days=day_idx)
+        for _ in range(per_day):
+            trade_rows.append(
+                ("PPFAS", SUMMARY_ISIN, day.isoformat(), "buy", "1", "10.00", f"T{len(txns)}")
+            )
+            txns.append((day.isoformat(), TransactionType.PURCHASE, 1, 10))
+    trade = {"raw": _tradebook_file(trade_rows), "name": "many.csv"}
+    cas = _detailed(
+        txns,
+        close=len(txns),
+        statement=(start + timedelta(days=days + 5)).isoformat(),
+        folio="111/1",
+    )
+    cfg, conn = setup(tmp_path)
+    try:
+        _app_import(conn, cfg, trade)
+        stored_dates = {
+            int(r["id"]): str(r["trade_date"])
+            for r in conn.execute("SELECT id, trade_date FROM ledger_events WHERE event_type = 'BUY'")
+        }
+        started = time.perf_counter()
+        prev = _preview_spec(conn, cas)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 10.0, elapsed
+        assert len(prev.diff_events) == len(txns)
+        assert all(d.status == "conflict" for d in prev.diff_events)
+        assert len({d.conflicting_event_id for d in prev.diff_events}) == len(txns)
+        # Each row is paired with a stored row on the same date (same-date matches come first).
+        for d in prev.diff_events:
+            assert stored_dates[d.conflicting_event_id] == d.trade_date.isoformat()
+    finally:
+        conn.close()

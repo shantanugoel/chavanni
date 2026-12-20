@@ -160,6 +160,7 @@ from chavanni.core.tax.fund_class import (
     SOURCE_USER,
     FundClass,
     automatic_class,
+    requires_manual_tax,
 )
 
 # See docs/tax-rules.md#epf-taxable-interest
@@ -3607,6 +3608,17 @@ def _broker_units_by_link(
     return known, unknown
 
 
+def _purchases_by_instrument(ledger: Ledger) -> dict[int, list[LedgerEvent]]:
+    found = ledger.memo.get("purchases_by_instrument")
+    if found is None:
+        found = defaultdict(list)
+        for ev in ledger.events:
+            if ev.event_type == "BUY" and ev.quantity:
+                found[ev.instrument_id].append(ev)
+        ledger.memo["purchases_by_instrument"] = found
+    return found
+
+
 def _broker_purchase_settlement_day(ev: LedgerEvent) -> date:
     """The first day a broker purchase can have settled, allowing for holidays and stated dates."""
     settled = _weekday_settlement_date(ev.trade_date)
@@ -3755,11 +3767,8 @@ def _solve_demat_balances(
                 }
                 linked_purchases[aid] = [
                     (ev.trade_date, _broker_purchase_settlement_day(ev))
-                    for ev in ledger.events
+                    for ev in _purchases_by_instrument(ledger).get(instrument_id, ())
                     if ev.account_id in linked_bids
-                    and ev.instrument_id == instrument_id
-                    and ev.event_type == "BUY"
-                    and abs(ev.quantity) > ZERO
                 ]
 
         def _unsettled_at(aid: int, day: date) -> bool:
@@ -8547,6 +8556,7 @@ def automatic_fund_class(ledger: Ledger, instrument_id: int) -> FundClass:
             category=inst.category,
             sub_category=inst.sub_category,
             ticker=inst.ticker,
+            isin=inst.isin,
         )
         ledger.memo[key] = found
     return found
@@ -8599,7 +8609,7 @@ def open_lot_tax_context(
         from chavanni.core.nps import NPS_TAX_NOTE
 
         return None, NPS_TAX_NOTE, cls
-    if inst.effective_kind == "custom":
+    if requires_manual_tax(inst.kind, inst.isin):
         # The app has no tax rule for custom assets or bonds; no term or rate is shown for them.
         return None, None, cls
     mv = lot.remaining_units * price if price is not None else None

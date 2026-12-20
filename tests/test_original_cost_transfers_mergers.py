@@ -131,7 +131,7 @@ class LedgerBook:
         self.instruments[iid] = Instrument(
             id=iid,
             kind=kind,
-            isin=isin or f"INE000T{self._next_inst:05d}",
+            isin=isin or f"INE{self._next_inst:04d}A01010",
             amfi_code=None,
             ticker=None,
             exchange=None,
@@ -369,7 +369,7 @@ def test_broker_buy_and_cdsl_moves_between_two_demats_are_not_counted_twice() ->
         zb = b.account("ZB001", kind="broker", institution="Zerodha")
         a1 = b.account("1208160011111111", institution="CDSL")
         a2 = b.account("1208160022222222", institution="CDSL")
-        inst = b.instrument("equity", "Test Ltd", "INE000T00001")
+        inst = b.instrument("equity", "Test Ltd", "INE000T01001")
         b.event("BUY", "2020-01-10", "100", "10000", acc=zb, inst=inst, price="100")
         b.event(
             "TRANSFER_OUT",
@@ -845,7 +845,7 @@ def test_merger_matching_requires_mutual_funds_and_merger_words() -> None:
         return b.ledger()
 
     assert match_fund_mergers(ledger_with(
-        "equity", "INE000T00001", "equity", "INE000T00002",
+        "equity", "INE000T01001", "equity", "INE000T01002",
         "SWITCH_IN_MERGER", {"cost_known": False, "acquired_known": False},
     )).out_to_in == {}
     assert match_fund_mergers(ledger_with(
@@ -871,7 +871,7 @@ def test_unrelated_credit_or_statement_holding_does_not_take_merged_cost() -> No
     folio = b.account("F1", kind="mf_folio", institution="CAMS")
     old = b.instrument("mutual_fund", "Old Fund", "INF000T00001")
     f3 = b.instrument("mutual_fund", "Unrelated Fund", "INF000T00003")
-    share = b.instrument("equity", "Unrelated Ltd", "INE000T00003")
+    share = b.instrument("equity", "Unrelated Ltd", "INE000T01003")
     b.event("BUY", "2019-01-01", "100", "1000", acc=folio, inst=old)
     b.event("TRANSFER_OUT", "2026-06-15", "100", "0", acc=folio, inst=old, detail={"merger": True})
     b.event("BUY", "2024-01-01", "30", "1500", acc=folio, inst=f3)
@@ -1127,8 +1127,8 @@ def test_returns_do_not_skip_an_unknown_cost_move_as_internal_money() -> None:
     b = LedgerBook(as_of="2026-12-10")
     a1 = b.account("A1")
     a2 = b.account("A2")
-    other = b.instrument("equity", "Other Ltd", "INE000T00002")
-    moved = b.instrument("equity", "Moved Ltd", "INE000T00001")
+    other = b.instrument("equity", "Other Ltd", "INE000T01002")
+    moved = b.instrument("equity", "Moved Ltd", "INE000T01001")
     b.event("BUY", "2025-01-01", "100", "10000", acc=a1, inst=other, price="100")
     b.price(other, "2025-01-01", "100")
     b.price(other, "2026-12-10", "120")
@@ -1410,7 +1410,7 @@ def _cdsl_udiff(
 def test_broker_tradebook_and_cdsl_imports_keep_units_and_cost_once(tmp_path: Path) -> None:
     cfg, conn = _db(tmp_path, "broker_import")
     _seed_pan(conn)
-    isin = "INE000T09001"
+    isin = "INE090T01001"
     _direct_instrument(conn, "equity", isin, "Transfer Test Ltd")
     debit_acct = "1208160011111111"
     credit_acct = "1208160022222222"
@@ -1452,7 +1452,7 @@ def test_broker_tradebook_and_cdsl_imports_keep_units_and_cost_once(tmp_path: Pa
 def test_cdsl_counterparty_mismatch_and_gift_words_stay_unknown(tmp_path: Path) -> None:
     cfg, conn = _db(tmp_path, "stranger")
     _seed_pan(conn)
-    isin = "INE000T09002"
+    isin = "INE090T01002"
     inst = _direct_instrument(conn, "equity", isin, "Stranger Test Ltd")
     a1 = _direct_account(conn, "demat", "CDSL", "1208160011111111")
     a2 = _direct_account(conn, "demat", "CDSL", "1208160022222222")
@@ -1548,7 +1548,7 @@ def test_user_entered_cost_on_incoming_row_survives_later_cdsl_debit_import(tmp_
     # Review A finding 6, through the CSV edit and the CDSL debit import.
     cfg, conn = _db(tmp_path, "entered_survives")
     _seed_pan(conn)
-    isin = "INE000T09041"
+    isin = "INE090T01041"
     inst = _direct_instrument(conn, "equity", isin, "Entered Transfer Ltd")
     a_bo = "1208160011111111"
     b_bo = "1208160022222222"
@@ -1599,7 +1599,7 @@ def test_patch_incoming_transfer_after_both_legs_unknown_updates_lot(tmp_path: P
     sess = create_session(conn, scope="full")
     client = TestClient(create_app(cfg), base_url="https://localhost")
     client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    isin = "INE000T09042"
+    isin = "INE090T01042"
     inst = _direct_instrument(conn, "equity", isin, "Patch Transfer Ltd")
     a1 = _direct_account(conn, "demat", "CDSL", "1208160011111111")
     a2 = _direct_account(conn, "demat", "CDSL", "1208160022222222")
@@ -1638,7 +1638,7 @@ def test_archive_export_and_import_keeps_transfer_and_merger_cost_and_date(tmp_p
     _seed_pan(sconn)
     acc = _direct_account(sconn, "demat", "CDSL", "1208160011111111")
     credit = _direct_account(sconn, "demat", "CDSL", "1208160022222222")
-    inst = _direct_instrument(sconn, "equity", "INE000T09021", "Archive Transfer Ltd")
+    inst = _direct_instrument(sconn, "equity", "INE090T01021", "Archive Transfer Ltd")
     _direct_event(sconn, event_type="BUY", account_id=acc, instrument_id=inst,
                   trade_date="2024-01-01", quantity="50", amount="5000", price="100")
     _direct_event(sconn, event_type="TRANSFER_OUT", account_id=acc, instrument_id=inst,
@@ -1737,7 +1737,7 @@ def test_unique_partner_rule_equal_cdsl_moves_do_not_link_nearest(tmp_path: Path
     cfg, conn = _db(tmp_path, "unique_cdsl")
     _seed_pan(conn)
     a, b = _two_cdsl_accounts(cfg, conn)
-    isin = "INE000T09201"
+    isin = "INE090T01201"
     _direct_instrument(conn, "equity", isin, "Equal Move Ltd")
     _import_chavanni(
         conn, cfg,
@@ -1781,7 +1781,7 @@ def test_unique_partner_rule_equal_csv_moves_stay_unknown(tmp_path: Path) -> Non
     cfg, conn = _db(tmp_path, "unique_csv")
     _seed_pan(conn)
     a, b = _two_cdsl_accounts(cfg, conn)
-    isin = "INE000T09202"
+    isin = "INE090T01202"
     _direct_instrument(conn, "equity", isin, "Equal Csv Move Ltd")
     raw = "".join(
         [
@@ -1812,7 +1812,7 @@ def test_unique_partner_rule_one_matching_credit_and_other_person_move_stay_unkn
     cfg, conn = _db(tmp_path, "unique_stranger")
     _seed_pan(conn)
     a, b = _two_cdsl_accounts(cfg, conn)
-    isin = "INE000T09203"
+    isin = "INE090T01203"
     _direct_instrument(conn, "equity", isin, "Other Person Move Ltd")
     _import_chavanni(
         conn, cfg,
@@ -1871,7 +1871,7 @@ def test_statement_balance_day_matches_main_units_and_reconcile(
     cfg, conn = _db(tmp_path, f"stmt_main_{out_day}")
     _seed_pan(conn)
     a, b = _two_cdsl_accounts(cfg, conn)
-    isin = "INE000T09221"
+    isin = "INE090T01221"
     inst = _direct_instrument(conn, "equity", isin, "Statement Day Ltd")
     _import_chavanni(
         conn, cfg,
@@ -1909,7 +1909,7 @@ def test_main_order_different_day_pair_gives_55_units_match_and_45_unmatched(tmp
     cfg, conn = _db(tmp_path, "b2_order")
     _seed_pan(conn)
     a, b = _two_cdsl_accounts(cfg, conn)
-    isin = "INE000T09231"
+    isin = "INE090T01231"
     inst = _direct_instrument(conn, "equity", isin, "Order Test Ltd")
     _import_chavanni(
         conn, cfg,

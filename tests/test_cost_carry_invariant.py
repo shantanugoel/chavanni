@@ -207,7 +207,7 @@ def _random_ledger(seed: int) -> tuple[Ledger, Decimal]:
     broker = b.account("ZB001", kind="broker", institution="Zerodha")
     demats = [b.account(f"D{i}", kind="demat", institution="CDSL") for i in range(1, 4)]
     folios = [b.account(f"F{i}", kind="mf_folio", institution="Mutual Fund") for i in range(1, 3)]
-    eq = b.instrument("equity", "Random Equity Ltd", "INE000T11111")
+    eq = b.instrument("equity", "Random Equity Ltd", "INE110T01111")
     old = b.instrument("mutual_fund", "Old Fund", "INF000T11111")
     new = b.instrument("mutual_fund", "New Fund", "INF000T22222")
 

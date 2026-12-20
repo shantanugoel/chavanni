@@ -404,7 +404,7 @@ def test_price_stale_uses_one_limit_per_kind_and_includes_weekends(tmp_path: Pat
 
 def test_fmv_2018_missing_for_pre_feb_2018_equity_without_a_value(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
-    missing_isin = "INE000T68A09"
+    missing_isin = "INE680T01A06"
     with _client(cfg, conn) as client:
         _manual(
             client,

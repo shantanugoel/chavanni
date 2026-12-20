@@ -117,7 +117,7 @@ class Book:
         if isin is None:
             self._isn += 1
             prefix = "INF" if kind in ("mutual_fund", "etf") else "INE"
-            isin = f"{prefix}000T{self._isn:05d}"
+            isin = f"{prefix}{self._isn:04d}A01010"
         self.instruments[iid] = Instrument(
             id=iid,
             kind=kind,
@@ -2146,7 +2146,7 @@ def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path) -> 
         inst = int(
             conn.execute(
                 "INSERT INTO instruments (kind, isin, name, category, sub_category)"
-                " VALUES ('equity', 'INE000T99A01', 'Test Tech Ltd', 'Equity', 'IT')"
+                " VALUES ('equity', 'INE990T01A01', 'Test Tech Ltd', 'Equity', 'IT')"
             ).lastrowid
         )
         conn.execute(
@@ -2160,7 +2160,7 @@ def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path) -> 
         inst2 = int(
             conn.execute(
                 "INSERT INTO instruments (kind, isin, name, category, sub_category)"
-                " VALUES ('equity', 'INE000T99A02', 'Test Tech Two Ltd', 'Equity', 'IT')"
+                " VALUES ('equity', 'INE990T01A02', 'Test Tech Two Ltd', 'Equity', 'IT')"
             ).lastrowid
         )
         conn.execute(
@@ -2297,7 +2297,7 @@ def test_api_and_mcp_bonus_stripping_suggestion_quality_notes_once(tmp_path: Pat
         inst = int(
             conn.execute(
                 "INSERT INTO instruments (kind, isin, name, category, sub_category)"
-                " VALUES ('equity', 'INE000T99B01', 'Bonus Test Ltd', 'Equity', 'IT')"
+                " VALUES ('equity', 'INE990T01B01', 'Bonus Test Ltd', 'Equity', 'IT')"
             ).lastrowid
         )
         conn.execute(
