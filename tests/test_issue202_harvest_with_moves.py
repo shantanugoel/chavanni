@@ -6,6 +6,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
+import pytest
+from fastapi.testclient import TestClient
+
 from chavanni.core import clock
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import load_ledger
@@ -13,6 +16,8 @@ from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.rounding import to_paisa
 from chavanni.core.tax.bonus_stripping import indian_fy
 from chavanni.core.tax.gains import tax_harvesting
+from chavanni.core.tax.rules import format_inr
+from test_event_edit_validation import _patch, demo  # noqa: F401
 from test_issue183_demat_statement_units import _statement_spec
 from test_issue191_same_day_units import PAN_A, World, _add_demat, _import, chavanni_file
 
@@ -63,3 +68,33 @@ def test_harvest_works_when_another_share_moved_between_own_demats(tmp_path: Pat
 
 def test_rounding_takes_very_large_values():
     assert to_paisa(D("668333490431367873515393688.784")) == D("668333490431367873515393688.78")
+    assert format_inr(D("999999999999998000000000000000"), 2).endswith(",00,000.00")
+
+
+@pytest.mark.parametrize("kind", ["equity", "mutual_fund"])
+def test_pages_open_with_the_largest_values_that_can_be_entered(demo, kind: str):  # noqa: F811
+    _cfg, conn, client = demo
+    row = conn.execute(
+        "SELECT le.id, le.instrument_id FROM ledger_events le JOIN instruments i "
+        "ON i.id = le.instrument_id WHERE i.kind = ? AND le.event_type = 'BUY' LIMIT 1",
+        (kind,),
+    ).fetchone()
+    big = "999999999999999"
+    r = _patch(
+        client, row["id"], {"quantity": big, "price": "1", "amount": big, "confirm_shortfall": True}
+    )
+    assert r.status_code == 200, r.text
+    with write_tx(conn):
+        conn.execute("UPDATE prices SET price = ? WHERE instrument_id = ?", (big, row["instrument_id"]))
+    meta = client.get("/api/meta").json()
+    paths = [
+        "/api/overview", "/api/holdings", "/api/holdings/summary", "/api/lots", "/api/data-health",
+        "/api/analytics/look-through", "/api/reconcile", f"/api/holdings/{row['instrument_id']}",
+    ]
+    for pan in meta["pans"]:
+        for page in ("gains", "gains/harvest", "gains/schedule-112a.csv", "tax-pack.zip"):
+            paths.append(f"/api/{page}?fy={meta['current_fy']}&pan_id={pan['pan_id']}")
+    client = TestClient(
+        client.app, base_url="https://localhost", cookies=client.cookies, raise_server_exceptions=False
+    )
+    assert {p: client.get(p).status_code for p in paths} == dict.fromkeys(paths, 200)

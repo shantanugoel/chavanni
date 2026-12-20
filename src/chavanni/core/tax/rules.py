@@ -6,7 +6,7 @@ import calendar
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Context, Decimal
 
 from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import SgbDetails
@@ -1652,7 +1652,7 @@ def format_inr(amount: Decimal, decimals: int = 0) -> str:
     value = abs(amount)
     if decimals > 0:
         quant = Decimal(1).scaleb(-decimals)
-        text = f"{value.quantize(quant):.{decimals}f}"
+        text = f"{value.quantize(quant, context=Context(prec=60)):.{decimals}f}"
         whole, frac = text.split(".")
         digits = whole.lstrip("0") or "0"
     else:
