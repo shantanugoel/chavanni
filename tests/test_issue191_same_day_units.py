@@ -511,13 +511,15 @@ def test_issue191_one_demat_part_settlement_keeps_real_opening_units(tmp_path: P
         w.conn.close()
 
 
-def test_issue191_keep_both_counts_all_sales(tmp_path: Path):
+@pytest.mark.parametrize("cas_first", [False, True])
+def test_issue191_keep_both_counts_all_sales(tmp_path: Path, cas_first: bool):
     cas = _cas_with_redemptions(3)
     trade = _tradebook_with_sells(2)
     cfg, conn = setup(tmp_path)
     try:
-        _app_import(conn, cfg, trade)
-        _import_with_conflict_resolution(conn, cfg, cas, "keep_both")
+        first, second = (cas, trade) if cas_first else (trade, cas)
+        _app_import(conn, cfg, first)
+        _import_with_conflict_resolution(conn, cfg, second, "keep_both")
         _choose_folio_link(conn, "111/1")
         units, cost, unmatched, _rep = _fund_summary(conn)
         assert units == D("100")
@@ -528,3 +530,84 @@ def test_issue191_keep_both_counts_all_sales(tmp_path: Path):
         assert sum((r.gain for r in report.rows), D("0")) == D("200.00")
     finally:
         conn.close()
+
+
+def test_issue191_editing_paired_sale_units_or_date_does_not_drop_visible_sale(
+    tmp_path: Path,
+):
+    from chavanni.core.ledger.mutations import edit_event
+
+    cas = _cas_with_redemptions(3)
+    trade = _tradebook_with_sells(2)
+    cfg, conn = setup(tmp_path / "units")
+    try:
+        _app_import(conn, cfg, trade)
+        _app_import(conn, cfg, cas)
+        _choose_folio_link(conn, "111/1")
+        sale_id = _first_active_event(conn, "SELL", broker_only=True)
+        edit_event(conn, sale_id, quantity="10", price="12", amount="120")
+        units, cost, unmatched, _rep = _fund_summary(conn)
+        assert (units, cost, unmatched) == (D("50"), D("500"), [])
+        report = realized_gains(load_ledger(conn), FY, PAN)
+        assert sum((r.units for r in report.rows), D("0")) == D("50")
+        assert sum((r.gain for r in report.rows), D("0")) == D("100.00")
+    finally:
+        conn.close()
+
+    cfg2, conn2 = setup(tmp_path / "date")
+    try:
+        _app_import(conn2, cfg2, trade)
+        _app_import(conn2, cfg2, cas)
+        _choose_folio_link(conn2, "111/1")
+        sale_id = _first_active_event(conn2, "SELL", broker_only=True)
+        edit_event(conn2, sale_id, trade_date="2025-09-02")
+        units, cost, unmatched, _rep = _fund_summary(conn2)
+        assert (units, cost, unmatched) == (D("40"), D("400"), [])
+        report = realized_gains(load_ledger(conn2), FY, PAN)
+        assert sum((r.gain for r in report.rows), D("0")) == D("120.00")
+    finally:
+        conn2.close()
+
+
+def test_issue191_one_demat_part_settlement_across_isin_change(tmp_path: Path):
+    from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+    from test_issue183_demat_statement_units import _statement_spec
+
+    old_isin, new_isin = "INE000A01011", "INE000A01029"
+    w = World(tmp_path)
+    try:
+        _add_demat(w, "1208160011111111")
+        old = w.instrument("equity", "OLD Ltd", old_isin)
+        new = w.instrument("equity", "NEW Ltd", new_isin)
+        broker_file = chavanni_file(
+            [("Broker", PAN_A, "equity", old_isin, "", "OLD Ltd", "BUY", "2025-01-10", 10, 100, 1000, 0)]
+        )
+        jan11, m11 = _statement_spec("isin-jan11", "11-01-2025", "11111111", new_isin, "NEW Ltd", 6)
+        jan31, m31 = _statement_spec("isin-jan31", "31-01-2025", "11111111", new_isin, "NEW Ltd", 10)
+        for raw, name, cas in [
+            (broker_file, "broker.csv", None),
+            (jan11["raw"], jan11["name"], m11),
+            (jan31["raw"], jan31["name"], m31),
+        ]:
+            _import(w, raw, name, cas)
+        ids = {r[0]: int(r[1]) for r in w.conn.execute("SELECT external_id, id FROM accounts")}
+        set_account_link(w.conn, ids["Broker"], ids["1208160011111111"])
+        create_action(
+            w.conn,
+            parse_draft(
+                instrument_id=old,
+                action_kind="ISIN_CHANGE",
+                ex_date="2025-01-11",
+                ratio_num="1",
+                ratio_den="1",
+                new_isin=new_isin,
+                new_instrument_id=new,
+            ),
+        )
+        ledger, rep = _ledger(w)
+        assert _total_units(ledger, rep) == D("10")
+        assert _lot_units(ledger, rep, "Broker") == D("10")
+        assert _lot_units(ledger, rep, "1208160011111111") == D("0")
+        assert all(r.status == "match" for r in compute_reconcile(ledger)), compute_reconcile(ledger)
+    finally:
+        w.conn.close()
