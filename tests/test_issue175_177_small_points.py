@@ -160,7 +160,7 @@ def test_manual_form_server_accepts_stated_balance_withdrawal_and_refuses_provid
             headers=ORIGIN,
         )
         assert bad.status_code == 400
-        assert "VALUATION" in bad.json()["detail"]
+        assert "valuation is only for" in bad.json()["detail"]
     conn.close()
 
 

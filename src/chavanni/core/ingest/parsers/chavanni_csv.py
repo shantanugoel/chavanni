@@ -330,10 +330,6 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 metadata=dict(nps_details),
             )
 
-        if ev_type == "VALUATION" and inst_kind not in ("custom", "epf", "ppf"):
-            raise IngestionError(
-                f"Chavanni CSV row {row_num}: a VALUATION is only for EPF, PPF and custom assets."
-            )
         try:
             t_date = parse_event_date(row.get("trade_date", ""))
             qty_raw = row.get("quantity", "").strip()

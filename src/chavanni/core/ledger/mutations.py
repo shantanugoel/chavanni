@@ -1182,8 +1182,6 @@ def edit_event(
             instrument_kind=instrument_kind,
             amount_text=amount if amount is not None else str(row["amount"]),
         )
-    elif ev_type == "VALUATION" and instrument_kind not in ("epf", "ppf"):
-        raise ValueError("A valuation is only for EPF, PPF and custom assets.")
     qty_d, qty_changed = _effective("quantity", quantity, stored_qty_d)
     amt_d, amt_changed = _effective("amount", amount, stored_amt_d)
     fees_d, fees_changed = _effective("fees", fees, stored_fees_d)
