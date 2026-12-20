@@ -166,3 +166,16 @@ def test_long_text_in_a_column_without_a_meaning_is_cut_but_does_not_block():
     plan = analyze_mapping(None, _book([heads, *rows]), "a.xlsx", mapping=mapping)
     assert plan["errors"] == []
     assert len(json.dumps(plan)) < 60_000
+
+
+def test_a_stray_quote_before_a_status_never_drops_trades_silently():
+    heads = "Date,Name,Type,Quantity,Price,Status"
+    row = "2026-04-10,Made Up Ltd,buy,{},100,{}"
+    lines = [heads, row.format(1, "Complete"), row.format(2, '"Complete'), *[",,,,,"] * 60,
+             row.format(3, "Complete"), row.format(4, "Complete")]
+    mapping = {"fields": ["date", "name", "type", "quantity", "price", "ignore"],
+               "columns": heads.split(","), "kind": "shares_etf", "account_name": "Made up"}
+    plan = analyze_mapping(None, "\n".join(lines).encode(), "a.csv", mapping=mapping)
+    status = plan["questions"]["status_columns"]
+    assert any("text cut" in str(word) for word in status), status
+    assert not plan["can_preview"]

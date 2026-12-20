@@ -97,6 +97,9 @@ class MappingParseContext:
     saved_mapping: bool = False
 
 
+_CUT_MARK = " (text cut)"
+
+
 class MappingQuestionsError(IngestionError):
     """A saved or supplied mapping still has questions or errors to answer."""
 
@@ -193,7 +196,15 @@ def _evaluate(
             used = [idx for idx in long_cols if idx < len(fields) and fields[idx] != "ignore"]
             if used:
                 cut_cells[row.row_number] = used[0]
-            row = replace(row, cells=[text[:MAX_FIELD_CHARS] for text in row.cells])
+            # The added word keeps the rest from passing for a known word such as "Complete".
+            row = replace(
+                row,
+                cells=[
+                    text if len(text) <= MAX_FIELD_CHARS
+                    else text[: MAX_FIELD_CHARS - len(_CUT_MARK)] + _CUT_MARK
+                    for text in row.cells
+                ],
+            )
         rows.append(row)
     table = replace(table, rows=rows)
 
