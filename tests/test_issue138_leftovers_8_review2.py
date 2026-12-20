@@ -687,7 +687,9 @@ def test_review2_chosen_summary_contradiction_keeps_units(tmp_path: Path):
         units = sum(lot.remaining_units for lot in rep.open_lots if lot.instrument_id == inst)
         assert units == D("150")
         rows = [r for r in compute_reconcile(ledger) if r.isin == SUMMARY_ISIN]
-        assert rows and all(r.status == "can't compare" for r in rows), rows
+        assert [(r.status, r.reported_units, r.computed_units) for r in rows] == [
+            ("mismatch", D("50"), D("150"))
+        ]
     finally:
         w.conn.close()
 

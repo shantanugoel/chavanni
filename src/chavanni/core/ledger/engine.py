@@ -1013,19 +1013,22 @@ def load_ledger(
     account_links_map: dict[int, int | None] = {}
     folio_links_map: dict[tuple[int, int], int] = {}
     folio_separate: set[tuple[int, int]] = set()
+    answered: set[tuple[int, int]] = set()
     for r in conn.execute(
         "SELECT account_id, target_kind, instrument_id, holds_in_account_id "
-        "FROM account_links ORDER BY id DESC"
+        "FROM account_links ORDER BY created_at DESC, id DESC"
     ):
         aid = int(r["account_id"])
-        if str(r["target_kind"]) == "folio":
-            if r["holds_in_account_id"] is not None and r["instrument_id"] is not None:
-                folio_links_map.setdefault(
-                    (aid, _canon(int(r["instrument_id"]))), int(r["holds_in_account_id"])
-                )
-        elif str(r["target_kind"]) == "separate":
-            if r["instrument_id"] is not None:
-                folio_separate.add((aid, _canon(int(r["instrument_id"]))))
+        if str(r["target_kind"]) != "demat":
+            # An ISIN change can join two funds that each have an answer: the latest one counts.
+            fund = (aid, _canon(int(r["instrument_id"])))
+            if fund in answered:
+                continue
+            answered.add(fund)
+            if str(r["target_kind"]) == "separate":
+                folio_separate.add(fund)
+            else:
+                folio_links_map[fund] = int(r["holds_in_account_id"])
         else:
             account_links_map[aid] = (
                 None if r["holds_in_account_id"] is None else int(r["holds_in_account_id"])
@@ -3545,8 +3548,8 @@ def _folio_balance_decision(
                 covered_ids.append(oid)
     linked_units = sum((_units_in_lots(lots_by_acc[oid]) for oid in linked_ids), ZERO)
     # The statement total decides whether the linked broker's units are the same units: when
-    # the statement shows fewer units than the linked broker holds, they cannot be inside it,
-    # so keep the units from both records as main does.
+    # the statement shows fewer units than the linked broker holds, they cannot be inside it.
+    # Both records' units stay, and Reconcile shows the mismatch.
     if q >= linked_units:
         for oid in linked_ids:
             if oid not in covered_ids:
@@ -8377,23 +8380,6 @@ def compute_reconcile(
                         "be counted twice. Those units may be the same ones; the records can't tell "
                         "them apart."
                     )
-                if status == "mismatch" and linked_brokers:
-                    linked_units_here = sum(
-                        (_computed(bid, inst_id, sn.as_of) for bid in linked_brokers), ZERO
-                    )
-                    # Only a surplus no larger than the linked broker's own units can be
-                    # explained by those units being outside the statement; missing units or a
-                    # larger difference stay a real mismatch with its Data Health item.
-                    if ZERO < diff_units <= linked_units_here + Decimal("0.005"):
-                        status = "can't compare"
-                        note = (f"{note}. " if note else "") + (
-                            f"This folio's statement has {_plain_decimal_text(sn.reported_units)} "
-                            f"units while the folio and its linked broker(s) have "
-                            f"{_plain_decimal_text(computed_units)}; the extra "
-                            f"{_plain_decimal_text(diff_units)} units are within what the linked "
-                            "broker holds, so the records can't say whether the statement includes "
-                            "them."
-                        )
                 if status == "mismatch" and diff_units < ZERO and exact > 0:
                     # An import skips a purchase the broker's tradebook already has, so the units
                     # can be counted there instead. The records can't prove it is the same purchase,

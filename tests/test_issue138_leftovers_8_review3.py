@@ -619,7 +619,13 @@ def test_review3_parse_trade_time_table():
         "10/01/2024 2:30 p.m.": 52200,
         "10-01-2024 02:30 PM": 52200,
         "2024.01.10 14:30": 52200,
-        "10 Jan 2024 2:30 pm": None,
+        "10 Jan 2024 2:30 pm": 52200,
+        "10-Jan-2024 09:30:00": 34200,
+        "10-Jan-24 9:30 AM": 34200,
+        "10 January 2024, 14:30": 52200,
+        "10JAN2024 14:30:00": 52200,
+        "Jan 10, 2024 2:30 PM": 52200,
+        "10-Jan-2024": None,
         "10.01.2024": None,
         "2024-01-10": None,
         "14:30:00 extra": None,
@@ -668,3 +674,97 @@ def test_review3_summary_known_cost_survives_numberless_cdsl_every_order(tmp_pat
         assert fund.units == D("100"), (order, fund.units)
         assert fund.cost_known and fund.cost_basis == D("1200"), (order, fund.cost_basis)
         conn.close()
+
+
+def test_month_name_times_keep_the_order_of_same_day_purchases(tmp_path: Path) -> None:
+    """Order ids don't follow the time here; the 09:30 purchase at 200 is sold first."""
+    from test_issue138_leftovers_8_review2 import def_timed_raw
+
+    isin = "INE002A01018"
+    sale = ("RELIANCE", isin, "2024-03-01", "NSE", "sell", "10", "300.00", "S1", "1", "2024-03-01T10:00:00")
+    for n, (early, late) in enumerate(
+        [
+            ("10-Jan-2024 09:30:00", "10-Jan-2024 14:00:00"),
+            ("10 Jan 2024 09:30:00", "10 Jan 2024 14:00:00"),
+            ("10-Jan-24 9:30 AM", "10-Jan-24 2:00 PM"),
+        ]
+    ):
+        buys = [
+            ("RELIANCE", isin, "2024-01-10", "NSE", "buy", "10", "200.00", "", "1700000000100", early),
+            ("RELIANCE", isin, "2024-01-10", "NSE", "buy", "10", "100.00", "", "1100000000900", late),
+        ]
+        for rows in (buys, buys[::-1]):
+            cfg, conn = setup(tmp_path / f"{n}-{rows[0] is buys[0]}")
+            _app_import(conn, cfg, {"raw": def_timed_raw([*rows, sale]), "name": "tb.csv"})
+            (row,) = realized_gains(load_ledger(conn), "2023-24", PAN).rows
+            assert row.gain == D("1000.00")
+            conn.close()
+
+
+def test_surplus_over_the_chosen_folio_is_a_mismatch_in_both_orders(tmp_path: Path) -> None:
+    """The statement lists the broker's purchase and closes at 60; the app has 110 units."""
+    tradebook = {
+        "raw": _tradebook_file([("FUNDX", SUMMARY_ISIN, "2025-06-02", "buy", "100", "10", "T1")]),
+        "name": "tb.csv",
+    }
+    detailed = _detailed(
+        [
+            ("2025-06-02", TransactionType.PURCHASE, 100, 1000),
+            ("2025-08-01", TransactionType.PURCHASE, 10, 120),
+        ],
+        close=60,
+        statement="2025-12-31",
+    )
+    for n, files in enumerate(([tradebook, detailed], [detailed, tradebook])):
+        cfg, conn = setup(tmp_path / str(n))
+        for spec in files:
+            _app_import(conn, cfg, spec)
+        _choose(conn)
+        ledger = load_ledger(conn)
+        rows = [r for r in compute_reconcile(ledger) if r.isin == SUMMARY_ISIN]
+        assert [(r.status, r.reported_units, r.computed_units) for r in rows] == [
+            ("mismatch", D("60"), D("110"))
+        ]
+        health = build_data_health(ledger, conn, cfg, pan=PAN, today=TODAY)
+        assert "units_mismatch" in {item["code"] for item in health["items"]}
+        conn.close()
+
+
+def test_the_latest_answer_counts_when_an_isin_change_joins_two_answers(tmp_path: Path) -> None:
+    from chavanni.core.ledger.corporate_actions import create_action, delete_action, parse_draft
+    from chavanni.core.ledger.isin_history import resolve_isin_id
+    from test_issue138_leftovers_8_review2 import _world_three_accounts
+
+    w, broker, _other, folio, inst = _world_three_accounts(tmp_path)
+    w.event(folio, inst, "BUY", "2025-01-01", "100", "1000")
+    w.event(broker, inst, "SELL", "2025-06-01", "30", "360")
+
+    def change_isin() -> int:
+        return create_action(
+            w.conn,
+            parse_draft(
+                instrument_id=inst,
+                action_kind="ISIN_CHANGE",
+                ex_date="2025-06-15",
+                new_isin="INF000Z01999",
+            ),
+        )
+
+    def held() -> Decimal:
+        return sum((lot.remaining_units for lot in replay_lots(load_ledger(w.conn)).open_lots), D(0))
+
+    action = change_isin()
+    set_account_link(w.conn, broker, folio, instrument_id=resolve_isin_id(w.conn, "INF000Z01999"))
+    assert held() == D("70")
+    delete_action(w.conn, action)
+    set_account_link(w.conn, broker, None, target_kind="separate", instrument_id=inst)
+    change_isin()
+    assert held() == D("100")
+    # The archive keeps which answer is the latest.
+    archive = export_ledger_archive(w.conn)
+    cfg, copy = setup(tmp_path / "copy")
+    commit_import(copy, cfg, preview_import(copy, archive, "a.zip"), archive)
+    restored = replay_lots(load_ledger(copy)).open_lots
+    assert sum((lot.remaining_units for lot in restored), D(0)) == D("100")
+    copy.close()
+    w.conn.close()
