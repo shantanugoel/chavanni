@@ -3440,18 +3440,26 @@ def _move_oldest_lots(
     return moved_total
 
 
+_AssignedState = tuple[dict[int, Decimal], dict[int, Decimal], dict[int, Decimal]]
+
+
 @dataclass(slots=True)
 class _BrokerAssignments:
-    """Broker units promised to each demat's statement (total, and the unknown-link part)."""
+    """Broker units promised to each demat's statement (total, and the unknown-link part).
+
+    `away` counts, per demat, the units of its linked brokers that its own last statement no longer
+    showed: they left it, so another demat's statement may explain them like unknown-link units.
+    """
 
     total: dict[int, Decimal] = field(default_factory=dict)
     unknown: dict[int, Decimal] = field(default_factory=dict)
+    away: dict[int, Decimal] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
         return bool(self.total)
 
-    def snapshot(self) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
-        return dict(self.total), dict(self.unknown)
+    def snapshot(self) -> _AssignedState:
+        return dict(self.total), dict(self.unknown), dict(self.away)
 
     def set(self, aid: int, total: Decimal, unknown: Decimal) -> None:
         self.total[aid] = total
@@ -3489,6 +3497,42 @@ def _broker_link_target(links: AccountLinks, account_id: int) -> tuple[str, int 
     if info.demat_id is not None:
         return "demat", int(info.demat_id)
     return "unknown", None
+
+
+def _linked_broker_units(
+    ledger: Ledger, lots_by_acc: Mapping[int, deque[OpenLot]], links: AccountLinks
+) -> dict[int, Decimal]:
+    """Units per demat at the brokers linked to it."""
+    linked: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    for bid, lots in lots_by_acc.items():
+        if _account_role(ledger.accounts[bid]) == "broker":
+            target = _broker_link_target(links, bid)[1]
+            if target is not None:
+                linked[target] += _units_in_lots(lots)
+    return linked
+
+
+def _broker_units_by_link(
+    links: AccountLinks, broker_units: Mapping[int, Decimal], away: Mapping[int, Decimal]
+) -> tuple[dict[int, Decimal], Decimal]:
+    """Broker units in each linked demat, and the units whose demat isn't known.
+
+    Units that left their linked demat (`away`) count as not known; brokers linked to a demat
+    outside the app count nowhere.
+    """
+    known: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    unknown = ZERO
+    for bid, units in broker_units.items():
+        kind, target = _broker_link_target(links, bid)
+        if kind == "demat" and target is not None:
+            known[target] += units
+        elif kind == "unknown":
+            unknown += units
+    for target, units in list(known.items()):
+        gone = min(units, away.get(target, ZERO))
+        known[target] = units - gone
+        unknown += gone
+    return known, unknown
 
 
 def _solve_demat_balances(
@@ -3564,19 +3608,15 @@ def _solve_demat_balances(
             needs[aid] -= take
             available_broker -= take
     else:
-        known_broker: dict[int, Decimal] = defaultdict(lambda: ZERO)
-        unknown_broker = ZERO
-        for bid in all_account_ids:
-            if _account_role(ledger.accounts[bid]) != "broker":
-                continue
-            units = _units_in_lots(lots_by_acc[bid])
-            kind, target = _broker_link_target(links, bid)
-            if kind == "outside":
-                continue
-            if kind == "demat" and target is not None:
-                known_broker[target] += units
-            else:
-                unknown_broker += units
+        known_broker, unknown_broker = _broker_units_by_link(
+            links,
+            {
+                bid: _units_in_lots(lots_by_acc[bid])
+                for bid in all_account_ids
+                if _account_role(ledger.accounts[bid]) == "broker"
+            },
+            broker_assigned.away,
+        )
         unknown_assigned_outside = sum(
             (
                 broker_assigned.unknown.get(aid, ZERO)
@@ -3585,15 +3625,22 @@ def _solve_demat_balances(
             ),
             ZERO,
         )
+        for aid in s_aids:
+            take = min(known_broker.get(aid, ZERO), needs[aid])
+            needs[aid] -= take
+            broker_used[aid] = take
+            left = known_broker.get(aid, ZERO) - take
+            if left > ZERO:
+                # This demat's own statement says these units are no longer in it.
+                broker_assigned.away[aid] = broker_assigned.away.get(aid, ZERO) + left
+                unknown_broker += left
         unknown_available = max(ZERO, unknown_broker - unknown_assigned_outside)
         for aid in s_aids:
-            take_known = min(known_broker.get(aid, ZERO), needs[aid])
-            needs[aid] -= take_known
-            take_unknown = min(unknown_available, needs[aid])
-            needs[aid] -= take_unknown
-            unknown_available -= take_unknown
-            broker_used[aid] = take_known + take_unknown
-            broker_used_unknown[aid] = take_unknown
+            take = min(unknown_available, needs[aid])
+            needs[aid] -= take
+            unknown_available -= take
+            broker_used[aid] += take
+            broker_used_unknown[aid] = take
     donor_limits = {aid: surplus[aid] for aid in s_aids if surplus[aid] > ZERO}
     for aid in s_aids:
         if needs[aid] > ZERO and donor_limits:
@@ -3699,6 +3746,10 @@ def _lower_broker_assignments(
         if restrict and _broker_link_target(links, bid)[0] == "outside":
             continue
         total_broker += _units_in_lots(lots_by_acc[bid])
+    if broker_assigned.away:
+        linked = _linked_broker_units(ledger, lots_by_acc, links)
+        for target, gone in broker_assigned.away.items():
+            broker_assigned.away[target] = min(gone, linked[target])
     assigned_total = sum(broker_assigned.total.values(), ZERO)
     excess = assigned_total - total_broker
     if excess <= ZERO:
@@ -4047,7 +4098,7 @@ def _refine_statement_cut_schedule(
                 if state is None:
                     return None
                 units_map, assigned_state = state
-                assigned, assigned_unknown = assigned_state
+                assigned, assigned_unknown, away = assigned_state
                 own = sum(
                     (units_map.get(aid, ZERO) for aid in _S if aid in _meta.demat_accounts), ZERO
                 )
@@ -4064,17 +4115,11 @@ def _refine_statement_cut_schedule(
                         ZERO,
                     )
                     return own + max(ZERO, total_broker - outside)
-                known: dict[int, Decimal] = defaultdict(lambda: ZERO)
-                unknown_broker = ZERO
-                for bid in _meta.broker_accounts:
-                    units = units_map.get(bid, ZERO)
-                    kind, target = _broker_link_target(_links, bid)
-                    if kind == "outside":
-                        continue
-                    if kind == "demat" and target is not None:
-                        known[target] += units
-                    else:
-                        unknown_broker += units
+                known, unknown_broker = _broker_units_by_link(
+                    _links,
+                    {bid: units_map.get(bid, ZERO) for bid in _meta.broker_accounts},
+                    away,
+                )
                 outside_unknown = sum(
                     (
                         assigned_unknown.get(aid, ZERO)
@@ -5536,7 +5581,7 @@ def _replay_core(
             _lots=lots_by_acc,
             _aids=all_account_ids,
             _assigned=broker_assigned,
-        ) -> tuple[dict[int, Decimal], tuple[dict[int, Decimal], dict[int, Decimal]]]:
+        ) -> tuple[dict[int, Decimal], _AssignedState]:
             return (
                 {aid: _units_in_lots(_lots[aid]) for aid in _aids},
                 _assigned.snapshot(),
@@ -5560,7 +5605,13 @@ def _replay_core(
             _awaiting_credit: dict[tuple[int, int], _PendingBonus] = awaiting_credit,
             _instrument_id: int = instrument_id,
             _split_credit_units: dict[tuple[int, int], Decimal] = split_credit_units,
+            _assigned: _BrokerAssignments = broker_assigned,
         ) -> None:
+            before = (
+                _linked_broker_units(ledger, _lots_by_acc, links)
+                if _assigned.away and step.action.action_kind in ("SPLIT", "BONUS")
+                else {}
+            )
             _run_action_step_guarded(
                 step,
                 _all_account_ids,
@@ -5578,6 +5629,12 @@ def _replay_core(
                 closed_matches=closed_matches,
                 cutoff=cutoff,
             )
+            if before:
+                # A split or bonus changes the units that left a demat like all the others.
+                after = _linked_broker_units(ledger, _lots_by_acc, links)
+                for target, gone in _assigned.away.items():
+                    if before.get(target, ZERO) > ZERO:
+                        _assigned.away[target] = gone * after[target] / before[target]
 
         for day in timeline_dates:
             day_end = ev_idx

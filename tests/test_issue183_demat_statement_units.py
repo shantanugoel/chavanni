@@ -268,17 +268,16 @@ def test_issue183_settings_choice_and_changing_the_link_after_imports(
         assert _lot_units(ledger, rep, "1208160011111111") == D("0")
         assert _lot_units(ledger, rep, "1208160022222222") == D("4")
 
-        # Choosing demat 1 instead: the broker's 10 units may explain demat 1's 4, so demat 1
-        # adds nothing; demat 2's 10-unit statement cannot use them and adds its own 10.
-        # Ledger: broker 10 + demat 2 added 10 = 20 against statements of 14.
+        # Choosing demat 1 instead: the broker's 10 units explain demat 1's 4. Demat 1's own
+        # statement says the other 6 are not there, so they explain 6 of demat 2's 10 and
+        # demat 2 adds 4: 14 units, as both statements say.
         set_account_link(w.conn, broker_id, d1_id)
         ledger, rep = _ledger(w)
-        assert _total_units(ledger, rep) == D("20")
+        assert _total_units(ledger, rep) == D("14")
         assert _lot_units(ledger, rep, "1208160011111111") == D("0")
-        assert _lot_units(ledger, rep, "1208160022222222") == D("10")
+        assert _lot_units(ledger, rep, "1208160022222222") == D("4")
         assert _lot_units(ledger, rep, "Broker") == D("10")
-        recon = compute_reconcile(ledger)
-        assert recon and any(r.status == "mismatch" for r in recon)
+        assert all(r.status == "match" for r in compute_reconcile(ledger))
 
         # And back to demat 2.
         set_account_link(w.conn, broker_id, d2_id)
@@ -522,3 +521,148 @@ def test_issue183_random_one_demat_ledgers_match_the_old_formula(tmp_path: Path)
         assert sum((lot.remaining_units for lot in rep.open_lots), D("0")) == D(total), seed
         assert sum((h.units for h in compute_holdings(ledger, rep)), D("0")) == D(total), seed
         assert not rep.unmatched_disposals, seed
+
+
+def _two_demat_cas(raw_id: str, day: str, isin: str, name: str, d1: int, d2: int):
+    """A CDSL CAS that lists both demats, with or without this holding in each."""
+    model = demat_cas_model(
+        day,
+        [
+            {
+                "client_id": client,
+                "type": "CDSL Demat Account",
+                "equities": [(isin, name, qty, 1100)] if qty else [],
+            }
+            for client, qty in (("11111111", d1), ("22222222", d2))
+        ],
+        file_type=FileType.CDSL,
+        pan=PAN_A,
+    )
+    spec = cas_spec(raw_id, model)
+    spec["pan"] = PAN_A
+    return spec, model
+
+
+@pytest.mark.parametrize(("kind", "isin", "name"), KINDS)
+@pytest.mark.parametrize("proof", ["files", "settings"])
+def test_issue183_move_to_the_second_demat_shown_only_by_statements(
+    tmp_path: Path, kind: str, isin: str, name: str, proof: str
+):
+    """The broker's 10 units leave its own demat 1 for demat 2: still 10 units, not 20."""
+    files = {
+        "buy": (
+            chavanni_file(
+                [("Broker", PAN_A, kind, isin, "", name, "BUY", "2025-01-10", 10, 100, 1000, 0)]
+            ),
+            "broker.csv",
+            None,
+        ),
+        "sell": (
+            chavanni_file(
+                [("Broker", PAN_A, kind, isin, "", name, "SELL", "2025-08-01", 10, 150, 1500, 0)]
+            ),
+            "broker-later.csv",
+            None,
+        ),
+    }
+    if proof == "files":
+        files["cdsl"] = (
+            _cdsl_credit("1208160011111111", "13-01-2025", 10, isin, name, "31-01-2025"),
+            "cdsl.csv",
+            None,
+        )
+    for key, day, d1, d2 in (
+        ("march", "31-03-2025", 10, 0),
+        ("june", "30-06-2025", 0, 10),
+        ("july", "31-07-2025", 0, 10),
+    ):
+        spec, model = _two_demat_cas(key, day, isin, name, d1, d2)
+        files[key] = (spec["raw"], spec["name"], model)
+    names = [key for key in files if key != "sell"]
+    for idx, order in enumerate((names, names[::-1], [*names[2:], *names[:2]])):
+        w = World(tmp_path / str(idx))
+        try:
+            if proof == "settings":
+                _add_demat(w, "1208160011111111")
+                _add_demat(w, "1208160022222222")
+            for key in order:
+                raw, filename, cas = files[key]
+                _import(w, raw, filename, cas)
+            if proof == "settings":
+                ids = {
+                    r[0]: int(r[1])
+                    for r in w.conn.execute("SELECT external_id, id FROM accounts")
+                }
+                set_account_link(w.conn, ids["Broker"], ids["1208160011111111"])
+            ledger, rep = _ledger(w)
+            assert _total_units(ledger, rep) == D("10"), order
+            assert all(r.status == "match" for r in compute_reconcile(ledger)), order
+            raw, filename, cas = files["sell"]
+            _import(w, raw, filename, cas)
+            ledger, rep = _ledger(w)
+            assert _total_units(ledger, rep) == D("0"), order
+        finally:
+            w.conn.close()
+
+
+def _move_book(*statements: tuple[str, str, str]):
+    b = Book()
+    d1 = b.account("11111111", kind="demat", institution="CDSL")
+    d2 = b.account("22222222", kind="demat", institution="CDSL")
+    broker = b.account("Broker", kind="broker", institution="Broker")
+    inst = b.instrument(name="Example Ltd")
+    b.event("BUY", "2025-01-10", "10", "1000", acc=broker, inst=inst, price="100")
+    for demat, day, qty in statements:
+        _statement_event(b, d1 if demat == "d1" else d2, inst, day, qty)
+    return b, d1, d2, broker, inst
+
+
+def _units_of(b: Book, broker: int, demat: int, as_of_links: bool = True) -> Decimal:
+    ledger = b.ledger()
+    if as_of_links:
+        ledger.account_links = {broker: demat}
+    return sum((h.units for h in compute_holdings(ledger, replay_lots(ledger))), D("0"))
+
+
+def test_issue183_part_move_on_different_statement_days():
+    # 10 bought, 6 moved out of demat 1 by March; demat 2 shows the 6 in April and May.
+    b, d1, _d2, broker, _inst = _move_book(
+        ("d1", "2025-03-31", "4"), ("d2", "2025-04-30", "6"), ("d2", "2025-05-31", "6")
+    )
+    assert _units_of(b, broker, d1) == D("10")
+
+
+def test_issue183_units_bought_after_the_move_stay_in_the_linked_demat():
+    # 6 of 10 left demat 1; 5 bought in May are in demat 1. Demat 2 has 6 + 3 of its own.
+    b, d1, _d2, broker, inst = _move_book(("d1", "2025-03-31", "4"), ("d2", "2025-06-30", "9"))
+    b.event("BUY", "2025-05-12", "5", "500", acc=broker, inst=inst, price="100")
+    assert _units_of(b, broker, d1) == D("18")
+
+
+def test_issue183_sold_units_no_longer_explain_the_second_demat():
+    # All 10 left demat 1 and were sold; 5 bought later are in demat 1. Demat 2 has 4 of its own.
+    b, d1, _d2, broker, inst = _move_book(("d1", "2025-03-31", "1"), ("d2", "2025-07-31", "4"))
+    b.event("SELL", "2025-05-12", "10", "1500", acc=broker, inst=inst, price="150")
+    b.event("BUY", "2025-06-12", "5", "500", acc=broker, inst=inst, price="100")
+    assert _units_of(b, broker, d1) == D("9")
+
+
+def test_issue183_unsettled_purchase_does_not_explain_another_demat():
+    # Bought on Monday 31 March, not yet in demat 1's statement of that day; demat 2's 4 are others.
+    b = Book()
+    d1 = b.account("11111111", kind="demat", institution="CDSL")
+    d2 = b.account("22222222", kind="demat", institution="CDSL")
+    broker = b.account("Broker", kind="broker", institution="Broker")
+    inst = b.instrument(name="Example Ltd")
+    b.event("BUY", "2025-01-10", "1", "100", acc=broker, inst=inst, price="100")
+    b.event("BUY", "2025-03-31", "10", "1000", acc=broker, inst=inst, price="100")
+    _statement_event(b, d1, inst, "2025-03-31", "1")
+    _statement_event(b, d2, inst, "2025-03-31", "4")
+    assert _units_of(b, broker, d1) == D("15")
+
+
+def test_issue183_a_split_scales_the_units_that_moved():
+    # 10 moved by March; a 2-for-1 split in May makes them 20 in demat 2.
+    b, d1, _d2, broker, inst = _move_book(("d1", "2025-03-31", "0.5"), ("d2", "2025-06-30", "19"))
+    b.action(inst, "SPLIT", "2025-05-02", "2", "1")
+    assert _units_of(b, broker, d1) == D("20")
