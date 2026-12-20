@@ -360,12 +360,20 @@ _TIME_RE = re.compile(
 _COMPACT_TIME_RE = re.compile(r"^(?P<hour>[0-9]{2})(?P<minute>[0-5][0-9])(?P<second>[0-5][0-9])?$")
 _DATE_PREFIX_RE = re.compile(
     r"^(?:(?:[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2})"
-    r"|(?:[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{2,4})"
-    # With the month in letters: 10-Jan-2024, 10 January 24, Jan 10, 2024.
-    r"|(?:[0-9]{1,2}[-/. ]*[a-z]{3,9}[-/., ]*(?:[0-9]{4}|[0-9]{2}))"
-    r"|(?:[a-z]{3,9}[-/. ]*[0-9]{1,2}[-/., ]+[0-9]{4}))(?:T|,?\s+)",
+    r"|(?:[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{2,4}))(?:T|\s+)",
     re.IGNORECASE,
 )
+# One clock time with colons at the end, after a date written in any way.
+_LAST_CLOCK_RE = re.compile(
+    r"^(?:[^:]*(?:[\s,]|[0-9]T))?"
+    r"(?P<clock>[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,9})?)?(?:\s*[ap]\.?\s*m\.?)?)$",
+    re.IGNORECASE,
+)
+_ZONE_RE = re.compile(
+    r"\s*(?:\(?(?P<ist>IST)\)?|(?:(?P<utc>UTC|GMT|Z)?(?P<offset>[+-][0-9]{2}:?[0-9]{2})?))$",
+    re.IGNORECASE,
+)
+_DAY_MICROS = 24 * 3600 * 1_000_000
 
 
 def _parse_clock_text(text: str) -> int | None:
@@ -418,8 +426,24 @@ def parse_trade_time_key(value: object) -> int | None:
                 (dt.hour * 3600 + dt.minute * 60 + dt.second) * 1_000_000
                 + dt.microsecond
             )
-    # A leading date (ISO, dotted, slashed or dashed, with or without T) is split off;
-    # the rest must be a whole, clearly readable time.
+    if ":" in text:
+        # "Wed Jan 10 09:30:00 IST 2024" has its year at the end.
+        text = re.sub(r"(?<=[0-9a-z])\s+[0-9]{4}$", "", text, flags=re.IGNORECASE)
+        zone = _ZONE_RE.search(text)
+        body = text[: zone.start()] if zone else text
+        clock = _LAST_CLOCK_RE.fullmatch(body)
+        micros = _parse_clock_text(clock.group("clock")) if clock else None
+        if micros is None or zone is None or zone.group("ist"):
+            return micros
+        if zone.group("offset"):
+            digits = zone.group("offset").replace(":", "")
+            ahead = int(digits[1:3]) * 60 + int(digits[3:5])
+            minutes = 330 - (ahead if digits[0] == "+" else -ahead)
+        else:
+            minutes = 330 if zone.group("utc") else 0
+        return (micros + minutes * 60 * 1_000_000) % _DAY_MICROS
+    # Without colons, a leading date (ISO, dotted, slashed or dashed) is split off; the rest must
+    # be a whole, clearly readable time.
     rest = _DATE_PREFIX_RE.sub("", text, count=1).strip()
     if rest != text:
         return _parse_clock_text(rest)
