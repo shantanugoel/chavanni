@@ -969,16 +969,23 @@ def account_holds_in_demat(
         return True
     if ledger is not None and instrument_id is not None:
         account_id = getattr(account, "id", None)
-        for ev in getattr(ledger, "events", ()):
-            if ev.account_id != account_id or ev.instrument_id != instrument_id:
-                continue
-            detail = ev.detail if isinstance(ev.detail, dict) else {}
-            if (
-                ev.source_kind in ("cas_cdsl", "cas_nsdl", "cdsl_dpc9")
-                or detail.get("demat_opening_balance")
-                or detail.get("cdsl_depository_txn")
-            ):
-                return True
+        events = getattr(ledger, "events", ())
+        memo = getattr(ledger, "memo", None)
+        cache_key = ("_demat_evidence_pairs", id(events), len(events))
+        pairs = memo.get(cache_key) if isinstance(memo, dict) else None
+        if pairs is None:
+            pairs = set()
+            for ev in events:
+                detail = ev.detail if isinstance(ev.detail, dict) else {}
+                if (
+                    ev.source_kind in ("cas_cdsl", "cas_nsdl", "cdsl_dpc9")
+                    or detail.get("demat_opening_balance")
+                    or detail.get("cdsl_depository_txn")
+                ):
+                    pairs.add((ev.account_id, ev.instrument_id))
+            if isinstance(memo, dict):
+                memo[cache_key] = pairs
+        return (account_id, instrument_id) in pairs
     return False
 
 
