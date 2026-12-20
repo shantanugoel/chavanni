@@ -258,13 +258,12 @@ def _rows_from_csv(
         if raw_headers is None:
             if detected_client_id is None:
                 detected_client_id = _detect_client_id_in_cells(cells)
-            if record.unquoted_quotes and _detect_client_id_in_cells(
-                [str(c).replace('"', "") for c in cells]
-            ):
-                # The client ID names the account, so it is read only when it is intact.
+            if record.unquoted_quotes and not _is_tradebook_header(_canonical_headers(cells)):
+                # The client ID above the table names the account, and a damaged one can't be told
+                # from other text.
                 raise IngestionError(
-                    f"Zerodha tradebook line {record.line}: a stray quotation mark in the "
-                    f"client ID. {CSV_FIX_HELP}"
+                    f"Zerodha tradebook line {record.line}: a stray quotation mark above the "
+                    f"table, where the client ID is. {CSV_FIX_HELP}"
                 )
             non_empty = [str(c).strip() for c in cells if str(c or "").strip()]
             if non_empty and len(sample_rows) < 3:

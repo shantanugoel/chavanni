@@ -352,18 +352,29 @@ def validate_unquoted_quotes(
             )
 
 
-def _heading_multiline_bad_offset(cell: str, delimiter: str) -> int | None:
-    """The first wrapped line of a heading that holds data (a date, number, PAN or ISIN)."""
-    text = cell.replace("\r\n", "\n").replace("\r", "\n")
+def _is_data_value(text: str) -> bool:
+    return bool(
+        _looks_like_date(text)
+        or _looks_like_number(text)
+        or _PAN_RE.fullmatch(text.strip())
+        or _ISIN_RE.fullmatch(text.strip())
+    )
+
+
+def _heading_multiline_bad_offset(
+    heading_texts: Sequence[str], idx: int, delimiter: str
+) -> int | None:
+    """The first wrapped line of a heading that holds a data row or the start of one.
+
+    A line with one date or number is an ordinary heading ("Value as on 31-03-2025"), unless the
+    heading cells after it hold data too: then the rest of a row is there.
+    """
+    text = heading_texts[idx].replace("\r\n", "\n").replace("\r", "\n")
+    data_follows = any(_is_data_value(cell) for cell in heading_texts[idx + 1 :])
     for offset, line in enumerate(text.split("\n")):
-        for part in (piece.strip() for piece in line.split(delimiter)):
-            if part and (
-                _looks_like_date(part)
-                or _looks_like_number(part)
-                or _PAN_RE.fullmatch(part)
-                or _ISIN_RE.fullmatch(part)
-            ):
-                return offset
+        parts = [piece.strip() for piece in line.split(delimiter)]
+        if (len(parts) > 1 or data_follows) and any(part and _is_data_value(part) for part in parts):
+            return offset
     return None
 
 
@@ -390,11 +401,11 @@ def validate_csv_rows(
                 f"{label} {row_word} {heading_line}: a stray quotation mark in a cell{where}. "
                 f"{CSV_FIX_HELP}"
             )
-        for cell in heading_texts:
+        for idx, cell in enumerate(heading_texts):
             if "\n" in cell or "\r" in cell:
                 # A heading may wrap ("Net\nAmount", "Amount\n(Rs.)"); a data row swallowed into
                 # the heading is refused. Escaped quotes in a quoted heading are fine.
-                bad_offset = _heading_multiline_bad_offset(cell, delimiter)
+                bad_offset = _heading_multiline_bad_offset(heading_texts, idx, delimiter)
                 if bad_offset is not None:
                     found_line = heading_line + bad_offset
                     raise IngestionError(
