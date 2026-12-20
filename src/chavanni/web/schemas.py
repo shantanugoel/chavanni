@@ -145,6 +145,18 @@ class AccountDematChoiceDto(BaseModel):
     label: str
 
 
+class AccountFolioLinkDto(BaseModel):
+    instrument_id: int
+    instrument_name: str
+    folio_choices: list[AccountDematChoiceDto] = Field(default_factory=list)
+    settles_into_folio_account_id: int | None = None
+    settles_into_folio_label: str | None = None
+    stored_folio_account_id: int | None = None
+    separate_units: bool = False
+    blocked: bool = False
+    blocked_reason: str | None = None
+
+
 class AccountDto(BaseModel):
     id: int
     kind: str
@@ -175,21 +187,35 @@ class AccountDto(BaseModel):
         description="The demat proven by the files for this broker account, or null.",
     )
     proven_link_label: str | None = None
+    folio_links: list[AccountFolioLinkDto] = Field(
+        default_factory=list,
+        description="For a broker account: per mutual fund, the linked fund folio choice (issue #138).",
+    )
 
 
 class AccountLinkUpdateRequest(BaseModel):
     holds_in_account_id: SqliteId | Literal["outside"] | None = Field(
         default=None,
-        description="Demat account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.",
+        description="Demat or fund folio account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.",
     )
     outside_demat: bool = Field(
         default=False,
         description="True to choose 'A demat that isn't in Chavanni' (same as holds_in_account_id='outside').",
     )
+    target_kind: Literal["demat", "folio", "separate"] | None = Field(
+        default=None,
+        description="Demat link, per-fund folio link, or the 'these are separate units' answer; inferred from the target account otherwise.",
+    )
+    instrument_id: SqliteId | None = Field(
+        default=None,
+        description="For a fund folio link: the mutual fund instrument id.",
+    )
 
 
 class AccountLinkResponse(BaseModel):
     account_id: int
+    target_kind: str | None = None
+    instrument_id: int | None = None
     holds_in_account_id: int | None
     outside_demat: bool | None = None
     message: str

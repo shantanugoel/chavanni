@@ -17,6 +17,7 @@ export const SettingsFamilyTab: React.FC<{
   pans: PanDto[];
   accounts: AccountDto[];
   focusAccountId?: number | null;
+  focusInstrumentId?: number | null;
   privacy: boolean;
   panForm: { pan: string; label: string; isPrimary: boolean };
   setPanForm: React.Dispatch<React.SetStateAction<{ pan: string; label: string; isPrimary: boolean }>>;
@@ -26,7 +27,9 @@ export const SettingsFamilyTab: React.FC<{
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
   onSetAccountLink: (
     accountId: number,
-    dematAccountId: number | "outside" | null
+    dematAccountId: number | "outside" | null,
+    targetKind?: "demat" | "folio" | "separate",
+    instrumentId?: number | null
   ) => Promise<void>;
   setErrMsg: React.Dispatch<React.SetStateAction<string | null>>;
   setStatusMsg: React.Dispatch<React.SetStateAction<string | null>>;
@@ -34,6 +37,7 @@ export const SettingsFamilyTab: React.FC<{
   pans,
   accounts,
   focusAccountId,
+  focusInstrumentId,
   privacy,
   panForm,
   setPanForm,
@@ -49,10 +53,18 @@ export const SettingsFamilyTab: React.FC<{
     if (focusAccountId === null || focusAccountId === undefined) return;
     const row = document.querySelector(`[data-account-id="${focusAccountId}"]`);
     if (!row) return;
-    row.scrollIntoView({ block: "center", inline: "center" });
-    const choice = row.querySelector("select") as HTMLElement | null;
-    choice?.focus();
-  }, [focusAccountId, accounts]);
+    const fundChoice =
+      focusInstrumentId !== null && focusInstrumentId !== undefined
+        ? (row.querySelector(
+            `[data-folio-instrument-id="${focusInstrumentId}"]`
+          ) as HTMLElement | null)
+        : null;
+    (fundChoice ?? (row.querySelector("select") as HTMLElement | null))?.scrollIntoView({
+      block: "center",
+      inline: "center",
+    });
+    (fundChoice ?? (row.querySelector("select") as HTMLElement | null))?.focus();
+  }, [focusAccountId, focusInstrumentId, accounts]);
 
   return (
         <div className="space-y-5">
@@ -245,7 +257,7 @@ export const SettingsFamilyTab: React.FC<{
                                       : Number(e.target.value);
                                 setErrMsg(null);
                                 try {
-                                  await onSetAccountLink(a.id, next);
+                                  await onSetAccountLink(a.id, next, "demat");
                                   setStatusMsg(
                                     next === null
                                       ? `Cleared the demat choice for ${a.institution} · ${a.external_id}.`
@@ -279,6 +291,85 @@ export const SettingsFamilyTab: React.FC<{
                               ))}
                               <option value="outside">A demat that isn&apos;t in Chavanni</option>
                             </select>
+                            {(a.folio_links ?? []).map((fl) => (
+                              <div key={fl.instrument_id} className="space-y-1">
+                                <div>
+                                  Fund folio for {fl.instrument_name}:{" "}
+                                  {fl.separate_units ? (
+                                    <span className="font-semibold">these are separate units</span>
+                                  ) : fl.settles_into_folio_account_id !== null &&
+                                    fl.settles_into_folio_label ? (
+                                    <>
+                                      <span className="font-semibold">
+                                        {fl.settles_into_folio_label}
+                                      </span>{" "}
+                                      (your choice)
+                                    </>
+                                  ) : (
+                                    <>not linked</>
+                                  )}
+                                </div>
+                                {fl.blocked && (
+                                  <div className="text-[11px] text-[var(--cv-warning)]">
+                                    Not used: {fl.blocked_reason ?? "the records contradict this choice."}
+                                  </div>
+                                )}
+                                <select
+                                  aria-label={`Fund folio for ${a.institution} ${a.external_id} ${fl.instrument_name}`}
+                                  data-folio-instrument-id={fl.instrument_id}
+                                  value={
+                                    fl.separate_units
+                                      ? "__separate__"
+                                      : fl.stored_folio_account_id !== null
+                                        ? String(fl.stored_folio_account_id)
+                                        : ""
+                                  }
+                                  onChange={async (e) => {
+                                    const raw = e.target.value;
+                                    setErrMsg(null);
+                                    try {
+                                      if (raw === "__separate__") {
+                                        await onSetAccountLink(
+                                          a.id,
+                                          null,
+                                          "separate",
+                                          fl.instrument_id
+                                        );
+                                        setStatusMsg(
+                                          `Marked the fund units in ${a.institution} · ${a.external_id} (${fl.instrument_name}) as separate.`
+                                        );
+                                      } else if (raw === "") {
+                                        await onSetAccountLink(a.id, null, "folio", fl.instrument_id);
+                                        setStatusMsg(
+                                          `Cleared the fund folio link for ${a.institution} · ${a.external_id} (${fl.instrument_name}).`
+                                        );
+                                      } else {
+                                        await onSetAccountLink(
+                                          a.id,
+                                          Number(raw),
+                                          "folio",
+                                          fl.instrument_id
+                                        );
+                                        setStatusMsg(
+                                          `Set the fund folio for ${a.institution} · ${a.external_id} (${fl.instrument_name}).`
+                                        );
+                                      }
+                                    } catch (err) {
+                                      setErrMsg(err instanceof Error ? err.message : "Failed to save the link");
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                                >
+                                  <option value="">Not linked</option>
+                                  {(fl.folio_choices ?? []).map((c) => (
+                                    <option key={c.account_id} value={c.account_id}>
+                                      {c.label}
+                                    </option>
+                                  ))}
+                                  <option value="__separate__">These are separate units</option>
+                                </select>
+                              </div>
+                            ))}
                           </div>
                         ) : (
                           <span className="text-[var(--cv-ink-muted)]">—</span>

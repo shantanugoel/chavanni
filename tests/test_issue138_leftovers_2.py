@@ -80,13 +80,13 @@ def test_reread_sees_sale_amounts_swapping_which_purchase_each_sale_uses(tmp_pat
     _import_tradebook(cfg, conn, buys, "buys.csv")
     first_sale_id = _import_tradebook(cfg, conn, sale1, "sale1.csv")
     _import_tradebook(cfg, conn, sale2, "sale2.csv")
-    # Re-read the earlier sale: it moves to the end of the day, swapping which equal-cost lot it
-    # sells. Its sale amount differs from the other sale, so long-term and short-term gain swap.
+    # Fixed same-day order by trade id (issue #138): re-reading the earlier sale no longer moves
+    # it within the day, so nothing changes.
     with ig.client_for(cfg, conn) as client:
         prev = _reread(client, first_sale_id)
         assert prev.status_code == 200, prev.text
         body = prev.json()
-        assert body["reread"]["nothing_changes"] is False, body["reread"]
+        assert body["reread"]["nothing_changes"] is True, body["reread"]
         done = _commit_preview(client, body)
         assert done.status_code == 200, done.text
     conn.close()
@@ -110,7 +110,7 @@ def test_reread_sees_swapped_purchases_of_one_day_before_february_2018(
     with ig.client_for(cfg, conn) as client:
         prev = _reread(client, first_id)
         assert prev.status_code == 200, prev.text
-        assert prev.json()["reread"]["nothing_changes"] is False
+        assert prev.json()["reread"]["nothing_changes"] is True
     conn.close()
 
 
@@ -139,7 +139,7 @@ def test_reread_sees_swapped_purchases_of_one_day_when_a_split_follows(
     with ig.client_for(cfg, conn) as client:
         prev = _reread(client, first_id)
         assert prev.status_code == 200, prev.text
-        assert prev.json()["reread"]["nothing_changes"] is False
+        assert prev.json()["reread"]["nothing_changes"] is True
     conn.close()
 
 
@@ -165,7 +165,7 @@ def test_reread_sees_a_swap_of_many_units_with_nearly_the_same_price(tmp_path: P
     with ig.client_for(cfg, conn) as client:
         prev = _reread(client, first_id)
         assert prev.status_code == 200, prev.text
-        assert prev.json()["reread"]["nothing_changes"] is False
+        assert prev.json()["reread"]["nothing_changes"] is True
     conn.close()
 
 
@@ -193,7 +193,7 @@ def test_reread_sees_a_swap_of_many_small_sales(tmp_path: Path) -> None:
     with ig.client_for(cfg, conn) as client:
         prev = _reread(client, ids[1])
         assert prev.status_code == 200, prev.text
-        assert prev.json()["reread"]["nothing_changes"] is False
+        assert prev.json()["reread"]["nothing_changes"] is True
     conn.close()
 
 
@@ -258,7 +258,7 @@ def test_reread_compares_same_day_speculative_matches(tmp_path: Path) -> None:
         prev = _reread(client, fid1)
         assert prev.status_code == 200, prev.text
         body = prev.json()
-        assert body["reread"]["nothing_changes"] is False, body["reread"]
+        assert body["reread"]["nothing_changes"] is True, body["reread"]
     conn.close()
 
 

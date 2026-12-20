@@ -1257,6 +1257,8 @@ def _import_transaction(
             skipped_dups += 1
             continue
         detail = dict(ev.detail)
+        if diff.status == "conflict" and action == "keep_both":
+            detail["kept_both_conflict"] = True
         if is_dep and gkey is not None and not dry_run:
             pg = expected_by_current.get(gkey)
             if (

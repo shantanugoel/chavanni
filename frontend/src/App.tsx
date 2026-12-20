@@ -131,18 +131,24 @@ const NAV_TABS: readonly NavTab[] = [
 
 type SettingsSubTab = "family" | "system" | "security" | "mcp";
 
-function settingsPathParts(hash: string): { tab: SettingsSubTab | null; account: number | null } {
-  if (typeof window === "undefined") return { tab: null, account: null };
+function settingsPathParts(hash: string): {
+  tab: SettingsSubTab | null;
+  account: number | null;
+  instrument: number | null;
+} {
+  if (typeof window === "undefined") return { tab: null, account: null, instrument: null };
   const search = new URLSearchParams(window.location.search);
   const hashQuery = hash.includes("?") ? new URLSearchParams(hash.split("?")[1]) : null;
   const tabParam = search.get("tab") ?? hashQuery?.get("tab");
   const account = search.get("account") ?? hashQuery?.get("account");
+  const instrument = search.get("instrument") ?? hashQuery?.get("instrument");
   return {
     tab:
       tabParam === "family" || tabParam === "system" || tabParam === "security" || tabParam === "mcp"
         ? tabParam
         : null,
     account: account && /^\d+$/.test(account) ? Number(account) : null,
+    instrument: instrument && /^\d+$/.test(instrument) ? Number(instrument) : null,
   };
 }
 
@@ -196,6 +202,9 @@ export const App: React.FC = () => {
   );
   const [settingsAccountRequest, setSettingsAccountRequest] = useState<number | null>(
     () => settingsPathParts(typeof window === "undefined" ? "" : window.location.hash).account
+  );
+  const [settingsInstrumentRequest, setSettingsInstrumentRequest] = useState<number | null>(
+    () => settingsPathParts(typeof window === "undefined" ? "" : window.location.hash).instrument
   );
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
@@ -355,6 +364,7 @@ export const App: React.FC = () => {
         const parts = settingsPathParts(hash);
         setSettingsSubTabRequest(parts.tab);
         setSettingsAccountRequest(parts.account);
+        setSettingsInstrumentRequest(parts.instrument);
       }
       setHashPanTick((n) => n + 1);
     };
@@ -528,8 +538,13 @@ export const App: React.FC = () => {
       }
       const account = params.get("account");
       setSettingsAccountRequest(account && /^\d+$/.test(account) ? Number(account) : null);
+      const fundInstrument = params.get("instrument");
+      setSettingsInstrumentRequest(
+        fundInstrument && /^\d+$/.test(fundInstrument) ? Number(fundInstrument) : null
+      );
     } else {
       setSettingsAccountRequest(null);
+      setSettingsInstrumentRequest(null);
     }
     if (target === "holdings" || target === "tax") {
       const inst = params.get("instrument");
@@ -1175,6 +1190,7 @@ export const App: React.FC = () => {
               dataMode={dataMode}
               initialSubTab={settingsSubTabRequest ?? undefined}
               initialAccountId={settingsAccountRequest}
+              initialInstrumentId={settingsInstrumentRequest}
               onUpdatePreferences={async (prefs, confirmBackupSecondDir = false) => {
                 const res = await apiJson<PreferencesUpdateResponse>("/api/settings/preferences", {
                   method: "PATCH",
@@ -1220,11 +1236,15 @@ export const App: React.FC = () => {
                 });
                 await refreshData();
               }}
-              onSetAccountLink={async (accountId, holdsInAccountId) => {
+              onSetAccountLink={async (accountId, holdsInAccountId, targetKind, instrumentId) => {
                 await apiJson(`/api/settings/accounts/${accountId}/link`, {
                   method: "PUT",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ holds_in_account_id: holdsInAccountId }),
+                  body: JSON.stringify({
+                    holds_in_account_id: holdsInAccountId,
+                    ...(targetKind ? { target_kind: targetKind } : {}),
+                    ...(instrumentId != null ? { instrument_id: instrumentId } : {}),
+                  }),
                 });
                 await refreshData();
               }}

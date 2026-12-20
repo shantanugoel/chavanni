@@ -915,7 +915,7 @@ def test_nb2_no_cdsl_multi_account_same_day_buys_follow_main_order(env) -> None:
     )
     expected_by_order = [
         {"ZERODHA-AB1234": [Decimal("1000"), Decimal("1100")], "ZERODHA-CD5678": [Decimal("1000")]},
-        {"ZERODHA-AB1234": [Decimal("1100"), Decimal("1000")], "ZERODHA-CD5678": [Decimal("1000")]},
+        {"ZERODHA-AB1234": [Decimal("1000"), Decimal("1100")], "ZERODHA-CD5678": [Decimal("1000")]},
     ]
     for order_idx, files in enumerate(
         [

@@ -1675,7 +1675,7 @@ def test_api_cost_edit_uses_full_source_row_for_partial_match(env) -> None:
 
 
 
-def test_same_day_buys_keep_main_fifo_without_depository_files(env) -> None:
+def test_same_day_buys_use_fixed_content_order_without_depository_files(env) -> None:
     _, conn = env
     raw = (
         b"account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
@@ -1684,11 +1684,13 @@ def test_same_day_buys_keep_main_fifo_without_depository_files(env) -> None:
         b"Z1,ABCDE1234F,equity,INE002A01018,RELIANCE,Reliance Industries,SELL,2025-05-10,5,1200,6000,0\n"
     )
     do_import(env, raw, "single.csv", pan=PAN)
+    # Issue #138 fixes same-day order by content: the lower price (₹1000) comes first, so the
+    # sale takes 4 @ 1000 + 1 @ 1100 = 5100 and leaves 5 @ 1100 = 5500.
     h = holding(conn, REL)
-    assert h is not None and h.cost_basis == Decimal("5100.00")
+    assert h is not None and h.cost_basis == Decimal("5500.00")
     rep = realized(conn, fy="2025-26")
-    assert rep.stcg_111a_gain == Decimal("500.00")
-    assert rep.estimated_stcg_111a_tax == Decimal("100.00")
+    assert rep.stcg_111a_gain == Decimal("900.00")
+    assert rep.estimated_stcg_111a_tax == Decimal("180.00")
 
 
 def test_same_day_buys_keep_main_fifo_for_same_second_trade_ids(env) -> None:

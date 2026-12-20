@@ -90,7 +90,7 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "superseded_by",
         "created_at",
     ),
-    "account_links.csv": ("account_id", "holds_in_account_id", "created_at"),
+    "account_links.csv": ("id", "account_id", "target_kind", "instrument_id", "holds_in_account_id", "created_at"),
     "instruments.csv": (
         "id",
         "kind",

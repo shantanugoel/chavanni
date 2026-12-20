@@ -367,6 +367,7 @@ def _compute_income(
         rule_section: str | None = None
         rule_status: str | None = None
         rule_ids: tuple[str, ...] = ()
+        event_reasons: list[QualityReason] = []  # only EPF interest has any
 
         if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
             # See docs/tax-rules.md#dividends-and-interest
@@ -455,7 +456,6 @@ def _compute_income(
             event_split = (
                 epf_state.epf_interest_splits.get(ev.id) if epf_state is not None else None
             )
-            event_reasons: list[QualityReason] = []
             epf_pre_2021 = ev.trade_date < date(2021, 4, 1)
             if epf_pre_2021:
                 rule_ids = ("epf_interest_pre_2021_exempt",)
@@ -549,8 +549,6 @@ def _compute_income(
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["int_gross"] += amt
 
-        if inst.kind != "epf":
-            event_reasons = []
         event_quality = (
             exact_quality(note="This income entry has all its inputs.")
             if not event_reasons

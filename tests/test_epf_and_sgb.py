@@ -767,3 +767,14 @@ def test_sgb_from_import_gets_issue_details_and_unknown_isin_can_be_entered(tmp_
         )
         assert still["sgb_details"]["issue_date"] == "2024-01-01"
     conn.close()
+
+
+def test_a_dividend_recorded_on_an_epf_account_does_not_break_the_reports(tmp_path: Path) -> None:
+    """Editing an EPF interest row into a dividend made Overview answer with an error."""
+    cfg, conn = _setup(tmp_path)
+    acc, inst = _epf_account(conn)
+    _event(conn, acc, inst, "DIVIDEND", "2026-05-31", "1000", {}, "div")
+    report = compute_income(load_ledger(conn), "2026-27", pan=PAN)
+    assert [e.amount for e in report.events] == [Decimal("1000")]
+    with _client(cfg, conn) as client:
+        assert client.get("/api/overview").status_code == 200
