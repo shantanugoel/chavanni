@@ -25,6 +25,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
+from chavanni.core.ledger.disclosure_rows import isin_security_kind
 from chavanni.core.ledger.quality import is_bonus_credit, normalize_demat_id
 from chavanni.core.ledger.settlement import classify_narration
 
@@ -94,7 +95,15 @@ def _dec(val: object) -> Decimal | None:
     return dec if dec.is_finite() else None
 
 
+_BOND_NAME_RE = re.compile(
+    r"\b(?:bond|bonds|debenture|debentures|ncd|ncds|tax\s*-?\s*free|g\s*-?\s*sec|treasury|sdl|t\s*-?\s*bill)\b",
+    re.IGNORECASE,
+)
+
+
 def _infer_kind(isin: str, name: str) -> tuple[str, str | None]:
+    from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
+
     up = name.upper()
     if isin.startswith("IN0020") or "SGB" in up or "SOVEREIGN GOLD" in up:
         return "sgb", "NSE"
@@ -102,6 +111,11 @@ def _infer_kind(isin: str, name: str) -> tuple[str, str | None]:
         return "etf", "NSE"
     if isin.startswith("INF"):
         return "mutual_fund", "AMFI"
+    # The ISIN says what the security is; a name with a bond word in it doesn't make a share a bond.
+    if isin_security_kind(isin) in ("share", "trust") or listed_fmv_for_isin(isin) is not None:
+        return "equity", "NSE"
+    if _BOND_NAME_RE.search(name or ""):
+        return "custom", None
     return "equity", "NSE"
 
 

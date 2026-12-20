@@ -4193,6 +4193,11 @@ export interface components {
              * @description None when a depository statement shows a market sale but no price.
              */
             sale_consideration: string | null;
+            /**
+             * Gain
+             * @description Gain when both cost and sale amount are known (a custom asset sale left out for tax).
+             */
+            gain?: string | null;
             /** Transfer Expenses */
             transfer_expenses: string;
             /** Stt */
@@ -4208,7 +4213,7 @@ export interface components {
             tax_rate_pct?: string | null;
             /**
              * Status
-             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | needs_sgb_details_and_cost
+             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | needs_sgb_details_and_cost | nps_tax_unsupported | work_this_out_by_hand
              */
             status: string;
             /**

@@ -133,6 +133,7 @@ _WHAT_TO_ENTER = {
     ),
     "needs_fmv_2018": "Enter the 31-Jan-2018 value for this holding in Holdings.",
     "nps_tax_unsupported": "NPS tax is not supported by Chavanni; work this entry out by hand.",
+    "work_this_out_by_hand": "Work this sale out by hand; the app has no tax rule for custom assets or bonds.",
 }
 
 _STATUS_LABELS = {
@@ -145,6 +146,7 @@ _STATUS_LABELS = {
     "needs_sgb_details": "Needs SGB details",
     "needs_sgb_details_and_cost": "Needs cost and SGB details",
     "nps_tax_unsupported": "NPS tax not supported",
+    "work_this_out_by_hand": "Work this out by hand",
 }
 
 
@@ -473,12 +475,20 @@ def _rule_ids_gains(
     include_incomplete: bool = False,
     include_speculative: bool = False,
     include_tax_rules: bool = False,
+    include_work_by_hand: bool = False,
 ) -> list[str]:
     ids: list[str] = []
     for row in rows:
         ids.extend(row.rule_ids)
     if include_incomplete:
         for row in gains.incomplete_rows:
+            if (
+                not include_work_by_hand
+                and "custom_asset_tax_by_hand" in row.rule_ids
+            ):
+                # A custom asset sale is left out of every total, so its by-hand rule is not a
+                # rule behind a section total's counted figure (Review B note).
+                continue
             ids.extend(row.rule_ids)
     if include_speculative:
         for row in gains.speculative_rows:
@@ -514,6 +524,7 @@ def _all_used_rule_ids(gains: GainsReport, income: IncomeReport) -> list[str]:
                 include_incomplete=True,
                 include_speculative=True,
                 include_tax_rules=True,
+                include_work_by_hand=True,
             ),
             *_rule_ids_income(income, include_notes=True),
             *income.dividend_period_rule_ids,
@@ -1416,7 +1427,7 @@ def _build_sales_left_out_csv(gains: GainsReport, complete: bool, missing_count:
                 _money(r.transfer_expenses),
                 _money(r.stt),
                 _money(r.actual_cost),
-                "unknown",
+                _money(getattr(r, "gain", None)),
                 _date(r.acq_date),
                 _text(r.term or "unknown"),
                 _text(r.section or "unknown"),

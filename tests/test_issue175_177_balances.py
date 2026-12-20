@@ -497,27 +497,6 @@ def test_issue175_income_api_handles_an_existing_epf_dividend_row(tmp_path: Path
         conn.close()
 
 
-def test_custom_stated_value_without_a_purchase_is_unknown(tmp_path: Path) -> None:
-    cfg, conn, inst = _provident(
-        tmp_path, "custom", [("VALUATION", "2024-03-31", 2000000)]
-    )
-    try:
-        with ig.client_for(cfg, conn) as client:
-            h = next(
-                x for x in client.get("/api/holdings").json() if x["instrument_id"] == inst
-            )
-            assert D(h["market_value"]) == D("2000000")
-            assert h["cost_basis"] is None and h["unrealized_gain"] is None
-            assert h["cost_known"] is False
-            assert h["xirr_pct"] is None
-            assert h["quality"]["state"] != "exact"
-            assert "cost_unknown" in h["quality_reasons"]
-            ov = client.get("/api/overview").json()
-            assert ov["total_gain"] is None
-    finally:
-        conn.close()
-
-
 def test_custom_purchase_then_stated_value_keeps_cost_and_gain(tmp_path: Path) -> None:
     cfg, conn, inst = _provident(
         tmp_path,

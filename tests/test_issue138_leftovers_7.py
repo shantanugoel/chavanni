@@ -1279,18 +1279,23 @@ def test_cashflow_keeps_the_cost_entered_on_an_own_transfer_of_undated_units(wor
 
 @pytest.mark.parametrize(
     ("kind", "isin", "opening", "interest", "pct"),
-    [("ppf", "PPF0001", "850000", "60350", "7.1"), ("custom", "GOLD0001", "100000", "5000", "5.0")],
+    [("ppf", "PPF0001", "850000", "60350", "7.1"), ("custom", "GOLD0001", "100000", "5000", None)],
 )
 def test_twr_counts_the_opening_balance_of_an_asset_without_a_price(
-    world: World, kind: str, isin: str, opening: str, interest: str, pct: str
+    world: World, kind: str, isin: str, opening: str, interest: str, pct: str | None
 ) -> None:
-    # One year from the opening balance to the interest: 60,350 / 850,000 = 7.1 %.
+    # One year from the PPF opening balance to the interest: 60,350 / 850,000 = 7.1 %.
+    # A custom asset is counted in units now, and with no price at all its value (and TWR)
+    # is unknown, never the cost in the opening balance.
     inst = world.instrument(kind, "Balance", isin)
     known = {"cost_known": True, "acquired_known": True}
     world.event(world.acc_a, inst, "OPENING_LOT", "2025-04-01", opening, opening, detail=known)
     world.event(world.acc_a, inst, "INTEREST", "2026-04-01", interest, interest)
     ledger = load_ledger(world.conn, as_of=date(2026, 4, 1))
     res = twr_and_series(ledger, date(2025, 4, 1), date(2026, 4, 1))
+    if pct is None:
+        assert res.twr_pct is None
+        return
     assert res.twr_pct is not None
     assert round(res.twr_pct, 1) == D(pct)
 

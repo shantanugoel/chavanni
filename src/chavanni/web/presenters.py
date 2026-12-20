@@ -18,6 +18,7 @@ from chavanni.core.config import Config
 from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
     fy_bounds,
+    latest_price,
     open_lot_tax_context,
     provident_valuation_note,
     scheme_class_on,
@@ -488,6 +489,19 @@ def _lot_figures(
 
     An unknown cost shows no cost or gain, an unknown date no purchase date or term: never a guess.
     """
+    inst_lot = ledger.instruments.get(lot.instrument_id)
+    if inst_lot is not None and inst_lot.kind == "custom":
+        pt = latest_price(
+            ledger,
+            lot.instrument_id,
+            ledger.as_of,
+            max_step_back_days=None,
+            pan=lot.owner_pan,
+            account_id=lot.account_id,
+        )
+        price = pt.price if pt is not None else None
+        price_date = pt.as_of if pt is not None else None
+        price_source = pt.source if pt is not None else None
     mv = (lot.remaining_units * price) if price is not None else None
     decision, rule_note, cls = open_lot_tax_context(
         ledger, lot, price=price, scheme_basis=scheme_basis

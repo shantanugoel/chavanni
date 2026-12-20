@@ -31,8 +31,11 @@ from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
     check_event_decimal_bounds,
+    custom_valuation_price,
     parse_event_date,
     parse_event_decimal,
+    validate_custom_amount_present,
+    validate_custom_event,
     validate_epf_amounts,
     validate_epf_opening_balance,
     validate_event_values,
@@ -148,6 +151,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
             account=row.get("account") or "",
             inst_kind=kind,
             institution=row.get("institution") or "",
+            inst_isin=(row.get("isin") or "").strip().upper() or None,
         )
 
     group_pans: dict[tuple[str, str, str], list[tuple[int, str | None]]] = defaultdict(list)
@@ -293,6 +297,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 account=row.get("account") or "",
                 inst_kind=inst_kind,
                 institution=row.get("institution") or "",
+                inst_isin=(row.get("isin") or "").strip().upper() or None,
             )
         acc_key = f"{account_key(acc_kind, institution, ext_acc)}@{pan or ''}"
 
@@ -325,12 +330,39 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 metadata=dict(nps_details),
             )
 
+        if ev_type == "VALUATION" and inst_kind not in ("custom", "epf", "ppf"):
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: a VALUATION is only for EPF, PPF and custom assets."
+            )
         try:
             t_date = parse_event_date(row.get("trade_date", ""))
             qty_raw = row.get("quantity", "").strip()
-            if not qty_raw and ev_type in QUANTITY_REQUIRED_EVENT_TYPES:
+            if inst_kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
+                validate_custom_event(
+                    event_type=ev_type, instrument_kind=inst_kind, quantity=Decimal("0")
+                )
+            if not qty_raw and (
+                ev_type in QUANTITY_REQUIRED_EVENT_TYPES
+                or (inst_kind == "custom" and ev_type == "VALUATION")
+            ):
+                if inst_kind == "custom":
+                    if ev_type == "VALUATION":
+                        raise ValueError(
+                            "Enter the number of units this stated value is for. A custom asset is "
+                            "counted in units; for a one-off asset such as a plot, enter 1."
+                        )
+                    raise ValueError(
+                        "Enter the number of units for this custom asset. For a one-off asset such "
+                        "as a plot, enter 1."
+                    )
                 raise ValueError("Fill in the quantity: it is missing or blank.")
             qty = parse_event_decimal("quantity", qty_raw or "0")
+            if inst_kind == "custom":
+                validate_custom_amount_present(
+                    event_type=ev_type,
+                    instrument_kind=inst_kind,
+                    amount_text=row.get("amount", ""),
+                )
             nps_transfer_like = inst_kind == "nps" and ev_type in ("TRANSFER_OUT", "TRANSFER_IN")
             nps_charge_row = bool(
                 inst_kind == "nps"
@@ -364,6 +396,15 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                         ) from exc
                     amount = check_event_decimal_bounds("amount", amount)
                 fees = parse_event_decimal("fees", row.get("fees", "").strip() or "0")
+            if inst_kind == "custom":
+                validate_custom_event(
+                    event_type=ev_type,
+                    instrument_kind=inst_kind,
+                    quantity=qty,
+                    amount=amount,
+                )
+                if ev_type == "VALUATION":
+                    price = custom_valuation_price(amount, qty)
             validate_event_values(
                 ev_type,
                 qty,
@@ -441,6 +482,22 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                             if low not in ("true", "false"):
                                 raise ValueError(f"{optional_key} must be true or false.")
                             detail[optional_key] = low == "true"
+                if (
+                    inst_kind == "custom"
+                    and amount == 0
+                    and ev_type
+                    in (
+                        "BUY",
+                        "OPENING_LOT",
+                        "SWITCH_IN",
+                        "DIVIDEND_REINVEST",
+                        "SGB_ISSUE",
+                        "RSU_VEST",
+                        "SEGREGATION",
+                    )
+                    and "cost_known" not in detail
+                ):
+                    detail["cost_known"] = True
         except ValueError as exc:
             raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
 
