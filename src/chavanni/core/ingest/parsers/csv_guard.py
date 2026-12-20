@@ -6,11 +6,10 @@ import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 
-from chavanni.core.ingest.file_guidance import COLUMN_WORDS
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.status_columns import unicode_words
 
-_CSV_FIX_HELP = (
+CSV_FIX_HELP = (
     "Open the file in Excel or LibreOffice, check that line, and save it as CSV or XLSX."
 )
 _EXCEL_TEXT_RE = re.compile(r'^="((?:[^"]|"")*)"$', re.DOTALL)
@@ -58,7 +57,7 @@ def _parse_csv(text: str, delimiter: str, label: str) -> list[CsvRecord]:
 
     def stray(cell_line: int) -> IngestionError:
         return IngestionError(
-            f"{label} line {cell_line}: a stray quotation mark in a cell. {_CSV_FIX_HELP}"
+            f"{label} line {cell_line}: a stray quotation mark in a cell. {CSV_FIX_HELP}"
         )
 
     while index < size:
@@ -89,7 +88,7 @@ def _parse_csv(text: str, delimiter: str, label: str) -> list[CsvRecord]:
                             break
                         raise IngestionError(
                             f"{label} line {line}: text after a closing quotation mark. "
-                            f"{_CSV_FIX_HELP}"
+                            f"{CSV_FIX_HELP}"
                         )
                     if ch == "\n":
                         buf.append("\n")
@@ -101,7 +100,7 @@ def _parse_csv(text: str, delimiter: str, label: str) -> list[CsvRecord]:
                 if not closed:
                     raise IngestionError(
                         f"{label} line {quote_line}: the quotation mark is not closed. "
-                        f"{_CSV_FIX_HELP}"
+                        f"{CSV_FIX_HELP}"
                     )
                 cell = "".join(buf)
                 unwrapped = _unwrap_excel_text(cell)
@@ -137,7 +136,7 @@ def _parse_csv(text: str, delimiter: str, label: str) -> list[CsvRecord]:
                     if unwrapped is None:
                         raise IngestionError(
                             f"{label} line {cell_line}: the quotation mark is not closed. "
-                            f"{_CSV_FIX_HELP}"
+                            f"{CSV_FIX_HELP}"
                         )
                     cell = unwrapped
                 cells.append(cell)
@@ -349,21 +348,21 @@ def validate_unquoted_quotes(
                 where = f" in column {idx + 1}"
             raise IngestionError(
                 f"{label} {row_word} {line}: a stray quotation mark in a cell{where}. "
-                f"{_CSV_FIX_HELP}"
+                f"{CSV_FIX_HELP}"
             )
 
 
 def _heading_multiline_bad_offset(cell: str, delimiter: str) -> int | None:
+    """The first wrapped line of a heading that holds data (a date, number, PAN or ISIN)."""
     text = cell.replace("\r\n", "\n").replace("\r", "\n")
     for offset, line in enumerate(text.split("\n")):
-        if not line.strip():
-            continue
-        for part in line.split(delimiter):
-            part = part.strip()
-            if not part:
-                continue
-            tokens = unicode_words(part)
-            if tokens and not all(token in COLUMN_WORDS for token in tokens):
+        for part in (piece.strip() for piece in line.split(delimiter)):
+            if part and (
+                _looks_like_date(part)
+                or _looks_like_number(part)
+                or _PAN_RE.fullmatch(part)
+                or _ISIN_RE.fullmatch(part)
+            ):
                 return offset
     return None
 
@@ -389,33 +388,32 @@ def validate_csv_rows(
             where = f" in column {heading!r}" if heading else f" in column {idx + 1}"
             raise IngestionError(
                 f"{label} {row_word} {heading_line}: a stray quotation mark in a cell{where}. "
-                f"{_CSV_FIX_HELP}"
+                f"{CSV_FIX_HELP}"
             )
         for cell in heading_texts:
             if "\n" in cell or "\r" in cell:
-                # A heading may wrap onto two heading-word lines ("Trade\nDate"); a data row
-                # swallowed into the heading is refused. Escaped quotes in a quoted heading are
-                # fine.
+                # A heading may wrap ("Net\nAmount", "Amount\n(Rs.)"); a data row swallowed into
+                # the heading is refused. Escaped quotes in a quoted heading are fine.
                 bad_offset = _heading_multiline_bad_offset(cell, delimiter)
                 if bad_offset is not None:
                     found_line = heading_line + bad_offset
                     raise IngestionError(
                         f"{label} {row_word} {found_line}: a quoted cell spans lines and looks "
-                        f"like it contains more rows of this table. {_CSV_FIX_HELP}"
+                        f"like it contains more rows of this table. {CSV_FIX_HELP}"
                     )
                 offsets = _row_like_line_offsets(cell, heading_cells, delimiter)
                 if offsets:
                     found_line = heading_line + offsets[0]
                     raise IngestionError(
                         f"{label} {row_word} {found_line}: a quoted cell spans lines and looks "
-                        f"like it contains more rows of this table. {_CSV_FIX_HELP}"
+                        f"like it contains more rows of this table. {CSV_FIX_HELP}"
                     )
             offsets = _row_like_line_offsets(cell, heading_cells, delimiter)
             if offsets:
                 found_line = heading_line + offsets[0]
                 raise IngestionError(
                     f"{label} {row_word} {found_line}: a quoted cell spans lines and looks like "
-                    f"it contains more rows of this table. {_CSV_FIX_HELP}"
+                    f"it contains more rows of this table. {CSV_FIX_HELP}"
                 )
     for row in rows:
         line, raw_cells, quote_cells = _row_parts(row)
@@ -423,7 +421,7 @@ def validate_csv_rows(
         if width > 0 and any(cell.strip() for cell in texts[width:]):
             raise IngestionError(
                 f"{label} {row_word} {line}: this row has more filled cells than the heading row. "
-                f"{_CSV_FIX_HELP}"
+                f"{CSV_FIX_HELP}"
             )
         if strict_columns is None:
             strict_set = set(range(max(width, len(texts))))
@@ -439,7 +437,7 @@ def validate_csv_rows(
                 where = f" in column {idx + 1}"
             raise IngestionError(
                 f"{label} {row_word} {line}: a stray quotation mark in a cell{where}. "
-                f"{_CSV_FIX_HELP}"
+                f"{CSV_FIX_HELP}"
             )
         if (
             width > 0
@@ -448,7 +446,7 @@ def validate_csv_rows(
         ):
             raise IngestionError(
                 f"{label} {row_word} {line}: this row has fewer cells than the heading row. "
-                f"{_CSV_FIX_HELP}"
+                f"{CSV_FIX_HELP}"
             )
         for cell in texts:
             offsets = _row_like_line_offsets(cell, heading_cells, delimiter)
@@ -456,11 +454,12 @@ def validate_csv_rows(
                 found_line = line + offsets[0]
                 raise IngestionError(
                     f"{label} {row_word} {found_line}: a quoted cell spans lines and looks like "
-                    f"it contains more rows of this table. {_CSV_FIX_HELP}"
+                    f"it contains more rows of this table. {CSV_FIX_HELP}"
                 )
 
 
 __all__ = [
+    "CSV_FIX_HELP",
     "CsvRecord",
     "cell_has_row_like_lines",
     "heading_column_is_strict",

@@ -482,3 +482,100 @@ def test_saved_use_answer_for_closed_word_is_asked_again(tmp_path) -> None:
     assert any("Rejected" in m for m in plan2["missing"])
     assert not plan2["can_preview"]
     conn.close()
+
+
+WRAPPED_HEADINGS = [
+    "Net\nAmount", "Transaction\nType", "Total\nCharges", "Brokerage\n(Rs)", "STT\n(Rs)",
+    "Amount\n(Rs.)", "Price\n(INR)", "Company\nName", "Buy/Sell\nIndicator", "Remarks\n(optional)",
+    "Contract\nNote No.", "Charges\n(STT, GST, stamp duty)",
+]
+
+
+@pytest.mark.parametrize("wrapped", WRAPPED_HEADINGS)
+def test_any_wrapped_heading_is_read(wrapped: str) -> None:
+    heading = ",".join([*GENERIC_HEADING.split(",")[:-1], f'"{wrapped}"'])
+    table = mapped_columns.load_table(_generic_file(heading=heading), "g.csv")
+    assert table.columns[-1] == wrapped.replace("\n", " ")
+    assert len(table.rows) == 3
+
+    rows = [_zerodha_row(symbol) + ",x" for symbol in ("DAYA", "DAYB")]
+    text = "\n".join([f'{ZERODHA_HEADING},"{wrapped}"', *rows]) + "\n"
+    parsed = parse_zerodha_tradebook(text.encode(), is_xlsx=False, filename="t.csv")
+    assert len(parsed.events) == 2
+
+
+@pytest.mark.parametrize(
+    "swallowed", ["2026-04-02,INE002A01018,Bbb,buy,2", "Broker,ABCDE1234F", "Bbb,1,200"]
+)
+def test_heading_that_swallowed_a_row_is_refused(swallowed: str) -> None:
+    heading = ",".join([*GENERIC_HEADING.split(",")[:-1], f'"Remarks\n{swallowed}"'])
+    with pytest.raises(IngestionError, match="more rows of this table"):
+        mapped_columns.load_table(_generic_file(heading=heading), "g.csv")
+
+
+def test_chavanni_quote_in_a_name_that_identifies_the_holding_is_refused() -> None:
+    from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
+
+    good = _chavanni_row(isin="", ticker="", name="Unlisted Ccc Pvt Ltd")
+    bad = _chavanni_row(isin="", ticker="", name='Unlisted Ccc" Pvt Ltd', event_type="SELL")
+    with pytest.raises(IngestionError, match=r"line 3: a stray quotation mark.*'name'"):
+        parse_chavanni_csv(f"{CH_HEAD}\n{good}\n{bad}\n".encode())
+
+
+@pytest.mark.parametrize(
+    "line",
+    ['Client ID,AB123"4', 'Client ID,AB"1234', 'Client ID,A"B1234', 'Client" ID,AB1234', 'Client ID: AB12"34'],
+)
+def test_zerodha_quote_in_the_client_id_line_is_refused(line: str) -> None:
+    raw = (line + "\nTradebook for made-up data\n\n").encode() + _zerodha_file()
+    with pytest.raises(IngestionError, match="line 1: a stray quotation mark in the client ID"):
+        parse_zerodha_tradebook(raw, is_xlsx=False, filename="tradebook-AB1234-EQ.csv")
+
+
+def _facts(parsed) -> list[tuple[str, ...]]:
+    return sorted(
+        tuple(str(v) for v in (
+            ev.account_key, ev.instrument_key, ev.event_type, ev.trade_date, ev.quantity, ev.price, ev.amount
+        ))
+        for ev in parsed.events
+    )
+
+
+def _quote_bases() -> list[tuple[str, str]]:
+    ccc = {"isin": "", "ticker": "", "name": "Unlisted Ccc Pvt Ltd"}
+    return [
+        (
+            "chavanni",
+            "\n".join([
+                CH_HEAD + ",notes",
+                _chavanni_row() + ",a note",
+                _chavanni_row(**ccc) + ',"two, parts"',
+                _chavanni_row(**ccc, event_type="SELL", trade_date="2025-01-15", quantity="4", amount="400") + ",",
+            ]) + "\n",
+        ),
+        (
+            "zerodha",
+            "Client ID,AB1234\nTradebook for made-up data\n\n"
+            + _zerodha_file("", Z_FOOTERS[2], heading=ZERODHA_HEADING.replace("trade_type", '"trade\ntype"')).decode(),
+        ),
+    ]
+
+
+@pytest.mark.parametrize(("kind", "text"), _quote_bases())
+def test_one_quote_added_or_removed_never_changes_a_trade_silently(kind: str, text: str) -> None:
+    from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
+
+    def read(raw: str):
+        if kind == "chavanni":
+            return parse_chavanni_csv(raw.encode())
+        return parse_zerodha_tradebook(raw.encode(), is_xlsx=False, filename="t.csv")
+
+    want = _facts(read(text))
+    variants = [text[:i] + '"' + text[i:] for i in range(len(text) + 1)]
+    variants += [text[:i] + text[i + 1:] for i, char in enumerate(text) if char == '"']
+    for variant in variants:
+        try:
+            parsed = read(variant)
+        except IngestionError:
+            continue
+        assert _facts(parsed) == want or parsed.warnings, variant

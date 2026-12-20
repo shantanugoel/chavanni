@@ -28,6 +28,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.csv_guard import (
+    CSV_FIX_HELP,
     normalize_heading_cells,
     read_csv_strict,
     validate_csv_rows,
@@ -126,6 +127,10 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)
     nps_transfers: list[tuple[int, int, str | None]] = []
 
+    name_columns = {idx for idx, name in enumerate(fieldnames) if name == "name"}
+    quoted_name_rows = {
+        record.line for record in data_records if name_columns.intersection(record.unquoted_quotes)
+    }
     parsed_rows: list[tuple[int, dict[str, str]]] = []
     for record in data_records:
         row_num = record.line
@@ -234,6 +239,12 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         name = row.get("name") or ticker or isin or row.get("scheme_code", "").upper() or ""
         if not name:
             raise IngestionError(f"Chavanni CSV line {row_num}: missing instrument name, ticker, and isin.")
+        if row_num in quoted_name_rows and not isin and not ticker:
+            # The name alone says which holding this is, so a stray mark would make a second one.
+            raise IngestionError(
+                f"Chavanni CSV line {row_num}: a stray quotation mark in a cell in column 'name'. "
+                f"{CSV_FIX_HELP}"
+            )
 
         if row_num in nps_conflict_rows:
             conflict_pran, _conflict_pan = nps_conflict_rows[row_num]
