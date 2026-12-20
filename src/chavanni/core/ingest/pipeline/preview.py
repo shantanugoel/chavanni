@@ -670,35 +670,6 @@ def preview_statement(
                 return row
         return None
 
-    def _conflict_row_key(event_id: int) -> tuple[object, ...]:
-        row = conn.execute(
-            "SELECT event_type, trade_date, settle_date, quantity, price, amount, fees, currency "
-            "FROM ledger_events WHERE id = ?",
-            (int(event_id),),
-        ).fetchone()
-        if row is None:
-            return ("missing", int(event_id))
-
-        def dec(value: object) -> str:
-            try:
-                return format(Decimal(str(value)).normalize(), "f")
-            except Exception:  # noqa: BLE001
-                return str(value)
-
-        return (
-            str(row["event_type"]),
-            str(row["trade_date"]),
-            str(row["settle_date"] or ""),
-            dec(row["quantity"]),
-            dec(row["price"]),
-            dec(row["amount"]),
-            dec(row["fees"]),
-            str(row["currency"]),
-        )
-
-    def _expanded_conflict_rows(row_idx: int, ev: ParsedEvent, own_rows, other_rows):
-        return own_rows, other_rows
-
     # Ordinary duplicates (including a row of the same file under the old ISIN) are matched
     # before a linked-ISIN duplicate, so one held row is claimed by at most one file row.
     for ev in parsed.events:
