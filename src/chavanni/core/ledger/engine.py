@@ -7252,9 +7252,11 @@ def _replay_core(
             open_lots.extend(lots)
 
     if any(book.added for book in sale_books):
+        # A trial sale replays one share with the moves found for the whole ledger (issue #202).
         moves = {
             out_id: (in_id, events_by_id[in_id].account_id)
             for out_id, in_id in (matches.out_to_in if carry_moves else {}).items()
+            if in_id in events_by_id
         }
         _mark_sale_books(
             sale_books, book_matches, books_by_person, companies, closed_matches, moves

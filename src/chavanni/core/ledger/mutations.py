@@ -1201,6 +1201,13 @@ def edit_event(
     _require_positive_quantity(ev_type, qty_d)
 
     is_statement_opening = stored_event_type == "OPENING_LOT" and is_opening_balance(old_detail)
+    if is_statement_opening and type_changed:
+        # The row holds the statement's whole balance and adds only the units no other record
+        # explains. Any other type would count the whole balance on top of them (issue #201).
+        raise ValueError(
+            "This is a balance from a statement, so its type can't be changed. Enter the cost and "
+            "purchase date here, or delete it and add the purchase yourself."
+        )
     display_added: Decimal | None = None
     if is_statement_opening:
         shown_ledger = load_ledger(conn, instrument_ids=[int(row["instrument_id"])])

@@ -19,4 +19,4 @@ def without_noise(value: Decimal) -> Decimal:
 
 
 def to_paisa(value: Decimal) -> Decimal:
-    return without_noise(value).quantize(PAISE, rounding=ROUND_HALF_UP)
+    return without_noise(value).quantize(PAISE, rounding=ROUND_HALF_UP, context=_CONTEXT)

@@ -83,12 +83,17 @@ const EDIT_EVENT_TYPES = [
   "RSU_VEST",
 ];
 
-/** Event types the edit form offers for one asset kind; keeps the row's current type visible. */
+/**
+ * Event types the edit form offers for one asset kind; keeps the row's current type visible. A
+ * statement's opening balance keeps its type: it adds only the units no other record explains.
+ */
 export function editEventTypesForKind(
   kind: string | null | undefined,
   current: string,
-  baseTypes: readonly string[] = EDIT_EVENT_TYPES
+  baseTypes: readonly string[] = EDIT_EVENT_TYPES,
+  statementBalance = false
 ): string[] {
+  if (statementBalance) return ["OPENING_LOT"];
   const k = (kind ?? "").toLowerCase();
   const usesValuation = ["epf", "ppf", "custom"].includes(k);
   const cash = ["epf", "ppf", "custom"].includes(k);

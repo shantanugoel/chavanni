@@ -115,7 +115,12 @@ export const HoldingsEventEditForm: React.FC<{
                     onChange={(e) => setEditDraft({ ...editDraft, event_type: e.target.value })}
                     className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
                   >
-                    {editEventTypesForKind(editingEv.instrument_kind, editDraft.event_type, EDIT_EVENT_TYPES).map((t) => (
+                    {editEventTypesForKind(
+                      editingEv.instrument_kind,
+                      editDraft.event_type,
+                      EDIT_EVENT_TYPES,
+                      editingEv.event_type === "OPENING_LOT" && editingEv.statement_units != null
+                    ).map((t) => (
                       <option key={t} value={t}>
                         {t}
                       </option>

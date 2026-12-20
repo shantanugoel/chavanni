@@ -3105,6 +3105,8 @@ export interface components {
          *     - price only (or quantity + price without amount): amount = quantity x price;
          *     - all three given: |quantity x price - amount| <= quantity x 0.00005 + price x 0.0005 + 0.01
          *       (prices rounded to 4 decimals, units rounded to 3 decimals), otherwise HTTP 400;
+         *     - a statement's opening balance keeps its type (HTTP 400), as it adds only the units no other
+         *       record explains;
          *     - changing another event type to BUY or SELL without enough fields to resolve a mismatch is
          *       refused with HTTP 400;
          *     - quantity must be greater than zero on unit-based events (acquisitions and disposals);

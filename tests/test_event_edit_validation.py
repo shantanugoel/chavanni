@@ -535,16 +535,19 @@ def test_seeded_patch_payload_property(demo) -> None:
                   SELECT 1 FROM ledger_events r
                   WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
               )
-            ORDER BY RANDOM() LIMIT 1
+            ORDER BY le.id
             """
-        ).fetchone()
-        assert active is not None
+        ).fetchall()
+        # Picked from the seed, so a failure can be repeated (issue #201).
+        active = rng.choice(active)
         event_id = int(active["id"])
         if rng.random() < 0.25:
             # Re-sending the stored values (with harmless formatting changes) must be a no-op.
+            # A statement balance shows the units it adds, so its stored units aren't sent back.
             body: dict[str, object] = {
                 field: stored_variant(str(active[field]))
                 for field in ("quantity", "price", "amount", "fees")
+                if not (field == "quantity" and active["event_type"] == "OPENING_LOT")
             }
             if rng.random() < 0.5:
                 body["event_type"] = active["event_type"]
@@ -1125,11 +1128,22 @@ def test_round3_switching_to_buy_clears_unknown_purchase_date(demo) -> None:
     assert events[98]["acquired_known"] is False
     assert "purchase_date_unknown" in events[98]["quality_reasons"]
 
+    # A statement's balance keeps its type (issue #201).
     r = _patch(
         client,
         98,
         {"event_type": "BUY", "cost_known": True, "amount": "288000", "price": "240"},
     )
+    assert r.status_code == 400, r.text
+    assert "type can't be changed" in r.json()["detail"]
+
+    opening = _manual(
+        client, event_type="OPENING_LOT", quantity="1200", price="240", amount="288000"
+    )
+    r = _patch(client, opening, {"acquired_on": ""})
+    assert r.status_code == 200, r.text
+    assert r.json()["acquired_known"] is False
+    r = _patch(client, r.json()["id"], {"event_type": "BUY"})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["event_type"] == "BUY"
@@ -1251,9 +1265,7 @@ def test_switching_unknown_date_acquisition_to_own_date_type_clears_unknown(
         "acquired_known": False,
         "original_acq_date": "2020-01-01",
     }
-    if source == "OPENING_LOT":
-        detail.update({"demat_opening_balance": True})
-    else:
+    if source == "TRANSFER_IN":
         detail.update({"cdsl_depository_txn": True})
     with write_tx(conn):
         eid = int(
