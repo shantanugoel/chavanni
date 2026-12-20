@@ -483,7 +483,9 @@ def test_sunday_statement_with_cdsl_debit_row_on_monday_is_zero(tmp_path: Path) 
             ),
         ),
         {
-            "raw": _udiff_row("1208160012345678", "01-09-2025", 50, "DR", "Market Sale"),
+            # The debit belongs to the same demat as the statement (issue #183: another
+            # demat's broker units must not explain this statement).
+            "raw": _udiff_row("1208160011111111", "01-09-2025", 50, "DR", "Market Sale"),
             "name": "cdsl.csv",
         },
     ]

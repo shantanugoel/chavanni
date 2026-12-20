@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import heapq
 import json
 import sqlite3
 from collections import Counter
@@ -372,8 +373,11 @@ def _same_day_conflicts(
     found = []
     for srow in conn.execute(
         f"""
-        SELECT le.id, le.account_id, le.dedup_key, le.quantity, le.amount, le.detail
+        SELECT le.id, le.account_id, le.dedup_key, le.event_type, le.trade_date,
+               le.quantity, le.price, le.amount, le.fees, le.currency, le.detail,
+               a.institution, a.external_id
         FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
         WHERE le.account_id = ? AND le.instrument_id IN ({marks})
           AND le.trade_date = ? AND le.event_type = ?
           AND le.dedup_key != ?
@@ -445,7 +449,8 @@ def _cross_source_conflicts(
     for crow in conn.execute(
         f"""
         SELECT le.id, le.account_id, le.dedup_key, le.trade_date, le.event_type, le.quantity,
-               le.amount, le.detail, a.institution, a.external_id,
+               le.price, le.amount, le.fees, le.currency, le.detail,
+               a.institution, a.external_id,
                json_extract(le.detail, '$.cdsl_depository_txn') AS depository_txn
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
@@ -472,6 +477,234 @@ def _cross_source_conflicts(
         if abs(camt - abs(ev.amount)) <= Decimal("1.00") or camt == 0 or ev.amount == 0:
             found.append(crow)
     return found
+
+
+def _conflict_row_stable_key(row: sqlite3.Row) -> tuple[object, ...]:
+    """A database-order independent tie key for one stored ledger row."""
+    keys = set(row.keys())
+
+    def text(name: str) -> str:
+        if name not in keys:
+            return ""
+        value = row[name]
+        return "" if value is None else str(value)
+
+    return (
+        text("trade_date"),
+        text("event_type"),
+        text("institution"),
+        text("external_id"),
+        text("quantity"),
+        text("price"),
+        text("amount"),
+        text("fees"),
+        text("currency"),
+        text("detail"),
+        int(row["id"]),
+    )
+
+
+def _best_conflict_assignment(
+    entries: Sequence[tuple[int, ParsedEvent, Sequence[sqlite3.Row], Sequence[sqlite3.Row]]],
+    reserved_ids: Collection[int],
+) -> dict[int, tuple[sqlite3.Row, bool]]:
+    """Assign each file row at most one stored row, and each stored row at most one file row.
+
+    Rows compete only through the candidate lists already found for the same fund/share, units
+    and type. Maximises the number of matched file rows, then prefers same-date and nearest-date
+    matches (and an own-account match on a tie), with stable content tie-breaking. Never depends
+    on file row order or database id order except for truly identical stored rows.
+    """
+    reserved = {int(i) for i in reserved_ids}
+    candidates: dict[int, dict[int, tuple[sqlite3.Row, bool, int, tuple[object, ...]]]] = {}
+    events: dict[int, ParsedEvent] = {}
+    total_edges = 0
+    for row_idx, ev, own_rows, other_rows in entries:
+        found: dict[int, tuple[sqlite3.Row, bool, int, tuple[object, ...]]] = {}
+        events[row_idx] = ev
+        for own_flag, rows in ((True, own_rows), (False, other_rows)):
+            for row in rows:
+                sid = int(row["id"])
+                if sid in reserved:
+                    continue
+                if "trade_date" in set(row.keys()):
+                    try:
+                        day = date.fromisoformat(str(row["trade_date"]))
+                        dist = abs((day - ev.trade_date).days)
+                    except ValueError:
+                        dist = 3
+                else:
+                    dist = 0 if own_flag else 3
+                stable = _conflict_row_stable_key(row)
+                current = found.get(sid)
+                edge = (row, own_flag, dist, stable)
+                if current is None or (dist, not own_flag, stable) < (
+                    current[2],
+                    not current[1],
+                    current[3],
+                ):
+                    found[sid] = edge
+        if found:
+            candidates[row_idx] = found
+            events[row_idx] = ev
+            total_edges += len(found)
+    if not candidates:
+        return {}
+    # Deterministic left/right ordering, then min-cost max-cardinality bipartite matching.
+    def left_key(row_idx: int) -> tuple[object, ...]:
+        ev = events[row_idx]
+        try:
+            detail_text = json.dumps(ev.detail, sort_keys=True, separators=(",", ":"), default=str)
+        except (TypeError, ValueError):
+            detail_text = str(ev.detail)
+        return (
+            ev.trade_date.isoformat(),
+            ev.event_type,
+            str(ev.quantity),
+            str(ev.amount),
+            str(ev.price),
+            str(ev.fees),
+            ev.currency,
+            ev.dedup_key,
+            ev.occurrence_index,
+            ev.account_key,
+            detail_text,
+            row_idx,
+        )
+
+    left_ids = sorted(candidates, key=left_key)
+    right_rows: dict[int, sqlite3.Row] = {}
+    for row_idx in left_ids:
+        for sid, (row, _own, _dist, _stable) in candidates[row_idx].items():
+            right_rows[sid] = row
+    right_ids = sorted(right_rows, key=lambda sid: _conflict_row_stable_key(right_rows[sid]))
+    # Components keep the flow tiny for the usual one-to-two row conflicts.
+    adjacency: dict[tuple[str, int], set[tuple[str, int]]] = {}
+    for row_idx in left_ids:
+        node = ("l", row_idx)
+        adjacency.setdefault(node, set())
+        for sid in candidates[row_idx]:
+            right_node = ("r", sid)
+            adjacency[node].add(right_node)
+            adjacency.setdefault(right_node, set()).add(node)
+    seen: set[tuple[str, int]] = set()
+    result: dict[int, tuple[sqlite3.Row, bool]] = {}
+    tie_base = max(1, 15 * max(1, total_edges) + 1)
+    card_base = max(1, (2 * max(1, total_edges) * tie_base) + 1)
+    for start in sorted(adjacency, key=lambda n: (n[0], n[1])):
+        if start in seen:
+            continue
+        stack = [start]
+        comp: list[tuple[str, int]] = []
+        seen.add(start)
+        while stack:
+            node = stack.pop()
+            comp.append(node)
+            for nxt in adjacency[node]:
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        comp_left = sorted((n for n in comp if n[0] == "l"), key=lambda n: left_key(n[1]))
+        comp_right = sorted(
+            (n for n in comp if n[0] == "r"),
+            key=lambda n: _conflict_row_stable_key(right_rows[n[1]]),
+        )
+        if not comp_left or not comp_right:
+            continue
+        # Edges and costs.
+        left_pos = {row_idx: i + 1 for i, (_tag, row_idx) in enumerate(comp_left)}
+        right_pos = {sid: len(comp_left) + i + 1 for i, (_tag, sid) in enumerate(comp_right)}
+        node_count = len(comp_left) + len(comp_right) + 2
+        source, sink = 0, node_count - 1
+        graph: list[list[list[int]]] = [[] for _ in range(node_count)]
+
+        def add_edge(u: int, v: int, cap: int, cost: int) -> list[int]:
+            forward = [v, len(graph[v]), cap, cost]
+            backward = [u, len(graph[u]), 0, -cost]
+            graph[u].append(forward)
+            graph[v].append(backward)
+            return forward
+
+        for row_idx in (n[1] for n in comp_left):
+            add_edge(source, left_pos[row_idx], 1, 0)
+        for sid in (n[1] for n in comp_right):
+            add_edge(right_pos[sid], sink, 1, 0)
+        edge_refs: list[tuple[int, int, int, list[int]]] = []
+        for row_idx in (n[1] for n in comp_left):
+            ev = events[row_idx]
+            for sid, (row, own_flag, dist, _stable) in sorted(
+                candidates[row_idx].items(),
+                key=lambda item: (
+                    item[1][2],
+                    _conflict_row_stable_key(item[1][0]),
+                ),
+            ):
+                if sid not in right_pos:
+                    continue
+                source_rank = 0 if own_flag else 1
+                try:
+                    units = abs(Decimal(str(row["quantity"])))
+                except Exception:  # noqa: BLE001
+                    units = abs(ev.quantity)
+                units_rank = 0 if units == abs(ev.quantity) else 1
+                type_rank = 0 if str(row["event_type"]) == ev.event_type else 1
+                ev_tid = str((ev.detail or {}).get("trade_id") or "").strip()
+                try:
+                    row_detail = json.loads(str(row["detail"] or "{}"))
+                except (TypeError, ValueError):
+                    row_detail = {}
+                row_tid = (
+                    str(row_detail.get("trade_id") or "").strip()
+                    if isinstance(row_detail, dict)
+                    else ""
+                )
+                trade_rank = 0 if (ev_tid and row_tid and ev_tid == row_tid) else 1
+                tie = (((source_rank * 2 + units_rank) * 2 + type_rank) * 2) + trade_rank
+                same_date_cost = 0 if dist == 0 else card_base
+                cost = same_date_cost + dist * tie_base + tie
+                edge = add_edge(left_pos[row_idx], right_pos[sid], 1, cost)
+                edge_refs.append((row_idx, sid, 1, edge))
+        potential = [0] * node_count
+        inf = 10**18
+        while True:
+            dist_arr = [inf] * node_count
+            prev_node = [-1] * node_count
+            prev_edge: list[list[int] | None] = [None] * node_count
+            dist_arr[source] = 0
+            heap: list[tuple[int, int]] = [(0, source)]
+            while heap:
+                d, u = heapq.heappop(heap)
+                if d != dist_arr[u]:
+                    continue
+                for edge in graph[u]:
+                    v, rev, cap, cost = edge
+                    if cap <= 0:
+                        continue
+                    nd = d + cost + potential[u] - potential[v]
+                    if nd < dist_arr[v]:
+                        dist_arr[v] = nd
+                        prev_node[v] = u
+                        prev_edge[v] = edge
+                        heapq.heappush(heap, (nd, v))
+            if dist_arr[sink] >= inf:
+                break
+            for i in range(node_count):
+                if dist_arr[i] < inf:
+                    potential[i] += dist_arr[i]
+            v = sink
+            while v != source:
+                u = prev_node[v]
+                edge = prev_edge[v]
+                assert edge is not None
+                edge[2] -= 1
+                graph[v][edge[1]][2] += 1
+                v = u
+        for row_idx, sid, _orig_cap, edge in edge_refs:
+            if edge[2] == 0:
+                row, own_flag, _dist, _stable = candidates[row_idx][sid]
+                result[row_idx] = (row, own_flag)
+        # Any leftover edge may be a matched left row already recorded once; set only once.
+    return result
 
 
 def _covering_folio_duplicates(

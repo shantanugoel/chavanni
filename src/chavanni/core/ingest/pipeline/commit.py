@@ -1561,18 +1561,10 @@ def _store_skipped_conflict_decisions(
         incoming_fp = incoming_fingerprint(ev, partner=event_partners.get(id(ev)))
         action = conflict_actions.get(diff.row_index, "skip")
         if action == "skip":
-            ids = list(
-                dict.fromkeys(
-                    [
-                        *(int(i) for i in diff.clashing_event_ids),
-                        *(
-                            [int(diff.conflicting_event_id)]
-                            if diff.conflicting_event_id is not None
-                            else []
-                        ),
-                    ]
-                )
-            )
+            if diff.conflicting_event_id is not None:
+                ids = [int(diff.conflicting_event_id)]
+            else:
+                ids = [int(i) for i in diff.clashing_event_ids[:1]]
             for event_id in ids:
                 found = active_ledger_fingerprint(conn, event_id)
                 if found is None:
