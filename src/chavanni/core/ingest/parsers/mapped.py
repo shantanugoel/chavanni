@@ -58,7 +58,6 @@ from chavanni.core.ingest.parsers.mapped_columns import (
     _infer_date_cell_is_excel,
     _is_footnote_row,
     _is_total_row,
-    _looks_like_status_heading,
     _merge_mapping,
     _money_text,
     _norm_key,
@@ -69,8 +68,6 @@ from chavanni.core.ingest.parsers.mapped_columns import (
     _quoted,
     _resolve_date_order,
     _saved_payload,
-    _status_word_known,
-    _status_word_suggestion,
     _suggest_fields,
     _suggest_word,
     _type_word_restricted,
@@ -81,6 +78,17 @@ from chavanni.core.ingest.parsers.mapped_columns import (
     save_mapping,
 )
 from chavanni.core.ingest.parsers.mapped_columns import parse_mapped_number as parse_mapped_number
+from chavanni.core.ingest.parsers.status_columns import (
+    StatusRow,
+    detect_status_columns,
+)
+from chavanni.core.ingest.parsers.status_columns import (
+    looks_like_status_heading as _looks_like_status_heading,
+)
+from chavanni.core.ingest.parsers.status_columns import status_word_known as _status_word_known
+from chavanni.core.ingest.parsers.status_columns import (
+    status_word_suggestion as _status_word_suggestion,
+)
 from chavanni.core.ledger.disclosure_rows import valid_isin
 from chavanni.core.ledger.mutations import (
     check_event_decimal_bounds,
@@ -290,23 +298,29 @@ def _evaluate(
         if isinstance(mapping.get("status_words"), Mapping)
         else {}
     )
-    status_columns: list[int] = []
-    for idx, heading in enumerate(columns):
-        if fields[idx] != "ignore":
-            continue
-        words_seen: list[str] = []
-        for row in table.rows:
-            if row_left_cache.get(row.row_number) is not None:
-                continue
-            val = _cell(row, idx)
-            if val:
-                words_seen.append(val)
-        if not words_seen:
-            continue
-        if _looks_like_status_heading(heading) or any(
-            _status_word_known(w) for w in words_seen
-        ):
-            status_columns.append(idx)
+    status_rows = [
+        StatusRow(
+            number=row.row_number,
+            cells=[_cell(row, idx) for idx in range(len(columns))],
+            trade=row_left_cache.get(row.row_number) is None,
+        )
+        for row in table.rows
+    ]
+    status_result = detect_status_columns(
+        columns,
+        status_rows,
+        known_columns={idx for idx, field in enumerate(fields) if field != "ignore"},
+    )
+    for issue in status_result.issues:
+        if not _looks_like_status_heading(columns[issue.column_index]):
+            where = (
+                f"CSV line {issue.line}" if table.kind == "csv" else f"Excel row {issue.line}"
+            )
+            errors.add(
+                f"{where}: column {_quoted(issue.column_label)} has a closed status next to "
+                f"other text ({_quoted(issue.text)}). Fix the file and try again."
+            )
+    status_columns = list(status_result.columns)
     status_questions: list[dict[str, Any]] = []
     status_meaning: dict[tuple[int, str], str | None] = {}
     status_word_display: dict[tuple[int, str], str] = {}
@@ -385,6 +399,28 @@ def _evaluate(
         row_status_action[n] = "pending" if pending else ("skip" if skip_reasons else None)
         if skip_reasons:
             row_status_reason[n] = skip_reasons[0]
+
+    empty_status_rows: list[int] = []
+    for idx in status_columns:
+        filled = []
+        for row in table.rows:
+            if row_left_cache.get(row.row_number) is not None:
+                continue
+            filled.append((row.row_number, bool(_cell(row, idx))))
+        if any(has for _n, has in filled) and any(not has for _n, has in filled):
+            for number, has in filled:
+                if not has and number not in empty_status_rows:
+                    empty_status_rows.append(number)
+    if empty_status_rows:
+        empty_status_rows.sort()
+        word = "line" if table.kind == "csv" else "row"
+        shown = ", ".join(str(n) for n in empty_status_rows[:10])
+        rest = len(empty_status_rows) - 10
+        more = f" and {rest} more" if rest > 0 else ""
+        warnings.append(
+            f"Status is empty on {word}{'s' if len(empty_status_rows) != 1 else ''} "
+            f"{shown}{more}; those rows were imported."
+        )
 
     # Word questions from the type column.
     word_counts: Counter[str] = Counter()
@@ -1907,8 +1943,12 @@ def parse_with_saved_mapping(
     filename: str,
 ) -> ParsedStatement | None:
     """Use the newest saved mapping whose column signature fits this CSV/XLSX file."""
+    from chavanni.core.ingest.models import ChildBusyError, ChildTimeoutError
+
     try:
         table = load_table(raw_bytes, filename)
+    except (ChildBusyError, ChildTimeoutError):
+        raise
     except IngestionError:
         return None
     if table.sheet_question or not table.columns:

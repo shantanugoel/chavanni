@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import csv
 import difflib
 import hashlib
-import io
 import json
 import re
 import sqlite3
@@ -25,7 +23,12 @@ from chavanni.core.ingest.file_guidance import (
     mask_column_name,
 )
 from chavanni.core.ingest.models import IngestionError
-from chavanni.core.ingest.parsers.csv_guard import check_csv_multiline_rows
+from chavanni.core.ingest.parsers.csv_guard import (
+    read_csv_strict,
+    validate_csv_rows,
+)
+from chavanni.core.ingest.parsers.status_columns import norm_key as _norm_key
+from chavanni.core.ingest.parsers.status_columns import unicode_words as _unicode_words
 from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 from chavanni.core.ledger.mutations import MAX_DECIMAL_PLACES, MAX_INTEGER_DIGITS
 from chavanni.core.log_redaction import redact_text
@@ -208,21 +211,14 @@ def _money_text(value: Decimal) -> str:
 def _read_csv(raw_bytes: bytes) -> LoadedTable:
     text = decode_csv_text(raw_bytes).replace("\r\n", "\n").replace("\r", "\n")
     delimiter = detect_csv_delimiter(text)
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-    raw_rows: list[RawRow] = []
-    previous_line = 0
-    try:
-        for cells in reader:
-            start_line = previous_line + 1
-            previous_line = reader.line_num
-            raw_rows.append(
-                RawRow(
-                    row_number=start_line,
-                    cells=[str(cell).strip() for cell in cells],
-                )
-            )
-    except csv.Error as exc:
-        raise IngestionError(f"Could not read the CSV file: {exc}") from exc
+    records = read_csv_strict(text, delimiter, "CSV")
+    raw_rows = [
+        RawRow(
+            row_number=record.line,
+            cells=[str(cell).strip() for cell in record.cells],
+        )
+        for record in records
+    ]
     return _table_from_raw_rows("csv", "CSV file", raw_rows, csv_delimiter=delimiter)
 
 
@@ -361,14 +357,12 @@ def _table_from_raw_rows(
     header = raw_rows[best_index]
     data_rows = raw_rows[best_index + 1 :]
     if csv_delimiter is not None:
-        separator_count = max(len(header.cells) - 1, 0)
-        for row in data_rows:
-            check_csv_multiline_rows(
-                row.cells,
-                separator_count,
-                f"CSV row {row.row_number}",
-                csv_delimiter,
-            )
+        validate_csv_rows(
+            header.cells,
+            ((row.row_number, row.cells) for row in data_rows),
+            label="CSV",
+            delimiter=csv_delimiter,
+        )
     width = max(
         len(header.cells),
         max((len(r.cells) for r in data_rows), default=0),
@@ -693,23 +687,6 @@ def _date_for_order(cell: _DateCell, order: str | None) -> date | None:
 # --------------------------------------------------------------------------------------
 
 
-def _unicode_words(text: object) -> list[str]:
-    """Split text into words keeping letters, digits and combining marks of every script."""
-    folded = unicodedata.normalize("NFKC", str(text if text is not None else "")).casefold()
-    words: list[str] = []
-    current: list[str] = []
-    for ch in folded:
-        category = unicodedata.category(ch)
-        if category[0] in ("L", "N", "M"):
-            current.append(ch)
-        elif current:
-            words.append("".join(current))
-            current = []
-    if current:
-        words.append("".join(current))
-    return words
-
-
 def _suggest_field(name: str) -> str:
     tokens = _unicode_words(name)
     joined = "".join(tokens)
@@ -989,14 +966,6 @@ def _as_bool(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return str(value).strip().lower() in ("1", "true", "yes", "on")
-
-
-def _norm_key(text: object) -> str:
-    """Identity key ignoring case, spaces and punctuation, keeping every script's marks."""
-    folded = unicodedata.normalize("NFKC", str(text if text is not None else "")).casefold()
-    return "".join(
-        ch for ch in folded if unicodedata.category(ch)[0] in ("L", "N", "M")
-    )
 
 
 def _type_word_restricted(word: str) -> bool:
@@ -1350,69 +1319,6 @@ def _resolve_date_order(
             )
         return None, question, missing
     return None, question, missing
-
-
-_STATUS_LEAVE_WORDS = frozenset(
-    {
-        "rejected",
-        "cancelled",
-        "canceled",
-        "failed",
-        "declined",
-        "error",
-        "expired",
-        "notexecuted",
-        "unfilled",
-        "cancelledrejected",
-    }
-)
-_STATUS_USE_WORDS = frozenset(
-    {
-        "completed",
-        "complete",
-        "filled",
-        "executed",
-        "success",
-        "successful",
-        "processed",
-        "traded",
-        "accepted",
-        "approved",
-        "done",
-    }
-)
-_MAX_STATUS_KEY_CHARS = max(len(word) for word in _STATUS_LEAVE_WORDS | _STATUS_USE_WORDS)
-
-
-def _status_word_suggestion(word: str) -> str | None:
-    # Stop as soon as a cell has more letters, digits or marks than the longest known word.
-    # NFKC can expand one character into many (U+FDFA becomes 18), so do not normalise huge text.
-    count = 0
-    for ch in str(word):
-        if unicodedata.category(ch)[0] in ("L", "N", "M"):
-            count += 1
-            if count > _MAX_STATUS_KEY_CHARS:
-                return None
-    key = _norm_key(word)
-    if key in _STATUS_LEAVE_WORDS:
-        return "leave_out"
-    if key in _STATUS_USE_WORDS:
-        return "use"
-    return None
-
-
-def _status_word_known(word: str) -> bool:
-    return _status_word_suggestion(word) is not None
-
-
-def _looks_like_status_heading(name: str) -> bool:
-    tokens = set(_unicode_words(name))
-    joined = _norm_key(name)
-    return bool(tokens & {"status", "state", "result"}) or joined in {
-        "orderstatus",
-        "status",
-        "orderstate",
-    }
 
 
 def _is_footnote_row(row: RawRow, date_col: int | None, seen_data: bool) -> bool:

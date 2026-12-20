@@ -167,7 +167,7 @@ def test_chavanni_csv_long_name_error_names_the_row() -> None:
     text = ",".join(header) + "\n" + ",".join(
         ["A1", "equity", "INE002A01018", "DAYA", long_name, "BUY", "2026-04-01", "1", "100", "100"]
     ) + "\n"
-    with pytest.raises(IngestionError, match="row 2.*name.*more than 300"):
+    with pytest.raises(IngestionError, match="line 2.*name.*more than 300"):
         parse_chavanni_csv(text.encode())
 
 

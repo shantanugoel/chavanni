@@ -2014,6 +2014,14 @@ class UnknownFileDto(BaseModel):
     )
 
 
+class ColumnMappingSuggestedDto(BaseModel):
+    """A refusal where the user can instead match the columns of the file."""
+
+    code: str = "column_mapping_suggested"
+    message: str
+    can_match_columns: bool = True
+
+
 class ColumnMappingColumnDto(BaseModel):
     index: int
     name: str
@@ -2189,7 +2197,14 @@ class OwnerConflictDto(BaseModel):
 
 
 class ImportPreviewErrorResponse(BaseModel):
-    detail: str | UnknownFileDto | CommitBlockedDto | MappingQuestionsDto | OwnerConflictDto
+    detail: (
+        str
+        | UnknownFileDto
+        | CommitBlockedDto
+        | MappingQuestionsDto
+        | OwnerConflictDto
+        | ColumnMappingSuggestedDto
+    )
 
 
 class LostEditDto(BaseModel):

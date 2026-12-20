@@ -31,21 +31,32 @@ async function open(page: Page, path: string): Promise<void> {
 async function waitForPageReady(page: Page, path: string): Promise<void> {
   if (path === "/overview") {
     await expect(page.getByText("Invested Capital")).toBeVisible();
+    await expect(page.getByText("Unrealized P&L").first()).toBeVisible();
+    await expect(page.getByText("Portfolio TWR", { exact: true }).first()).toBeVisible();
   } else if (path === "/holdings") {
-    await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Positions \([1-9]\d*\)/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Open lots \(\d+\)/ })).toBeVisible();
   } else if (path === "/overlap") {
     await expect(
       page.getByRole("heading", { name: "Look-through, Overlap & Plan Audit" })
     ).toBeVisible();
+    await expect(page.getByText("Look-through coverage", { exact: true })).toBeVisible();
+    await expect(page.getByText("Covered Value", { exact: true })).toBeVisible();
+    await expect(page.getByText("Effective Stocks (1 / Σw²)")).toBeVisible();
   } else if (path === "/tax") {
     await expect(page.getByRole("heading", { name: "Tax & Schedule 112A" })).toBeVisible();
     const picker = page.locator("main button").filter({ hasText: /View FY .* tax worksheet/ });
     if ((await picker.count()) > 0) {
       await picker.first().click();
-      await page.waitForTimeout(150);
     }
     await expect(page.getByLabel("Financial Year")).toBeVisible();
+    await expect(page.getByText("Exemption left:").first()).toBeVisible();
+    await expect(page.getByText(/Estimate, not tax advice\./)).toBeVisible();
   }
+  await page.waitForLoadState("networkidle");
+  await expect(page.locator("main")).not.toContainText(
+    "Calculating directly from your local ledger."
+  );
 }
 
 async function markControls(page: Page): Promise<number> {
@@ -69,6 +80,19 @@ for (const path of ["/overview", "/holdings", "/overlap", "/tax"] as const) {
   test(`Tab goes past every Explain link and reaches the last control on ${path}`, async ({ page }) => {
     test.setTimeout(180_000);
     await page.setViewportSize({ width: 1280, height: 900 });
+    // Delay this page's data so the test proves it waits for data, not only for the static heading.
+    const delayedData =
+      path === "/overview"
+        ? "**/api/overview*"
+        : path === "/holdings"
+        ? "**/api/holdings*"
+        : path === "/overlap"
+        ? "**/api/analytics/look-through*"
+        : "**/api/gains*";
+    await page.route(delayedData, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      await route.continue();
+    });
     await open(page, path);
     await waitForPageReady(page, path);
     await page.waitForTimeout(200);

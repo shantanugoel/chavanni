@@ -125,7 +125,7 @@ def test_a_very_long_value_in_a_used_tradebook_column_is_refused(column):
                                     "false", "10", "100", "1", "2", "2026-04-10T10:00:00"], strict=True))
     row[column] = "\U000e0001" * 301
     raw = (",".join(row) + "\n" + ",".join(row.values())).encode()
-    with pytest.raises(IngestionError, match=f"row 1: {column} has more than 300"):
+    with pytest.raises(IngestionError, match=f"line 2: {column} has more than 300"):
         detect_and_parse(raw, "tradebook.csv")
 
 
@@ -139,7 +139,8 @@ def test_a_long_note_below_a_tradebook_is_skipped_with_a_warning():
     ):
         found = detect_and_parse(raw, name)
         assert [e.quantity for e in found.events] == [10]
-        assert any("Row 2 (" in w and len(w) < 120 for w in found.warnings)
+        prefix = "Row 3 (" if name.endswith(".xlsx") else "Line 3 ("
+        assert any(prefix in w and len(w) < 120 for w in found.warnings)
 
 
 def _plan(rows: list[list[object]]) -> dict:
@@ -175,7 +176,7 @@ def test_a_stray_quote_before_a_status_is_refused_not_dropped_silently():
              row.format(3, "Complete"), row.format(4, "Complete")]
     mapping = {"fields": ["date", "name", "type", "quantity", "price", "ignore"],
                "columns": heads.split(","), "kind": "shares_etf", "account_name": "Made up"}
-    with pytest.raises(IngestionError, match="quoted cell spans lines"):
+    with pytest.raises(IngestionError, match="not closed|quoted cell spans lines"):
         analyze_mapping(None, "\n".join(lines).encode(), "a.csv", mapping=mapping)
 
 
@@ -186,5 +187,5 @@ def test_a_rejected_order_before_many_blank_rows_is_refused(heading):
              '2026-04-02,Made Up Ltd,buy,2,100,"Rejected', *[",,,,,"] * 80]
     mapping = {"fields": ["date", "name", "type", "quantity", "price", "ignore"],
                "columns": heads, "kind": "shares_etf", "account_name": "Made up"}
-    with pytest.raises(IngestionError, match="quoted cell spans lines"):
+    with pytest.raises(IngestionError, match="not closed|quoted cell spans lines"):
         analyze_mapping(None, "\n".join(lines).encode(), "a.csv", mapping=mapping)

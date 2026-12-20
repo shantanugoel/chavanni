@@ -1,5 +1,5 @@
-import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
@@ -117,5 +117,32 @@ describe("UnknownFileGuidance", () => {
     expect(text).toContain("and 2 others");
     expect(text).toContain("Chavanni CSV");
     expect(text).toContain("Download the template");
+  });
+});
+
+describe("InboxPreviewItem column mapping refusal", () => {
+  it("shows the matching button on a status refusal so the named step is offered", () => {
+    const item: BatchItem = {
+      ...batchItem("status"),
+      preview: null,
+      error: "Zerodha tradebook line 2: the status 'Partly filled' is not known.",
+      mappingOffer: {
+        code: "column_mapping_suggested",
+        message: "Zerodha tradebook line 2: the status 'Partly filled' is not known.",
+        can_match_columns: true,
+      },
+    };
+    render(
+      <InboxPreviewItem
+        item={item}
+        privacy={false}
+        setAnswers={noop}
+        setDiffFilter={setDiffFilter}
+        diffFilter={{}}
+        previewWithMapping={vi.fn(async () => ({}) as never)}
+      />
+    );
+    expect(screen.getByText(/Partly filled/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Match the columns yourself" })).toBeTruthy();
   });
 });

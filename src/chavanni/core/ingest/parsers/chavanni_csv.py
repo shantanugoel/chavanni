@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-import io
 import uuid
 from collections import defaultdict
 from datetime import date
@@ -28,7 +26,7 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
-from chavanni.core.ingest.parsers.csv_guard import check_csv_multiline_rows
+from chavanni.core.ingest.parsers.csv_guard import read_csv_strict, validate_csv_rows
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
@@ -76,21 +74,13 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         text = data.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as exc:
         raise IngestionError("Chavanni CSV is not valid UTF-8 text.") from exc
-    # Accept CR-only and CRLF line endings as normal rows.
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    try:
-        reader = csv.reader(io.StringIO(text, newline=""), strict=True)
-        try:
-            raw_header = next(reader)
-        except StopIteration as exc:
-            raise IngestionError("Chavanni CSV is empty or missing a header row.") from exc
-    except csv.Error as exc:
-        raise IngestionError(f"Chavanni CSV could not be read: {exc}") from exc
-
-    raw_header = [str(h) for h in raw_header]
+    records = read_csv_strict(text, ",", "Chavanni CSV")
+    if not records:
+        raise IngestionError("Chavanni CSV is empty or missing a header row.")
+    raw_header = [str(h) for h in records[0].cells]
     if not raw_header or not any(h.strip() for h in raw_header):
         raise IngestionError("Chavanni CSV is empty or missing a header row.")
-    header_sep_count = len(raw_header) - 1
+    data_records = records[1:]
     fieldnames = [h.strip().lower() for h in raw_header]
     headers = {h for h in fieldnames if h}
     if "format_version" in headers:
@@ -99,6 +89,12 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         raise IngestionError("Chavanni CSV missing required 'trade_date' column.")
     if not (headers & {"name", "ticker", "isin"}):
         raise IngestionError("Chavanni CSV must contain at least one of 'name', 'ticker', or 'isin'.")
+    validate_csv_rows(
+        raw_header,
+        ((record.line, record.cells) for record in data_records),
+        label="Chavanni CSV",
+        delimiter=",",
+    )
 
     accounts_map: dict[str, ParsedAccount] = {}
     instruments: dict[str, ParsedInstrument] = {}
@@ -107,23 +103,19 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)
     nps_transfers: list[tuple[int, int, str | None]] = []
 
-    try:
-        rows = list(enumerate(reader, start=2))
-    except csv.Error as exc:
-        raise IngestionError(f"Chavanni CSV could not be read: {exc}") from exc
-
     parsed_rows: list[tuple[int, dict[str, str]]] = []
-    for row_num, cells in rows:
-        check_csv_multiline_rows(cells, header_sep_count, f"Chavanni CSV row {row_num}")
+    for record in data_records:
+        row_num = record.line
+        cells = record.cells
         if not cells or not any(str(cell).strip() for cell in cells):
             continue
         if len(cells) < len(fieldnames):
             raise IngestionError(
-                f"Chavanni CSV row {row_num}: has fewer columns than the header."
+                f"Chavanni CSV line {row_num}: has fewer columns than the header."
             )
         if len(cells) > len(fieldnames):
             raise IngestionError(
-                f"Chavanni CSV row {row_num}: has more columns than the header."
+                f"Chavanni CSV line {row_num}: has more columns than the header."
             )
         row = {
             fieldnames[idx]: str(cell or "").strip()
@@ -135,7 +127,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         for field_name in ("name", "ticker", "account", "institution", "pran"):
             if len(row.get(field_name) or "") > MAX_FIELD_CHARS:
                 raise IngestionError(
-                    f"Chavanni CSV row {row_num}: {field_name} has more than "
+                    f"Chavanni CSV line {row_num}: {field_name} has more than "
                     f"{MAX_FIELD_CHARS} characters. Correct it and try again."
                 )
         parsed_rows.append((row_num, row))
@@ -165,7 +157,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         try:
             key = _group_key(row)
         except IngestionError as exc:
-            raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
+            raise IngestionError(f"Chavanni CSV line {row_num}: {exc}") from exc
         if key is None:
             continue
         pan_val = (row.get("pan") or "").strip().upper() or None
@@ -192,28 +184,28 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     for row_num, row in parsed_rows:
         ev_type = (row.get("event_type") or "BUY").upper()
         if ev_type not in ALLOWED_EVENT_TYPES:
-            raise IngestionError(f"Chavanni CSV row {row_num}: unsupported event_type '{ev_type}'.")
+            raise IngestionError(f"Chavanni CSV line {row_num}: unsupported event_type '{ev_type}'.")
 
         inst_kind = (row.get("kind") or "equity").lower()
         if inst_kind not in ALLOWED_KINDS:
-            raise IngestionError(f"Chavanni CSV row {row_num}: unsupported asset kind '{inst_kind}'.")
+            raise IngestionError(f"Chavanni CSV line {row_num}: unsupported asset kind '{inst_kind}'.")
 
         isin = row.get("isin", "").upper() or None
         ticker = row.get("ticker", "").upper() or None
         name = row.get("name") or ticker or isin or row.get("scheme_code", "").upper() or ""
         if not name:
-            raise IngestionError(f"Chavanni CSV row {row_num}: missing instrument name, ticker, and isin.")
+            raise IngestionError(f"Chavanni CSV line {row_num}: missing instrument name, ticker, and isin.")
 
         if row_num in nps_conflict_rows:
             conflict_pran, _conflict_pan = nps_conflict_rows[row_num]
             masked = account_label("NPS", conflict_pran, "nps")
             raise IngestionError(
-                f"Chavanni CSV row {row_num}: {masked} has rows for two PANs; "
+                f"Chavanni CSV line {row_num}: {masked} has rows for two PANs; "
                 "one PRAN belongs to one person."
             )
         pan = row.get("pan", "").upper() or None
         if pan is not None and not PAN_RE.match(pan):
-            raise IngestionError(f"Chavanni CSV row {row_num}: invalid PAN format '{pan}'.")
+            raise IngestionError(f"Chavanni CSV line {row_num}: invalid PAN format '{pan}'.")
         group_key = _group_key(row)
         if pan is None and group_key is not None:
             if group_key in ambiguous_groups:
@@ -222,7 +214,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 else:
                     label = f"{inst_kind} account {row.get('account') or '(no account name)'}"
                 raise IngestionError(
-                    f"Chavanni CSV row {row_num}: {label} has rows for more than one PAN; "
+                    f"Chavanni CSV line {row_num}: {label} has rows for more than one PAN; "
                     "add the PAN to this row."
                 )
             pan = inferred_group_pan.get(group_key)
@@ -239,7 +231,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
 
             if ev_type in ("DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"):
                 raise IngestionError(
-                    f"Chavanni CSV row {row_num}: {ev_type} is not supported for NPS; "
+                    f"Chavanni CSV line {row_num}: {ev_type} is not supported for NPS; "
                     "NPS tax isn't supported yet."
                 )
             try:
@@ -252,7 +244,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 nps_tier = parsed_nps.tier
                 nps_details = parsed_nps.as_metadata()
             except ValueError as exc:
-                raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
+                raise IngestionError(f"Chavanni CSV line {row_num}: {exc}") from exc
             if not name or name in (ticker or "", isin or "", (row.get("scheme_code") or "").upper()):
                 name = (
                     f"{nps_details['pension_fund_manager']} NPS "
@@ -262,12 +254,12 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
             try:
                 name = normalize_scheme_name(name) or name
             except ValueError as exc:
-                raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
+                raise IngestionError(f"Chavanni CSV line {row_num}: {exc}") from exc
             ticker = ticker or nps_details["scheme_code"]
             if row.get("pran"):
                 if row.get("account") and row.get("account") != row.get("pran"):
                     raise IngestionError(
-                        f"Chavanni CSV row {row_num}: give the PRAN in either 'account' or 'pran', not two different values."
+                        f"Chavanni CSV line {row_num}: give the PRAN in either 'account' or 'pran', not two different values."
                     )
                 account_value = row.get("pran") or ""
             else:
@@ -282,7 +274,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         else:
             if row.get("scheme_code") or row.get("pension_fund_manager") or row.get("nps_tier") or row.get("asset_class"):
                 raise IngestionError(
-                    f"Chavanni CSV row {row_num}: NPS scheme columns apply only to kind 'nps'."
+                    f"Chavanni CSV line {row_num}: NPS scheme columns apply only to kind 'nps'."
                 )
             acc_kind, institution, ext_acc = manual_account_identity(
                 pan=pan,
@@ -438,7 +430,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                                 raise ValueError(f"{optional_key} must be true or false.")
                             detail[optional_key] = low == "true"
         except ValueError as exc:
-            raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
+            raise IngestionError(f"Chavanni CSV line {row_num}: {exc}") from exc
 
         dkey = compute_dedup_key(
             event_type=ev_type,
@@ -520,29 +512,29 @@ def _pair_and_validate_nps_transfers(
         if len(outs) != 1 or len(ins) != 1:
             nums = ", ".join(str(n) for n, _ in sorted(rows))
             raise IngestionError(
-                f"Chavanni CSV row(s) {nums}: NPS scheme change {label} needs exactly one "
+                f"Chavanni CSV line(s) {nums}: NPS scheme change {label} needs exactly one "
                 f"TRANSFER_OUT and one TRANSFER_IN (two rows). {how}"
             )
         out_num, out_ev = outs[0]
         in_ev = ins[0][1]
         if in_ev.trade_date != out_ev.trade_date:
             raise IngestionError(
-                f"Chavanni CSV row {out_num}: both rows of NPS scheme change {label} must be on "
+                f"Chavanni CSV line {out_num}: both rows of NPS scheme change {label} must be on "
                 f"the same date. {how}"
             )
         if out_ev.quantity <= Decimal("0") or in_ev.quantity <= Decimal("0"):
             raise IngestionError(
-                f"Chavanni CSV row {out_num}: NPS scheme change {label} units must be greater than zero. {how}"
+                f"Chavanni CSV line {out_num}: NPS scheme change {label} units must be greater than zero. {how}"
             )
         if in_ev.instrument_key == out_ev.instrument_key:
             raise IngestionError(
-                f"Chavanni CSV row {out_num}: NPS scheme change {label} must move to a different scheme. {how}"
+                f"Chavanni CSV line {out_num}: NPS scheme change {label} must move to a different scheme. {how}"
             )
         out_tier = out_ev.instrument_key.rsplit(":", 1)[-1].upper()
         in_tier = in_ev.instrument_key.rsplit(":", 1)[-1].upper()
         if out_tier == "I" and in_tier == "II":
             raise IngestionError(
-                f"Chavanni CSV row {out_num}: NPS scheme change {label} can't move Tier I to Tier II; "
+                f"Chavanni CSV line {out_num}: NPS scheme change {label} can't move Tier I to Tier II; "
                 f"only Tier II to Tier I and moves within a tier are allowed. {how}"
             )
 
@@ -570,7 +562,7 @@ def _pair_and_validate_nps_transfers(
             if len(outs) != 1 or len(ins) != 1:
                 nums = ", ".join(str(n) for n, _ in sorted(group))
                 raise IngestionError(
-                    f"Chavanni CSV row(s) {nums}: NPS TRANSFER_OUT/TRANSFER_IN must be a complete "
+                    f"Chavanni CSV line(s) {nums}: NPS TRANSFER_OUT/TRANSFER_IN must be a complete "
                     f"two-row scheme change. {how}"
                 )
             cid = uuid.uuid4().hex

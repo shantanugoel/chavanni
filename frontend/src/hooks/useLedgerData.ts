@@ -90,6 +90,8 @@ export function useLedgerData({
   const inflightTabPromiseRef = useRef<
     Map<string, { promise: Promise<void>; hasSignal: boolean }>
   >(new Map());
+  const requestSeqRef = useRef(0);
+  const answeredRequestRef = useRef<Map<string, number>>(new Map());
   const healthPromiseRef = useRef<Map<string, Promise<DataHealthResponse>>>(new Map());
   const healthAbortRef = useRef<AbortController | null>(null);
   const liveHealthKeyRef = useRef("");
@@ -217,6 +219,22 @@ export function useLedgerData({
           if (targetTab === "tax" && runFy && runFy !== live.fy) return false;
           return true;
         };
+        const requestScopeKey =
+          targetTab === "overview"
+            ? `overview|${qs}|${runPeriod}`
+            : targetTab === "tax"
+            ? `tax|${qs}|${runFy}`
+            : `${targetTab}|${qs}`;
+        const requestId = ++requestSeqRef.current;
+        const canApply = () => {
+          if (!stillCurrent()) return false;
+          const answered = answeredRequestRef.current.get(requestScopeKey) ?? 0;
+          return requestId >= answered;
+        };
+        const markAnswered = () => {
+          const answered = answeredRequestRef.current.get(requestScopeKey) ?? 0;
+          if (requestId > answered) answeredRequestRef.current.set(requestScopeKey, requestId);
+        };
         let tabSig = provisionalSig;
         setBannerError(null);
         if (targetTab === activeTabRef.current) setTabError(null);
@@ -227,7 +245,7 @@ export function useLedgerData({
           let m = metaRef.current;
           if (!m || metaEpochRef.current !== epoch) {
             m = await apiJson<MetaResponse>("/api/meta", reqInit);
-            if (signal?.aborted || !stillCurrent()) return;
+            if (signal?.aborted || !canApply()) return;
             metaRef.current = m;
             metaEpochRef.current = epoch;
             setMeta(m);
@@ -253,11 +271,11 @@ export function useLedgerData({
                 `/api/overview?${ovQs.toString()}`,
                 reqInit
               );
-              if (signal?.aborted || !stillCurrent()) return;
+              if (signal?.aborted || !canApply()) return;
               setOverview(ov);
             } else if (targetTab === "health") {
               await loadHealth(epoch);
-              if (signal?.aborted || !stillCurrent()) return;
+              if (signal?.aborted || !canApply()) return;
             } else if (targetTab === "holdings") {
               const [hs, ltList, evList, unmatchedList, sum] = await Promise.all([
                 apiJson<HoldingDto[]>(`/api/holdings?${qs}`, reqInit),
@@ -266,7 +284,7 @@ export function useLedgerData({
                 apiJson<UnmatchedSaleDto[]>(`/api/unmatched-sales?${qs}`, reqInit),
                 apiJson<HoldingsSummaryResponse>(`/api/holdings/summary?${qs}`, reqInit),
               ]);
-              if (signal?.aborted || !stillCurrent()) return;
+              if (signal?.aborted || !canApply()) return;
               setHoldings(hs);
               setLots(ltList);
               setEvents(evList);
@@ -304,14 +322,14 @@ export function useLedgerData({
                   ),
                   labelsPromise,
                 ]);
-                if (signal?.aborted || !stillCurrent()) return;
+                if (signal?.aborted || !canApply()) return;
                 setIncome(incRes);
                 setGains(gRes);
                 setHarvest(hRes);
                 setTaxLabels(labelsRes);
               } else {
                 const [incRes, labelsRes] = await Promise.all([incPromise, labelsPromise]);
-                if (signal?.aborted || !stillCurrent()) return;
+                if (signal?.aborted || !canApply()) return;
                 setIncome(incRes);
                 setGains(null);
                 setHarvest(null);
@@ -323,7 +341,7 @@ export function useLedgerData({
                 apiJson<JobRunDto[]>("/api/jobs", reqInit),
                 apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
               ]);
-              if (signal?.aborted || !stillCurrent()) return;
+              if (signal?.aborted || !canApply()) return;
               setImports(impList);
               setJobs(jobList);
               setSettingsSummary(setSum);
@@ -335,7 +353,7 @@ export function useLedgerData({
                   reqInit
                 ),
               ]);
-              if (signal?.aborted || !stillCurrent()) return;
+              if (signal?.aborted || !canApply()) return;
               setReconcileRows(rec);
               setDoubleCounts(doubles);
             } else if (targetTab === "overlap") {
@@ -343,7 +361,7 @@ export function useLedgerData({
                 `/api/analytics/look-through?${qs}`,
                 reqInit
               );
-              if (signal?.aborted || !stillCurrent()) return;
+              if (signal?.aborted || !canApply()) return;
               setLookThrough(ltRes);
             } else if (targetTab === "settings") {
               const [setSum, tokList, pkList, secList, jobList, sessList, recStatus] = await Promise.all([
@@ -355,7 +373,7 @@ export function useLedgerData({
                 apiJson<SessionDto[]>("/api/settings/sessions", reqInit),
                 apiJson<RecoveryKeyStatusDto>("/api/settings/recovery-key", reqInit),
               ]);
-              if (signal?.aborted || !stillCurrent()) return;
+              if (signal?.aborted || !canApply()) return;
               setSessions(sessList);
               setRecoveryKeyStatus(recStatus);
               setSettingsSummary(setSum);
@@ -368,12 +386,14 @@ export function useLedgerData({
             tabKeyRef.current[targetTab] = tabSig;
           }
 
+          markAnswered();
           setLoadedTabs((prev) => (prev[targetTab] ? prev : { ...prev, [targetTab]: true }));
           if (targetTab === activeTabRef.current) setTabError(null);
         } catch (err) {
           if ((err as { name?: string })?.name === "AbortError") return;
-          if (!stillCurrent()) return;
+          if (!canApply()) return;
           if (tabKeyRef.current[targetTab] === tabSig) return;
+          markAnswered();
           const message =
             err instanceof Error ? err.message : "Chavanni can't be reached.";
           // A background refresh for another tab must not put its error over the open page.
@@ -455,6 +475,7 @@ export function useLedgerData({
     metaRef.current = null;
     tabKeyRef.current = {};
     inflightTabPromiseRef.current.clear();
+    answeredRequestRef.current.clear();
     activeLoadCountRef.current = 0;
     healthLatestRef.current.cancel();
     healthAbortRef.current?.abort();

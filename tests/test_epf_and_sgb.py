@@ -309,7 +309,7 @@ def test_chavanni_csv_accepts_optional_epf_columns_and_refuses_bad_ones() -> Non
     ).encode()
     with pytest.raises(IngestionError) as exc:
         parse_chavanni_csv(bad_sum)
-    assert "row 2" in str(exc.value) and "add up" in str(exc.value).lower()
+    assert "line 2" in str(exc.value) and "add up" in str(exc.value).lower()
 
     non_epf = (
         header

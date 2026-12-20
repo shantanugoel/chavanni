@@ -32,6 +32,18 @@ class PasswordRequiredError(IngestionError):
     """Raised when an encrypted statement PDF needs a password or wrong password was given."""
 
 
+class ColumnMappingSuggestedError(IngestionError):
+    """Refusal where the app should also offer Match the columns yourself."""
+
+
+class ChildBusyError(IngestionError):
+    """Another PDF/Excel read still holds the child slot after waiting."""
+
+
+class ChildTimeoutError(IngestionError):
+    """A PDF/Excel read took longer than its wall-time limit and was stopped."""
+
+
 class OwnerConflictError(IngestionError):
     """The file's account number belongs to another person than the PAN chosen for it."""
 

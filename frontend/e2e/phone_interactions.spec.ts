@@ -431,8 +431,28 @@ test("keyboard focus is visible and not hidden under fixed bars; popup notes are
   await tips.first().scrollIntoViewIfNeeded();
   await tips.first().focus();
   await expect(page.locator('[role="tooltip"]')).toHaveCount(1);
-  const second = tips.nth(1);
-  await second.scrollIntoViewIfNeeded();
+  const secondLabel = await page.evaluate(() => {
+    const tip = document.querySelector('[role="tooltip"]')?.getBoundingClientRect();
+    const active = document.activeElement;
+    for (const el of Array.from(
+      document.querySelectorAll<HTMLButtonElement>('button[aria-label^="Explain "]')
+    )) {
+      if (el === active) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.top < 0 || r.bottom > window.innerHeight) continue;
+      if (
+        tip &&
+        !(r.right <= tip.left || r.left >= tip.right || r.bottom <= tip.top || r.top >= tip.bottom)
+      ) {
+        continue;
+      }
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (hit === el || (hit && el.contains(hit))) return el.getAttribute("aria-label") || "";
+    }
+    return "";
+  });
+  expect(secondLabel).not.toBe("");
+  const second = page.getByRole("button", { name: secondLabel }).first();
   await second.hover();
   await expect(page.locator('[role="tooltip"]')).toHaveCount(1);
 

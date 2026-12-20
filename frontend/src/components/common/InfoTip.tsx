@@ -129,6 +129,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
   children,
 }) => {
   const [open, setOpen] = useState(false);
+  const [bodyScrolls, setBodyScrolls] = useState(false);
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const tipRef = useRef<HTMLSpanElement>(null);
@@ -182,8 +183,9 @@ export const InfoTip: React.FC<InfoTipProps> = ({
       // A popover taller than the window needs the pointer to scroll its text; one with a fix link
       // needs it so the link is clickable/tappable by mouse, keyboard and touch.
       const bodyEl = tip.querySelector<HTMLElement>("[data-infotip-body]");
-      const bodyScrolls = !!bodyEl && (bodyEl.scrollHeight > bodyEl.clientHeight || bodyEl.scrollWidth > bodyEl.clientWidth);
-      tip.style.pointerEvents = linkPath || bodyScrolls || tip.scrollHeight > tip.clientHeight ? "auto" : "none";
+      const scrolls = !!bodyEl && (bodyEl.scrollHeight > bodyEl.clientHeight || bodyEl.scrollWidth > bodyEl.clientWidth);
+      setBodyScrolls(scrolls);
+      tip.style.pointerEvents = linkPath || scrolls || tip.scrollHeight > tip.clientHeight ? "auto" : "none";
       const anchor = button.getBoundingClientRect();
       const { width, height } = tip.getBoundingClientRect();
       const left = anchor.left + anchor.width / 2 - width / 2;
@@ -281,9 +283,16 @@ export const InfoTip: React.FC<InfoTipProps> = ({
           scheduleHide();
         }}
         onKeyDown={(e) => {
-          if (e.key === "Tab" && !e.shiftKey && open && linkPath && linkRef.current) {
+          if (e.key !== "Tab" || e.shiftKey || !open) return;
+          if (linkPath && linkRef.current) {
             e.preventDefault();
             linkRef.current.focus();
+          } else if (bodyScrolls) {
+            const bodyEl = tipRef.current?.querySelector<HTMLElement>("[data-infotip-body]");
+            if (bodyEl) {
+              e.preventDefault();
+              bodyEl.focus();
+            }
           }
         }}
         onPointerDown={(e) => {
@@ -345,7 +354,18 @@ export const InfoTip: React.FC<InfoTipProps> = ({
             )}
             <span
               data-infotip-body=""
-              tabIndex={0}
+              tabIndex={bodyScrolls ? 0 : -1}
+              onKeyDown={(e) => {
+                if (e.key !== "Tab") return;
+                e.preventDefault();
+                if (e.shiftKey) {
+                  buttonRef.current?.focus();
+                } else if (linkPath && linkRef.current) {
+                  linkRef.current.focus();
+                } else {
+                  focusAfter(buttonRef.current as HTMLButtonElement, tipRef.current);
+                }
+              }}
               className="block min-h-0 overflow-y-auto text-[11.5px] text-[var(--cv-ink-muted)] whitespace-pre-line"
             >
               {body}
