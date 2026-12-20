@@ -105,6 +105,7 @@ export const ColumnMappingPanel: React.FC<{
   const [slow, setSlow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stalePlan, setStalePlan] = useState(false);
   const seqRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const draftRef = useRef<MappingDraft | null>(null);
@@ -178,6 +179,7 @@ export const ColumnMappingPanel: React.FC<{
               const incoming = asDraft(res);
               applyDraft(incoming);
               setPlan(res);
+              setStalePlan(false);
               if (!job.keepSheet) {
                 const selected = res.selected_sheet ?? job.sheet ?? "";
                 setSheet(selected);
@@ -194,6 +196,7 @@ export const ColumnMappingPanel: React.FC<{
                 continue;
               }
               setError(err instanceof Error ? err.message : "Could not read this file");
+              setStalePlan(true);
             }
           }
         } finally {
@@ -914,7 +917,7 @@ export const ColumnMappingPanel: React.FC<{
         </div>
       )}
 
-      {plan.missing.length > 0 && (
+      {!stalePlan && plan.missing.length > 0 && (
         <div
           role="status"
           aria-live="polite"

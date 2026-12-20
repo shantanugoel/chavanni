@@ -312,13 +312,17 @@ def _evaluate(
         known_columns={idx for idx, field in enumerate(fields) if field != "ignore"},
     )
     for issue in status_result.issues:
-        if not _looks_like_status_heading(columns[issue.column_index]):
+        if issue.kind == "mixed" and not _looks_like_status_heading(
+            columns[issue.column_index]
+        ):
             where = (
                 f"CSV line {issue.line}" if table.kind == "csv" else f"Excel row {issue.line}"
             )
             errors.add(
                 f"{where}: column {_quoted(issue.column_label)} has a closed status next to "
-                f"other text ({_quoted(issue.text)}). Fix the file and try again."
+                f"other text in this cell ({_quoted(issue.text)}). "
+                'Use "Match the columns yourself" to say whether these rows are trades or '
+                "left out."
             )
     status_columns = list(status_result.columns)
     status_questions: list[dict[str, Any]] = []

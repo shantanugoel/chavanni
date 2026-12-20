@@ -198,28 +198,15 @@ def detect_status_columns(
             for row, text, suggestion, adj in classified
             if suggestion is None and adj
         ]
-        if whole_leave:
-            bad = [
-                (row, text)
-                for row, text, suggestion, _adj in classified
-                if suggestion is None
-            ]
-            if not bad:
-                columns.append(index)
-            else:
-                for row, text in bad:
-                    issues.append(StatusIssue("mixed", index, label, row.number, text))
-        elif adjacent:
-            # Only a column whose other filled cells are known status words is a damaged
-            # status column; a free remarks column is never refused.
-            others_known = all(
-                suggestion is not None
-                for _row, _text, suggestion, adj in classified
-                if not adj
-            )
-            if others_known:
-                for row, text in adjacent:
-                    issues.append(StatusIssue("mixed", index, label, row.number, text))
+        if adjacent:
+            # A cell that starts with a closed word and continues with other text is a damaged
+            # status cell in any unlabelled column. Name that cell; do not blame another word.
+            for row, text in adjacent:
+                issues.append(StatusIssue("mixed", index, label, row.number, text))
+        elif whole_leave:
+            # Whole closed status words beside free text make the column a status column: the
+            # column-matching reader asks what every word means instead of refusing the file.
+            columns.append(index)
     return StatusColumnsResult(columns, issues)
 
 

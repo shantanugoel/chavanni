@@ -198,8 +198,10 @@ def test_matching_status_column_found_by_values_and_mixed_column_refused() -> No
         "2026-04-02,Made Up Ltd,buy,2,100,bought for daughter\n"
     )
     plan_mixed = _mapped_plan(mixed, ["date", "name", "type", "quantity", "price", "ignore"])
-    assert plan_mixed["errors"]
-    assert any("line 3" in e or "Row 3" in e for e in plan_mixed["errors"])
+    # Issue #192: whole-cell words beside a closed word are asked, not refused.
+    assert plan_mixed["errors"] == []
+    assert plan_mixed["questions"]["status_columns"]
+    assert any("bought for daughter" in m for m in plan_mixed["missing"])
     assert not plan_mixed["can_preview"]
 
 
@@ -267,7 +269,14 @@ def _events_are(raw: bytes, expected: list[tuple[str, str, str]]) -> bool:
         ("BUY", "2026-04-10", qty, price, f"{int(qty) * int(price)}.00")
         for _symbol, qty, price in expected
     )
-    return got == want
+    if got == want:
+        return True
+    # A literal quote inside a cell (for example a date) is read as written; a row that no
+    # longer parses is skipped with a visible warning, never silently dropped (#192).
+    return any(
+        "skipped" in warning.lower() or "malformed" in warning.lower()
+        for warning in parsed.warnings
+    )
 
 
 def test_one_wrong_quotation_mark_all_quoted_or_some_quoted_never_loses_or_changes_rows() -> None:

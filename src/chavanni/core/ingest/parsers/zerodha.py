@@ -245,6 +245,7 @@ def _rows_from_csv(
     detected_client_id: str | None = None
     sample_rows: list[str] = []
     raw_headers: list[str] | None = None
+    raw_headers_line: int | None = None
     data_records: list[tuple[int, list[Any]]] = []
     for record in records:
         cells = list(record.cells)
@@ -257,6 +258,7 @@ def _rows_from_csv(
             canon = _canonical_headers(cells)
             if _is_tradebook_header(canon):
                 raw_headers = [str(c) for c in cells]
+                raw_headers_line = record.line
             continue
         if not any(str(c).strip() for c in cells):
             continue
@@ -268,6 +270,7 @@ def _rows_from_csv(
             data_records,
             label="Zerodha tradebook",
             delimiter=",",
+            heading_line=raw_headers_line,
         )
         sections.append((raw_headers, data_records))
     return sections, detected_client_id, found, sample_rows
@@ -618,9 +621,20 @@ def parse_zerodha_tradebook(
                 display = " ".join(raw_status.split())
                 suggestion = status_word_suggestion(display)
                 if suggestion is None:
+                    raw_heading = (
+                        str(raw_headers[status_col]).strip()
+                        if status_col < len(raw_headers)
+                        else ""
+                    )
+                    label = " ".join(raw_heading.split())
+                    where = (
+                        f"in column {label!r}"
+                        if label
+                        else f"in column {status_col + 1}"
+                    )
                     raise ColumnMappingSuggestedError(
                         f"Zerodha tradebook {row_word} {line}: the status "
-                        f"{display[:60]!r} in column {status_col + 1} is not known. "
+                        f"{display[:60]!r} {where} is not known. "
                         'Use "Match the columns yourself" in the Inbox to answer what this status means.'
                     )
                 if suggestion == "leave_out":

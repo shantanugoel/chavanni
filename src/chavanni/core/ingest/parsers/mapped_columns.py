@@ -362,6 +362,7 @@ def _table_from_raw_rows(
             ((row.row_number, row.cells) for row in data_rows),
             label="CSV",
             delimiter=csv_delimiter,
+            heading_line=header.row_number,
         )
     width = max(
         len(header.cells),
