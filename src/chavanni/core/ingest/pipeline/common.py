@@ -925,8 +925,8 @@ def _best_conflict_assignment(
         # Pair each group's matched left rows with its right-group flow units in edge-cost order,
         # then give each right group's rows, by stable key, to its cheapest / earliest consumers.
         cost_by_edge: dict[tuple[int, int], int] = {}
-        for lg, rgs in edges_by_left.items():
-            for rg_idx, cost, _priority, _own in rgs:
+        for lg in comp_left:
+            for rg_idx, cost, _priority, _own in edges_by_left[lg]:
                 cost_by_edge[(lg, rg_idx)] = cost
         consumers: dict[int, list[tuple[int, tuple[object, ...], tuple[object, ...], int, bool]]] = defaultdict(list)
         for lg in comp_left:

@@ -666,3 +666,58 @@ def test_issue183_a_split_scales_the_units_that_moved():
     b, d1, _d2, broker, inst = _move_book(("d1", "2025-03-31", "0.5"), ("d2", "2025-06-30", "19"))
     b.action(inst, "SPLIT", "2025-05-02", "2", "1")
     assert _units_of(b, broker, d1) == D("20")
+
+
+@pytest.mark.parametrize(("kind", "isin", "name"), KINDS)
+@pytest.mark.parametrize("proof", ["another share", "settings"])
+def test_issue183_move_when_demat_1_never_had_a_row_of_the_share(
+    tmp_path: Path, kind: str, isin: str, name: str, proof: str
+):
+    """Only a complete CAS list says demat 1 has none of the share: its 0 counts too."""
+    other = ("equity", "INE009A01021", "INFOSYS LTD")
+    files = {
+        "buy": (
+            chavanni_file(
+                [
+                    ("Broker", PAN_A, kind, isin, "", name, "BUY", "2025-01-10", 10, 100, 1000, 0),
+                    ("Broker", PAN_A, other[0], other[1], "", other[2], "BUY", "2025-01-10", 7, 100, 700, 0),
+                ]
+            ),
+            "broker.csv",
+            None,
+        ),
+    }
+    if proof == "another share":
+        files["cdsl"] = (
+            _cdsl_credit("1208160011111111", "13-01-2025", 7, other[1], other[2], "31-01-2025"),
+            "cdsl.csv",
+            None,
+        )
+    spec, model = _two_demat_cas("june", "30-06-2025", isin, name, 0, 10)
+    files["june"] = (spec["raw"], spec["name"], model)
+    for idx, order in enumerate(itertools.permutations(files)):
+        w = World(tmp_path / str(idx))
+        try:
+            if proof == "settings":
+                _add_demat(w, "1208160011111111")
+                _add_demat(w, "1208160022222222")
+            for key in order:
+                raw, filename, cas = files[key]
+                _import(w, raw, filename, cas)
+            if proof == "settings":
+                ids = {
+                    r[0]: int(r[1])
+                    for r in w.conn.execute("SELECT external_id, id FROM accounts")
+                }
+                set_account_link(w.conn, ids["Broker"], ids["1208160011111111"])
+            ledger, rep = _ledger(w)
+            units = {
+                ledger.instruments[h.instrument_id].isin: h.units
+                for h in compute_holdings(ledger, rep)
+            }
+            assert units[isin] == D("10"), order
+            assert all(
+                r.status == "match" for r in compute_reconcile(ledger) if r.isin == isin
+            ), order
+        finally:
+            w.conn.close()
