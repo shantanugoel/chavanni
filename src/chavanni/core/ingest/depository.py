@@ -33,6 +33,7 @@ from chavanni.core.ledger.quality import is_bonus_credit, normalize_demat_id
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
+    KIND_MARKET,
     KIND_OFF_MARKET,
     USER_ADDED_KEY,
     Allocation,
@@ -228,6 +229,13 @@ def own_demat_credit_sources(
     return out
 
 
+def _leaves_by_transfer(ev: LedgerEvent) -> bool:
+    """A transfer out that isn't the delivery of a sale."""
+    if ev.event_type != "TRANSFER_OUT":
+        return False
+    return not is_depository_row(ev) or classify_narration(ev.detail) != KIND_MARKET
+
+
 def own_demat_held_units(
     ledger: Ledger | None,
     credits: Sequence[tuple[int, date, Decimal]],
@@ -239,6 +247,8 @@ def own_demat_held_units(
     demat with its linked brokers held at least what it sent by then, and nothing of this share
     happened to the person since the first transfer day. After a later trade, split or bonus the
     records can't tell whether the credited units are still the ones held, so nothing is suggested.
+    Nor when units already left by a transfer: it may be the other side of this one, taken off the
+    records before.
     """
     if ledger is None or not credits:
         return False
@@ -252,7 +262,8 @@ def own_demat_held_units(
         for actions in ledger.corporate_actions.values()
         for ca in actions
     ) or any(
-        ev.trade_date >= first_day and ledger.accounts[ev.account_id].owner_pan in owners
+        ledger.accounts[ev.account_id].owner_pan in owners
+        and (ev.trade_date >= first_day or _leaves_by_transfer(ev))
         for ev in ledger.events
         if ev.account_id in ledger.accounts
     ):

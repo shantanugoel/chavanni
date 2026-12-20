@@ -423,6 +423,34 @@ def test_skip_is_not_suggested_when_the_file_also_has_a_bonus(tmp_path: Path, da
     conn.close()
 
 
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_skip_is_not_suggested_when_the_transfer_out_is_on_record(
+    tmp_path: Path, by_hand: bool
+) -> None:
+    """8 held, 4 sent on 11 Sep (already taken off), 4 credited on 12 Sep: 8 in all, not 4."""
+    cfg, conn, source, raw, _prev, _group = _own_demat_preview(tmp_path, held_units="8")
+    if by_hand:
+        row = conn.execute("SELECT instrument_id FROM ledger_events LIMIT 1").fetchone()
+        _insert_event(
+            conn, account_id=source, instrument_id=int(row[0]), day="2025-09-11", quantity="4",
+            price="0", amount="0", event_type="TRANSFER_OUT",
+        )
+    else:
+        debit = _udiff_file(
+            bo=SOURCE_BO, pan=PAN, day="11-09-2025", qty="4.000", narration="Off Market Transfer",
+            counter_bo=TARGET_BO,
+        ).replace(b'"CR"', b'"DR"')
+        prev = preview_import(conn, debit, "source_cdsl.csv")
+        commit_import(
+            conn, cfg, prev, debit, pan_confirmations=_confirm(prev),
+            depository_answers={g.group_key: "add" for g in prev.depository_groups if g.needs_answer},
+        )
+    assert _total_units(conn) == D("4")
+    again = preview_import(conn, raw, "target_cdsl.csv")
+    assert all(g.suggested_answer is None for g in again.depository_groups)
+    conn.close()
+
+
 def test_skip_is_not_suggested_after_a_bonus_credit_at_the_source(tmp_path: Path) -> None:
     cfg, conn, _source, raw, _prev, _group = _own_demat_preview(tmp_path, broker_holds=True)
     bonus = _udiff_file(
