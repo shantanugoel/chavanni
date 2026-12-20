@@ -268,6 +268,10 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "unverified",
             "only the AY 2023-24 and AY 2026-27 forms were opened",
         ),
+        "custom_asset_tax_by_hand": (
+            "unverified",
+            "work this out by hand",
+        ),
     }
     assert set(expected) == set(TAX_RULES), (
         sorted(set(TAX_RULES) - set(expected)),

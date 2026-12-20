@@ -57,8 +57,10 @@ from chavanni.core.ledger.models import (
     is_etf_instrument,
 )
 from chavanni.core.ledger.mutations import (
+    QUANTITY_REQUIRED_EVENT_TYPES,
     ShortfallRequiredError,
     check_new_shortfalls,
+    custom_valuation_price,
     delete_events_info,
     edit_event,
     format_event_decimal,
@@ -67,6 +69,8 @@ from chavanni.core.ledger.mutations import (
     parse_event_decimal,
     remove_instrument_events,
     unmatched_units_by_key,
+    validate_custom_amount_present,
+    validate_custom_event,
     validate_epf_amounts,
     validate_epf_opening_balance,
     validate_event_values,
@@ -200,6 +204,7 @@ _ALLOWED_MANUAL_EVENTS = frozenset(
         "RSU_VEST",
         "SWITCH_IN_MERGER",
         "SEGREGATION",
+        "VALUATION",
     }
 )
 
@@ -1139,6 +1144,11 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     ev_type = body.event_type.strip().upper()
     if ev_type not in _ALLOWED_MANUAL_EVENTS:
         raise HTTPException(status_code=400, detail=f"Unsupported event_type '{body.event_type}'.")
+    if ev_type == "VALUATION" and kind not in ("custom", "epf", "ppf"):
+        raise HTTPException(
+            status_code=400,
+            detail="A valuation is only for EPF, PPF and custom assets.",
+        )
     raw_name = str(body.name or "").strip()
     raw_isin = clean_isin(body.isin) if body.isin else None
     raw_ticker = str(body.ticker or "").strip().upper() or None
@@ -1190,6 +1200,27 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 "NPS TRANSFER_IN/TRANSFER_OUT is a scheme change with two legs. "
                 "Enter it as a scheme change in Holdings -> NPS (or POST /api/nps/scheme-changes)."
             )
+        if kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
+            validate_custom_event(
+                event_type=ev_type, instrument_kind=kind, quantity=ZERO, amount=ZERO
+            )
+        if (
+            kind == "custom"
+            and (ev_type in QUANTITY_REQUIRED_EVENT_TYPES or ev_type == "VALUATION")
+            and (
+                "quantity" not in body.model_fields_set
+                or not str(body.quantity or "").strip()
+            )
+        ):
+            if ev_type == "VALUATION":
+                raise ValueError(
+                    "Enter the number of units this stated value is for. A custom asset is counted "
+                    "in units; for a one-off asset such as a plot, enter 1."
+                )
+            raise ValueError(
+                "Enter the number of units for this custom asset. For a one-off asset such as a "
+                "plot, enter 1."
+            )
         qty_d = parse_event_decimal("quantity", body.quantity)
         costly_acq = ev_type in {
             "OPENING_LOT",
@@ -1201,11 +1232,23 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             "SEGREGATION",
         }
         raw_amount_text = (body.amount or "").strip()
-        if costly_acq and not raw_amount_text:
+        if kind == "custom":
+            validate_custom_amount_present(
+                event_type=ev_type, instrument_kind=kind, amount_text=body.amount
+            )
+        if (costly_acq and not raw_amount_text) or (
+            kind == "custom"
+            and ev_type in ("TRANSFER_IN", "TRANSFER_OUT")
+            and not raw_amount_text
+        ):
             amt_d = ZERO
         else:
             amt_d = parse_event_decimal("amount", body.amount)
         amount_missing_or_zero = amt_d == ZERO
+        if kind == "custom":
+            validate_custom_event(
+                event_type=ev_type, instrument_kind=kind, quantity=qty_d, amount=amt_d
+            )
         if kind == "nps" and ev_type == "BUY":
             from chavanni.core.nps import parse_nps_nav
 
@@ -1216,6 +1259,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             # A zero or missing amount means cost unknown; an omitted/blank price is not a
             # positive price to refuse against it (#165).
             px_d = ZERO
+        elif kind == "custom" and ev_type == "VALUATION":
+            px_d = custom_valuation_price(amt_d, qty_d)
         else:
             px_d = parse_event_decimal("price", body.price)
         fees_d = parse_event_decimal("fees", body.fees.strip() or "0")
@@ -1266,6 +1311,23 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             )
             if body.cost_known is not None:
                 epf_detail["cost_known"] = bool(body.cost_known)
+            if (
+                kind == "custom"
+                and amt_d == ZERO
+                and ev_type
+                in (
+                    "BUY",
+                    "OPENING_LOT",
+                    "SWITCH_IN",
+                    "DIVIDEND_REINVEST",
+                    "SGB_ISSUE",
+                    "RSU_VEST",
+                    "SEGREGATION",
+                )
+                and "cost_known" not in epf_detail
+            ):
+                # Entering 0 in the amount field says nothing was paid: a known zero cost.
+                epf_detail["cost_known"] = True
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1317,6 +1379,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     external_id=body.account_external_id,
                     account_id=body.account_id,
                     file_isins=account_isins,
+                    inst_isin=account_isins[0] if account_isins else None,
                     now=now,
                     confirm_shared_folio=body.confirm_shared_folio,
                 )

@@ -607,7 +607,7 @@ def _format_incomplete_row(
         "units": f"{r.units:.4f}",
         "cost_of_acquisition": f"{to_paisa(r.actual_cost):.2f}" if r.actual_cost is not None else None,
         "sale_consideration": f"{to_paisa(r.sale_consideration):.2f}" if r.sale_consideration is not None else None,
-        "gain": None,
+        "gain": f"{to_paisa(r.gain):.2f}" if getattr(r, "gain", None) is not None else None,
         "term": r.term,
         "section": r.section,
         "tax_rate_pct": str(r.tax_rate_pct) if r.tax_rate_pct is not None else None,
@@ -1335,7 +1335,13 @@ def create_mcp_server(
             if not inst.matches_bucket(bucket):
                 continue
             acc = ledger.accounts[lot.account_id]
-            px = latest_price(ledger, lot.instrument_id, max_step_back_days=None)
+            px = latest_price(
+                ledger,
+                lot.instrument_id,
+                max_step_back_days=None,
+                pan=eff_pan,
+                account_id=lot.account_id,
+            )
             mv = (lot.remaining_units * px.price) if px is not None else None
             basis_now = scheme_class_on(ledger, lot.instrument_id, eff_date)
             basis = basis_now.basis

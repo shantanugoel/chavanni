@@ -1270,6 +1270,11 @@ class IncompleteGainRowDto(BaseModel):
     sale_consideration: str | None = Field(
         description="None when a depository statement shows a market sale but no price."
     )
+    gain: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Gain when both cost and sale amount are known (a custom asset sale left out for tax).",
+    )
     transfer_expenses: str
     stt: str
     term: str | None
@@ -1282,7 +1287,7 @@ class IncompleteGainRowDto(BaseModel):
         description=(
             "needs_sale_price | needs_cost | needs_purchase_date | "
             "needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | "
-            "needs_sgb_details_and_cost"
+            "needs_sgb_details_and_cost | nps_tax_unsupported | work_this_out_by_hand"
         )
     )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
