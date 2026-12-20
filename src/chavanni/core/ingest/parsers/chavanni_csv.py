@@ -34,6 +34,7 @@ from chavanni.core.ledger.mutations import (
     custom_valuation_price,
     parse_event_date,
     parse_event_decimal,
+    validate_custom_amount_present,
     validate_custom_event,
     validate_epf_amounts,
     validate_epf_opening_balance,
@@ -150,6 +151,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
             account=row.get("account") or "",
             inst_kind=kind,
             institution=row.get("institution") or "",
+            inst_isin=(row.get("isin") or "").strip().upper() or None,
         )
 
     group_pans: dict[tuple[str, str, str], list[tuple[int, str | None]]] = defaultdict(list)
@@ -281,6 +283,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 account=row.get("account") or "",
                 inst_kind=inst_kind,
                 institution=row.get("institution") or "",
+                inst_isin=(row.get("isin") or "").strip().upper() or None,
             )
         acc_key = f"{account_key(acc_kind, institution, ext_acc)}@{pan or ''}"
 
@@ -313,6 +316,10 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 metadata=dict(nps_details),
             )
 
+        if ev_type == "VALUATION" and inst_kind not in ("custom", "epf", "ppf"):
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: a VALUATION is only for EPF, PPF and custom assets."
+            )
         try:
             t_date = parse_event_date(row.get("trade_date", ""))
             qty_raw = row.get("quantity", "").strip()
@@ -336,6 +343,12 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                     )
                 raise ValueError("Fill in the quantity: it is missing or blank.")
             qty = parse_event_decimal("quantity", qty_raw or "0")
+            if inst_kind == "custom":
+                validate_custom_amount_present(
+                    event_type=ev_type,
+                    instrument_kind=inst_kind,
+                    amount_text=row.get("amount", ""),
+                )
             nps_transfer_like = inst_kind == "nps" and ev_type in ("TRANSFER_OUT", "TRANSFER_IN")
             nps_charge_row = bool(
                 inst_kind == "nps"

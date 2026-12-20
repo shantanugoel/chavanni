@@ -677,6 +677,10 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                                 "opening_balance_only": True,
                                 "demat_opening_balance": True,
                                 "broker_name": acc_name,
+                                # The statement's own value/price, kept apart from any cost the
+                                # user enters later (entering a cost never changes a price).
+                                "statement_value": str(val) if val > Decimal("0") else "",
+                                "statement_price": str(px) if px > Decimal("0") else "",
                                 **_opening_quality(cost_known=False),
                             },
                             description=f"{inst_label} bond/SGB holding {name}",

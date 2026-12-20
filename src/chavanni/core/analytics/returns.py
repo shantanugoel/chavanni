@@ -34,6 +34,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     CORPORATE_ACTION_SIDE,
     COST_UNKNOWN,
+    CUSTOM_STATEMENT_UNITS_REDUCED,
     DISPOSAL_VALUE_UNKNOWN,
     NPS_SCHEME_CHANGE,
     PRICE_MISSING,
@@ -422,12 +423,16 @@ def _event_scope_reason_codes(
             if ev.event_type in NO_MONEY_ARRIVAL_TYPES and facts.cost_known:
                 # The balance of an EPF or PPF account is its value; it has no price.
                 if ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS and (
-                    price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
-                    and price_after(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
+                    price_on(
+                        ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+                    ) is None
+                    and price_after(
+                        ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+                    ) is None
                 ):
                     codes.add(PRICE_MISSING)
             elif not facts.cost_known and price_on(
-                ledger, ev.instrument_id, ev.trade_date, pan=pan
+                ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
             ) is None:
                 codes.add(COST_UNKNOWN)
         else:
@@ -541,6 +546,21 @@ def _scope_return_reasons(
         )
         if codes:
             base[ev.instrument_id].update(codes)
+    for eid, trimmed in (getattr(replay, "custom_statement_trimmed", {}) or {}).items():
+        if trimmed <= ZERO:
+            continue
+        ev = events_by_id.get(int(eid))
+        if ev is None or ev.trade_date > cutoff or not instrument_ok(ev.instrument_id):
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if (
+            acc is None
+            or acc.status == "superseded"
+            or acc.superseded_by is not None
+            or (pan and acc.owner_pan != pan)
+        ):
+            continue
+        base[ev.instrument_id].add(CUSTOM_STATEMENT_UNITS_REDUCED)
     if not twr:
         for merged_id in uncertain_merged:
             if instrument_ok(merged_id):
@@ -569,7 +589,9 @@ def _scope_return_reasons(
         ):
             continue
         base[ud.instrument_id].add(UNMATCHED_DISPOSAL)
-    units_by_inst: dict[int, Decimal] = defaultdict(Decimal)
+    # Every held custom holding needs its own price: per account without an ISIN, per person
+    # with one. Other instruments keep one price per instrument.
+    held_price_scopes: dict[tuple[int, str, object], tuple[int, str | None, int | None]] = {}
     for lot in replay.open_lots:
         if lot.remaining_units <= HELD_UNITS_MIN:
             continue
@@ -580,11 +602,30 @@ def _scope_return_reasons(
             continue
         if not instrument_ok(lot.instrument_id):
             continue
-        units_by_inst[lot.instrument_id] += lot.remaining_units
-    for inst_id, units in units_by_inst.items():
-        if units <= HELD_UNITS_MIN:
-            continue
-        if latest_price(ledger, inst_id, cutoff, max_step_back_days=None) is None:
+        acc = ledger.accounts.get(lot.account_id)
+        if inst.kind == "custom":
+            if inst.isin:
+                owner = lot.owner_pan or (acc.owner_pan if acc is not None else None)
+                skey = (lot.instrument_id, "pan", owner or f"account:{lot.account_id}")
+                pan_arg, aid_arg = owner, lot.account_id
+            else:
+                skey = (lot.instrument_id, "account", lot.account_id)
+                pan_arg, aid_arg = None, lot.account_id
+        else:
+            skey = (lot.instrument_id, "all", None)
+            pan_arg, aid_arg = pan, None
+        held_price_scopes.setdefault(
+            skey, (lot.instrument_id, pan_arg, aid_arg)
+        )
+    for inst_id, pan_arg, aid_arg in held_price_scopes.values():
+        if latest_price(
+            ledger,
+            inst_id,
+            cutoff,
+            max_step_back_days=None,
+            pan=pan_arg,
+            account_id=aid_arg,
+        ) is None:
             base[inst_id].add(PRICE_MISSING)
 
     # Share mergers and demergers: neutral only when both instruments and accounts are counted.
@@ -614,9 +655,10 @@ def _scope_return_reasons(
     # side would mix the old purchase with the new value or drop the cost of the new value. A
     # company that received no shares and has no rows of its own is not a holding to list.
     event_instruments = {ev.instrument_id for ev in ledger.events if ev.trade_date <= cutoff}
+    held_instrument_ids = {key[0] for key in held_price_scopes}
 
     def _side_exists(iid: int) -> bool:
-        return iid in units_by_inst or iid in event_instruments
+        return iid in held_instrument_ids or iid in event_instruments
 
     while True:
         changed_share = False
@@ -991,9 +1033,13 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
         and ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS
     )
     if no_money_arrival or not event_facts(ledger, ev).cost_known:
-        pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+        pt = price_on(
+            ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+        )
         if pt is None:
-            pt = price_after(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+            pt = price_after(
+                ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+            )
         if pt is not None:
             return abs(ev.quantity) * pt.price
         if no_money_arrival:
@@ -1003,7 +1049,9 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
 
 def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) -> Decimal:
     """Market value of one leg of a matched move on its own date, for TWR."""
-    pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+    pt = price_on(
+        ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+    )
     units = abs(ev.quantity)
     if pt is not None:
         return units * pt.price
@@ -1040,7 +1088,7 @@ def _portfolio_values_on_dates(
         return []
     cps = replay_checkpoints(ledger, dates)
 
-    scoped: list[tuple[int, list]] = []
+    scoped: list[tuple[int, int, list]] = []
     for (acc_id, inst_id), series in cps.items():
         acc = ledger.accounts.get(acc_id)
         if acc is None or (pan and acc.owner_pan != pan):
@@ -1048,14 +1096,14 @@ def _portfolio_values_on_dates(
         inst = ledger.instruments[inst_id]
         if inst_id in exclude_instruments or not inst.matches_bucket(bucket):
             continue
-        scoped.append((inst_id, series))
+        scoped.append((acc_id, inst_id, series))
 
     out: list[tuple[Decimal, Decimal]] = []
     for i, d in enumerate(dates):
         total_val = ZERO
         total_cost = ZERO
-        px_cache: dict[int, Decimal | None] = {}
-        for inst_id, series in scoped:
+        px_cache: dict[tuple[int, int], Decimal | None] = {}
+        for acc_id, inst_id, series in scoped:
             units, cost, cash_val, known_cost, pending_units = series[i]
             if cash_val is not None:
                 total_val += cash_val
@@ -1066,12 +1114,17 @@ def _portfolio_values_on_dates(
                 continue
             # "Invested" counts only lots whose cost is known; an unknown cost is not money in.
             total_cost += known_cost
-            if inst_id not in px_cache:
-                pt = price_on(ledger, inst_id, d, pan=pan)
+            cache_key = (inst_id, acc_id)
+            if cache_key not in px_cache:
+                pt = price_on(
+                    ledger, inst_id, d, pan=pan, account_id=acc_id
+                )
                 if pt is None:
-                    pt = price_after(ledger, inst_id, d, pan=pan)
-                px_cache[inst_id] = pt.price if pt is not None else None
-            px = px_cache[inst_id]
+                    pt = price_after(
+                        ledger, inst_id, d, pan=pan, account_id=acc_id
+                    )
+                px_cache[cache_key] = pt.price if pt is not None else None
+            px = px_cache[cache_key]
             total_val += valued_units * px if px is not None else cost
         out.append((total_val, total_cost))
     return out
@@ -1206,7 +1259,9 @@ def twr_and_series(
         if _merger_out_event(ev) and inst.effective_kind == "mutual_fund":
             # An outgoing merger row is internal only when its credit is internal too (handled
             # above); otherwise it is money out at market value that day, not at a zero amount.
-            pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+            pt = price_on(
+                ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+            )
             value = abs(ev.quantity) * pt.price if pt is not None else max(ZERO, ev.amount - ev.fees)
             flows_by_date[ev.trade_date] -= value
             continue

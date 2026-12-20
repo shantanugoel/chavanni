@@ -1130,7 +1130,11 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
 
 def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
     """Custom assets are counted in units: refuse an archive row that is only an amount."""
-    from chavanni.core.ledger.mutations import validate_custom_event
+    from chavanni.core.ledger.mutations import (
+        custom_valuation_price,
+        validate_custom_amount_present,
+        validate_custom_event,
+    )
 
     inst_kind = {int(r["id"]): str(r["kind"]) for r in tables["instruments"]}
     active_accounts = {
@@ -1152,15 +1156,37 @@ def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
         if int(row["account_id"]) not in active_accounts:
             continue
         if inst_kind.get(int(row["instrument_id"])) != "custom":
+            if str(event_type).strip().upper() == "VALUATION" and inst_kind.get(
+                int(row["instrument_id"])
+            ) not in ("epf", "ppf"):
+                raise IngestionError(
+                    f"ledger_events.csv: row #{row['id']} ({event_type}): a valuation is only for "
+                    "EPF, PPF and custom assets."
+                )
             continue
         try:
+            validate_custom_amount_present(
+                event_type=event_type,
+                instrument_kind="custom",
+                amount_text=row.get("amount"),
+            )
+            qty = Decimal(str(row["quantity"]))
+            amt = Decimal(str(row["amount"]))
             validate_custom_event(
                 event_type=event_type,
                 instrument_kind="custom",
-                quantity=Decimal(row["quantity"]),
-                amount=Decimal(row["amount"]),
+                quantity=qty,
+                amount=amt,
             )
-        except ValueError as exc:
+            if str(event_type).strip().upper() == "VALUATION":
+                expected = custom_valuation_price(amt, qty)
+                stored = Decimal(str(row["price"]))
+                if abs(stored - expected) > Decimal("0.00000001"):
+                    raise ValueError(
+                        "a VALUATION's price must equal its amount divided by its units. "
+                        "Edit the amount, units or price so they agree."
+                    )
+        except (ValueError, ArithmeticError) as exc:
             raise IngestionError(
                 f"ledger_events.csv: custom asset row #{row['id']} ({event_type}): {exc}"
             ) from exc

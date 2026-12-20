@@ -62,6 +62,7 @@ from chavanni.core.ledger.models import (
     UnmatchedDisposal,
     UnmatchedSale,
     bonus_lot_id,
+    is_demat_security,
 )
 from chavanni.core.ledger.moves import (
     CarriedSlice,
@@ -79,6 +80,8 @@ from chavanni.core.ledger.moves import match_fund_mergers as match_fund_mergers
 from chavanni.core.ledger.moves import match_own_transfers as match_own_transfers
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
+    COST_KNOWN_KEY,
+    CUSTOM_VALUE_ORDER_KEY,
     ENTERED_FOR_UNITS_KEY,
     KNOWN,
     OPENING_BONUS_UNVERIFIED_NOTE,
@@ -86,6 +89,7 @@ from chavanni.core.ledger.quality import (
     SEGREGATION_COST_RULE_ID,
     UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
     UNMATCHED_SALE_NOTE,
+    USER_ENTERED_COST_KEY,
     AcquisitionFacts,
     acquisition_facts,
     entered_units_mismatch_note,
@@ -118,7 +122,6 @@ from chavanni.core.ledger.settlement import (
     DEPOSITORY_TXN_KEY,
     KIND_MARKET,
     KIND_UNKNOWN,
-    POOLED_INSTRUMENT_KINDS,
     SETTLEMENT_WINDOW_DAYS,
     account_order_key,
     apply_settlement,
@@ -3250,6 +3253,7 @@ def _solve_demat_balances(
     broker_assigned: dict[int, Decimal],
     account_rank: dict[int, int],
     next_lot_id: list[int],
+    custom_trim_targets: dict[int, tuple[int, Decimal]] | None = None,
 ) -> dict[int, tuple[Decimal, Decimal, Decimal]]:
     """Work out every demat statement balance on one day together (fix122c rule 2)."""
     decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
@@ -3260,9 +3264,7 @@ def _solve_demat_balances(
         if _account_role(ledger.accounts[ev.account_id]) != "demat":
             continue
         inst = ledger.instruments.get(ev.instrument_id)
-        if inst is not None and inst.kind == "custom":
-            # A custom asset from a depository statement is a balance on that date, handled in
-            # the replay itself (it can go down or to zero), never a lot added on top.
+        if inst is not None and inst.kind == "custom" and not is_demat_security(inst):
             continue
         by_account[ev.account_id].append(ev)
     if not by_account:
@@ -3317,6 +3319,14 @@ def _solve_demat_balances(
         added = needs[aid]
         decisions[best_ev.id] = (added, q - added, q)
         broker_assigned[aid] = broker_used.get(aid, ZERO)
+        inst = ledger.instruments.get(best_ev.instrument_id)
+        if (
+            custom_trim_targets is not None
+            and inst is not None
+            and inst.kind == "custom"
+            and is_demat_security(inst)
+        ):
+            custom_trim_targets[aid] = (best_ev.id, q)
     return decisions
 
 
@@ -4212,6 +4222,48 @@ def _trim_lots_to_units(lots: deque[OpenLot], target_units: Decimal) -> None:
         excess -= take
 
 
+def _trim_custom_total(
+    lots_by_acc: dict[int, deque[OpenLot]],
+    all_account_ids: list[int],
+    target_units: Decimal,
+) -> Decimal:
+    """Take a custom asset's lots across all its accounts down to target, oldest lots first."""
+    held: list[tuple[object, int, OpenLot]] = []
+    total = ZERO
+    for aid in all_account_ids:
+        for lot in lots_by_acc[aid]:
+            if lot.remaining_units > ZERO:
+                held.append((lot_queue_date(lot), aid, lot))
+                total += lot.remaining_units
+    excess = total - target_units
+    if excess <= ZERO:
+        return ZERO
+    removed = excess
+    held.sort(key=lambda item: (item[0], item[1], item[2].lot_id))
+    touched: set[int] = set()
+    for _day, aid, lot in held:
+        if excess <= ZERO:
+            break
+        take = min(excess, lot.remaining_units)
+        if take <= ZERO:
+            continue
+        touched.add(aid)
+        if take >= lot.remaining_units:
+            lot.remaining_units = ZERO
+        else:
+            left = lot.remaining_units - take
+            frac = left / lot.remaining_units
+            lot.remaining_units = left
+            lot.remaining_cost = lot.remaining_cost * frac
+            lot.remaining_fees = lot.remaining_fees * frac
+            lot.bonus_stripping_adjustment = lot.bonus_stripping_adjustment * frac
+            lot.unit_cost = lot.remaining_cost / left if left > ZERO else ZERO
+        excess -= take
+    for aid in touched:
+        lots_by_acc[aid] = deque(lot for lot in lots_by_acc[aid] if lot.remaining_units > ZERO)
+    return removed
+
+
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -4327,7 +4379,7 @@ def _replay_core(
             acc.kind in DEPOSITORY_ACCOUNT_KINDS
             and acc.status == "active"
             and acc.owner_pan
-            and inst.kind in POOLED_INSTRUMENT_KINDS
+            and is_demat_security(inst)
         ):
             pan_candidates[(acc.owner_pan, instrument_id)].append(key)
         else:
@@ -4589,6 +4641,7 @@ def _replay_core(
     )
     companies = Companies(ledger, cycle_action_ids)
     sale_books: list[SaleBook] = []
+    custom_statement_trimmed: dict[int, Decimal] = {}
     book_matches: list[int] = []  # where each book's rows start in `closed_matches`
     books_by_person: dict[str, list[SaleBook]] = defaultdict(list)
     for gkey in ordered_gkeys:
@@ -4922,7 +4975,7 @@ def _replay_core(
         known_group_of: dict[int, tuple[str, int]] = {}
         group_members: dict[tuple[str, int], list[int]] = {}
         unknown_brokers_here: list[int] = []
-        if instrument_kind in POOLED_INSTRUMENT_KINDS:
+        if is_demat_security(inst):
             for aid in all_account_ids:
                 acc_role = _account_role(ledger.accounts[aid])
                 if acc_role == "demat":
@@ -4959,9 +5012,13 @@ def _replay_core(
                 for m in closed_matches[_start + len(_slices) :]
             )
 
-        def _same_demat(one: int, two: int, _kind=inst.kind) -> bool:
+        def _same_demat(
+            one: int, two: int, _kind=inst.kind, _isin=inst.isin
+        ) -> bool:
             """Whether two accounts may be one demat queue (conservative for undated units)."""
-            return links.possibly_same_demat(one, two, instrument_kind=_kind)
+            return links.possibly_same_demat(
+                one, two, instrument_kind=_kind, instrument_isin=_isin
+            )
 
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
@@ -5018,6 +5075,7 @@ def _replay_core(
                 day_end += 1
             day_events = events_all[ev_idx:day_end]
             day_opening_decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
+            day_custom_trim_targets: dict[int, tuple[int, Decimal]] = {}
             demat_solved = False
             # On one day: first the target's own splits/bonuses (older actions never touch
             # shares arriving from a merger/demerger), then the arriving shares of a merger or
@@ -5076,55 +5134,14 @@ def _replay_core(
                             broker_assigned,
                             account_rank,
                             next_lot_id,
+                            day_custom_trim_targets,
                         )
                     )
                     demat_solved = True
                 opening_added: Decimal | None = None
                 opening_q: Decimal | None = None
                 opening_explained: Decimal | None = None
-                if inst.kind == "custom" and _is_statement_opening(ev):
-                    # A bond or other custom asset in a depository statement is a balance on that
-                    # date, not an addition on top of earlier statements: the newest statement
-                    # counts and its units can go down or to zero without inventing a sale. Units
-                    # already bought by hand or a CSV in this person's other (non-demat) account
-                    # for this asset explain the statement first, carrying their cost and date.
-                    target_q = _opening_q(ev)
-                    donors = {
-                        oid: _units_in_lots(lots_by_acc[oid])
-                        for oid in all_account_ids
-                        if oid != aid
-                        and ledger.accounts[oid].kind not in ("demat", "broker")
-                        and _units_in_lots(lots_by_acc[oid]) > ZERO
-                    }
-                    if donors:
-                        moved_units = sum(donors.values(), ZERO)
-                        _move_oldest_lots(
-                            ledger,
-                            lots_by_acc,
-                            donors,
-                            aid,
-                            moved_units,
-                            account_rank,
-                            next_lot_id,
-                        )
-                    own = _units_in_lots(lots_by_acc[aid])
-                    delta = target_q - own
-                    lots = lots_by_acc[aid]
-                    if delta < ZERO:
-                        _trim_lots_to_units(lots, target_q)
-                        added = ZERO
-                        explained = own
-                    else:
-                        added = delta
-                        explained = max(ZERO, target_q - added)
-                    if opening_adjustments is not None and ev.id > 0:
-                        opening_adjustments[ev.id] = (added, explained)
-                    if added <= ZERO:
-                        continue
-                    opening_added = added
-                    opening_q = target_q
-                    opening_explained = explained
-                elif _is_statement_opening(ev):
+                if _is_statement_opening(ev):
                     if ev.printed_date is not None and ev.id not in day_opening_decisions:
                         day_opening_decisions.update(
                             _solve_demat_balances(
@@ -5135,6 +5152,7 @@ def _replay_core(
                                 broker_assigned,
                                 account_rank,
                                 next_lot_id,
+                                day_custom_trim_targets,
                             )
                         )
                     if ev.id not in day_opening_decisions:
@@ -5558,7 +5576,7 @@ def _replay_core(
                     sale_slices: list[SaleSlice] = []
                     group_accounts: list[int] = []
                     legacy_today = False
-                    if pooled_flag and instrument_kind in POOLED_INSTRUMENT_KINDS:
+                    if pooled_flag and is_demat_security(inst):
                         aid_role = _account_role(ledger.accounts[aid])
                         known_key = known_group_of.get(aid)
                         if links.only_queue(group_owner_pan):
@@ -5930,6 +5948,43 @@ def _replay_core(
                             )
                         )
 
+            # A custom asset's depository statement balance is authoritative: when the newest
+            # statement shows fewer units than the records and the day's own rows did not
+            # explain it, remove the surplus (oldest lots first). The units fell without a
+            # recorded sale, so returns and tax stay unknown (CUSTOM_STATEMENT_UNITS_REDUCED).
+            if day_custom_trim_targets:
+                statement_accounts = {
+                    ev.account_id
+                    for ev in events_all[:day_end]
+                    if _is_statement_opening(ev)
+                }
+                if (
+                    len(day_custom_trim_targets) == 1
+                    and len(statement_accounts) == 1
+                ):
+                    trim_aid, (trim_event_id, trim_target) = next(
+                        iter(day_custom_trim_targets.items())
+                    )
+                    if trim_aid in statement_accounts:
+                        removed = _trim_custom_total(
+                            lots_by_acc, all_account_ids, trim_target
+                        )
+                        if removed > ZERO:
+                            custom_statement_trimmed[trim_event_id] = (
+                                custom_statement_trimmed.get(trim_event_id, ZERO) + removed
+                            )
+                else:
+                    for trim_aid, (trim_event_id, trim_target) in day_custom_trim_targets.items():
+                        trim_lots = lots_by_acc[trim_aid]
+                        trim_before = _units_in_lots(trim_lots)
+                        if trim_before > trim_target:
+                            _trim_lots_to_units(trim_lots, trim_target)
+                            removed = trim_before - _units_in_lots(trim_lots)
+                            if removed > ZERO:
+                                custom_statement_trimmed[trim_event_id] = (
+                                    custom_statement_trimmed.get(trim_event_id, ZERO) + removed
+                                )
+
             if day in capture_dates:
                 boundary = _capture_boundary()
                 if not pre_taken and pre_boundary_sink is not None:
@@ -6108,6 +6163,7 @@ def _replay_core(
             statement_share_credit_linked_units=statement_share_credit_linked_units,
             statement_share_credit_remaining_units=statement_share_credit_remaining_units,
             statement_share_credit_totals_by_action=statement_share_credit_totals_by_action,
+            custom_statement_trimmed=custom_statement_trimmed,
         ),
         cp_out,
     )
@@ -6412,7 +6468,7 @@ def _prepare_simple_group(
             or acc.status == "superseded"
             or acc.superseded_by is not None
             or acc.kind not in DEPOSITORY_ACCOUNT_KINDS
-            or inst.kind not in POOLED_INSTRUMENT_KINDS
+            or not is_demat_security(inst)
         ):
             continue
         if ev.event_type not in ("BUY", "SELL"):
@@ -7020,6 +7076,352 @@ def _price_dates(ledger: Ledger, instrument_id: int, series: list[PricePoint]) -
     return dates
 
 
+def _custom_candidates(
+    ledger: Ledger, instrument_id: int
+) -> dict[int, dict[date, dict[str, list]]]:
+    """Custom asset price candidates by account and day, before choosing the day's price.
+
+    A stated value (VALUATION, or a depository statement's opening value) wins over purchase
+    and sale prices; of two stated values the one entered last wins. Editing a row keeps its
+    place because `CUSTOM_VALUE_ORDER_KEY` carries the original entry order across edits.
+    Without a stated value the day uses the highest purchase/sale price (never an average), so
+    import order cannot decide it.
+    """
+    key = ("custom_price_candidates", instrument_id)
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
+    inst = ledger.instruments[instrument_id]
+    by_acc: dict[int, dict[date, dict[str, list]]] = defaultdict(
+        lambda: defaultdict(lambda: {"stated": [], "trade": []})
+    )
+    snap_by_key: dict[tuple[int, date], StatementSnapshot] = {}
+    for sn in ledger.snapshots:
+        if sn.instrument_id == instrument_id:
+            cur = snap_by_key.get((sn.account_id, sn.as_of))
+            if cur is None or sn.id > cur.id:
+                snap_by_key[(sn.account_id, sn.as_of)] = sn
+
+    def order_of(detail: Mapping[str, object], ev: LedgerEvent) -> tuple[int, int]:
+        raw = detail.get(CUSTOM_VALUE_ORDER_KEY)
+        try:
+            return (int(raw) if raw is not None else int(ev.id), int(ev.id))
+        except (TypeError, ValueError):
+            return (int(ev.id), int(ev.id))
+
+    for ev in ledger.events:
+        if ev.instrument_id != instrument_id:
+            continue
+        if inst.kind != "custom":
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        day = ev.trade_date
+        entry = by_acc[ev.account_id][day]
+        units = abs(ev.quantity)
+        if ev.event_type == "VALUATION":
+            if units <= ZERO:
+                continue
+            with localcontext() as ctx:
+                ctx.prec = 60
+                price = ev.amount / units
+            if price < ZERO:
+                continue
+            entry["stated"].append((order_of(detail, ev), price))
+            continue
+        if ev.event_type == "OPENING_LOT" and (
+            detail.get("demat_opening_balance")
+            or (
+                ev.source_kind in ("cas_cdsl", "cas_nsdl")
+                and detail.get("opening_balance_only")
+            )
+        ):
+            q = abs(ev.statement_units) if ev.statement_units is not None else units
+            if q <= ZERO:
+                continue
+            stated_price: Decimal | None = None
+            raw_value = detail.get("statement_value")
+            if raw_value not in (None, ""):
+                try:
+                    stated_price = Decimal(str(raw_value)) / q
+                except (ArithmeticError, ValueError):
+                    stated_price = None
+            if stated_price is None:
+                snap = snap_by_key.get((ev.account_id, day))
+                if snap is not None and snap.reported_value is not None:
+                    stated_price = abs(snap.reported_value) / q
+            if stated_price is None:
+                raw_price = detail.get("statement_price")
+                if raw_price not in (None, ""):
+                    try:
+                        stated_price = Decimal(str(raw_price))
+                    except (ArithmeticError, ValueError):
+                        stated_price = None
+            if stated_price is None and not detail.get(USER_ENTERED_COST_KEY):
+                # An old statement row without the stored statement value: its initial amount
+                # was the statement value, or its price was the statement price.
+                if detail.get(COST_KNOWN_KEY) is False and ev.amount > ZERO:
+                    stated_price = abs(ev.amount) / q
+                elif ev.price > ZERO:
+                    stated_price = ev.price
+            if stated_price is not None and stated_price >= ZERO:
+                entry["stated"].append((order_of(detail, ev), stated_price))
+            continue
+        if ev.event_type in _CUSTOM_PRICE_EVENTS and ev.event_type != "VALUATION":
+            if ev.price > ZERO:
+                entry["trade"].append(ev.price)
+    cleaned: dict[int, dict[date, dict[str, list]]] = {}
+    for aid, days in by_acc.items():
+        kept = {d: e for d, e in days.items() if e["stated"] or e["trade"]}
+        if kept:
+            cleaned[aid] = kept
+    ledger.memo[key] = cleaned
+    return cleaned
+
+
+def _resolve_custom_day(
+    instrument_id: int, day: date, entry: Mapping[str, list]
+) -> PricePoint | None:
+    stated = entry.get("stated") or []
+    if stated:
+        _order, price = max(stated, key=lambda item: item[0])
+    else:
+        trades = entry.get("trade") or []
+        if not trades:
+            return None
+        # No stated value: one fixed choice among the day's purchases and sales, the highest
+        # price, never an average and never dependent on import order.
+        price = max(trades)
+    return PricePoint(
+        instrument_id=instrument_id,
+        as_of=day,
+        source="custom",
+        price=price,
+        prev_close=None,
+        currency="INR",
+    )
+
+
+def _custom_transfer_sources(
+    ledger: Ledger, instrument_id: int
+) -> list[tuple[LedgerEvent, LedgerEvent]]:
+    """Unique incoming/outgoing custom transfer pairs (own moves and gifts) for price inheritance."""
+    key = ("custom_transfer_sources", instrument_id)
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
+    ins: list[LedgerEvent] = []
+    outs: list[LedgerEvent] = []
+    for ev in ledger.events:
+        if ev.instrument_id != instrument_id or ev.event_type not in ("TRANSFER_IN", "TRANSFER_OUT"):
+            continue
+        if abs(ev.quantity) <= ZERO:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        (outs if ev.event_type == "TRANSFER_OUT" else ins).append(ev)
+
+    def out_day(ev: LedgerEvent) -> date:
+        return ev.printed_date or ev.trade_date
+
+    out_candidates: dict[int, list[LedgerEvent]] = {}
+    in_candidates: dict[int, list[LedgerEvent]] = {}
+    for in_ev in ins:
+        in_d = out_day(in_ev)
+        matches = [
+            out_ev
+            for out_ev in outs
+            if out_ev.account_id != in_ev.account_id
+            and abs(out_ev.quantity) == abs(in_ev.quantity)
+            and 0 <= (in_d - out_day(out_ev)).days <= 3
+        ]
+        if matches:
+            in_candidates[in_ev.id] = matches
+    for out_ev in outs:
+        out_d = out_day(out_ev)
+        matches = [
+            in_ev
+            for in_ev in ins
+            if in_ev.account_id != out_ev.account_id
+            and abs(in_ev.quantity) == abs(out_ev.quantity)
+            and 0 <= (out_day(in_ev) - out_d).days <= 3
+        ]
+        if matches:
+            out_candidates[out_ev.id] = matches
+    pairs: list[tuple[LedgerEvent, LedgerEvent]] = []
+    for in_ev in ins:
+        candidates = in_candidates.get(in_ev.id, [])
+        if len(candidates) != 1:
+            continue
+        out_ev = candidates[0]
+        if out_candidates.get(out_ev.id) != [in_ev]:
+            continue
+        pairs.append((in_ev, out_ev))
+    pairs.sort(key=lambda pair: (out_day(pair[0]), pair[0].id, pair[1].id))
+    ledger.memo[key] = pairs
+    return pairs
+
+
+def _custom_price_series(
+    ledger: Ledger,
+    instrument_id: int,
+    account_id: int | None = None,
+    pan: str | None = None,
+) -> list[PricePoint]:
+    """Custom price points for one holding scope.
+
+    A custom asset without an ISIN is priced per account holding. One with an ISIN shares its
+    price across the accounts of one person, never across people.
+    """
+    inst = ledger.instruments.get(instrument_id)
+    if inst is None or inst.kind != "custom":
+        return []
+    by_isin = bool(inst.isin)
+    if not by_isin:
+        if account_id is None:
+            return []
+        scope_key: object = ("account", int(account_id))
+    else:
+        if pan is None and account_id is not None:
+            acc = ledger.accounts.get(account_id)
+            pan = acc.owner_pan if acc is not None else None
+        if pan is None:
+            return []
+        scope_key = ("pan", pan)
+    memo_key = ("custom_price_series", instrument_id, scope_key)
+    cached = ledger.memo.get(memo_key)
+    if cached is not None:
+        return cached
+    candidates = _custom_candidates(ledger, instrument_id)
+
+    # Every account's own day entries, merged per scope (per account without an ISIN, per
+    # person with one) before choosing each day's stated value or trade price.
+    scope_accounts: dict[object, list[int]] = defaultdict(list)
+    for aid in candidates:
+        acc = ledger.accounts.get(aid)
+        owner = acc.owner_pan if acc is not None else None
+        if by_isin:
+            if owner is None:
+                continue
+            key_scope: object = ("pan", owner)
+        else:
+            key_scope = ("account", aid)
+        scope_accounts[key_scope].append(aid)
+    stored_series = (
+        list(ledger.prices_by_inst.get(instrument_id) or []) if by_isin else []
+    )
+    stored_by_day: dict[date, PricePoint] = {}
+    for pt in stored_series:
+        stored_by_day[pt.as_of] = pt
+    own: dict[object, list[PricePoint]] = {}
+    for key_scope, aids in scope_accounts.items():
+        merged: dict[date, dict[str, list]] = defaultdict(
+            lambda: {"stated": [], "trade": []}
+        )
+        for aid in aids:
+            for day, entry in candidates.get(aid, {}).items():
+                merged[day]["stated"].extend(entry["stated"])
+                merged[day]["trade"].extend(entry["trade"])
+        pts = [
+            point
+            for day in sorted(merged)
+            if (point := _resolve_custom_day(instrument_id, day, merged[day])) is not None
+        ]
+        if pts:
+            own[key_scope] = pts
+
+    inherited: dict[object, list[PricePoint]] = defaultdict(list)
+    pairs = _custom_transfer_sources(ledger, instrument_id)
+    if pairs:
+        def scope_for_account(aid: int) -> object | None:
+            if not by_isin:
+                return ("account", aid)
+            acc = ledger.accounts.get(aid)
+            return ("pan", acc.owner_pan) if acc is not None and acc.owner_pan else None
+
+        for _ in range(len(pairs) + 2):
+            changed = False
+            for in_ev, out_ev in pairs:
+                rec = scope_for_account(in_ev.account_id)
+                src = scope_for_account(out_ev.account_id)
+                if rec is None or src is None or own.get(rec):
+                    continue  # the receiver has a price of its own and keeps it
+                src_points = own.get(src) or inherited.get(src) or []
+                if not src_points:
+                    continue
+                transfer_day = in_ev.printed_date or in_ev.trade_date
+                dates = [p.as_of for p in src_points]
+                idx = bisect_right(dates, transfer_day) - 1
+                if idx < 0:
+                    continue
+                pt = src_points[idx]
+                current = inherited[rec]
+                if not any(p.as_of == pt.as_of and p.price == pt.price for p in current):
+                    current.append(pt)
+                    current.sort(key=lambda p: p.as_of)
+                    changed = True
+            if not changed:
+                break
+    series = own.get(scope_key) or inherited.get(scope_key) or []
+    if by_isin and stored_by_day:
+        # A stored instrument price (main's manual/feed price for a custom ISIN) shares the
+        # instrument across its accounts; a stated event on the same day wins over it.
+        existing_days = {p.as_of for p in series}
+        additions = [
+            PricePoint(
+                instrument_id=instrument_id,
+                as_of=pt.as_of,
+                source=pt.source,
+                price=pt.price,
+                prev_close=pt.prev_close,
+                currency=pt.currency,
+            )
+            for day, pt in sorted(stored_by_day.items())
+            if day not in existing_days
+        ]
+        if additions:
+            series = sorted([*series, *additions], key=lambda p: p.as_of)
+        if not series:
+            series = [
+                PricePoint(
+                    instrument_id=instrument_id,
+                    as_of=pt.as_of,
+                    source=pt.source,
+                    price=pt.price,
+                    prev_close=pt.prev_close,
+                    currency=pt.currency,
+                )
+                for pt in sorted(stored_by_day.values(), key=lambda p: p.as_of)
+            ]
+    ledger.memo[memo_key] = series
+    return series
+
+
+def _custom_price_on(
+    ledger: Ledger,
+    instrument_id: int,
+    target: date,
+    account_id: int | None,
+    *,
+    pan: str | None = None,
+    after: bool = False,
+) -> PricePoint | None:
+    series = _custom_price_series(ledger, instrument_id, account_id, pan=pan)
+    if not series:
+        return None
+    dates = [p.as_of for p in series]
+    if after:
+        idx = bisect_right(dates, target)
+        return series[idx] if idx < len(series) else None
+    idx = bisect_right(dates, target) - 1
+    if idx < 0:
+        return None
+    return _per_unit_on(ledger, series[idx], target)
+
+
 def latest_price(
     ledger: Ledger,
     instrument_id: int,
@@ -7027,41 +7429,30 @@ def latest_price(
     *,
     max_step_back_days: int | None = 30,
     pan: str | None = None,
+    account_id: int | None = None,
 ) -> PricePoint | None:
     """Deterministic step-back price lookup. Returns None if no price within window (None = any age).
 
     A price from before a split, consolidation or bonus is given per unit as they are on the date asked for.
-    For a custom asset the newest price from its own rows (buy, sale, stated value or statement
-    price) is used, however old it is; its date is shown with it.
+    A custom asset's price comes from its own rows: a custom asset without an ISIN is per account
+    holding (pass `account_id`), one with an ISIN is per person (pass `pan` or `account_id`). Its
+    price is used however old it is and its date is shown with it.
     """
     target = on_date or ledger.as_of
     inst = ledger.instruments.get(instrument_id)
-    series = ledger.prices_by_inst.get(instrument_id)
-    stored: PricePoint | None = None
-    if series:
-        dates = _price_dates(ledger, instrument_id, series)
-        idx = bisect_right(dates, target) - 1
-        if idx >= 0:
-            pt = series[idx]
-            if (
-                (inst is not None and inst.kind == "custom")
-                or max_step_back_days is None
-                or target - pt.as_of <= timedelta(days=max_step_back_days)
-            ):
-                stored = _per_unit_on(ledger, pt, target)
     if inst is not None and inst.kind == "custom":
-        trade = _trade_price_on(ledger, instrument_id, target, pan)
-        if trade is not None and (stored is None or trade[0] >= stored.as_of):
-            return PricePoint(
-                instrument_id=instrument_id,
-                as_of=trade[0],
-                source="custom",
-                price=trade[1],
-                prev_close=None,
-                currency="INR",
-            )
-        return stored
-    return stored
+        return _custom_price_on(ledger, instrument_id, target, account_id, pan=pan)
+    series = ledger.prices_by_inst.get(instrument_id)
+    if not series:
+        return None
+    dates = _price_dates(ledger, instrument_id, series)
+    idx = bisect_right(dates, target) - 1
+    if idx < 0:
+        return None
+    pt = series[idx]
+    if max_step_back_days is not None and target - pt.as_of > timedelta(days=max_step_back_days):
+        return None
+    return _per_unit_on(ledger, pt, target)
 
 
 def per_unit_factor(ledger: Ledger, instrument_id: int, start: date, target: date) -> Decimal:
@@ -7098,35 +7489,28 @@ def _trade_price_pairs(
     key = ("trade_price_series", instrument_id, pan)
     pairs = ledger.memo.get(key)
     if pairs is None:
-        inst = ledger.instruments.get(instrument_id)
-        custom = inst is not None and inst.kind == "custom"
-        allowed = _CUSTOM_PRICE_EVENTS if custom else MARKET_PRICE_EVENTS
         totals: dict[date, tuple[Decimal, Decimal]] = {}
         for ev in ledger.events:
-            if ev.instrument_id != instrument_id or ev.event_type not in allowed:
+            if (
+                ev.instrument_id != instrument_id
+                or ev.event_type not in MARKET_PRICE_EVENTS
+                or ev.price <= ZERO
+            ):
                 continue
             acc = ledger.accounts.get(ev.account_id)
             if acc is None or acc.status == "superseded":
                 continue
             if pan and acc.owner_pan != pan:
                 continue
-            units = abs(ev.quantity)
-            if custom and ev.statement_units is not None:
-                units = abs(ev.statement_units)
-            price = ev.price
-            if custom and price <= ZERO and ev.event_type == "VALUATION":
-                price = ev.amount / units if units > ZERO else ZERO
-            if price <= ZERO:
-                continue
-            weight = units
+            weight = abs(ev.quantity)
             if weight <= ZERO:
-                weight = ONE
+                continue
             prev = totals.get(ev.trade_date)
             if prev is None:
-                totals[ev.trade_date] = (price * weight, weight)
+                totals[ev.trade_date] = (ev.price * weight, weight)
             else:
                 totals[ev.trade_date] = (
-                    prev[0] + price * weight,
+                    prev[0] + ev.price * weight,
                     prev[1] + weight,
                 )
         by_day = {d: amount / weight for d, (amount, weight) in totals.items()}
@@ -7165,6 +7549,7 @@ def price_on(
     on_date: date,
     *,
     pan: str | None = None,
+    account_id: int | None = None,
 ) -> PricePoint | None:
     """One price for a past date (TWR and the wealth chart).
 
@@ -7175,6 +7560,9 @@ def price_on(
     price at all on or before the date.
     """
     target = on_date
+    inst = ledger.instruments.get(instrument_id)
+    if inst is not None and inst.kind == "custom":
+        return _custom_price_on(ledger, instrument_id, target, account_id, pan=pan)
     series = ledger.prices_by_inst.get(instrument_id) or []
     stored: PricePoint | None = None
     if series:
@@ -7188,11 +7576,10 @@ def price_on(
     if stored is not None and (trade is None or stored.as_of >= trade[0]):
         chosen = stored
     elif trade is not None:
-        inst = ledger.instruments.get(instrument_id)
         chosen = PricePoint(
             instrument_id=instrument_id,
             as_of=trade[0],
-            source="custom" if inst is not None and inst.kind == "custom" else "trade",
+            source="trade",
             price=trade[1],
             prev_close=None,
             currency="INR",
@@ -7216,8 +7603,14 @@ def price_after(
     on_date: date,
     *,
     pan: str | None = None,
+    account_id: int | None = None,
 ) -> PricePoint | None:
     """Earliest stored or trade price strictly after `on_date`, for arrivals with no day price."""
+    inst = ledger.instruments.get(instrument_id)
+    if inst is not None and inst.kind == "custom":
+        return _custom_price_on(
+            ledger, instrument_id, on_date, account_id, pan=pan, after=True
+        )
     series = ledger.prices_by_inst.get(instrument_id) or []
     stored: PricePoint | None = None
     if series:
@@ -7229,16 +7622,16 @@ def price_after(
     if stored is not None and (trade is None or stored.as_of <= trade[0]):
         return stored
     if trade is not None:
-        inst = ledger.instruments.get(instrument_id)
         return PricePoint(
             instrument_id=instrument_id,
             as_of=trade[0],
-            source="custom" if inst is not None and inst.kind == "custom" else "trade",
+            source="trade",
             price=trade[1],
             prev_close=None,
             currency="INR",
         )
     return None
+
 
 def previous_distinct_price(
     ledger: Ledger, instrument_id: int, latest: PricePoint
@@ -7688,28 +8081,87 @@ def compute_holdings(
             )
         )
 
-        pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None, pan=pan)
         basis_now = scheme_class_on(ledger, inst_id, ledger.as_of)
-        price_val = pt.price if pt else None
-        market_val = (valued_units * price_val) if price_val is not None else None
+        display_pt: PricePoint | None = None
+        market_val: Decimal | None
+        if inst.kind == "custom":
+            # Price every holding in its own scope: per account without an ISIN, per person with
+            # one. A family value is the sum of those holdings' values and never one person's
+            # price applied to another person's units.
+            scopes: dict[tuple[str, object], list[object]] = defaultdict(list)
+            for lot in inst_lots:
+                aid = lot.account_id
+                acc = ledger.accounts.get(aid)
+                if inst.isin:
+                    owner = lot.owner_pan or (acc.owner_pan if acc is not None else None)
+                    skey: tuple[str, object] = ("pan", owner or f"account:{aid}")
+                else:
+                    skey = ("account", aid)
+                scopes[skey].append((lot.remaining_units, aid, owner if inst.isin else None))
+            for e in pending_effects:
+                aid = e.account_id
+                acc = ledger.accounts.get(aid)
+                if inst.isin:
+                    owner = acc.owner_pan if acc is not None else None
+                    skey = ("pan", owner or f"account:{aid}")
+                else:
+                    skey = ("account", aid)
+                scopes[skey].append((e.credited_units, aid, owner if inst.isin else None))
+            scope_pts: list[PricePoint] = []
+            total_market: Decimal | None = ZERO
+            for (_skind, _sval), entries in scopes.items():
+                scope_units = sum((u for u, _aid, _owner in entries), ZERO)
+                if scope_units <= ZERO:
+                    continue
+                first_aid = entries[0][1]
+                first_pan = entries[0][2]
+                pt_scope = latest_price(
+                    ledger,
+                    inst_id,
+                    ledger.as_of,
+                    max_step_back_days=None,
+                    pan=first_pan,
+                    account_id=first_aid,
+                )
+                if pt_scope is None:
+                    total_market = None
+                    break
+                scope_pts.append(pt_scope)
+                total_market += scope_units * pt_scope.price
+            market_val = total_market
+            if scope_pts and all(
+                p.as_of == scope_pts[0].as_of and p.price == scope_pts[0].price
+                for p in scope_pts
+            ):
+                display_pt = scope_pts[0]
+            else:
+                display_pt = None
+        else:
+            display_pt = latest_price(
+                ledger, inst_id, ledger.as_of, max_step_back_days=None, pan=pan
+            )
+            market_val = (
+                valued_units * display_pt.price if display_pt is not None else None
+            )
+        price_val = display_pt.price if display_pt is not None else None
         day_chg: Decimal | None = None
         day_chg_pct: Decimal | None = None
         prev_price: Decimal | None = None
-        if pt is not None:
+        if display_pt is not None:
             # AMFI NAVs carry no previous close: a fund's previous price is its last stored NAV on
             # a different date within DAY_CHANGE_MAX_PREVIOUS_DAYS. Stocks/ETFs use only the feed's
             # previous close; without it there is no day change (an older stored price could be
             # from before a split or bonus, or a hand-entered/statement price).
-            is_fund = inst.effective_kind == "mutual_fund" or pt.source == "amfi_nav"
+            is_fund = inst.effective_kind == "mutual_fund" or display_pt.source == "amfi_nav"
             if is_fund:
-                prev_pt = previous_distinct_price(ledger, inst_id, pt)
+                prev_pt = previous_distinct_price(ledger, inst_id, display_pt)
                 if prev_pt is not None and prev_pt.price > ZERO:
                     prev_price = prev_pt.price
-            elif pt.prev_close is not None and pt.prev_close > ZERO:
-                prev_price = pt.prev_close
+            elif display_pt.prev_close is not None and display_pt.prev_close > ZERO:
+                prev_price = display_pt.prev_close
             if prev_price is not None:
-                day_chg = (pt.price - prev_price) * valued_units
-                day_chg_pct = (pt.price - prev_price) / prev_price * HUNDRED
+                day_chg = (display_pt.price - prev_price) * valued_units
+                day_chg_pct = (display_pt.price - prev_price) / prev_price * HUNDRED
 
         unrealized = (
             (market_val - tax_cost_basis)
@@ -7761,8 +8213,8 @@ def compute_holdings(
                 avg_cost=avg_cost,
                 cost_basis=cost_basis,
                 latest_price=price_val,
-                price_date=pt.as_of if pt else None,
-                price_source=pt.source if pt else None,
+                price_date=display_pt.as_of if display_pt is not None else None,
+                price_source=display_pt.source if display_pt is not None else None,
                 prev_close=prev_price,
                 market_value=market_val,
                 day_change=day_chg,

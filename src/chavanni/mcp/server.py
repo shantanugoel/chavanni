@@ -1237,7 +1237,13 @@ def create_mcp_server(
             if not inst.matches_bucket(bucket):
                 continue
             acc = ledger.accounts[lot.account_id]
-            px = latest_price(ledger, lot.instrument_id, max_step_back_days=None, pan=eff_pan)
+            px = latest_price(
+                ledger,
+                lot.instrument_id,
+                max_step_back_days=None,
+                pan=eff_pan,
+                account_id=lot.account_id,
+            )
             mv = (lot.remaining_units * px.price) if px is not None else None
             basis_now = scheme_class_on(ledger, lot.instrument_id, eff_date)
             basis = basis_now.basis

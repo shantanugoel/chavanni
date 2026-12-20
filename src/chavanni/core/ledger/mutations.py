@@ -31,6 +31,7 @@ from chavanni.core.ledger.quality import (
     ACQUIRED_KNOWN_KEY,
     ACQUIRED_ON_KEY,
     COST_KNOWN_KEY,
+    CUSTOM_VALUE_ORDER_KEY,
     ENTERED_FOR_UNITS_KEY,
     KNOWN,
     USER_ENTERED_COST_KEY,
@@ -588,6 +589,49 @@ def _require_positive_quantity(event_type: str, quantity: Decimal) -> None:
         raise ValueError(f"The quantity must be greater than zero for {event_type}.")
 
 
+# Custom asset rows that must carry an explicit amount/value. A transfer may leave it blank
+# (a gift with no amount is a known move without money); every priced row names its value, and
+# an explicit 0 is a real value while blank is refused (Review B finding 3).
+CUSTOM_AMOUNT_REQUIRED_EVENT_TYPES = frozenset(
+    {
+        "OPENING_LOT",
+        "BUY",
+        "SELL",
+        "VALUATION",
+        "DIVIDEND",
+        "DIVIDEND_REINVEST",
+        "INTEREST",
+        "SWITCH_IN",
+        "SWITCH_OUT",
+        "SWITCH_IN_MERGER",
+        "REDEMPTION",
+        "SGB_ISSUE",
+        "RSU_VEST",
+        "SEGREGATION",
+    }
+)
+
+
+def validate_custom_amount_present(
+    *, event_type: str, instrument_kind: str, amount_text: object
+) -> None:
+    """Refuse a blank amount on a custom asset with a plain message; 0 is allowed."""
+    if str(instrument_kind or "").strip().lower() != "custom":
+        return
+    ev_type = str(event_type or "").strip().upper()
+    if ev_type not in CUSTOM_AMOUNT_REQUIRED_EVENT_TYPES:
+        return
+    if amount_text is None or not str(amount_text).strip():
+        if ev_type == "VALUATION":
+            raise ValueError(
+                "Enter the stated value for this custom asset in the amount field. "
+                "Enter 0 if it is worth nothing."
+            )
+        raise ValueError(
+            "Enter the amount for this custom asset. Enter 0 if nothing was paid."
+        )
+
+
 def validate_custom_event(
     *,
     event_type: str,
@@ -1116,11 +1160,30 @@ def edit_event(
     except json.JSONDecodeError:
         old_detail = {}
 
+    instrument_kind = str(row["instrument_kind"] or "").lower()
+    if instrument_kind == "custom":
+        validate_custom_amount_present(
+            event_type=ev_type,
+            instrument_kind=instrument_kind,
+            amount_text=amount if amount is not None else str(row["amount"]),
+        )
+    elif ev_type == "VALUATION" and instrument_kind not in ("epf", "ppf"):
+        raise ValueError("A valuation is only for EPF, PPF and custom assets.")
     qty_d, qty_changed = _effective("quantity", quantity, stored_qty_d)
     amt_d, amt_changed = _effective("amount", amount, stored_amt_d)
     fees_d, fees_changed = _effective("fees", fees, stored_fees_d)
     px_d, px_changed = _effective("price", price, stored_px_d)
-    instrument_kind = str(row["instrument_kind"] or "").lower()
+    if (
+        instrument_kind == "custom"
+        and ev_type == "VALUATION"
+        and px_changed
+        and not amt_changed
+        and not qty_changed
+        and not type_changed
+    ):
+        raise ValueError(
+            "A stated value's price comes from its amount and units. Change the amount or the units."
+        )
 
     _require_positive_quantity(ev_type, qty_d)
 
@@ -1214,7 +1277,12 @@ def edit_event(
                 amt_d = _limit_decimal_places("amount", new_amount, MAX_DECIMAL_PLACES)
                 amount_derived = True
                 amt_changed = amt_d != stored_amt_d
-            elif not px_changed and (qty_changed or amt_changed) and qty_d > ZERO:
+            elif (
+                not px_changed
+                and (qty_changed or amt_changed)
+                and qty_d > ZERO
+                and not (instrument_kind == "custom" and is_statement_opening)
+            ):
                 px_d = _derive_price(amt_d, calc_qty)
                 price_derived = True
                 px_changed = px_d != stored_px_d
@@ -1242,7 +1310,10 @@ def edit_event(
             price_derived=price_derived,
             amount_derived=amount_derived,
             type_changed=type_changed and not values_changed,
-            check_other_pricing=(values_changed or type_changed),
+            check_other_pricing=(
+                (values_changed or type_changed)
+                and not (instrument_kind == "custom" and is_statement_opening)
+            ),
             check_priced_cash_value=(values_changed or type_changed),
         )
 
@@ -1490,6 +1561,9 @@ def edit_event(
         )
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
+    if instrument_kind == "custom":
+        # An edit keeps the row's original entry place among same-day stated values.
+        new_detail.setdefault(CUSTOM_VALUE_ORDER_KEY, int(row["id"]))
     if instrument_kind == "nps":
         new_detail.pop("employee_amount", None)
         new_detail.pop("employer_amount", None)

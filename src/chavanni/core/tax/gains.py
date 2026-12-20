@@ -1547,7 +1547,6 @@ def realized_gains(
                         m, event=_origin_event(m, events_by_id)
                     ),
                     assumptions=(
-                        custom_note,
                         "The sale is left out of every total, the estimated tax and Schedule 112A.",
                     ),
                     rule_evidence="unverified",

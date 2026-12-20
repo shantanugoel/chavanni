@@ -239,6 +239,35 @@ def effective_instrument_kind(
     return kind
 
 
+_DEMAT_SECURITY_KINDS = frozenset({"equity", "etf", "sgb", "mutual_fund"})
+
+
+def is_demat_security_kind(kind: str | None, isin: str | None = None) -> bool:
+    """Whether an instrument kind takes the demat-security path (shares, ETFs, SGBs, MFs, bonds)."""
+    k = str(kind or "").strip().lower()
+    return k in _DEMAT_SECURITY_KINDS or (k == "custom" and bool(str(isin or "").strip()))
+
+
+def is_demat_security(instrument: object) -> bool:
+    """One rule for every share-kind check: custom assets with an ISIN are demat securities."""
+    if instrument is None:
+        return False
+    if isinstance(instrument, str):
+        return is_demat_security_kind(instrument)
+    kind = isin = None
+    if isinstance(instrument, dict):
+        kind = instrument.get("kind")
+        isin = instrument.get("isin")
+    else:
+        try:
+            kind = instrument["kind"]  # sqlite3.Row
+            isin = instrument["isin"]
+        except (KeyError, IndexError, TypeError):
+            kind = getattr(instrument, "kind", None)
+            isin = getattr(instrument, "isin", None)
+    return is_demat_security_kind(kind, isin)
+
+
 @dataclass(frozen=True, slots=True)
 class Instrument:
     id: int
@@ -888,6 +917,9 @@ class ReplayResult:
     )
     # sale event id -> (not verified note, broker account id) when a demat link is unknown (#154).
     link_notes: dict[int, tuple[str, int]] = field(default_factory=dict)
+    # statement opening event id -> units removed by a custom asset's newer statement balance
+    # (#174): the units fell without a sale row, so returns and tax stay unknown.
+    custom_statement_trimmed: dict[int, Decimal] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

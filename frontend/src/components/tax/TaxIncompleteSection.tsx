@@ -80,12 +80,10 @@ export const TaxIncompleteSection: React.FC<{
                         </div>
                       )}
                     </div>
-                    {r.unsupported && (
+                    {r.unsupported && r.status !== "work_this_out_by_hand" && (
                       <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] whitespace-nowrap">
                         {r.status === "nps_tax_unsupported"
                           ? r.unsupported_note || "NPS tax isn't supported yet"
-                          : r.status === "work_this_out_by_hand"
-                          ? "Work this out by hand"
                           : `Unsupported${r.upper_limit ? " · upper limit" : ""}`}
                       </span>
                     )}
@@ -121,11 +119,6 @@ export const TaxIncompleteSection: React.FC<{
                           >
                             Enter cost &amp; date
                           </button>
-                        )}
-                        {!sgbProblem && r.status === "work_this_out_by_hand" && (
-                          <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
-                            The app has no tax rule for custom assets or bonds; work it out by hand
-                          </span>
                         )}
                         {!sgbProblem && !needsCost && r.status !== "work_this_out_by_hand" && r.lot_event && (
                           <span className="text-[11.5px] text-[var(--cv-ink-muted)]">Check this row</span>

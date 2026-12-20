@@ -64,6 +64,7 @@ from chavanni.core.ledger.mutations import (
     parse_event_decimal,
     remove_instrument_events,
     unmatched_units_by_key,
+    validate_custom_amount_present,
     validate_custom_event,
     validate_epf_amounts,
     validate_epf_opening_balance,
@@ -1086,6 +1087,11 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     ev_type = body.event_type.strip().upper()
     if ev_type not in _ALLOWED_MANUAL_EVENTS:
         raise HTTPException(status_code=400, detail=f"Unsupported event_type '{body.event_type}'.")
+    if ev_type == "VALUATION" and kind not in ("custom", "epf", "ppf"):
+        raise HTTPException(
+            status_code=400,
+            detail="A valuation is only for EPF, PPF and custom assets.",
+        )
     inst_name = body.name.strip()
     if not inst_name and kind != "nps":
         raise HTTPException(status_code=400, detail="Instrument name is required.")
@@ -1132,7 +1138,15 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             "SEGREGATION",
         }
         raw_amount_text = (body.amount or "").strip()
-        if costly_acq and not raw_amount_text:
+        if kind == "custom":
+            validate_custom_amount_present(
+                event_type=ev_type, instrument_kind=kind, amount_text=body.amount
+            )
+        if (costly_acq and not raw_amount_text) or (
+            kind == "custom"
+            and ev_type in ("TRANSFER_IN", "TRANSFER_OUT")
+            and not raw_amount_text
+        ):
             amt_d = ZERO
         else:
             amt_d = parse_event_decimal("amount", body.amount)
@@ -1239,6 +1253,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     external_id=body.account_external_id,
                     account_id=body.account_id,
                     file_isins=(body.isin,) if body.isin else None,
+                    inst_isin=body.isin,
                     now=now,
                     confirm_shared_folio=body.confirm_shared_folio,
                 )

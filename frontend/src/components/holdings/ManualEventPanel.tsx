@@ -151,9 +151,13 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const buildManualPayload = () => {
     const q = Number(mForm.quantity || "1");
     const p = Number(mForm.price || "0");
+    // Custom assets name their amount explicitly; a blank amount is refused by the API with a
+    // plain message instead of being filled in from a price.
     const amt =
-      mForm.amount ||
-      (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
+      mForm.kind === "custom"
+        ? mForm.amount
+        : mForm.amount ||
+          (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
     const payload: Record<string, string> = { ...mForm, amount: amt };
     // The picked account counts; a name is sent only without one.
     const accountId = chosenAccountId(accounts, mForm);

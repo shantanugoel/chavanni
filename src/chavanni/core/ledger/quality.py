@@ -49,6 +49,9 @@ NPS_SCHEME_CHANGE = "nps_scheme_change"
 CUSTOM_ASSET_TAX_UNSUPPORTED = "custom_asset_tax_unsupported"
 # A custom asset's latest price is from an earlier date than today.
 CUSTOM_PRICE_OLD = "custom_price_old"
+# A custom asset statement lowered the units without a sale or transfer row, so nobody knows
+# what left or what it fetched; returns and tax stay unknown.
+CUSTOM_STATEMENT_UNITS_REDUCED = "custom_statement_units_reduced"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -59,6 +62,9 @@ BONUS_CREDIT_KEY = "bonus_credit"
 ENTERED_FOR_UNITS_KEY = "entered_for_units"
 # Set when the user supplied a cost in an edit, so rows can show cost source "user-entered" (#23).
 USER_ENTERED_COST_KEY = "cost_entered_by_user"
+# Stable entry order of a custom asset stated value (VALUATION), kept across edits so editing a
+# row does not move it to the end of its day.
+CUSTOM_VALUE_ORDER_KEY = "custom_value_order"
 
 OPENING_BALANCE_NOTE = (
     "Opening balance from a statement that lists units and value, not what was paid or when."
@@ -238,6 +244,7 @@ RETURN_LEFT_OUT_LABELS = {
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
     CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
     NPS_SCHEME_CHANGE: "units moved between NPS schemes",
+    CUSTOM_STATEMENT_UNITS_REDUCED: "a statement shows fewer units than the records, with no sale recorded",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
@@ -248,6 +255,7 @@ TWR_LEFT_OUT_REASONS = frozenset(
         PRICE_MISSING,
         UNMATCHED_DISPOSAL,
         CORPORATE_ACTION_SIDE,
+        CUSTOM_STATEMENT_UNITS_REDUCED,
     }
 )
 
@@ -622,6 +630,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    CUSTOM_STATEMENT_UNITS_REDUCED: ReasonSpec(
+        CUSTOM_STATEMENT_UNITS_REDUCED,
+        "Statement lowered the units",
+        "A depository statement shows fewer units than your records, with no sale or transfer "
+        "recorded. Nobody knows what left or what it fetched, so returns and tax are left out. "
+        "Record the sale or transfer to make them known.",
+        UNKNOWN,
+        "/holdings",
+        "Record the sale or transfer",
+    ),
     NPS_SCHEME_CHANGE: ReasonSpec(
         NPS_SCHEME_CHANGE,
         "Units moved between NPS schemes",
@@ -857,6 +875,7 @@ REASON_ORDER: tuple[str, ...] = (
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
+    CUSTOM_STATEMENT_UNITS_REDUCED,
     FMV_2018_MISSING,
     UNITS_MISMATCH,
     PRICE_STALE,
@@ -1867,7 +1886,21 @@ def _mismatch_value(ledger, row) -> Decimal | None:
 
     diff = getattr(row, "diff_units", None)
     inst_id = int(row.instrument_id)
-    pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None)
+    inst = ledger.instruments.get(inst_id)
+    scope: dict[str, object] = {}
+    if inst is not None and inst.kind == "custom":
+        # Price the mismatch in the same holding scope as the holding: per account without an
+        # ISIN, per person with one (Review B finding 2).
+        if inst.isin:
+            scope = {
+                "pan": getattr(row, "owner_pan", None),
+                "account_id": getattr(row, "account_id", None),
+            }
+        else:
+            scope = {"account_id": getattr(row, "account_id", None)}
+    pt = latest_price(
+        ledger, inst_id, ledger.as_of, max_step_back_days=None, **scope
+    )
     if pt is None or diff is None:
         return None
     return abs(diff) * pt.price / per_unit_factor(ledger, inst_id, row.as_of, ledger.as_of)

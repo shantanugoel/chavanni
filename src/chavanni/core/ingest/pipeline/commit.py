@@ -183,6 +183,18 @@ def _upsert_account(
 def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
     row = _find_existing_instrument(conn, inst)
     if row is not None:
+        if (
+            inst.kind == "custom"
+            and str(inst.isin or "").strip()
+            and str(row["kind"] or "").lower() in ("equity", "etf")
+        ):
+            # A CDSL transaction file books a bond as a share (it knows only the ISIN). A later
+            # depository statement names it in the bonds section, which makes it a custom asset
+            # with an ISIN (demat security). Reclassify the row so import order cannot change
+            # how the holding is handled (Review A finding 6).
+            conn.execute(
+                "UPDATE instruments SET kind = 'custom' WHERE id = ?", (int(row["id"]),)
+            )
         if inst.kind == "nps":
             from chavanni.core.nps import nps_details_from_metadata
 

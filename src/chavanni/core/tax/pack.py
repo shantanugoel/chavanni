@@ -475,12 +475,20 @@ def _rule_ids_gains(
     include_incomplete: bool = False,
     include_speculative: bool = False,
     include_tax_rules: bool = False,
+    include_work_by_hand: bool = False,
 ) -> list[str]:
     ids: list[str] = []
     for row in rows:
         ids.extend(row.rule_ids)
     if include_incomplete:
         for row in gains.incomplete_rows:
+            if (
+                not include_work_by_hand
+                and "custom_asset_tax_by_hand" in row.rule_ids
+            ):
+                # A custom asset sale is left out of every total, so its by-hand rule is not a
+                # rule behind a section total's counted figure (Review B note).
+                continue
             ids.extend(row.rule_ids)
     if include_speculative:
         for row in gains.speculative_rows:
@@ -516,6 +524,7 @@ def _all_used_rule_ids(gains: GainsReport, income: IncomeReport) -> list[str]:
                 include_incomplete=True,
                 include_speculative=True,
                 include_tax_rules=True,
+                include_work_by_hand=True,
             ),
             *_rule_ids_income(income, include_notes=True),
             *income.dividend_period_rule_ids,

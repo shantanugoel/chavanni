@@ -45,7 +45,7 @@ export const ManualEventFields: React.FC<{
   computedAmount,
   privacy,
 }) => {
-  const choices = manualAccountChoices(accounts, mForm.pan, mForm.kind);
+  const choices = manualAccountChoices(accounts, mForm.pan, mForm.kind, mForm.isin);
   return (
   <>
         <label className="block">
@@ -241,7 +241,7 @@ export const ManualEventFields: React.FC<{
               Price / NAV
             </span>
             <input
-              required
+              required={!(mForm.kind === "custom" && mForm.event_type === "VALUATION")}
               value={mForm.price}
               onChange={(e) => setMForm({ ...mForm, price: e.target.value })}
               placeholder="1750.00"
