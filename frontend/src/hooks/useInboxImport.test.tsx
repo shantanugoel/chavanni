@@ -1224,41 +1224,96 @@ describe("a batch that meets an outdated preview", () => {
     expect(hook.result.current.commitResult).toContain("Committed 1 file");
   });
 
-  it("keeps an outdated refusal as an error when nothing was committed yet", async () => {
+  it("reads a refused file again also when nothing else was committed", async () => {
+    let previews = 0;
     const onPreview = vi.fn(async (form: FormData) => {
-      const name = (form.get("file") as File).name;
-      return batchPreview("b-old", name);
+      previews += 1;
+      return batchPreview(`b-${previews}`, (form.get("file") as File).name);
     });
     const onCommit = vi.fn(async () => {
-      throw new ApiError(
-        400,
-        "Commit refused: the preview no longer matches the ledger.",
-        {
-          code: "preview_outdated",
-          message: "Commit refused: the preview no longer matches the ledger.",
-        },
-        {}
-      );
+      throw outdated();
     });
-    const hook = renderHook(() =>
-      useInboxImport({
-        onPreview,
-        onCommit,
-        onBatchComplete: vi.fn(),
-        onRereadImport: vi.fn(),
-        pans,
-      } as unknown as Parameters<typeof useInboxImport>[0])
-    );
-    act(() => hook.result.current.addFiles([new File(["bb"], "b.csv")]));
-    await act(async () =>
-      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
-    );
+    const hook = await previewedBatch(["b.csv"], onPreview, onCommit);
     await act(async () => hook.result.current.handleCommit());
-    expect(onPreview).toHaveBeenCalledTimes(1);
-    expect(hook.result.current.batchItems[0].commitError).toContain("preview");
-    expect(hook.result.current.batchItems[0].previewNotice).toBeUndefined();
+    const [item] = hook.result.current.batchItems;
+    expect(onPreview).toHaveBeenCalledTimes(2);
+    expect(item.preview?.preview_token).toBe("b-2");
+    expect(item.commitError).toBeNull();
+    expect(item.previewNotice).toBe(
+      "Your records changed after this preview. Check the new one and press Commit again."
+    );
+    expect(hook.result.current.commitResult).toBeNull();
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads a waiting file again only after the whole batch", async () => {
+    const calls: string[] = [];
+    let batchDone = false;
+    const onPreview = vi.fn(async (form: FormData) => {
+      const name = (form.get("file") as File).name;
+      calls.push(`read ${name}`);
+      return batchPreview(batchDone ? `${name}-new` : name, name);
+    });
+    const onCommit = vi.fn(async (...args: unknown[]) => {
+      batchDone = true;
+      calls.push(`commit ${args[0]}`);
+      if (args[0] === "b.csv") throw outdated();
+      return { inserted_events: 1, skipped_duplicates: 0, inserted_snapshots: 0 };
+    });
+    const hook = await previewedBatch(["a.csv", "b.csv", "c.csv"], onPreview, onCommit);
+    calls.length = 0;
+    await act(async () => hook.result.current.handleCommit());
+    expect(calls).toEqual(["commit a.csv", "commit b.csv", "commit c.csv", "read b.csv"]);
+    expect(hook.result.current.batchItems.map((it) => it.preview?.preview_token)).toEqual([
+      "b.csv-new",
+    ]);
+    expect(hook.result.current.commitResult).toContain("Committed 2 files");
+    expect(hook.result.current.commitResult).toContain("1 file waits");
+  });
+
+  it("reads the file again on the next click when the first try failed", async () => {
+    let reads = 0;
+    const onPreview = vi.fn(async (form: FormData) => {
+      reads += 1;
+      if (reads === 2) throw new Error("Chavanni can't be reached.");
+      return batchPreview(`b-${reads}`, (form.get("file") as File).name);
+    });
+    const onCommit = vi.fn(async (...args: unknown[]) => {
+      if (args[0] === "b-1") throw outdated();
+      return { inserted_events: 1, skipped_duplicates: 0, inserted_snapshots: 0 };
+    });
+    const hook = await previewedBatch(["b.csv"], onPreview, onCommit);
+    await act(async () => hook.result.current.handleCommit());
+    expect(hook.result.current.batchItems[0].commitError).toContain("can't be reached");
+    await act(async () => hook.result.current.handleCommit());
+    expect(hook.result.current.batchItems[0].commitError).toBeNull();
+    expect(hook.result.current.batchItems[0].preview?.preview_token).toBe("b-3");
+    await act(async () => hook.result.current.handleCommit());
+    expect(hook.result.current.batchItems).toEqual([]);
   });
 });
+
+function outdated(): ApiError {
+  const message = "Commit refused: the preview no longer matches the ledger.";
+  return new ApiError(400, message, { code: "preview_outdated", message }, {});
+}
+
+async function previewedBatch(names: string[], onPreview: unknown, onCommit: unknown) {
+  const hook = renderHook(() =>
+    useInboxImport({
+      onPreview,
+      onCommit,
+      onBatchComplete: vi.fn(),
+      onRereadImport: vi.fn(),
+      pans,
+    } as unknown as Parameters<typeof useInboxImport>[0])
+  );
+  act(() => hook.result.current.addFiles(names.map((name) => new File([name], name))));
+  await act(async () =>
+    hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+  );
+  return hook;
+}
 
 describe("whose file a broker tradebook is", () => {
   function previewWithAccount(overrides: Record<string, unknown> = {}): ImportPreviewResponse {

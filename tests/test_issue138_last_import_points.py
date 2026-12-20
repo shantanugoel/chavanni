@@ -15,7 +15,7 @@ from chavanni.cli.main import main as cli_main
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.file_guidance import UnknownFileError, _pdf_inspect
-from chavanni.core.ingest.models import CommitBlockedError
+from chavanni.core.ingest.models import CommitBlockedError, PreviewOutdatedError
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ingest.pipeline.common import commit_blockers
 from chavanni.core.ledger.account_links import set_account_link
@@ -207,12 +207,82 @@ def test_batch_stale_commit_api_returns_preview_outdated_code(tmp_path: Path) ->
     conn.close()
 
 
+def _confirm(prev) -> dict[str, str]:
+    return {u.account_key: PAN for u in prev.unconfirmed_accounts}
+
+
+def test_two_previewed_files_with_one_trade_never_count_it_twice(tmp_path: Path) -> None:
+    """Both previews say "new"; after the first commit the second must ask, not add."""
+    cfg, conn = _setup(tmp_path)
+    _add_pan(conn, PAN, "Asha")
+    first = base.zerodha(("HDFCBANK", HDFC, "2025-09-10", "buy", "3", "1000.00", "T1"))
+    second = base.zerodha(
+        ("HDFCBANK", HDFC, "2025-09-10", "buy", "3", "1010.00", "T1"),
+        ("HDFCBANK", HDFC, "2025-09-12", "buy", "1", "1020.00", "T2"),
+    )
+    prev_a = preview_import(conn, first, "a.csv")
+    prev_b = preview_import(conn, second, "b.csv")
+    assert [d.status for d in prev_b.diff_events] == ["new", "new"]
+    commit_import(conn, cfg, prev_a, first, pan_confirmations=_confirm(prev_a))
+    before = conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0]
+    with pytest.raises(PreviewOutdatedError, match="may be the same as one in this file"):
+        commit_import(conn, cfg, prev_b, second, pan_confirmations=_confirm(prev_b))
+    assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == before
+
+    again = preview_import(conn, second, "b.csv")
+    assert [d.status for d in again.diff_events] == ["conflict", "new"]
+    commit_import(conn, cfg, again, second, pan_confirmations=_confirm(again))
+    assert _total_units(conn) == D("4")
+    conn.close()
+
+
+def test_two_previewed_files_with_one_trade_at_two_places(tmp_path: Path) -> None:
+    """A tradebook and a Chavanni CSV of another account hold the same purchase."""
+    cfg, conn = _setup(tmp_path)
+    _add_pan(conn, PAN, "Asha")
+    first = base.zerodha(("HDFCBANK", HDFC, "2025-09-10", "buy", "3", "1000.00", "T1"))
+    second = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+        f"Other Broker,{PAN},equity,{HDFC},,HDFC Bank Ltd,BUY,2025-09-10,3,1000,3000,0\n"
+    ).encode()
+    prev_a = preview_import(conn, first, "a.csv")
+    prev_b = preview_import(conn, second, "b.csv")
+    commit_import(conn, cfg, prev_a, first, pan_confirmations=_confirm(prev_a))
+    with pytest.raises(PreviewOutdatedError):
+        commit_import(conn, cfg, prev_b, second, pan_confirmations=_confirm(prev_b))
+    again = preview_import(conn, second, "b.csv")
+    assert [d.status for d in again.diff_events] == ["conflict"]
+    conn.close()
+
+
+def test_files_with_different_trades_commit_from_the_first_previews(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _add_pan(conn, PAN, "Asha")
+    files = [
+        base.zerodha(("HDFCBANK", HDFC, "2025-09-10", "buy", "3", "1000.00", "T1")),
+        base.zerodha(("HDFCBANK", HDFC, "2025-09-10", "buy", "2", "1000.00", "T2")),
+        base.zerodha(("HDFCBANK", HDFC, "2025-09-20", "sell", "1", "1100.00", "T3")),
+    ]
+    previews = [preview_import(conn, raw, f"f{i}.csv") for i, raw in enumerate(files)]
+    for prev, raw in zip(previews, files, strict=True):
+        commit_import(conn, cfg, prev, raw, pan_confirmations=_confirm(prev))
+    assert _total_units(conn) == D("4")
+    conn.close()
+
+
 # --------------------------------------------------------------------------------------
 # 2. Own-demat off-market credit names the demat and suggests Skip when units are held
 # --------------------------------------------------------------------------------------
 
 
-def _own_demat_preview(tmp_path: Path, *, broker_holds: bool = False, held: bool = True):
+def _own_demat_preview(
+    tmp_path: Path,
+    *,
+    broker_holds: bool = False,
+    held: bool = True,
+    held_units: str = "4",
+    held_from: str = "2025-08-01",
+):
     cfg, conn = _setup(tmp_path)
     _add_pan(conn, PAN, "Asha")
     source = _insert_demat_account(conn, PAN, SOURCE_BO)
@@ -225,20 +295,20 @@ def _own_demat_preview(tmp_path: Path, *, broker_holds: bool = False, held: bool
                 conn,
                 account_id=broker,
                 instrument_id=inst,
-                day="2025-08-01",
-                quantity="4",
+                day=held_from,
+                quantity=held_units,
                 price="1000.00",
-                amount="4000.00",
+                amount=str(D(held_units) * 1000),
             )
     elif held:
         _insert_event(
             conn,
             account_id=source,
             instrument_id=inst,
-            day="2025-08-01",
-            quantity="4",
+            day=held_from,
+            quantity=held_units,
             price="1000.00",
-            amount="4000.00",
+            amount=str(D(held_units) * 1000),
         )
     else:
         # A broker trade for this share and person exists (so the group asks), but the source
@@ -294,6 +364,23 @@ def test_own_demat_credit_names_the_demat_and_suggests_skip(
     assert res.inserted_events == 0 or res.inserted_events == 1
     assert _total_units(conn) == D("4")
     assert _holding(conn).cost_basis == D("4000.00")
+    conn.close()
+
+
+@pytest.mark.parametrize("broker_holds", [False, True])
+@pytest.mark.parametrize(
+    ("held_units", "held_from"),
+    [("1", "2025-08-01"), ("3", "2025-08-01"), ("4", "2025-10-01")],
+)
+def test_skip_is_not_suggested_when_the_own_demat_held_fewer_units_that_day(
+    tmp_path: Path, broker_holds: bool, held_units: str, held_from: str
+) -> None:
+    """4 units are credited on 12 Sep; on record that day are 1, 3 or none of them."""
+    _cfg, conn, _source, _raw, _prev, group = _own_demat_preview(
+        tmp_path, broker_holds=broker_holds, held_units=held_units, held_from=held_from
+    )
+    assert group.suggested_answer is None
+    assert "twice" not in group.reason
     conn.close()
 
 

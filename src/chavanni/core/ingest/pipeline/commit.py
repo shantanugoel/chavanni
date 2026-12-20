@@ -60,6 +60,8 @@ from chavanni.core.ingest.pipeline.common import (
     VALID_CONFLICT_RESOLUTIONS,
     VALID_QUESTION_ANSWERS,
     _active_events_for_dedup,
+    _active_events_for_dedup_all_sources,
+    _covering_folio_duplicates,
     _cross_source_conflicts,
     _find_existing_instrument,
     _GroupRunInfo,
@@ -822,11 +824,11 @@ def _import_transaction(
             )
             if row is not None:
                 return
-            raise IngestionError("Commit refused: a duplicate row changed. Preview the file again.")
+            raise PreviewOutdatedError("Commit refused: a duplicate row changed. Preview the file again.")
         held = _occurrences_held(acc_id, ev)
         if ev.occurrence_index < held or held > 0:
             return
-        raise IngestionError("Commit refused: a duplicate row changed. Preview the file again.")
+        raise PreviewOutdatedError("Commit refused: a duplicate row changed. Preview the file again.")
 
     if not dry_run:
         for diff in preview.diff_events:
@@ -835,6 +837,7 @@ def _import_transaction(
                 _check_duplicate_is_held(
                     diff, account_ids[ev.account_key], instrument_ids[ev.instrument_key]
                 )
+        _check_new_rows_are_still_new(conn, preview, account_ids, account_pans, instrument_ids)
 
     incoming_rows: list[IncomingRow] = []
     conflict_actions = {
@@ -1567,6 +1570,56 @@ def _validate_committed_nps(
                 "together)."
             )
         raise IngestionError(f"Import refused: {message} Nothing was saved.") from exc
+
+
+def _check_new_rows_are_still_new(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    account_ids: Mapping[str, int],
+    account_pans: Mapping[str, str | None],
+    instrument_ids: Mapping[str, int],
+) -> None:
+    """Refuse when an event added since the preview may be the same trade as a "new" row.
+
+    Another file of the same batch, or another tab, can add the trade first. A fresh preview then
+    shows the conflict and asks, instead of this commit counting the trade twice.
+    """
+    seen = preview.last_event_id
+    if seen is None:
+        return
+    newest = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM ledger_events").fetchone()[0])
+    if newest <= seen:
+        return
+    parsed_accounts = {acc.account_key: acc for acc in preview.accounts}
+    link_groups = link_resolution(conn)
+    for diff in preview.diff_events:
+        ev = diff.event
+        if (
+            diff.status != "new"
+            or _is_opening_only(ev.detail)
+            or ev.detail.get("cdsl_depository_txn")
+        ):
+            continue
+        acc_id = account_ids[ev.account_key]
+        inst_id = int(instrument_ids[ev.instrument_key])
+        pan = account_pans[ev.account_key]
+        group_ids = link_groups.group_of(inst_id)
+        found = [
+            row
+            for row in _active_events_for_dedup_all_sources(conn, acc_id, ev.dedup_key)
+            if row["source_kind"] != preview.source_kind
+        ]
+        found += _same_day_conflicts(conn, acc_id, inst_id, ev, group_ids=group_ids)
+        if pan:
+            found += _cross_source_conflicts(conn, pan, inst_id, acc_id, ev, group_ids=group_ids)
+            found += _covering_folio_duplicates(
+                conn, pan, inst_id, parsed_accounts[ev.account_key], ev, acc_id, group_ids=group_ids
+            )
+        if any(int(row["id"]) > seen for row in found):
+            raise PreviewOutdatedError(
+                f"Commit refused: a trade of {diff.instrument_name} on {ev.trade_date.isoformat()} "
+                "that was just added may be the same as one in this file. Preview the file again."
+            )
 
 
 def _store_skipped_conflict_decisions(

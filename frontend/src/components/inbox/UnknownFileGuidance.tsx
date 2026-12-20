@@ -14,13 +14,12 @@ export const UnknownFileGuidance: React.FC<{
       <div className="font-semibold text-[var(--cv-warning)]">
         {info.brand
           ? `This looks like a ${info.brand} export (${info.file_kind_label}).`
-          : `Chavanni can't read this ${info.file_kind_label} yet.`}
+          : info.file_kind === "damaged_pdf"
+            ? "This PDF looks damaged or incomplete."
+            : `Chavanni can't read this ${info.file_kind_label} yet.`}
       </div>
       {info.file_kind === "damaged_pdf" && (
-        <div>
-          This PDF looks damaged or incomplete. Download it again from the source and import
-          the new file.
-        </div>
+        <div>Download it again from the source and import the new file.</div>
       )}
       {info.columns.length > 0 ? (
         <div>
@@ -42,7 +41,9 @@ export const UnknownFileGuidance: React.FC<{
           </div>
         </div>
       ) : (
-        <div className="text-[var(--cv-ink-muted)]">No column headings were found.</div>
+        info.file_kind !== "damaged_pdf" && (
+          <div className="text-[var(--cv-ink-muted)]">No column headings were found.</div>
+        )
       )}
       {info.mapping_missing && info.mapping_missing.length > 0 && (
         <div>

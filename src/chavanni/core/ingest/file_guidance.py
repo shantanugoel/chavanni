@@ -792,8 +792,7 @@ def build_unknown_file_info(raw_bytes: bytes, filename: str) -> UnknownFileInfo:
         parts.append("It is locked with a password.")
     elif inspection.kind == "damaged_pdf":
         parts.append(
-            "It looks damaged or incomplete. Download it again from the source and import "
-            "the new file."
+            "Download it again from the source and import the new file."
         )
     elif inspection.kind == "pdf":
         parts.append("It does not look like a CAMS/KFintech or NSDL/CDSL CAS statement.")

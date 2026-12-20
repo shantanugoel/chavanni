@@ -995,6 +995,7 @@ export function useInboxImport({
     if (lostEditMessages.length > 0 && !confirmLostEdits) return;
 
     setError(null);
+    setCommitResult(null);
     setCommitting(true);
     let totalInserted = 0;
     let totalSkipped = 0;
@@ -1005,6 +1006,7 @@ export function useInboxImport({
     let failedCommits = 0;
     let waitingFiles = 0;
     const waitingIds = new Set<string>();
+    const outdated: number[] = [];
     const updated = [...batchItems];
 
     try {
@@ -1021,7 +1023,7 @@ export function useInboxImport({
         setStepText(
           commitTargets.length === 1
             ? `Committing ${maskPanText(item.fileName ?? item.file.name)}…`
-            : `Committing file ${succeededFiles + failedCommits + 1} of ${commitTargets.length}: ${maskPanText(item.fileName ?? item.file.name)}…`
+            : `Committing file ${succeededFiles + failedCommits + outdated.length + 1} of ${commitTargets.length}: ${maskPanText(item.fileName ?? item.file.name)}…`
         );
         try {
           const res = await onCommit(
@@ -1042,69 +1044,11 @@ export function useInboxImport({
           succeededFiles += 1;
           if (res.already_imported) alreadyImportedFiles += 1;
         } catch (err) {
-          const newlyCommitted = succeededFiles - alreadyImportedFiles;
-          if (previewOutdatedFromError(err) && newlyCommitted > 0) {
-            // An earlier file of this batch changed the ledger: read this file again with the
-            // same choices and answers that still fit, then wait for a fresh Commit click.
-            try {
-              const current = updated[i].preview;
-              if (!current) throw err;
-              const fd = new FormData();
-              if (updated[i].rereadImportId == null) {
-                fd.append("file", updated[i].file);
-              }
-              const pw =
-                updated[i].rereadImportId != null
-                  ? updated[i].rereadPassword ?? password
-                  : password;
-              if (pw) fd.append("password", pw);
-              if (sourceKind && updated[i].rereadImportId == null) fd.append("source_kind", sourceKind);
-              const itemMapping = updated[i].mapping ?? current.column_mapping ?? null;
-              if (itemMapping && updated[i].rereadImportId == null) {
-                fd.append("mapping", JSON.stringify(itemMapping));
-              }
-              const { confs, links } = choicesToSend(current, panMap, accountOverrides);
-              if (Object.keys(confs).length > 0) {
-                fd.append("pan_confirmations", JSON.stringify(confs));
-              }
-              if (Object.keys(links).length > 0) {
-                fd.append("account_overrides", JSON.stringify(links));
-              }
-              if (updated[i].rereadImportId != null) {
-                fd.append("use_saved_choices", "false");
-                fd.append("conflict_resolutions", JSON.stringify(updated[i].conflictResolutions));
-                fd.append("depository_answers", JSON.stringify(updated[i].depositoryAnswers));
-              }
-              const res =
-                updated[i].rereadImportId != null
-                  ? await onRereadImport(updated[i].rereadImportId!, fd)
-                  : await onPreview(fd);
-              const carried = carryPreviewAnswers(updated[i], res);
-              updated[i] = {
-                ...updated[i],
-                preview: res,
-                previewVersion: version,
-                error: null,
-                unknownFile: null,
-                mappingOffer: null,
-                commitError: null,
-                commitResult: null,
-                ...carried,
-                previewNotice:
-                  "A file you just imported changed what this one adds. Check it and press Commit again.",
-              };
-              waitingIds.add(updated[i].id);
-              waitingFiles += 1;
-              setExpandedIds((prev) => ({ ...prev, [updated[i].id]: true }));
-            } catch (rereadErr) {
-              failedCommits += 1;
-              updated[i] = {
-                ...updated[i],
-                commitError:
-                  rereadErr instanceof Error ? rereadErr.message : "Commit failed",
-              };
-              setExpandedIds((prev) => ({ ...prev, [updated[i].id]: true }));
-            }
+          if (previewOutdatedFromError(err)) {
+            // The records changed after this preview. Read the file again once the batch has
+            // added everything it can, so that the new preview is still right for the next click.
+            outdated.push(i);
+            updated[i] = { ...item, commitError: null };
           } else {
             failedCommits += 1;
             updated[i] = {
@@ -1113,6 +1057,73 @@ export function useInboxImport({
             };
             setExpandedIds((prev) => ({ ...prev, [item.id]: true }));
           }
+        }
+        setBatchItems([...updated]);
+      }
+
+      for (const i of outdated) {
+        setStepText(`Reading ${maskPanText(updated[i].fileName ?? updated[i].file.name)} again…`);
+        // The same choices and the answers that still fit; then it waits for a fresh Commit click.
+        try {
+          const current = updated[i].preview;
+          if (!current) continue;
+          const fd = new FormData();
+          if (updated[i].rereadImportId == null) {
+            fd.append("file", updated[i].file);
+          }
+          const pw =
+            updated[i].rereadImportId != null
+              ? updated[i].rereadPassword ?? password
+              : password;
+          if (pw) fd.append("password", pw);
+          if (sourceKind && updated[i].rereadImportId == null) fd.append("source_kind", sourceKind);
+          const itemMapping = updated[i].mapping ?? current.column_mapping ?? null;
+          if (itemMapping && updated[i].rereadImportId == null) {
+            fd.append("mapping", JSON.stringify(itemMapping));
+          }
+          const { confs, links } = choicesToSend(current, panMap, accountOverrides);
+          if (Object.keys(confs).length > 0) {
+            fd.append("pan_confirmations", JSON.stringify(confs));
+          }
+          if (Object.keys(links).length > 0) {
+            fd.append("account_overrides", JSON.stringify(links));
+          }
+          if (updated[i].rereadImportId != null) {
+            fd.append("use_saved_choices", "false");
+            fd.append("conflict_resolutions", JSON.stringify(updated[i].conflictResolutions));
+            fd.append("depository_answers", JSON.stringify(updated[i].depositoryAnswers));
+          }
+          const res =
+            updated[i].rereadImportId != null
+              ? await onRereadImport(updated[i].rereadImportId!, fd)
+              : await onPreview(fd);
+          const carried = carryPreviewAnswers(updated[i], res);
+          updated[i] = {
+            ...updated[i],
+            preview: res,
+            previewVersion: version,
+            error: null,
+            unknownFile: null,
+            mappingOffer: null,
+            commitError: null,
+            commitResult: null,
+            ...carried,
+            previewNotice:
+              succeededFiles > 0
+                ? "A file you just imported changed what this one adds. Check it and press Commit again."
+                : "Your records changed after this preview. Check the new one and press Commit again.",
+          };
+          waitingIds.add(updated[i].id);
+          waitingFiles += 1;
+          setExpandedIds((prev) => ({ ...prev, [updated[i].id]: true }));
+        } catch (rereadErr) {
+          failedCommits += 1;
+          updated[i] = {
+            ...updated[i],
+            commitError:
+              rereadErr instanceof Error ? rereadErr.message : "Commit failed",
+          };
+          setExpandedIds((prev) => ({ ...prev, [updated[i].id]: true }));
         }
         setBatchItems([...updated]);
       }

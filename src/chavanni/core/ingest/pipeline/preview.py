@@ -36,7 +36,7 @@ from chavanni.core.ingest.depository import (
     group_reason,
     load_accounts,
     own_demat_credit_sources,
-    own_demat_holds_units,
+    own_demat_held_units,
     own_demat_question_reason,
     qty_text,
     snapshot_without_rows,
@@ -512,6 +512,7 @@ def preview_statement(
     """
     confirmations = clean_confirmations(pan_confirmations)
     warnings = list(parsed.warnings)
+    last_event_id = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM ledger_events").fetchone()[0])
     parsed = _normalise_file_kinds(conn, parsed, warnings)
 
     existing_file = conn.execute(
@@ -1208,6 +1209,7 @@ def preview_statement(
         for st in settled_depository
     ]
     return ImportPreview(
+        last_event_id=last_event_id,
         file_sha256=file_sha,
         filename=filename,
         source_kind=parsed.source_kind,
@@ -1426,11 +1428,6 @@ def _preview_depository_groups(
             if existing_ids and not already_imported
             else None
         )
-        before_units = (
-            replay_lots(before_ledger).units_by_acc_inst
-            if before_ledger is not None
-            else {}
-        )
         after_capture: dict[str, tuple[object | None, dict[int, int]]] = {}
 
         def _capture_after(kind: str) -> Callable[[_RunOutcome], None]:
@@ -1554,11 +1551,17 @@ def _preview_depository_groups(
                             own_sources[r.row_index].id: own_sources[r.row_index]
                             for r in own_rows
                         }
-                        if own_demat_holds_units(
+                        if own_demat_held_units(
                             before_ledger,
-                            list(own_accounts),
+                            [
+                                (
+                                    own_sources[r.row_index].id,
+                                    r.event.trade_date,
+                                    abs(r.event.quantity),
+                                )
+                                for r in own_rows
+                            ],
                             ginfo.instrument_id,
-                            before_units,
                         ):
                             suggested_answer = "skip"
                             labels = [

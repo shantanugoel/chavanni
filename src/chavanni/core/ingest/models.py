@@ -323,6 +323,9 @@ class ImportPreview:
     used_saved_mapping: bool = False
     # Re-read: the account ids saved with the commit, pinned while no new choice is made.
     account_pins: dict[str, int] = field(default_factory=dict)
+    # The newest ledger event this preview has seen. A commit refuses when a later one may be the
+    # same trade as a row the preview called new (None: not checked).
+    last_event_id: int | None = None
 
     @property
     def new_count(self) -> int:

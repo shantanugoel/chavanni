@@ -228,32 +228,44 @@ def own_demat_credit_sources(
     return out
 
 
-def own_demat_holds_units(
+def own_demat_held_units(
     ledger: Ledger | None,
-    source_account_ids: Sequence[int],
+    credits: Sequence[tuple[int, date, Decimal]],
     instrument_id: int,
-    units_by_acc_inst: Mapping[tuple[int, int], Decimal],
 ) -> bool:
-    """Whether the source demat, or a broker linked to it, holds units of this holding."""
-    if ledger is None or not source_account_ids:
+    """Whether each own source demat, with the brokers linked to it, held what it sent that day.
+
+    `credits` are (source account, transfer date, units). Fewer units on record that day means
+    that Skip would lose some of the credited units, so nothing is suggested then.
+    """
+    if ledger is None or not credits:
         return False
-    sources = {int(i) for i in source_account_ids}
-    if any(units_by_acc_inst.get((sid, instrument_id), ZERO) > ZERO for sid in sources):
-        return True
     from chavanni.core.ledger.account_links import account_links, account_role
+    from chavanni.core.ledger.engine import replay_checkpoints
 
     links = account_links(ledger)
+    places: dict[int, set[int]] = {source: {source} for source, _day, _units in credits}
     for aid, acc in ledger.accounts.items():
-        if (
-            acc.status != "active"
-            or acc.superseded_by is not None
-            or account_role(acc) != "broker"
-            or links.demat_of(aid) not in sources
-        ):
-            continue
-        if units_by_acc_inst.get((int(aid), instrument_id), ZERO) > ZERO:
-            return True
-    return False
+        if acc.status == "active" and acc.superseded_by is None and account_role(acc) == "broker":
+            demat = links.demat_of(aid)
+            if demat in places:
+                places[demat].add(int(aid))
+    days = sorted({day for _source, day, _units in credits})
+    states = replay_checkpoints(ledger, days)
+    for source, accounts in places.items():
+        for index, day in enumerate(days):
+            sent = sum((u for s, on, u in credits if s == source and on <= day), ZERO)
+            held = sum(
+                (
+                    states[(aid, instrument_id)][index][0]
+                    for aid in accounts
+                    if (aid, instrument_id) in states
+                ),
+                ZERO,
+            )
+            if held < sent:
+                return False
+    return True
 
 
 def own_demat_question_reason(
