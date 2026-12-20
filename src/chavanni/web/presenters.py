@@ -943,6 +943,8 @@ def overview_response(data, ledger: Ledger) -> OverviewResponse:
                 inflow=m.inflow,
                 outflow=m.outflow,
                 net=m.net,
+                unclear=m.unclear,
+                note=m.note,
             )
             for m in data.monthly_cashflows
         ],

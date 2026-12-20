@@ -4569,10 +4569,28 @@ def _replay_core(
 
     for key in cash_keys:
         account_id, instrument_id = key
-        evs = grouped_events[key]
+        raw_evs = grouped_events[key]
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
+        # Two or more stated balances on one day: decide once here which counts (the last entered
+        # or imported) and replay only that one everywhere (value, invested, gain, returns, split).
+        val_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
+        for v in raw_evs:
+            if v.event_type == "VALUATION":
+                val_by_day[v.trade_date].append(v)
+        if inst.kind in CASH_LEDGER_KINDS:
+            winner_by_day = {
+                day: max(rows, key=lambda e: e.id) for day, rows in val_by_day.items()
+            }
+            evs = [
+                ev
+                for ev in raw_evs
+                if ev.event_type != "VALUATION"
+                or winner_by_day[ev.trade_date].id == ev.id
+            ]
+        else:
+            evs = list(raw_evs)
         if inst.kind in ("epf", "ppf"):
             # Interest credited on the day of a withdrawal was in the balance that was withdrawn.
             evs.sort(key=lambda ev: _epf_local_order_key(ledger, ev))
@@ -4590,15 +4608,11 @@ def _replay_core(
         # True while a contribution or opening balance still backs the fund. Interest alone, however
         # old, says nothing about what later interest is earned on.
         has_base = False
-        # How far the last stated balance is from the balance of the rows. Interest entered later
-        # can explain a higher one when working out invested; the balance itself still rises by the
-        # interest (every later row counts from the stated balance).
-        unexplained = ZERO
-        # Two or more stated balances on one day: say which one counts.
-        val_by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
-        for v in evs:
-            if v.event_type == "VALUATION":
-                val_by_day[v.trade_date].append(v)
+        # EPF: a stated balance that rows do not explain has unknown composition, so later
+        # interest cannot be split into taxable and exempt.
+        epf_composition_unknown = False
+        # Two or more stated balances on one day: say which one counts (ignored rows are not
+        # replayed, so they have no effect on any figure).
         val_notes = [
             _provident_same_day_note(day, rows)
             for day, rows in sorted(val_by_day.items())
@@ -4655,13 +4669,21 @@ def _replay_core(
                         )
             elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
                 balance_before = state.balance
-                state.total_withdrawals += ev.amount
+                over_withdrawn = ev.amount > balance_before
+                if over_withdrawn and inst.kind in ("epf", "ppf"):
+                    state.over_withdrawn_event_ids.add(ev.id)
+                # A withdrawal can't take out more than the balance on its day: the excess does not
+                # make a later deposit smaller (issue #138). It is still flagged as over-withdrawn.
+                effective_withdrawal = (
+                    max(ZERO, balance_before) if over_withdrawn else ev.amount
+                )
+                state.total_withdrawals += effective_withdrawal
                 if ev.amount > ZERO:
-                    if unexplained != ZERO or ev.amount > balance_before:
-                        # The rows don't add up to the balance of that day (some interest was never
-                        # entered), so what part was paid in isn't known; never guess.
+                    if over_withdrawn:
                         state.invested_known = False
-                    elif state.invested_known:
+                        if inst.kind in ("epf", "ppf"):
+                            state.returns_unknown = True
+                    elif state.invested_known and balance_before > ZERO:
                         taken = state.invested * ev.amount / balance_before
                         state.invested = max(ZERO, state.invested - taken)
                 if inst.kind == "epf":
@@ -4679,16 +4701,23 @@ def _replay_core(
                             w -= from_unknown
                         if w > ZERO:
                             taxable_corpus = max(ZERO, taxable_corpus - min(taxable_corpus, w))
-                    if exempt_corpus + unknown_corpus + taxable_corpus <= ZERO:
+                    if state.balance <= ZERO or exempt_corpus + unknown_corpus + taxable_corpus <= ZERO:
+                        # Nothing of the old money is left: its unknown composition ends here
+                        # (issue #175 review). New contributions start a fresh, known corpus.
+                        exempt_corpus = ZERO
+                        taxable_corpus = ZERO
+                        unknown_corpus = ZERO
                         has_base = False
+                        epf_composition_unknown = False
             elif ev.event_type == "INTEREST":
-                if unexplained > ZERO:
-                    unexplained = max(ZERO, unexplained - ev.amount)
                 if inst.kind == "epf":
                     fy = indian_fy(ev.trade_date)
                     tot_c = exempt_corpus + taxable_corpus + unknown_corpus
                     if ev.trade_date >= EPF_TAXABLE_START and (
-                        not has_base or tot_c <= ZERO or unknown_corpus > ZERO
+                        not has_base
+                        or tot_c <= ZERO
+                        or unknown_corpus > ZERO
+                        or epf_composition_unknown
                     ):
                         # No balance/composition to split by, or a full withdrawal before this
                         # credit: the split is unknown, never 0 taxable (issue #22 fix round).
@@ -4726,8 +4755,54 @@ def _replay_core(
                 # A stated balance is the balance on its day. Every later row counts from it,
                 # and rows entered later with an earlier date are behind this baseline.
                 state.valuation_offset = ev.amount - state.row_balance
-                unexplained = state.valuation_offset
                 state.valuation_date = ev.trade_date
+                # A stated balance is known for invested only when the rows before it add up exactly
+                # to it; a difference (higher or lower) is money of unknown origin (or missing).
+                if state.valuation_offset != ZERO:
+                    state.invested_known = False
+                    state.returns_unknown = True
+                    state.valuation_mismatch = True
+                if inst.kind == "epf":
+                    # The unexplained part of a stated balance has unknown composition
+                    # (docs/tax-rules.md#epf-taxable-interest). A pre-2021 balance is all
+                    # non-taxable, the same as an opening balance. A balance of 0 ends any old
+                    # unknown composition: new contributions start a fresh, known corpus.
+                    if ev.amount <= ZERO:
+                        exempt_corpus = ZERO
+                        taxable_corpus = ZERO
+                        unknown_corpus = ZERO
+                        has_base = False
+                        epf_composition_unknown = False
+                    elif ev.trade_date < EPF_TAXABLE_START:
+                        exempt_corpus = ev.amount
+                        taxable_corpus = ZERO
+                        unknown_corpus = ZERO
+                        epf_composition_unknown = False
+                        has_base = True
+                    else:
+                        corpus_total = exempt_corpus + taxable_corpus + unknown_corpus
+                        delta = ev.amount - corpus_total
+                        if delta > ZERO:
+                            unknown_corpus += delta
+                        elif delta < ZERO:
+                            w = -delta
+                            from_exempt = min(exempt_corpus, w)
+                            exempt_corpus -= from_exempt
+                            w -= from_exempt
+                            if w > ZERO:
+                                from_unknown = min(unknown_corpus, w)
+                                unknown_corpus -= from_unknown
+                                w -= from_unknown
+                            if w > ZERO:
+                                taxable_corpus = max(
+                                    ZERO, taxable_corpus - min(taxable_corpus, w)
+                                )
+                        if delta != ZERO:
+                            epf_composition_unknown = True
+                        if ev.amount > ZERO:
+                            has_base = True
+                        elif exempt_corpus + taxable_corpus + unknown_corpus <= ZERO:
+                            has_base = False
         while len(cash_cps) < n_cps:
             bal = state.balance
             net_in = state.net_invested
@@ -5695,7 +5770,9 @@ def _replay_core(
                                 acq_date=acq_date,
                                 split_date=split_date,
                                 lot_id=ev.id,
-                                transfer_rule_ids=acquisition_transfer_rules(ev),
+                                transfer_rule_ids=acquisition_transfer_rules(
+                                    ev, ledger=ledger
+                                ),
                                 statement_bonus_credit_id=(
                                     ev.id if is_statement_bonus else None
                                 ),
@@ -8361,7 +8438,19 @@ def compute_holdings(
                     quality_note=_join_notes(
                         UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None,
                         (
-                            "The withdrawal could not be split between contributions and interest, so invested is unknown."
+                            (
+                                (
+                                    "This stated value has no purchase cost behind it, so invested and gain are unknown. Enter the purchase cost or correct the stated value."
+                                    if inst.kind == "custom"
+                                    else "A stated balance does not match the rows, so invested and gain are unknown. Enter the missing interest or correct the stated balance."
+                                )
+                                if any(s.valuation_mismatch for s in states)
+                                else (
+                                    "A withdrawal is more than the value on its date, so invested and gain are unknown. Correct the withdrawal or the value."
+                                    if inst.kind == "custom"
+                                    else "A withdrawal is more than the balance on its date, so invested and gain are unknown. Enter the missing interest or correct the balance."
+                                )
+                            )
                             if not cost_known
                             else None
                         ),

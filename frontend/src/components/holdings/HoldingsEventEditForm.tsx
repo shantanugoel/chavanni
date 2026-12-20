@@ -11,6 +11,7 @@ import { QualityBadge } from "../common/QualityBadge";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { makeSaveKey } from "../../lib/saveKey";
 import type { HoldingsEventsState } from "../../hooks/useHoldingsEvents";
+import { editEventTypesForKind } from "../../lib/manualAccounts";
 
 const EDIT_EVENT_TYPES = [
   "OPENING_LOT",
@@ -31,6 +32,7 @@ const EDIT_EVENT_TYPES = [
   "SGB_ISSUE",
   "RSU_VEST",
 ];
+
 
 export const HoldingsEventEditForm: React.FC<{
   ev: HoldingsEventsState;
@@ -113,7 +115,7 @@ export const HoldingsEventEditForm: React.FC<{
                     onChange={(e) => setEditDraft({ ...editDraft, event_type: e.target.value })}
                     className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
                   >
-                    {EDIT_EVENT_TYPES.map((t) => (
+                    {editEventTypesForKind(editingEv.instrument_kind, editDraft.event_type, EDIT_EVENT_TYPES).map((t) => (
                       <option key={t} value={t}>
                         {t}
                       </option>
