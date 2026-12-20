@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import re
@@ -25,6 +26,8 @@ from chavanni.core.analytics.returns import (
 )
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ingest.accounts import normalize_account_name
+from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
     compute_holdings,
@@ -46,6 +49,8 @@ from chavanni.core.ledger.isin_history import (
     instrument_group_ids,
     isin_map,
     resolve_isin_row,
+    valid_isin_check_digit,
+    valid_isin_format,
 )
 from chavanni.core.ledger.models import (
     ZERO,
@@ -77,6 +82,17 @@ from chavanni.core.ledger.quality import (
     quality_payload,
     reasons_except,
     statement_display_amount,
+)
+from chavanni.core.ledger.save_keys import (
+    SAVE_GONE_MESSAGE,
+    SaveKeyConflict,
+    SaveKeyGone,
+    clean_save_key,
+    find_action_row,
+    find_event_rows,
+    fingerprint_request_body,
+    require_event_rows_active,
+    with_save_meta,
 )
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.secrets import mask_pran
@@ -153,6 +169,7 @@ from chavanni.web.schemas import (
     SgbDetailsUpdateRequest,
     SqliteId,
     UnmatchedSaleDto,
+    _check_sqlite_id,
 )
 
 log = logging.getLogger(__name__)
@@ -906,14 +923,40 @@ def get_events(
 
 @router.patch("/api/events/{event_id}", response_model=RecentEventDto, tags=["portfolio"])
 def patch_event(
-    event_id: int,
+    event_id: str,
     body: EventUpdateRequest,
     request: Request,
     conn: DbDep,
 ) -> RecentEventDto:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
+    try:
+        event_id_int = _check_sqlite_id(event_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=f"Active event #{event_id} not found.") from exc
+    if event_id_int <= 0:
+        raise HTTPException(status_code=404, detail=f"Active event #{event_id} not found.")
+    event_id = event_id_int
+    try:
+        save_key = clean_save_key(body.save_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    save_fp = fingerprint_request_body(body) if save_key else None
     ledger = load_ledger(conn)
+    if save_key:
+        try:
+            prior = find_event_rows(conn, save_key, save_fp or "")
+        except SaveKeyConflict as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if prior:
+            prior_id = int(prior[0]["id"])
+            active = next((ev for ev in ledger.listed_events if ev.id == prior_id), None)
+            if active is not None:
+                return _event_dto(ledger, active)
+            raise HTTPException(
+                status_code=409,
+                detail="That entry was already changed or deleted; repeating this form won't add it again.",
+            )
     shown = next((ev for ev in ledger.listed_events if ev.id == event_id), None)
     patch_quantity = body.quantity
     patch_amount = body.amount
@@ -973,6 +1016,8 @@ def patch_event(
             voluntary_amount=body.voluntary_amount,
             taxable_corpus=body.taxable_corpus,
             confirm_shortfall=body.confirm_shortfall,
+            save_key=save_key,
+            save_fingerprint=save_fp,
         )
     except KeyError as exc:
         detail = str(exc.args[0]) if exc.args else str(exc)
@@ -1002,7 +1047,7 @@ def patch_event(
 
 @router.delete("/api/events/{event_id}", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
 def remove_single_event(
-    event_id: int,
+    event_id: str,
     request: Request,
     conn: DbDep,
     confirm_shortfall: bool = Query(default=False),
@@ -1010,6 +1055,13 @@ def remove_single_event(
 ) -> BulkDeleteEventsResponse:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
+    try:
+        event_id_int = _check_sqlite_id(event_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=f"Active event #{event_id} not found.") from exc
+    if event_id_int <= 0:
+        raise HTTPException(status_code=404, detail=f"Active event #{event_id} not found.")
+    event_id = event_id_int
     confirm = bool(
         (body.confirm_shortfall if body is not None else False) or confirm_shortfall
     )
@@ -1100,6 +1152,11 @@ def remove_instrument(
 def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) -> dict:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
+    try:
+        save_key = clean_save_key(body.save_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    save_fp = fingerprint_request_body(body) if save_key else None
     now = datetime.now(UTC).isoformat()
     pan = body.pan.strip().upper()
     if not _PAN_RE.match(pan):
@@ -1110,7 +1167,44 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     ev_type = body.event_type.strip().upper()
     if ev_type not in _ALLOWED_MANUAL_EVENTS:
         raise HTTPException(status_code=400, detail=f"Unsupported event_type '{body.event_type}'.")
-    inst_name = body.name.strip()
+    raw_name = str(body.name or "").strip()
+    raw_isin = clean_isin(body.isin) if body.isin else None
+    raw_ticker = str(body.ticker or "").strip().upper() or None
+    existing_inst_id: int | None = None
+    existing_inst_row = None
+    try:
+        if kind != "nps":
+            if raw_isin:
+                existing_inst_row = resolve_isin_row(conn, raw_isin)
+            if existing_inst_row is None and raw_ticker:
+                existing_inst_row = conn.execute(
+                    "SELECT * FROM instruments WHERE ticker = ? AND kind = ? ORDER BY id LIMIT 1",
+                    (raw_ticker, kind),
+                ).fetchone()
+            if existing_inst_row is None and not raw_isin and not raw_ticker and raw_name:
+                existing_inst_row = conn.execute(
+                    "SELECT * FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
+                    "AND isin IS NULL AND ticker IS NULL ORDER BY id LIMIT 1",
+                    (kind, raw_name),
+                ).fetchone()
+            if existing_inst_row is not None:
+                existing_inst_id = int(existing_inst_row["id"])
+        if existing_inst_id is not None:
+            # Adding to an existing imported holding keeps its stored name/ISIN/ticker; validation
+            # rules for a new holding do not refuse an old imported name or ISIN.
+            inst_name = raw_name or str(existing_inst_row["name"] or "")
+            isin_value = raw_isin or clean_isin(existing_inst_row["isin"])
+            ticker_value = raw_ticker or (
+                str(existing_inst_row["ticker"]).upper() if existing_inst_row["ticker"] else None
+            )
+        else:
+            inst_name = normalize_account_name(raw_name, field="Holding name")
+            isin_value = raw_isin
+            ticker_value = (
+                normalize_account_name(raw_ticker, field="Ticker").upper() if raw_ticker else None
+            )
+    except IngestionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not inst_name and kind != "nps":
         raise HTTPException(status_code=400, detail="Instrument name is required.")
     try:
@@ -1205,6 +1299,14 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
 
     try:
         with write_tx(conn):
+            existing = find_event_rows(conn, save_key, save_fp or "")
+            if existing:
+                require_event_rows_active(conn, existing)
+                first = existing[0]
+                detail_obj = json.loads(first["detail"] or "{}")
+                reply = dict(detail_obj.get("save_reply") or {})
+                reply["event_id"] = int(first["id"])
+                return reply
             if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (pan,)).fetchone() is None:
                 is_first = conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 0
                 conn.execute(
@@ -1228,6 +1330,13 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             else:
                 from chavanni.core.ingest.accounts import resolve_manual_account
 
+                account_isins: tuple[str, ...] | None = None
+                if existing_inst_id is not None and existing_inst_row is not None:
+                    stored_isin = clean_isin(existing_inst_row["isin"])
+                    if stored_isin:
+                        account_isins = (stored_isin,)
+                elif isin_value and valid_isin_format(isin_value):
+                    account_isins = (isin_value,)
                 _resolved, acc_row = resolve_manual_account(
                     conn,
                     pan=pan,
@@ -1235,7 +1344,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     institution=body.account_institution,
                     external_id=body.account_external_id,
                     account_id=body.account_id,
-                    file_isins=(body.isin,) if body.isin else None,
+                    file_isins=account_isins,
                     now=now,
                     confirm_shared_folio=body.confirm_shared_folio,
                 )
@@ -1243,14 +1352,18 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 acc_id = int(acc_row["id"])
 
                 inst = None
-                if body.isin:
-                    inst = resolve_isin_row(conn, body.isin)
-                if inst is None and body.ticker:
+                if existing_inst_id is not None:
+                    inst = conn.execute(
+                        "SELECT id FROM instruments WHERE id = ?", (existing_inst_id,)
+                    ).fetchone()
+                if inst is None and isin_value:
+                    inst = resolve_isin_row(conn, isin_value)
+                if inst is None and ticker_value:
                     inst = conn.execute(
                         "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
-                        (body.ticker.upper(), kind),
+                        (ticker_value, kind),
                     ).fetchone()
-                if inst is None and not body.isin and not body.ticker:
+                if inst is None and not isin_value and not ticker_value:
                     # Manual EPF/PPF/custom entries have no ISIN or ticker; reuse the same
                     # unnamed-identifier instrument by kind and name so later contributions and
                     # interest land on the same fund.
@@ -1260,6 +1373,15 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                         (kind, inst_name),
                     ).fetchone()
                 if inst is None:
+                    if isin_value:
+                        if not valid_isin_format(isin_value):
+                            raise ValueError(
+                                "ISIN must be 12 letters or digits (for example INE040A01034)."
+                            )
+                        if not valid_isin_check_digit(isin_value):
+                            raise ValueError(
+                                "ISIN has a wrong check digit. Check the ISIN and try again."
+                            )
                     inst_id = int(
                         conn.execute(
                             """
@@ -1268,8 +1390,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                             """,
                             (
                                 kind,
-                                body.isin.upper() if body.isin else None,
-                                body.ticker.upper() if body.ticker else None,
+                                isin_value,
+                                ticker_value,
                                 "NSE" if kind in ("equity", "etf", "sgb") else None,
                                 inst_name,
                             ),
@@ -1278,6 +1400,32 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 else:
                     inst_id = int(inst["id"])
 
+            acc_row = conn.execute(
+                "SELECT kind, institution, external_id FROM accounts WHERE id = ?",
+                (acc_id,),
+            ).fetchone()
+            assert acc_row is not None
+            account_label_out = format_account_label(
+                acc_row["institution"], acc_row["external_id"], acc_row["kind"]
+            )
+            account_external_out = (
+                mask_pran(str(acc_row["external_id"]))
+                if acc_row["kind"] == "nps"
+                else str(acc_row["external_id"])
+            )
+            account_institution_out = str(acc_row["institution"])
+            account_kind_out = str(acc_row["kind"])
+            save_reply = {
+                "instrument_id": inst_id,
+                "account_id": acc_id,
+                "account_label": account_label_out,
+                "account_external_id": account_external_out,
+                "account_institution": account_institution_out,
+                "account_kind": account_kind_out,
+            }
+            if save_key:
+                epf_detail = with_save_meta(epf_detail, save_key, save_fp)
+                epf_detail["save_reply"] = save_reply
             before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
                 None
                 if body.confirm_shortfall and kind != "nps"
@@ -1298,23 +1446,10 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             )
             if before_unmatched is not None:
                 check_new_shortfalls(conn, [inst_id], before_unmatched)
-            acc_row = conn.execute(
-                "SELECT kind, institution, external_id FROM accounts WHERE id = ?",
-                (acc_id,),
-            ).fetchone()
-            assert acc_row is not None
-            account_label_out = format_account_label(
-                acc_row["institution"], acc_row["external_id"], acc_row["kind"]
-            )
-            account_external_out = (
-                mask_pran(str(acc_row["external_id"]))
-                if acc_row["kind"] == "nps"
-                else str(acc_row["external_id"])
-            )
-            account_institution_out = str(acc_row["institution"])
-            account_kind_out = str(acc_row["kind"])
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    except SaveKeyGone as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         from chavanni.core.ingest.models import SharedFolioConfirmationRequired
 
@@ -1327,15 +1462,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         raise
     schedule_price_refresh_if_needed(cfg, conn)
-    return {
-        "event_id": ev_id,
-        "instrument_id": inst_id,
-        "account_id": acc_id,
-        "account_label": account_label_out,
-        "account_external_id": account_external_out,
-        "account_institution": account_institution_out,
-        "account_kind": account_kind_out,
-    }
+    return {"event_id": ev_id, **save_reply}
 
 
 @actions_router.get("/api/corporate-actions", response_model=list[CorporateActionDto], tags=["portfolio"])
@@ -1369,9 +1496,24 @@ def add_corporate_action(
 ) -> CorporateActionSavedResponse:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
-    draft = _draft_from(body)
     try:
-        new_id = corp_actions.create_action(conn, draft)
+        save_key = clean_save_key(body.save_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    save_fp = fingerprint_request_body(body) if save_key else None
+    draft = dataclasses.replace(
+        _draft_from(body), save_key=save_key, save_fingerprint=save_fp
+    )
+    try:
+        with write_tx(conn):
+            existing = find_action_row(conn, save_key, save_fp or "")
+            if existing is not None:
+                if existing["retired_at"] is not None:
+                    raise HTTPException(status_code=409, detail=SAVE_GONE_MESSAGE)
+                return CorporateActionSavedResponse(id=int(existing["id"]), status="saved")
+            new_id = corp_actions.create_action(conn, draft)
+    except SaveKeyConflict as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except corp_actions.CorporateActionNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except corp_actions.CorporateActionConflict as exc:
@@ -1391,6 +1533,20 @@ def update_corporate_action(
 ) -> CorporateActionSavedResponse:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
+    try:
+        save_key = clean_save_key(body.save_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    save_fp = fingerprint_request_body(body) if save_key else None
+    if save_key:
+        try:
+            existing = find_action_row(conn, save_key, save_fp or "")
+        except SaveKeyConflict as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if existing is not None:
+            if existing["retired_at"] is not None:
+                raise HTTPException(status_code=409, detail=SAVE_GONE_MESSAGE)
+            return CorporateActionSavedResponse(id=int(existing["id"]), status="saved")
     row = conn.execute("SELECT * FROM corporate_actions WHERE id = ?", (action_id,)).fetchone()
     if row is None or row["retired_at"] is not None:
         raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
@@ -1417,15 +1573,21 @@ def update_corporate_action(
             "action and add it again.",
         )
     _keep_unchanged_new_company(conn, row, merged_body)
-    draft = _draft_from(
-        CorporateActionRequest(
-            instrument_id=row["instrument_id"],
-            action_kind=row["action_kind"],
-            **merged_body,
-        )
+    merged_body.pop("save_key", None)
+    draft = dataclasses.replace(
+        _draft_from(
+            CorporateActionRequest(
+                instrument_id=row["instrument_id"],
+                action_kind=row["action_kind"],
+                **merged_body,
+            )
+        ),
+        save_key=save_key,
+        save_fingerprint=save_fp,
     )
     try:
-        new_id = corp_actions.edit_action(conn, action_id, draft)
+        with write_tx(conn):
+            new_id = corp_actions.edit_action(conn, action_id, draft)
     except corp_actions.CorporateActionNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except corp_actions.CorporateActionConflict as exc:

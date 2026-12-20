@@ -20,6 +20,7 @@ import {
   type CorporateActionKind,
 } from "../../lib/corporateAction";
 import { formatDayMonth, formatIstDate, todayIst } from "../../lib/istDate";
+import { makeSaveKey } from "../../lib/saveKey";
 import { Money } from "../money/Money";
 
 type CorporateActionDto = components["schemas"]["CorporateActionDto"];
@@ -255,6 +256,7 @@ const ActionForm: React.FC<FormProps> = ({
 }) => {
   const today = todayIst();
   const maxAllotment = maxAllotmentDate(today, allotmentLeadDays);
+  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const [form, setForm] = useState<CorporateActionFormValues>(() =>
     editing
       ? formFromSaved(editing)
@@ -329,15 +331,16 @@ const ActionForm: React.FC<FormProps> = ({
         await apiJson(`/api/corporate-actions/${editing.id}`, {
           method: "PUT",
           headers: JSON_HEADERS,
-          body: JSON.stringify(corporateActionUpdateBody(form)),
+          body: JSON.stringify({ ...corporateActionUpdateBody(form), save_key: saveKey }),
         });
       } else {
         await apiJson("/api/corporate-actions", {
           method: "POST",
           headers: JSON_HEADERS,
-          body: JSON.stringify(corporateActionBody(form, instrumentId)),
+          body: JSON.stringify({ ...corporateActionBody(form, instrumentId), save_key: saveKey }),
         });
       }
+      setSaveKey(makeSaveKey());
       await onSaved();
     } catch (err) {
       setSaveError(errorText(err, "Failed to save corporate action"));

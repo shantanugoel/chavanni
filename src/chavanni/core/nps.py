@@ -488,6 +488,7 @@ def record_nps_contribution(
     employer_amount: object,
     voluntary_amount: object,
     now: str,
+    save_meta: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Add an NPS contribution as a BUY event with units and its split in detail.
 
@@ -517,6 +518,17 @@ def record_nps_contribution(
     )
     detail: dict[str, object] = dict(split)
     detail["nps_contribution"] = True
+    account_label = _account_label_for(conn, account_id)
+    save_reply = {
+        "instrument_id": instrument_id,
+        "account_id": account_id,
+        "account_label": account_label,
+        "scheme_code": details.scheme_code,
+        "tier": details.tier,
+    }
+    if save_meta:
+        detail.update(save_meta)
+        detail["save_reply"] = save_reply
     event_id = insert_manual_event(
         conn,
         account_id=account_id,
@@ -530,14 +542,7 @@ def record_nps_contribution(
         now=now,
         detail=detail,
     )
-    return {
-        "event_id": event_id,
-        "instrument_id": instrument_id,
-        "account_id": account_id,
-        "account_label": _account_label_for(conn, account_id),
-        "scheme_code": details.scheme_code,
-        "tier": details.tier,
-    }
+    return {"event_id": event_id, **save_reply}
 
 
 def record_nps_scheme_change(
@@ -556,6 +561,7 @@ def record_nps_scheme_change(
     to_name: str | None,
     now: str,
     confirm_shortfall: bool = False,
+    save_meta: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Record an NPS scheme change as two no-cost rows sharing one ``change_id``.
 
@@ -635,6 +641,20 @@ def record_nps_scheme_change(
         "to_scheme_code": dest_details.scheme_code,
         "to_tier": dest_details.tier,
     }
+    save_reply = {
+        "from_instrument_id": int(source_row["id"]),
+        "to_instrument_id": dest_instrument_id,
+        "account_id": dest_account_id,
+        "account_label": _account_label_for(conn, dest_account_id),
+        "units_out": str(units_out),
+        "units_in": str(units_in),
+        "change_id": change_id,
+    }
+    if save_meta:
+        out_detail.update(save_meta)
+        in_detail.update(save_meta)
+        out_detail["save_reply"] = save_reply
+        in_detail["save_reply"] = save_reply
     validate_event_values("TRANSFER_OUT", units_out, Decimal("0"), Decimal("0"))
     validate_event_values("TRANSFER_IN", units_in, Decimal("0"), Decimal("0"))
     from chavanni.core.ledger.mutations import (
@@ -686,13 +706,7 @@ def record_nps_scheme_change(
     return {
         "from_event_id": out_event_id,
         "to_event_id": in_event_id,
-        "from_instrument_id": int(source_row["id"]),
-        "to_instrument_id": dest_instrument_id,
-        "account_id": dest_account_id,
-        "account_label": _account_label_for(conn, dest_account_id),
-        "units_out": str(units_out),
-        "units_in": str(units_in),
-        "change_id": change_id,
+        **save_reply,
     }
 
 
@@ -706,6 +720,7 @@ def record_nps_charge(
     units: Decimal,
     now: str,
     confirm_shortfall: bool = False,
+    save_meta: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Record an NPS charge that cancels units: units leave, with no taxable sale.
 
@@ -752,11 +767,20 @@ def record_nps_charge(
     before_unmatched = (
         None if confirm_shortfall else unmatched_units_by_key(conn, [int(row["id"])])
     )
-    detail = {
+    detail: dict[str, object] = {
         "nps_charge": True,
         "scheme_code": details.scheme_code,
         "tier": details.tier,
     }
+    account_label = _account_label_for(conn, int(account["id"]))
+    save_reply = {
+        "instrument_id": int(row["id"]),
+        "account_id": int(account["id"]),
+        "account_label": account_label,
+    }
+    if save_meta:
+        detail.update(save_meta)
+        detail["save_reply"] = save_reply
     event_id = insert_manual_event(
         conn,
         account_id=int(account["id"]),
@@ -778,12 +802,7 @@ def record_nps_charge(
             verb="Recording this NPS charge",
             confirm_word="record",
         )
-    return {
-        "event_id": event_id,
-        "instrument_id": int(row["id"]),
-        "account_id": int(account["id"]),
-        "account_label": _account_label_for(conn, int(account["id"])),
-    }
+    return {"event_id": event_id, **save_reply}
 
 
 def set_nps_nav(

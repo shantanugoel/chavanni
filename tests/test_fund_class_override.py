@@ -20,6 +20,7 @@ from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.ledger.engine import automatic_fund_class, load_ledger
+from chavanni.core.ledger.isin_history import valid_isin_check_digit
 from chavanni.core.tax.fund_class import SOURCE_GUESS
 from chavanni.core.tax.gains import export_schedule_112a_csv, realized_gains
 from chavanni.mcp.server import create_mcp_server
@@ -334,7 +335,12 @@ def _class_of_isin(env: Env, isin: str) -> tuple[str, str, str, str]:
 def test_same_fund_same_class_from_cas_amfi_feed_and_manual_entry(env: Env, amfi_first: bool) -> None:
     """Three ways in for the same kind of fund; once the AMFI list has been read all three agree."""
     for i, (name, heading, isin, before, after) in enumerate(FUNDS):
-        isins = {"feed": isin, "cas": f"INF999{i:06d}", "manual": f"INF998{i:06d}"}
+        manual_base = f"INF998{i:05d}"
+        manual_isin = next(
+            manual_base + d for d in "0123456789"
+            if valid_isin_check_digit(manual_base + d)
+        )
+        isins = {"feed": isin, "cas": f"INF999{i:06d}", "manual": manual_isin}
         feed = _nav_many(
             heading, [(str(900100 + 10 * i + k), v, name) for k, v in enumerate(isins.values())]
         )

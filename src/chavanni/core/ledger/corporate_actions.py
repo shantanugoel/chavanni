@@ -130,6 +130,8 @@ class ActionDraft:
     new_instrument_id: int | None = None
     new_isin: str | None = None
     new_name: str | None = None
+    save_key: str | None = None
+    save_fingerprint: str | None = None
 
 
 def plain(value: Decimal) -> str:
@@ -1073,6 +1075,9 @@ def _detail_json(draft: ActionDraft) -> str:
         detail["new_isin"] = draft.new_isin
     if draft.new_name:
         detail["new_name"] = draft.new_name
+    if draft.save_key and draft.save_fingerprint:
+        detail["save_key"] = draft.save_key
+        detail["save_fingerprint"] = draft.save_fingerprint
     return json.dumps(detail)
 
 

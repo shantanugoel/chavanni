@@ -29,6 +29,8 @@ export interface EventEditPayload {
   taxable_corpus?: string;
   /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
   confirm_shortfall?: boolean;
+  /** Random key of this edit attempt; a retry returns the same answer and adds nothing. */
+  save_key?: string;
 }
 
 /** The fields shown in the edit transaction form. */

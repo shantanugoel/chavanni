@@ -5,28 +5,17 @@ from __future__ import annotations
 import csv
 import io
 import re
-import zipfile
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from xml.etree.ElementTree import ParseError
 
 import openpyxl
-from openpyxl.utils.exceptions import InvalidFileException
 
 from chavanni.core.ingest.accounts import account_key, broker_external_id
-from chavanni.core.ingest.file_guidance import (
-    XLSX_MAX_COLUMNS,
-    XLSX_MAX_ROWS,
-    XLSX_MAX_UNPACKED_BYTES,
-    XLSX_MAX_USED_COLUMNS,
-    xlsx_sheet_info,
-    xlsx_sheet_scan,
-    xlsx_unpacked_size,
-)
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
+    MAX_FIELD_CHARS,
     IngestionError,
     ParsedAccount,
     ParsedEvent,
@@ -35,9 +24,25 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
+from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 
 PARSER_VERSION = "zerodha-v2"
 
+_USED_COLUMNS = (
+    "symbol",
+    "segment",
+    "trade_type",
+    "type",
+    "quantity",
+    "price",
+    "trade_date",
+    "order_execution_time",
+    "isin",
+    "exchange",
+    "series",
+    "trade_id",
+    "order_id",
+)
 ALLOWED_SEGMENTS = frozenset({"", "EQ", "MF", "SM", "BE", "BZ", "GB", "SLB"})
 CLIENT_ID_FOR_RE = re.compile(
     r"tradebook\s+(?:for|of)\s+((?=[A-Z0-9]*\d)[A-Z]{2,3}[A-Z0-9]{3,5})\b", re.I
@@ -284,61 +289,12 @@ def _scan_workbook(
     return out, detected_client_id, found_header, sample_rows, seen_norm_tokens
 
 
-def _xlsx_sheet_limits(data: bytes) -> dict[str, int]:
-    unpacked = xlsx_unpacked_size(data)
-    if unpacked > XLSX_MAX_UNPACKED_BYTES:
-        raise IngestionError(
-            f"Could not read the Excel file: the file unpacks to "
-            f"{unpacked / (1024 * 1024):.0f} MB; files over 100 MB are refused before reading."
-        )
-    try:
-        infos = xlsx_sheet_info(data)
-    except Exception as exc:  # noqa: BLE001 - damaged workbook gets a plain refusal
-        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
-    used: dict[str, int] = {}
-    for info in infos:
-        path = str(info.get("path") or "")
-        try:
-            max_row, max_col, used_col, _formulas = xlsx_sheet_scan(data, path)
-        except IngestionError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - damaged sheet XML
-            raise IngestionError(
-                f"Could not read the Excel file: {exc}"
-            ) from exc
-        if max_row > XLSX_MAX_ROWS:
-            raise IngestionError(
-                f"This sheet has more than {XLSX_MAX_ROWS:,} rows; it was refused before reading."
-            )
-        if max_col > XLSX_MAX_COLUMNS:
-            raise IngestionError(
-                f"This sheet has more than {XLSX_MAX_COLUMNS:,} columns; it was refused before reading."
-            )
-        if used_col > XLSX_MAX_USED_COLUMNS:
-            raise IngestionError(
-                f"This sheet uses more than {XLSX_MAX_USED_COLUMNS} columns "
-                f"({used_col:,} columns have values); it was refused before reading. "
-                "Delete the unused columns or save only the table."
-            )
-        used[str(info.get("name") or "")] = used_col
-    return used
-
-
-def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
+def _rows_from_xlsx_local(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
     sheet_names: list[str] = []
-    used_columns = _xlsx_sheet_limits(data)
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    except (
-        OSError,
-        zipfile.BadZipFile,
-        InvalidFileException,
-        EOFError,
-        ValueError,
-        KeyError,
-        ParseError,
-    ) as exc:
-        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
+    checked = open_xlsx_checked(data, all_sheets=True, read_only=True)
+    wb = checked.workbook
+    assert wb is not None
+    used_columns = checked.used_columns or {}
 
     try:
         sheet_names = list(wb.sheetnames)
@@ -346,6 +302,8 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
             wb, read_only=True, used_columns=used_columns
         )
     except IngestionError:
+        raise
+    except MemoryError:
         raise
     except Exception as exc:  # noqa: BLE001 - a damaged sheet XML gets a plain read refusal
         raise IngestionError(f"Could not read the Excel file: {exc}") from exc
@@ -355,20 +313,27 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
     if not found_header:
         # Fallback to standard workbook mode in case sparse/custom Console XLSX XML breaks read_only streaming.
         try:
-            wb_full = openpyxl.load_workbook(io.BytesIO(data), read_only=False, data_only=True)
+            checked_full = open_xlsx_checked(data, all_sheets=True, read_only=False)
+            wb_full = checked_full.workbook
+            full_used = checked_full.used_columns or used_columns
+        except MemoryError:
+            raise
         except Exception:  # noqa: BLE001 - fallback workbook also unreadable
             wb_full = None
+            full_used = used_columns
         if wb_full is not None:
             try:
                 sheet_names = sheet_names or list(wb_full.sheetnames)
                 out2, cid2, found2, samples2, tokens2 = _scan_workbook(
-                    wb_full, read_only=False, used_columns=used_columns
+                    wb_full, read_only=False, used_columns=full_used
                 )
                 if found2:
                     return out2, cid2 or detected_client_id, True, samples2
                 sample_rows = samples2 or sample_rows
                 seen_tokens |= tokens2
             except IngestionError:
+                raise
+            except MemoryError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a damaged sheet XML gets a plain refusal
                 raise IngestionError(f"Could not read the Excel file: {exc}") from exc
@@ -396,6 +361,22 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
         return out, detected_client_id, False, diag_parts
 
     return out, detected_client_id, found_header, sample_rows
+
+
+def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
+    """Scan an Excel workbook in the limited child process (both tries use the checked opener)."""
+    from chavanni.core.ingest.child_jobs import decode_scalar
+    from chavanni.core.ingest.limited_child import XLSX_REFUSAL, run_limited_job
+
+    raw = run_limited_job(
+        "xlsx_zerodha",
+        data,
+        refusal_message=XLSX_REFUSAL,
+    )
+    value = decode_scalar(raw)
+    if not isinstance(value, tuple) or len(value) != 4:
+        raise IngestionError(XLSX_REFUSAL)
+    return value  # type: ignore[return-value]
 
 
 def parse_zerodha_tradebook(
@@ -444,6 +425,22 @@ def parse_zerodha_tradebook(
     for idx, row in enumerate(rows, start=1):
         raw_symbol = str(row.get("symbol") or "").strip().upper()
         if not raw_symbol:
+            continue
+        too_long = next(
+            (c for c in _USED_COLUMNS if len(str(row.get(c) or "")) > MAX_FIELD_CHARS), None
+        )
+        if too_long is not None:
+            word = str(row.get("trade_type") or row.get("type") or "").strip().lower()
+            if word in ("buy", "b", "sell", "s"):
+                raise IngestionError(
+                    f"Zerodha tradebook row {idx}: {too_long} has more than {MAX_FIELD_CHARS} "
+                    "characters. Correct it and try again."
+                )
+            # A note below the table, not a trade.
+            malformed_rows += 1
+            warnings.append(
+                f"Row {idx} ({raw_symbol[:40]}): skipped, {too_long} is too long for a trade."
+            )
             continue
         symbol = _normalize_symbol(raw_symbol)
 

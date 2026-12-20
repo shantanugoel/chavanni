@@ -77,9 +77,10 @@ def _add_failing_routes(app) -> None:  # noqa: ANN001
 
 @pytest.mark.parametrize("path", ["/api/boom", "/boom-page"])
 def test_an_unhandled_error_still_carries_the_security_headers(env, path: str) -> None:
-    cfg, _conn, app = env
+    cfg, conn, app = env
     _add_failing_routes(app)
-    c = _client(app, cfg, raise_server_exceptions=False)
+    sess = create_session(conn, scope="full")
+    c = _client(app, cfg, sid=sess.session_id, raise_server_exceptions=False)
     r = c.get(path)
     assert r.status_code == 500
     h = r.headers

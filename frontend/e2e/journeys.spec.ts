@@ -323,6 +323,9 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: `Diff preview: ${name}` })).toBeVisible();
   await expect(page.getByText("+2 new").first()).toBeVisible();
+  // The app moves the focus to the preview heading two frames after the panel closes. Wait for it,
+  // or the next key press can land there instead of on the button.
+  await expect(page.locator("#inbox-preview-heading")).toBeFocused();
   // Reopening the matching panel keeps the answers just given, and can be changed.
   await page.getByRole("button", { name: "Change the column matching" }).focus();
   await page.keyboard.press("Enter");

@@ -5,16 +5,18 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import json
 import logging
 import sys
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
 import uvicorn
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.routing import Mount
@@ -32,10 +34,13 @@ from chavanni.core.analytics.returns import (
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
+from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES
 from chavanni.core.ledger.account_links import account_links, account_role
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.corporate_actions import units_text
 from chavanni.core.ledger.engine import (
+    ACQUISITION_EVENTS,
+    DISPOSAL_EVENTS,
     compute_holdings,
     compute_reconcile,
     compute_unmatched_sales,
@@ -50,6 +55,7 @@ from chavanni.core.ledger.engine import (
     scheme_class_on,
 )
 from chavanni.core.ledger.models import ZERO, Ledger
+from chavanni.core.ledger.mutations import ALLOWED_EDIT_EVENT_TYPES
 from chavanni.core.ledger.quality import (
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
@@ -111,6 +117,17 @@ from chavanni.core.tax.rules import RULES_DISCLAIMER, rule_evidence_for, rules_p
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
+
+_VALID_EVENT_TYPES = tuple(
+    sorted(
+        set(ALLOWED_EVENT_TYPES)
+        | set(ALLOWED_EDIT_EVENT_TYPES)
+        | set(ACQUISITION_EVENTS)
+        | set(DISPOSAL_EVENTS)
+        | {"REVERSAL"}
+    )
+)
+_VALID_EVENT_TYPE_SET = frozenset(_VALID_EVENT_TYPES)
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -208,10 +225,16 @@ BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "fixed
 
 
 def _parse_iso_date(raw: str | None, field_name: str) -> date | None:
-    if not raw or not raw.strip():
+    if raw is None or not raw.strip():
         return None
+    text = raw.strip()
     try:
-        return date.fromisoformat(raw.strip()[:10])
+        return date.fromisoformat(text)
+    except ValueError:
+        pass
+    try:
+        # Clients often send a full ISO timestamp for a date argument; use its date part.
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date()
     except ValueError as exc:
         raise ValueError(f"Invalid ISO date for {field_name}: '{raw}'. Expected YYYY-MM-DD.") from exc
 
@@ -310,8 +333,25 @@ def _resolve_pan(ledger: Ledger, pan: str | None) -> str | None:
     return resolved
 
 
+def _known_people_text(ledger: Ledger) -> str:
+    """The people this caller may see, as label and masked PAN (never a raw PAN)."""
+    people = sorted(
+        ledger.pans.items(),
+        key=lambda kv: (not kv[1].is_primary, redact_text(kv[1].label), kv[0]),
+    )
+    if not people:
+        if ledger.memo.get(_RESTRICTED_KEY):
+            return "No people are available to this token."
+        return "No people are on record yet."
+    return ", ".join(
+        f"{redact_text(info.label)} ({mask_pan(pan)})" for pan, info in people
+    )
+
+
 def _resolve_pan_in(ledger: Ledger, pan: str | None) -> str | None:
     if pan is None or not pan.strip():
+        # Empty optional strings are common from MCP clients; they mean no person filter, which
+        # for a limited token still covers only its own people.
         return None
     q = pan.strip()
     q_upper = q.upper()
@@ -331,7 +371,46 @@ def _resolve_pan_in(ledger: Ledger, pan: str | None) -> str | None:
     if len(label_matches) > 1:
         raise ValueError(f"Label '{q}' matches multiple household PANs; disambiguate by masked or full PAN.")
 
-    return q_upper
+    pan_id_matches = [
+        p
+        for p, info in ledger.pans.items()
+        if info.pan_id and info.pan_id.lower() == q.lower()
+    ]
+    if len(pan_id_matches) == 1:
+        return pan_id_matches[0]
+
+    raise ValueError(
+        f"Unknown person. Known people: {_known_people_text(ledger)}."
+    )
+
+
+def _require_instrument(ledger: Ledger, instrument_id: int | None) -> None:
+    if instrument_id is None:
+        return
+    if ledger.memo.get(_RESTRICTED_KEY):
+        visible = {ev.instrument_id for ev in ledger.events}
+        visible.update(ev.instrument_id for ev in ledger.moved_rows.values())
+        visible.update(ev.instrument_id for ev in ledger.settlement_remainders.values())
+        visible.update(snap.instrument_id for snap in ledger.snapshots)
+        for record in ledger.statement_action_records:
+            if len(record) > 1 and isinstance(record[1], int):
+                visible.add(record[1])
+        if instrument_id not in visible:
+            # Shares from a merger/demerger or ISIN change, gains and statement-only balances are
+            # in the restricted replay even when no stored event names that instrument.
+            rep = replay_lots(ledger)
+            visible.update(lot.instrument_id for lot in rep.open_lots)
+            visible.update(match.instrument_id for match in rep.closed_matches)
+            visible.update(disposal.instrument_id for disposal in rep.unmatched_disposals)
+            visible.update(effect.new_instrument_id for effect in rep.share_action_effects)
+        known = instrument_id in visible
+    else:
+        known = instrument_id in ledger.instruments
+    if not known:
+        # No id in the message: a hidden instrument and a missing one must read exactly the same.
+        raise ValueError(
+            "Unknown instrument_id. Use get_holdings, get_lots or list_events to see valid ids."
+        )
 
 
 _HEADROOM_UNKNOWN_NOTE = (
@@ -747,6 +826,20 @@ def create_mcp_server(
             )
         ),
     )
+
+    def _tool(fn):
+        """Register a read tool whose anticipated validation errors reach the client."""
+
+        @functools.wraps(fn)
+        def wrapped(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except ToolError:
+                raise
+            except (ValueError, PermissionError, KeyError) as exc:
+                raise ToolError(str(exc)) from exc
+
+        return mcp.tool()(wrapped)
     # Over HTTP every request carries a token scope, set by the middleware. `create_http_mcp_asgi`
     # turns this on; a request that reaches a tool without one is refused rather than served in full.
     mcp.chavanni_require_token_scope = False  # type: ignore[attr-defined]
@@ -775,7 +868,7 @@ def create_mcp_server(
         }
         return restrict_ledger(ledger, allowed)
 
-    @mcp.tool()
+    @_tool
     def list_pans() -> list[dict[str, Any]]:
         """List household PANs (masked) with labels and active accounts."""
         conn = _open_ro()
@@ -883,7 +976,7 @@ def create_mcp_server(
             )
         return out
 
-    @mcp.tool()
+    @_tool
     def get_overview(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -904,9 +997,10 @@ def create_mcp_server(
         valued = [h for h in hs if h.market_value is not None]
         net_worth = totals.net_worth
         day_summary = day_change_summary(hs)
+        twr_start = date(2000, 1, 1)
         twr_res = twr_and_series(
             ledger,
-            date(eff_date.year, 4, 1) if eff_date.month >= 4 else date(eff_date.year - 1, 4, 1),
+            twr_start,
             eff_date,
             pan=eff_pan,
             bucket=bucket,
@@ -1027,8 +1121,11 @@ def create_mcp_server(
             "day_change_pct": f"{day_summary.change_pct:.1f}" if day_summary.change_pct is not None else None,
             "day_change_holdings_count": day_summary.holdings_count,
             "day_change_dates": [d.isoformat() for d in day_summary.dates],
-            "twr_pct": str(twr_res.twr_pct) if twr_res.twr_pct is not None else None,
+            "twr_pct": f"{twr_res.twr_pct:.1f}" if twr_res.twr_pct is not None else None,
             "twr_annualised": twr_res.annualised,
+            "twr_period_start": twr_start.isoformat(),
+            "twr_period_end": eff_date.isoformat(),
+            "twr_period_note": "TWR covers the whole history up to as_of, matching /api/overview without a period.",
             "xirr_pct": str(xirr_res.rate_pct) if xirr_res.rate_pct is not None else None,
             "xirr_annualised": xirr_res.annualised,
             "net_worth_quality": quality_payload(net_quality, pan_id=ov_pid),
@@ -1046,7 +1143,7 @@ def create_mcp_server(
             ),
         }
 
-    @mcp.tool()
+    @_tool
     def get_data_health(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -1080,7 +1177,7 @@ def create_mcp_server(
         finally:
             conn.close()
 
-    @mcp.tool()
+    @_tool
     def get_holdings(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -1219,7 +1316,7 @@ def create_mcp_server(
             for h in hs
         ]
 
-    @mcp.tool()
+    @_tool
     def get_unmatched_sales(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -1251,7 +1348,7 @@ def create_mcp_server(
             for s in compute_unmatched_sales(ledger, pan=eff_pan, bucket=bucket)
         ]
 
-    @mcp.tool()
+    @_tool
     def get_lots(
         pan: str | None = None,
         instrument_id: int | None = None,
@@ -1267,6 +1364,7 @@ def create_mcp_server(
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
+        _require_instrument(ledger, instrument_id)
         rep = replay_lots(ledger)
         held_ids = held_instrument_ids(rep, pan=eff_pan)
         out = []
@@ -1365,7 +1463,7 @@ def create_mcp_server(
         out.sort(key=lambda r: (r["acq_date"] or r["recorded_on"] or "", r["instrument_name"]))
         return out
 
-    @mcp.tool()
+    @_tool
     def list_events(
         pan: str | None = None,
         instrument_id: int | None = None,
@@ -1381,6 +1479,10 @@ def create_mcp_server(
         safe_limit = _clamp_limit(limit)
         safe_offset = _clamp_offset(offset)
         ev_type_filter = event_type.strip().upper() if event_type and event_type.strip() else None
+        if ev_type_filter and ev_type_filter not in _VALID_EVENT_TYPE_SET:
+            raise ValueError(
+                f"Unknown event_type '{event_type}'. Valid event types: {', '.join(_VALID_EVENT_TYPES)}."
+            )
 
         conn = _open_ro()
         try:
@@ -1388,6 +1490,7 @@ def create_mcp_server(
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
+        _require_instrument(ledger, instrument_id)
         out = []
         skipped = 0
         for ev in reversed(ledger.listed_events):
@@ -1463,7 +1566,7 @@ def create_mcp_server(
                 break
         return out
 
-    @mcp.tool()
+    @_tool
     def get_reconcile_status(pan: str | None = None, bucket: BucketFilter = "all") -> list[dict[str, Any]]:
         """Compare statement closing balances against computed FIFO holdings."""
         conn = _open_ro()
@@ -1504,7 +1607,7 @@ def create_mcp_server(
             for r in compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
         ]
 
-    @mcp.tool()
+    @_tool
     def get_job_status(limit: int = 10) -> list[dict[str, Any]]:
         """Return recent sync and backup job runs."""
         safe_limit = _clamp_limit(limit, maximum=200)
@@ -1518,7 +1621,7 @@ def create_mcp_server(
             conn.close()
         return [dict(r) for r in rows]
 
-    @mcp.tool()
+    @_tool
     def get_realized_gains(
         pan: str | None = None,
         fy: str | None = None,
@@ -1693,7 +1796,7 @@ def create_mcp_server(
             out["rows"] = merged_rows[:safe_limit]
         return out
 
-    @mcp.tool()
+    @_tool
     def get_tax_harvesting(
         pan: str | None = None,
         fy: str | None = None,
@@ -1851,7 +1954,7 @@ def create_mcp_server(
         )
         return fam
 
-    @mcp.tool()
+    @_tool
     def get_look_through(
         pan: str | None = None,
         bucket: BucketFilter = "all",
@@ -1862,7 +1965,12 @@ def create_mcp_server(
         """Compute look-through coverage, exposures, SEBI Feb-2026 overlap, allocations and plan audit."""
         eff_date = _parse_as_of(as_of)
         safe_top = _clamp_limit(top_n, maximum=100)
-        min_ov = Decimal(str(min_overlap_pct))
+        try:
+            min_ov = Decimal(str(min_overlap_pct))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("min_overlap_pct must be a number from 0 to 100.") from exc
+        if not min_ov.is_finite() or min_ov < 0 or min_ov > 100:
+            raise ValueError("min_overlap_pct must be a number from 0 to 100.")
         conn = _open_ro()
         try:
             ledger = _ledger(conn, eff_date)
@@ -1896,7 +2004,7 @@ def create_mcp_server(
         ]
         return payload
 
-    @mcp.tool()
+    @_tool
     def get_income_summary(pan: str | None = None, fy: str | None = None) -> dict[str, Any]:
         """Return dividend, SGB coupon, and EPF/PPF interest summary for an Indian FY."""
         target_fy = _resolve_fy(fy)
@@ -2009,6 +2117,26 @@ def create_mcp_server(
             "rules_disclaimer": RULES_DISCLAIMER,
         }
 
+    # Validate argument names before Pydantic drops unknown fields, so the error names valid ones.
+    original_call_tool = mcp.call_tool
+
+    async def strict_call_tool(
+        name: str,
+        arguments: dict[str, Any],
+        context: Any = None,
+    ) -> Any:
+        tool = mcp._tool_manager.get_tool(name)
+        if tool is not None:
+            props = sorted(set((tool.parameters or {}).get("properties", {})))
+            unknown = sorted(set(arguments or {}) - set(props))
+            if unknown:
+                raise ToolError(
+                    f"Unknown argument(s) for {name}: {', '.join(unknown)}. "
+                    f"Valid arguments: {', '.join(props)}."
+                )
+        return await original_call_tool(name, arguments, context)
+
+    mcp.call_tool = strict_call_tool  # type: ignore[method-assign]
     return mcp
 
 
@@ -2172,7 +2300,14 @@ def build_standalone_http_app(config: Config, mcp: MCPServer) -> Any:
 
     starlette_app = Starlette(routes=[Mount("/mcp", app=mcp_asgi)], lifespan=lifespan)
     starlette_app.router.redirect_slashes = False
-    secured_app = SecurityHeadersMiddleware(RejectPanQueryMiddleware(starlette_app), config)
+    from chavanni.web.request_limits import RequestLimitsMiddleware
+
+    secured_app = SecurityHeadersMiddleware(
+        RejectPanQueryMiddleware(
+            RequestLimitsMiddleware(starlette_app, config, require_session=False)
+        ),
+        config,
+    )
 
     async def app(scope: dict, receive: Any, send: Any) -> None:
         # Serve "/mcp" without Starlette's redirect to "/mcp/" (clients do not follow it on POST).

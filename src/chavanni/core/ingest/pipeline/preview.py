@@ -40,6 +40,7 @@ from chavanni.core.ingest.depository import (
 )
 from chavanni.core.ingest.file_guidance import unknown_file_error
 from chavanni.core.ingest.models import (
+    MAX_FIELD_CHARS,
     DepositoryGroupPreview,
     DiffEvent,
     GroupSnapshot,
@@ -92,6 +93,7 @@ from chavanni.core.ledger_export import (
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.secrets import get_secret, list_secret_names
 from chavanni.core.tax.bonus_stripping import statement_bonus_preview_messages
+from chavanni.core.tax.rules import format_inr as format_inr_text
 
 
 def _with_corporate_action_counterparts(conn: sqlite3.Connection, ids: set[int]) -> set[int]:
@@ -141,6 +143,19 @@ def _format_mismatch_error(parser: str, exc: IngestionError) -> bool:
     return False
 
 
+def _refuse_long_names(stmt: ParsedStatement) -> None:
+    """Names, symbols and account labels are repeated for every row of a preview (#168)."""
+    for item in (*stmt.instruments.values(), *stmt.accounts):
+        for field in dataclasses.fields(item):
+            value = getattr(item, field.name)
+            texts = value if isinstance(value, tuple) else (value,)
+            if any(isinstance(text, str) and len(text) > MAX_FIELD_CHARS for text in texts):
+                raise IngestionError(
+                    f"A name, symbol or account in this file has more than {MAX_FIELD_CHARS} "
+                    "characters. Shorten it and try again."
+                )
+
+
 def detect_and_parse(
     raw_bytes: bytes,
     filename: str,
@@ -152,6 +167,29 @@ def detect_and_parse(
     from_saved_mapping: bool = False,
 ) -> ParsedStatement:
     """Detect statement format from explicit override or extension/content and parse."""
+    stmt = _detect_and_parse(
+        raw_bytes,
+        filename,
+        password=password,
+        source_kind=source_kind,
+        mapping=mapping,
+        conn=conn,
+        from_saved_mapping=from_saved_mapping,
+    )
+    _refuse_long_names(stmt)
+    return stmt
+
+
+def _detect_and_parse(
+    raw_bytes: bytes,
+    filename: str,
+    *,
+    password: str | None,
+    source_kind: str | None,
+    mapping: Mapping[str, object] | None,
+    conn: sqlite3.Connection | None,
+    from_saved_mapping: bool,
+) -> ParsedStatement:
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise IngestionError(f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload cap.")
     if not raw_bytes:
@@ -1111,7 +1149,20 @@ def _dry_run_import(
         return outcome
 
 
-def _delta_words(change: Decimal) -> str:
+_CASH_KINDS = frozenset({"epf", "ppf", "custom"})
+
+
+def _delta_words(change: Decimal, kind: str | None = None) -> str:
+    if kind in _CASH_KINDS:
+        def money(v: Decimal) -> str:
+            places = 0 if v == v.to_integral_value() else 2
+            return format_inr_text(v, places)
+
+        if change > Decimal("0"):
+            return f"adds {money(change)}"
+        if change < Decimal("0"):
+            return f"removes {money(abs(change))}"
+        return "leaves the balance unchanged"
     if change > Decimal("0"):
         return f"adds {qty_text(change)} units"
     if change < Decimal("0"):
@@ -1596,28 +1647,31 @@ def _preview_depository_groups(
                 warnings.extend(f"If skipped: {line}" for line in _opening_warning_lines(skip_lines))
             else:
                 warnings.extend(_opening_warning_lines(add_lines))
-            affected: list[tuple[str, Decimal, Decimal]] = []
+            affected: list[tuple[str, Decimal, Decimal, str | None]] = []
             for k in sorted(keys, key=lambda x: (x[0] or "", x[1])):
                 d_add = add_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC)
                 d_skip = skip_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC)
                 if d_add == 0 and d_skip == 0:
                     continue
                 name = "holding"
+                kind = None
                 any_ledger = add_ledger or skip_ledger
                 if any_ledger is not None and k[1] in any_ledger.instruments:
-                    name = any_ledger.instruments[k[1]].name
-                affected.append((name, d_add, d_skip))
+                    inst_obj = any_ledger.instruments[k[1]]
+                    name = inst_obj.name
+                    kind = inst_obj.kind
+                affected.append((name, d_add, d_skip, kind))
             if len(affected) <= 5:
-                for name, d_add, d_skip in affected:
+                for name, d_add, d_skip, kind in affected:
                     if d_add == d_skip:
                         if d_add == ZERO_DEC:
                             warnings.append(f"Holdings unchanged for {name}.")
                         else:
-                            warnings.append(f"Holdings for {name}: {_delta_words(d_add)}.")
+                            warnings.append(f"Holdings for {name}: {_delta_words(d_add, kind)}.")
                     else:
                         warnings.append(
-                            f"Holdings for {name}: if added, {_delta_words(d_add)}; "
-                            f"if skipped, {_delta_words(d_skip)}."
+                            f"Holdings for {name}: if added, {_delta_words(d_add, kind)}; "
+                            f"if skipped, {_delta_words(d_skip, kind)}."
                         )
             else:
                 def _counts(ds: list[Decimal]) -> str:
@@ -1633,15 +1687,15 @@ def _preview_depository_groups(
                         bits.append(f"{zero} unchanged")
                     return ", ".join(bits)
 
-                if all(a == s for _, a, s in affected):
+                if all(a == s for _, a, s, _k in affected):
                     warnings.append(
-                        f"Holdings change: {_counts([a for _, a, _ in affected])}."
+                        f"Holdings change: {_counts([a for _, a, _s, _k in affected])}."
                     )
                 else:
                     warnings.append(
                         "Holdings change: if added, "
-                        f"{_counts([a for _, a, _ in affected])}; if skipped, "
-                        f"{_counts([s for _, _, s in affected])}."
+                        f"{_counts([a for _, a, _s, _k in affected])}; if skipped, "
+                        f"{_counts([s for _, _a, s, _k in affected])}."
                     )
             before_messages = (
                 set(statement_bonus_preview_messages(before_ledger))

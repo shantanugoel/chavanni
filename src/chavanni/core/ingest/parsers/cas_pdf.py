@@ -707,6 +707,39 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
     )
 
 
+_ORIGINAL_READ_CAS_PDF = casparser.read_cas_pdf
+_PASSWORD_MESSAGE = (
+    "Incorrect or missing CAS PDF password. Enter the password or save it in Settings."
+)
+
+
+def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatement:
+    """Parse CAMS/KFintech MF CAS or NSDL/CDSL Demat CAS PDF bytes in the limited child."""
+    from chavanni.core.ingest.child_jobs import statement_from_jsonable
+    from chavanni.core.ingest.limited_child import (
+        PDF_CHILD_WALL_SECONDS,
+        PDF_REFUSAL,
+        run_limited_job,
+    )
+
+    if casparser.read_cas_pdf is not _ORIGINAL_READ_CAS_PDF:
+        # Unit tests replace the CAS reader with a made-up model; no real PDF is read here.
+        return _parse_cas_pdf_local(data, password=password)
+    encoded = run_limited_job(
+        "cas_pdf",
+        data,
+        password=password,
+        refusal_message=PDF_REFUSAL,
+        timeout=PDF_CHILD_WALL_SECONDS,
+    )
+    if not isinstance(encoded, dict):
+        raise IngestionError(PDF_REFUSAL)
+    try:
+        return statement_from_jsonable(encoded)
+    except Exception as exc:  # noqa: BLE001 - damaged child reply is one plain refusal
+        raise IngestionError(PDF_REFUSAL) from exc
+
+
 NAME = "cas_pdf"
 _EXPLICIT_KINDS = frozenset({"cas", "cas_cams", "cas_kfintech", "cas_nsdl", "cas_cdsl"})
 
@@ -735,14 +768,14 @@ def parse(
 PARSER = Parser(NAME, detect, parse)
 
 
-def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatement:
-    """Parse CAMS/KFintech MF CAS or NSDL/CDSL Demat CAS PDF bytes."""
+def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedStatement:
+    """Parse the PDF bytes inside the limited child process."""
+    if password and "\x00" in password:
+        raise PasswordRequiredError(_PASSWORD_MESSAGE)
     try:
         raw_obj = casparser.read_cas_pdf(io.BytesIO(data), password=password or "", output="dict")
     except IncorrectPasswordError as exc:
-        raise PasswordRequiredError(
-            "Incorrect or missing CAS PDF password. Enter the password or save it in Settings."
-        ) from exc
+        raise PasswordRequiredError(_PASSWORD_MESSAGE) from exc
     except (CASParseError, ParserException, ValueError, RuntimeError) as exc:
         raise IngestionError(f"Could not parse CAS PDF: {exc}") from exc
     cas_data = _as_dict(raw_obj)

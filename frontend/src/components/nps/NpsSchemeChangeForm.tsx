@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { apiJson, ApiError, type Shortfall } from "../../lib/api";
 import { accountNameWithOwner } from "../../lib/pan";
+import { makeSaveKey } from "../../lib/saveKey";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import {
   accountsForHolding,
@@ -45,6 +46,7 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
   const [unitsInTouched, setUnitsInTouched] = useState(false);
   const [navs, setNavs] = useState<{ out: string; in: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const [shortfall, setShortfall] = useState<{
     shortfalls: Shortfall[];
     message: string;
@@ -148,11 +150,13 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
           to_pension_fund_manager: form.to_pension_fund_manager,
           to_asset_class: form.to_asset_class,
           to_tier: form.to_tier,
+          save_key: saveKey,
           ...(form.to_name.trim() ? { to_name: form.to_name.trim() } : {}),
           ...(confirmShortfall ? { confirm_shortfall: true } : {}),
         }),
       });
       setShortfall(null);
+      setSaveKey(makeSaveKey());
       await onSaved(
         "Scheme change recorded as a move between schemes; cost and purchase dates carry through. It is not a taxable sale."
       );

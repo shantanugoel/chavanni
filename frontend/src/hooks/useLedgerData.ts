@@ -79,6 +79,7 @@ export function useLedgerData({
   const [secretNames, setSecretNames] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [tabLoading, setTabLoading] = useState(false);
+  const [tabError, setTabError] = useState<string | null>(null);
   const [dataEpoch, setDataEpoch] = useState(0);
   const [loadedTabs, setLoadedTabs] = useState<Partial<Record<NavTab, boolean>>>({});
 
@@ -92,6 +93,8 @@ export function useLedgerData({
   const liveHealthKeyRef = useRef("");
   const healthLatestRef = useRef<LatestOnly<DataHealthResponse>>(createLatestOnly(() => {}));
   const activeLoadCountRef = useRef(0);
+  const activeTabRef = useRef(tab);
+  activeTabRef.current = tab;
 
   const scopeQs = useCallback(() => {
     const p = new URLSearchParams();
@@ -103,6 +106,8 @@ export function useLedgerData({
   // The scope/epoch this render is showing; a response for any other key is stale even if the
   // next effect has not started its request yet.
   liveHealthKeyRef.current = `${dataEpoch}|${scopeQs()}`;
+  const liveScopeRef = useRef(scopeQs());
+  liveScopeRef.current = scopeQs();
 
   // One shared fetch per epoch/scope for the nav count and the Data Health page, so a fix that
   // calls refreshData() updates both without a manual reload. Only the newest request may update
@@ -177,6 +182,7 @@ export function useLedgerData({
             ? `${epoch}|${qs}|${provisionalFy}`
             : `${epoch}`)
       ) {
+        if (targetTab === activeTabRef.current) setTabError(null);
         return;
       }
 
@@ -188,6 +194,7 @@ export function useLedgerData({
 
       const run = async () => {
         setBannerError(null);
+        if (targetTab === activeTabRef.current) setTabError(null);
         activeLoadCountRef.current += 1;
         setTabLoading(true);
         const reqInit: RequestInit | undefined = signal ? { signal } : undefined;
@@ -195,7 +202,7 @@ export function useLedgerData({
           let m = metaRef.current;
           if (!m || metaEpochRef.current !== epoch) {
             m = await apiJson<MetaResponse>("/api/meta", reqInit);
-            if (signal?.aborted) return;
+            if (signal?.aborted || qs !== liveScopeRef.current) return;
             metaRef.current = m;
             metaEpochRef.current = epoch;
             setMeta(m);
@@ -221,11 +228,11 @@ export function useLedgerData({
                 `/api/overview?${ovQs.toString()}`,
                 reqInit
               );
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setOverview(ov);
             } else if (targetTab === "health") {
               await loadHealth(epoch);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
             } else if (targetTab === "holdings") {
               const [hs, ltList, evList, unmatchedList, sum] = await Promise.all([
                 apiJson<HoldingDto[]>(`/api/holdings?${qs}`, reqInit),
@@ -234,7 +241,7 @@ export function useLedgerData({
                 apiJson<UnmatchedSaleDto[]>(`/api/unmatched-sales?${qs}`, reqInit),
                 apiJson<HoldingsSummaryResponse>(`/api/holdings/summary?${qs}`, reqInit),
               ]);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setHoldings(hs);
               setLots(ltList);
               setEvents(evList);
@@ -272,14 +279,14 @@ export function useLedgerData({
                   ),
                   labelsPromise,
                 ]);
-                if (signal?.aborted) return;
+                if (signal?.aborted || qs !== liveScopeRef.current) return;
                 setIncome(incRes);
                 setGains(gRes);
                 setHarvest(hRes);
                 setTaxLabels(labelsRes);
               } else {
                 const [incRes, labelsRes] = await Promise.all([incPromise, labelsPromise]);
-                if (signal?.aborted) return;
+                if (signal?.aborted || qs !== liveScopeRef.current) return;
                 setIncome(incRes);
                 setGains(null);
                 setHarvest(null);
@@ -291,7 +298,7 @@ export function useLedgerData({
                 apiJson<JobRunDto[]>("/api/jobs", reqInit),
                 apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
               ]);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setImports(impList);
               setJobs(jobList);
               setSettingsSummary(setSum);
@@ -303,7 +310,7 @@ export function useLedgerData({
                   reqInit
                 ),
               ]);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setReconcileRows(rec);
               setDoubleCounts(doubles);
             } else if (targetTab === "overlap") {
@@ -311,7 +318,7 @@ export function useLedgerData({
                 `/api/analytics/look-through?${qs}`,
                 reqInit
               );
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setLookThrough(ltRes);
             } else if (targetTab === "settings") {
               const [setSum, tokList, pkList, secList, jobList, sessList, recStatus] = await Promise.all([
@@ -323,7 +330,7 @@ export function useLedgerData({
                 apiJson<SessionDto[]>("/api/settings/sessions", reqInit),
                 apiJson<RecoveryKeyStatusDto>("/api/settings/recovery-key", reqInit),
               ]);
-              if (signal?.aborted) return;
+              if (signal?.aborted || qs !== liveScopeRef.current) return;
               setSessions(sessList);
               setRecoveryKeyStatus(recStatus);
               setSettingsSummary(setSum);
@@ -339,7 +346,11 @@ export function useLedgerData({
           setLoadedTabs((prev) => (prev[targetTab] ? prev : { ...prev, [targetTab]: true }));
         } catch (err) {
           if ((err as { name?: string })?.name === "AbortError") return;
-          setBannerError(err instanceof Error ? err.message : "Failed to load portfolio data");
+          if (qs !== liveScopeRef.current) return;
+          const message =
+            err instanceof Error ? err.message : "Chavanni can't be reached.";
+          // A background refresh for another tab must not put its error over the open page.
+          if (targetTab === activeTabRef.current) setTabError(message);
         } finally {
           inflightTabPromiseRef.current.delete(provisionalSig);
           activeLoadCountRef.current = Math.max(0, activeLoadCountRef.current - 1);
@@ -422,6 +433,7 @@ export function useLedgerData({
     setDataEpoch(0);
     setLoadedTabs({});
     setTabLoading(false);
+    setTabError(null);
     setSyncing(false);
     setMeta(null);
     setOverview(null);
@@ -447,6 +459,26 @@ export function useLedgerData({
     setRecoveryKeyStatus(null);
     setSecretNames([]);
   }, []);
+
+  const currentQscope = scopeQs();
+  const loadedKey = tabKeyRef.current[tab];
+  const loadedParts = loadedKey === undefined ? null : loadedKey.split("|");
+  // The loaded scope is the person + bucket query (index 1 of the key) for scoped tabs.
+  const loadedScope =
+    loadedParts === null
+      ? null
+      : tab === "inbox" || tab === "settings"
+      ? ""
+      : loadedParts[1] ?? "";
+  // When the person or scope changed, old figures must never stand under the new scope.
+  // Period/FY changes keep the page (marked as earlier choice if that load fails) so controls
+  // such as the Tax year and person pickers stay usable while the new answer loads.
+  const scopedTab = tab !== "inbox" && tab !== "settings";
+  const tabDataStaleForChoice =
+    scopedTab &&
+    loadedTabs[tab] === true &&
+    loadedScope !== null &&
+    loadedScope !== currentQscope;
 
   return {
     meta,
@@ -474,6 +506,8 @@ export function useLedgerData({
     secretNames,
     syncing,
     tabLoading,
+    tabError,
+    tabDataStaleForChoice,
     dataEpoch,
     loadedTabs,
     refreshData,

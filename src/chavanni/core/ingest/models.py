@@ -11,6 +11,10 @@ from typing import Any
 
 from chavanni.core.log_redaction import redact_text_keep_example
 
+# The longest name, symbol, number or code an import accepts. Previews, warnings and entries repeat
+# these texts for every row, so one long cell would otherwise use up the server's memory (#168).
+MAX_FIELD_CHARS = 300
+
 
 class IngestionError(ValueError):
     """Raised on unsupported format, bad password, or invalid import state."""

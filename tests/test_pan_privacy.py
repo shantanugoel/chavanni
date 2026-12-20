@@ -761,8 +761,12 @@ def test_head_on_get_only_api_path_returns_405(tmp_path: Path, signed_in: bool) 
     if not signed_in:
         client.cookies.clear()
     response = client.head("/api/overview", follow_redirects=False)
-    assert response.status_code == 405
-    assert response.headers["allow"] == "GET"
+    if signed_in:
+        assert response.status_code == 405
+        assert response.headers["allow"] == "GET"
+    else:
+        # Every method, including HEAD, is authenticated before the body is read (#169 review).
+        assert response.status_code == 401
     assert "location" not in response.headers
 
 

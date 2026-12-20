@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { apiJson } from "../../lib/api";
 import { accountNameWithOwner } from "../../lib/pan";
+import { makeSaveKey } from "../../lib/saveKey";
 import { field, labelCls, todayIstDate, type NpsAccount } from "./npsShared";
 
 export interface NpsContributionFormProps {
@@ -32,6 +33,7 @@ export const NpsContributionForm: React.FC<NpsContributionFormProps> = ({
 }) => {
   const [form, setForm] = useState(emptyContribution);
   const [busy, setBusy] = useState(false);
+  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const selected = useMemo(
     () => accounts.find((a) => String(a.id) === form.account_id),
     [accounts, form.account_id]
@@ -60,6 +62,7 @@ export const NpsContributionForm: React.FC<NpsContributionFormProps> = ({
           price: form.price,
           amount: amt,
           fees: form.fees || "0",
+          save_key: saveKey,
         };
         if (form.name.trim()) payload.name = form.name.trim();
         for (const key of ["employee_amount", "employer_amount", "voluntary_amount"] as const) {
@@ -73,6 +76,7 @@ export const NpsContributionForm: React.FC<NpsContributionFormProps> = ({
             body: JSON.stringify(payload),
           });
           await onSaved("Contribution recorded as a purchase with units.");
+          setSaveKey(makeSaveKey());
           setForm((prev) => ({
             ...emptyContribution(),
             account_id: prev.account_id,

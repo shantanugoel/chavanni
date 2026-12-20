@@ -84,6 +84,7 @@ describe("NpsChargeForm accounts", () => {
       account_id: "2",
       instrument_id: 11,
       quantity: "3",
+      save_key: expect.any(String),
     });
     expect(onError).not.toHaveBeenCalled();
     await waitFor(() => expect(onSaved).toHaveBeenCalled());

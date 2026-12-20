@@ -283,6 +283,9 @@ _VOLATILE_DETAIL_KEYS = frozenset(
         KEPT_BOTH_KEY,
         "_row_index",
         "_order_key",
+        "save_key",
+        "save_fingerprint",
+        "save_reply",
     }
 )
 

@@ -30,6 +30,8 @@ from chavanni.core.db.full_backup import (
     PassphraseError,
     create_full_backup_bytes,
 )
+from chavanni.core.ingest.accounts import normalize_account_name
+from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ledger.account_links import set_account_link
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
@@ -205,6 +207,11 @@ def update_preferences(
             ) from exc
         except SecondBackupError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not save the second backup folder: {exc.strerror or exc}.",
+            ) from exc
         prefs["backup_second_dir"] = normalized
     try:
         updated = set_app_settings(conn, prefs, config=cfg)
@@ -227,7 +234,11 @@ def upsert_pan(body: PanUpsertRequest, request: Request, conn: DbDep) -> PanDto:
         raise HTTPException(status_code=400, detail="PAN must match format ABCDE1234F.")
     now = datetime.now(UTC).isoformat()
     # A blank label must not fall back to the PAN: labels are shown unmasked in pickers.
-    label = body.label.strip() or f"Member {pan[-4:]}"
+    try:
+        clean_label = normalize_account_name(body.label, field="Person label")
+    except IngestionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    label = clean_label or f"Member {pan[-4:]}"
     with write_tx(conn):
         if body.is_primary:
             conn.execute("UPDATE pans SET is_primary = 0")
@@ -259,7 +270,11 @@ def rename_pan(
         raise HTTPException(status_code=404, detail="PAN not found.")
     row = conn.execute("SELECT * FROM pans WHERE pan = ?", (clean_pan,)).fetchone()
     is_prim = bool(body.is_primary) if body.is_primary is not None else bool(row["is_primary"])
-    label = body.label.strip() or f"Member {clean_pan[-4:]}"
+    try:
+        clean_label = normalize_account_name(body.label, field="Person label")
+    except IngestionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    label = clean_label or f"Member {clean_pan[-4:]}"
     with write_tx(conn):
         if body.is_primary:
             conn.execute("UPDATE pans SET is_primary = 0")
@@ -416,9 +431,10 @@ def post_mcp_token(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    token_label = normalize_account_name(body.label, field="Token label") or "Remote AI Agent"
     return McpTokenCreatedResponse(
         id=tid,
-        label=body.label.strip() or "Remote AI Agent",
+        label=token_label,
         token_prefix=prefix,
         token=raw,
         expires_at=expires_at.isoformat() if expires_at is not None else None,
