@@ -534,11 +534,67 @@ def lot_sell_order_key(lot: OpenLot, selling_account_id: int) -> tuple[object, .
 _GIFT_WORDS_RE = re.compile(r"\b(?:gift|transmission)\b", re.IGNORECASE)
 
 
-def acquisition_transfer_rules(ev: LedgerEvent) -> tuple[str, ...]:
-    """Tax rules that explain how an acquisition row's units arrived."""
+def unmatched_own_transfer_candidate(ledger: Ledger, ev: LedgerEvent) -> bool:
+    """Whether an unmatched incoming transfer has a same-person outgoing row that could be its
+    own-account move (for example a tie, a date outside the matching window or units that differ).
+    Such a row is not cited as a gift; only unmatched transfers with no own-account counterpart are.
+    """
+    if ev.event_type != "TRANSFER_IN":
+        return False
+    acc = ledger.accounts.get(ev.account_id)
+    if (
+        acc is None
+        or not acc.owner_pan
+        or acc.status == "superseded"
+        or acc.superseded_by is not None
+        or ev.source_kind == "reversal"
+        or move_row_blocked(ev)
+    ):
+        return False
+    in_day = ev.printed_date or ev.trade_date
+    for other in ledger.events:
+        if (
+            other.event_type != "TRANSFER_OUT"
+            or other.id == ev.id
+            or other.instrument_id != ev.instrument_id
+            or other.trade_date > ledger.as_of
+            or other.source_kind == "reversal"
+            or move_row_blocked(other)
+        ):
+            continue
+        oacc = ledger.accounts.get(other.account_id)
+        if (
+            oacc is None
+            or oacc.id == acc.id
+            or not oacc.owner_pan
+            or oacc.owner_pan != acc.owner_pan
+            or oacc.status == "superseded"
+            or oacc.superseded_by is not None
+        ):
+            continue
+        out_day = other.printed_date or other.trade_date
+        # The unmatched row did not meet the 3-day out-before-in matching rule (a tie, different
+        # units, a corporate action or a later credit); still treat a nearby same-person row as
+        # its own-account counterpart rather than calling it a gift.
+        if abs((in_day - out_day).days) > 14:
+            continue
+        if not counterparty_ok(other, oacc, ev, acc):
+            continue
+        return True
+    return False
+
+
+def acquisition_transfer_rules(
+    ev: LedgerEvent, *, matched_move: bool = False, ledger: Ledger | None = None
+) -> tuple[str, ...]:
+    """Tax rules that explain how an acquisition row's units arrived.
+
+    An incoming transfer that is not proven to be a move between the person's own accounts
+    is treated as received from another person (gift or inheritance), never cited as an
+    own-account move. Matched own transfers add their rule in `carried_incoming_lots`, and an
+    unmatched row with an own-account counterpart on record cites the own-account rule.
+    """
     detail = ev.detail if isinstance(ev.detail, dict) else {}
-    if not detail:
-        return ()
     reason = detail.get("transfer_reason")
     if reason in ("gift", "transmission"):
         return ("gift_or_inheritance",)
@@ -551,7 +607,11 @@ def acquisition_transfer_rules(ev: LedgerEvent) -> tuple[str, ...]:
     ):
         return ("fund_scheme_merger",)
     if ev.event_type == "TRANSFER_IN":
-        return ("own_account_transfer",)
+        if matched_move or (
+            ledger is not None and unmatched_own_transfer_candidate(ledger, ev)
+        ):
+            return ("own_account_transfer",)
+        return ("gift_or_inheritance",)
     return ()
 
 
@@ -701,7 +761,9 @@ def carried_incoming_lots(
         if match_kind == "fund_merger"
         else "own_account_transfer"
     )
-    base_rules = tuple(dict.fromkeys((*acquisition_transfer_rules(ev), pair_rule)))
+    base_rules = tuple(
+        dict.fromkeys((*acquisition_transfer_rules(ev, matched_move=True), pair_rule))
+    )
     if not slices:
         return [
             incoming_main_lot(

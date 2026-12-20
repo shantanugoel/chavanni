@@ -13,7 +13,8 @@ from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
     day_change_summary,
-    gifts_between_people,
+    family_gift_match,
+    gift_cashflow_outside,
     internal_return_event_ids,
     own_moves_with_uncounted_money,
     portfolio_totals,
@@ -41,6 +42,7 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    GIFT_MATCH_AMBIGUOUS,
     PURCHASE_DATE_UNKNOWN,
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
@@ -93,6 +95,8 @@ class MonthlyCashflowData:
     inflow: str
     outflow: str
     net: str
+    unclear: bool = False
+    note: str | None = None
 
 
 @dataclass(slots=True)
@@ -471,11 +475,31 @@ def compute_overview(
             "with an unknown cost for units already sold."
         )
     n_price_missing = sum(n for code, n in totals.left_out_counts if code == "price_missing")
-    n_sales = max(0, totals.twr_excluded_count - n_price_missing)
+    n_provident = sum(
+        n for code, n in totals.left_out_counts if code == "provident_invested_unknown"
+    )
+    n_gift_ambiguous = sum(
+        n for code, n in totals.left_out_counts if code == GIFT_MATCH_AMBIGUOUS
+    )
+    n_sales = max(
+        0,
+        totals.twr_excluded_count - n_price_missing - n_provident - n_gift_ambiguous,
+    )
     if n_sales > 0:
         lead += (
             f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
             "with a sale or transfer out whose price, value or earlier purchase is unknown."
+        )
+    if n_provident > 0:
+        lead += (
+            f" XIRR and TWR also leave out {n_provident} provident fund holding"
+            f"{'s' if n_provident != 1 else ''} whose stated balance does not match the rows."
+        )
+    if n_gift_ambiguous > 0:
+        lead += (
+            f" XIRR and TWR also leave out {n_gift_ambiguous} instrument"
+            f"{'s' if n_gift_ambiguous != 1 else ''} whose transfers between family members "
+            "could not be matched clearly."
         )
     if n_price_missing > 0:
         lead += (
@@ -759,10 +783,25 @@ def compute_overview(
     internal_ids = internal_return_event_ids(
         ledger, today, pan=pan, bucket=bucket
     ) - own_moves_with_uncounted_money(ledger, today)
-    if pan is None:
-        internal_ids |= gifts_between_people(ledger, today)
+    gift_match = family_gift_match(ledger, today) if pan is None else None
+    gift_inside = gift_match.inside_units if gift_match is not None else {}
+    gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
+    unclear_months: set[str] = set()
     for ev in ledger.events:
         if ev.id in internal_ids:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded":
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments[ev.instrument_id]
+        if not inst.matches_bucket(bucket):
+            continue
+        if ev.id in gift_unclear:
+            mk_unclear = f"{ev.trade_date.year:04d}-{ev.trade_date.month:02d}"
+            if mk_unclear in cf_map:
+                unclear_months.add(mk_unclear)
             continue
         inflow_details = event_facts(ledger, ev) if ev.event_type in INFLOW_TYPES else None
         if inflow_details is not None:
@@ -774,21 +813,22 @@ def compute_overview(
             flow_date = ev.trade_date
         if flow_date < first_month_start or flow_date > today:
             continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded":
-            continue
-        if pan and acc.owner_pan != pan:
-            continue
-        inst = ledger.instruments[ev.instrument_id]
-        if not inst.matches_bucket(bucket):
-            continue
         mk = f"{flow_date.year:04d}-{flow_date.month:02d}"
         if mk not in cf_map:
             continue
+        inside = gift_inside.get(ev.id, ZERO)
+        if inside > ZERO and inside >= abs(ev.quantity):
+            continue
         if ev.event_type in INFLOW_TYPES:
-            cf_map[mk]["in"] += ev.amount + ev.fees
+            amount = ev.amount + ev.fees
+            cf_map[mk]["in"] += (
+                gift_cashflow_outside(amount, ev, inside) if inside > ZERO else amount
+            )
         elif ev.event_type in OUTFLOW_TYPES:
-            cf_map[mk]["out"] += max(ZERO, ev.amount - ev.fees)
+            amount = max(ZERO, ev.amount - ev.fees)
+            cf_map[mk]["out"] += (
+                gift_cashflow_outside(amount, ev, inside) if inside > ZERO else amount
+            )
         elif ev.event_type == "INTEREST" and inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
             cf_map[mk]["out"] += max(ZERO, ev.amount - ev.fees)
 
@@ -799,6 +839,12 @@ def compute_overview(
             inflow=_s(cf_map[mk]["in"]) or "0.00",
             outflow=_s(cf_map[mk]["out"]) or "0.00",
             net=_s(cf_map[mk]["in"] - cf_map[mk]["out"]) or "0.00",
+            unclear=mk in unclear_months,
+            note=(
+                "Transfers between family members in this month could not be matched; their amounts are left out."
+                if mk in unclear_months
+                else None
+            ),
         )
         for _, _, mk, lbl in month_keys
     ]

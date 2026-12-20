@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal, DecimalException, localcontext
+from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 
+from chavanni.core.analytics.family_gifts import FamilyGiftMatch, match_family_gifts
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
     CASH_LEDGER_KINDS,
@@ -26,17 +27,21 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
+    ClosedLotMatch,
     HoldingSummary,
     Ledger,
     LedgerEvent,
+    OpenLot,
     ReplayResult,
 )
 from chavanni.core.ledger.quality import (
     CORPORATE_ACTION_SIDE,
     COST_UNKNOWN,
     DISPOSAL_VALUE_UNKNOWN,
+    GIFT_MATCH_AMBIGUOUS,
     NPS_SCHEME_CHANGE,
     PRICE_MISSING,
+    PROVIDENT_INVESTED_UNKNOWN,
     RETURN_LEFT_OUT_LABELS,
     SALE_PRICE_UNKNOWN,
     TWR_LEFT_OUT_REASONS,
@@ -478,6 +483,24 @@ def _scope_return_reasons(
             and (not pan or acc.owner_pan == pan)
         )
 
+    gift_match = family_gift_match(ledger, cutoff) if pan is None else None
+    gift_inside: dict[int, Decimal] = {}
+    if gift_match is not None:
+        for eid, units in gift_match.inside_units.items():
+            ev = events_by_id.get(eid)
+            if (
+                ev is not None
+                and ev.trade_date <= cutoff
+                and account_ok(ev)
+                and instrument_ok(ev.instrument_id)
+            ):
+                gift_inside[eid] = units
+    gift_full_ids = {
+        eid
+        for eid, units in gift_inside.items()
+        if units >= abs(events_by_id[eid].quantity)
+    }
+
     own_event_ids: set[int] = set()
     merger_pairs: list[tuple[object, LedgerEvent, LedgerEvent]] = []
     pair_event_ids: set[int] = set()
@@ -529,6 +552,10 @@ def _scope_return_reasons(
     suppressed_share_credits = _suppressed_share_credit_ids(ledger, replay)
     uncertain_merged = _uncertain_merged_holdings(ledger, cutoff, moves, pan=pan)
     base: dict[int, set[str]] = defaultdict(set)
+    if gift_match is not None:
+        for iid in gift_match.ambiguous_instruments:
+            if instrument_ok(iid):
+                base[iid].add(GIFT_MATCH_AMBIGUOUS)
     if not twr:
         for iid in nps_partial_instruments:
             base[iid].add(NPS_SCHEME_CHANGE)
@@ -538,6 +565,7 @@ def _scope_return_reasons(
             or ev.id in pair_event_ids
             or ev.id in nps_group_events
             or ev.id in suppressed_share_credits
+            or ev.id in gift_full_ids
         ):
             continue
         codes = _event_scope_reason_codes(
@@ -611,6 +639,23 @@ def _scope_return_reasons(
             account_id=aid_arg,
         ) is None:
             base[inst_id].add(PRICE_MISSING)
+    # A provident fund (or custom asset) whose stated balance left money unplaced has no known return.
+    for (acc_id, inst_id), state in replay.cash_balances.items():
+        if not getattr(state, "returns_unknown", False):
+            continue
+        acc = ledger.accounts.get(acc_id)
+        inst = ledger.instruments.get(inst_id)
+        if acc is None or inst is None or inst.kind not in CASH_LEDGER_KINDS:
+            continue
+        if acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        if not instrument_ok(inst_id):
+            continue
+        base[inst_id].add(
+            PROVIDENT_INVESTED_UNKNOWN if inst.kind in ("epf", "ppf") else COST_UNKNOWN
+        )
 
     # Share mergers and demergers: neutral only when both instruments and accounts are counted.
     share_links: set[tuple[int, int]] = set()
@@ -679,7 +724,9 @@ def _scope_return_reasons(
 
     # An outgoing merger row that isn't internal would turn the old fund into a cash withdrawal (or
     # lose it) when its purchase is counted, so XIRR leaves the old fund out with a reason.
-    always_internal = set(own_event_ids) | set(suppressed_share_credits) | nps_internal_ids
+    always_internal = (
+        set(own_event_ids) | set(suppressed_share_credits) | nps_internal_ids | gift_full_ids
+    )
     merger_outs: dict[int, int] = {}
     if not twr:
         from chavanni.core.ledger.moves import _is_merger_out
@@ -821,62 +868,66 @@ def _units_with_counted_money(
     return units, sources
 
 
-def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
-    """Both rows of every gift from one person in the ledger to another.
+def family_gift_match(ledger: Ledger, cutoff: date) -> FamilyGiftMatch:
+    """The one family gift rule of XIRR, TWR, Monthly Cashflows and the benchmark.
 
-    The family paid for these units once, when the first person bought them. A pair is the same
-    share, equal units, out on the day of the credit or up to three days before, and no other row
-    that fits either side. Every unit given must come from purchases on record with their cost and
-    date: otherwise that money was never counted, so the gift stays as entered. A transfer between
-    one person's own accounts is never a gift.
+    See `family_gifts.py` for the rule itself.
     """
-    own_moves = {
-        eid
-        for mv in _matched_moves_for(ledger, cutoff)
-        for eid in (mv.out_event_id, mv.in_event_id)
-    }
-    outs: list[LedgerEvent] = []
-    ins: dict[tuple[int, Decimal], list[LedgerEvent]] = defaultdict(list)
-    for ev in ledger.events:
-        acc = ledger.accounts.get(ev.account_id)
-        if (
-            ev.trade_date > cutoff
-            or acc is None
-            or acc.status == "superseded"
-            or ev.id in own_moves
-        ):
-            continue
-        if ev.event_type == "TRANSFER_OUT":
-            outs.append(ev)
-        elif ev.event_type == "TRANSFER_IN":
-            ins[(ev.instrument_id, abs(ev.quantity))].append(ev)
-    fits: list[tuple[LedgerEvent, int]] = []
-    for out in outs:
-        owner = ledger.accounts[out.account_id].owner_pan
-        for credit in ins.get((out.instrument_id, abs(out.quantity)), ()):
-            if (
-                ledger.accounts[credit.account_id].owner_pan != owner
-                and 0 <= (credit.trade_date - out.trade_date).days <= 3
-            ):
-                fits.append((out, credit.id))
-    if not fits:
-        return frozenset()
-    units, sources = _units_with_counted_money(ledger, cutoff)
-    seen = Counter(eid for out, credit_id in fits for eid in (out.id, credit_id))
-    waiting = {
-        credit_id: out.id
-        for out, credit_id in fits
-        if seen[out.id] == 1 and seen[credit_id] == 1 and units[out.id] == abs(out.quantity)
-    }
-    # Units given on count only when the gift they came from does, so two gifts that go round in
-    # a circle never vouch for each other.
-    gifts: set[int] = set()
-    while ready := [
-        credit_id for credit_id, out_id in waiting.items() if not sources[out_id] & waiting.keys()
-    ]:
-        for credit_id in ready:
-            gifts.update((waiting.pop(credit_id), credit_id))
-    return frozenset(gifts)
+    key = ("family_gift_match", cutoff)
+    cached = ledger.memo.get(key)
+    if isinstance(cached, FamilyGiftMatch):
+        return cached
+    # Purchases of one person that arrived on one day are sold in an order that depends on how the
+    # rows were entered, so each of them counts for a row that took any of that day's units.
+    rep = _replay_for(ledger, cutoff)
+    day_of = {ev.id: ev.trade_date for ev in ledger.events}
+
+    def arrival(lot: ClosedLotMatch | OpenLot) -> tuple[object, ...]:
+        source = lot.lot_id if lot.origin_event_id is None else lot.origin_event_id
+        acc = ledger.accounts.get(lot.account_id)
+        person = acc.owner_pan if acc is not None else None
+        return (lot.instrument_id, person or lot.account_id, day_of.get(source, lot.acq_date))
+
+    arrived: dict[tuple[object, ...], set[date]] = defaultdict(set)
+    for lot in (*rep.closed_matches, *rep.open_lots):
+        if lot.acquired_known:
+            arrived[arrival(lot)].add(lot.acq_date)
+    bought_on: dict[int, set[date]] = defaultdict(set)
+    for closed in rep.closed_matches:
+        bought_on[closed.sell_event_id] |= arrived.get(arrival(closed), set())
+    match = match_family_gifts(
+        ledger,
+        cutoff,
+        own_moves=frozenset(
+            eid
+            for mv in _matched_moves_for(ledger, cutoff)
+            for eid in (mv.out_event_id, mv.in_event_id)
+        ),
+        bought_on={eid: frozenset(days) for eid, days in bought_on.items()},
+    )
+    ledger.memo[key] = match
+    return match
+
+
+def _gift_outside_amount(amount: Decimal, inside_units: Decimal, quantity: Decimal) -> Decimal:
+    """The part of `amount` for units outside the family, exact to the paisa.
+
+    The inside part is rounded half-up to paisa; the outside part is the remainder, so
+    inside + outside always equals the original amount.
+    """
+    if amount <= ZERO or inside_units <= ZERO or quantity <= ZERO:
+        return amount if amount > ZERO else ZERO
+    if inside_units >= quantity:
+        return ZERO
+    inside = (amount * inside_units / quantity).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if inside > amount:
+        inside = amount
+    return amount - inside
+
+
+def gift_cashflow_outside(amount: Decimal, ev: LedgerEvent, inside_units: Decimal) -> Decimal:
+    """Cashflow magnitude left after leaving out the part of a row whose units stay in family."""
+    return _gift_outside_amount(amount, inside_units, abs(ev.quantity))
 
 
 def own_moves_with_uncounted_money(ledger: Ledger, cutoff: date) -> frozenset[int]:
@@ -920,6 +971,9 @@ def portfolio_cashflows(
     source = ledger.events if instrument_id is None else _events_for_instrument(ledger, instrument_id)
     rep_for_credits = _replay_for(ledger, cutoff)
     suppressed_credits = _suppressed_share_credit_ids(ledger, rep_for_credits)
+    gift_match = family_gift_match(ledger, cutoff) if pan is None else None
+    gift_inside = gift_match.inside_units if gift_match is not None else {}
+    gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
     if instrument_id is not None:
         internal_known = {
             eid
@@ -964,12 +1018,27 @@ def portfolio_cashflows(
 
         if is_nps_internal_move(ev.detail):
             continue
+        if ev.id in gift_unclear:
+            continue
+        inside = gift_inside.get(ev.id, ZERO)
+        if inside > ZERO and inside >= abs(ev.quantity):
+            continue
         # Dividend reinvestments and mergers are internal, not external cashflows
         if ev.event_type in INFLOW_TYPES:
             # Money went in on the purchase date, which a user may have entered for an opening balance.
-            cfs.append((acquisition_date(ev), -(ev.amount + ev.fees)))
+            gross = ev.amount + ev.fees
+            outside = (
+                gift_cashflow_outside(gross, ev, inside) if inside > ZERO else gross
+            )
+            if outside > ZERO:
+                cfs.append((acquisition_date(ev), -outside))
         elif ev.event_type in OUTFLOW_TYPES:
-            cfs.append((ev.trade_date, max(ZERO, ev.amount - ev.fees)))
+            gross = max(ZERO, ev.amount - ev.fees)
+            outside = (
+                gift_cashflow_outside(gross, ev, inside) if inside > ZERO else gross
+            )
+            if outside > ZERO:
+                cfs.append((ev.trade_date, outside))
         elif ev.event_type == "INTEREST":
             if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
                 cfs.append((ev.trade_date, max(ZERO, ev.amount - ev.fees)))
@@ -1202,8 +1271,14 @@ def twr_and_series(
             known_move_by_event[mv.out_event_id] = mv
             known_move_by_event[mv.in_event_id] = mv
     suppressed_share_credits = _suppressed_share_credit_ids(ledger, twr_rep)
-    # Group external cashflows by date
+    gift_match = family_gift_match(ledger, end) if pan is None else None
+    gift_inside = gift_match.inside_units if gift_match is not None else {}
+    gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
+    # Group external cashflows by date. Inside gift units move between dates at market value;
+    # aggregating them by date lets a same-day pair cancel exactly and links different days.
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
+    inside_net_units: dict[tuple[date, int], Decimal] = defaultdict(Decimal)
+    inside_fallback: dict[tuple[date, int], Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
     first_any_date: date | None = None  # including instruments left out, for the amounts on the chart
     for ev in ledger.events:
@@ -1229,6 +1304,8 @@ def twr_and_series(
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
+        if ev.id in gift_unclear:
+            continue
         move = known_move_by_event.get(ev.id)
         if move is not None:
             # A matched move with known cost is not outside money. Same-day legs add no flow;
@@ -1249,13 +1326,40 @@ def twr_and_series(
             value = abs(ev.quantity) * pt.price if pt is not None else max(ZERO, ev.amount - ev.fees)
             flows_by_date[ev.trade_date] -= value
             continue
+        inside = gift_inside.get(ev.id, ZERO)
         if ev.event_type in INFLOW_TYPES:
-            flows_by_date[ev.trade_date] += _inflow_value(ledger, ev, pan=pan)
+            base_value = _inflow_value(ledger, ev, pan=pan)
+            outside = (
+                gift_cashflow_outside(base_value, ev, inside) if inside > ZERO else base_value
+            )
+            if inside > ZERO:
+                inside_part = base_value - outside
+                key_day = (ev.trade_date, ev.instrument_id)
+                inside_net_units[key_day] += inside
+                inside_fallback[key_day] += inside_part
+            flows_by_date[ev.trade_date] += outside
         elif ev.event_type in OUTFLOW_TYPES:
-            flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
+            base_value = max(ZERO, ev.amount - ev.fees)
+            outside = (
+                gift_cashflow_outside(base_value, ev, inside) if inside > ZERO else base_value
+            )
+            if inside > ZERO:
+                inside_part = base_value - outside
+                key_day = (ev.trade_date, ev.instrument_id)
+                inside_net_units[key_day] -= inside
+                inside_fallback[key_day] -= inside_part
+            flows_by_date[ev.trade_date] -= outside
         elif ev.event_type == "INTEREST":
             if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
                 flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
+    for (flow_day, flow_inst_id), net_units in inside_net_units.items():
+        if net_units == ZERO:
+            continue
+        pt = price_on(ledger, flow_inst_id, flow_day, pan=pan)
+        if pt is not None:
+            flows_by_date[flow_day] += net_units * pt.price
+        else:
+            flows_by_date[flow_day] += inside_fallback[(flow_day, flow_inst_id)]
 
     if first_event_date is None:
         if first_any_date is None:

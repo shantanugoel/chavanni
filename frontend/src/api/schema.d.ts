@@ -4811,6 +4811,17 @@ export interface components {
             outflow: string;
             /** Net */
             net: string;
+            /**
+             * Unclear
+             * @description True when unmatched transfers between family members in this month are left out.
+             * @default false
+             */
+            unclear: boolean;
+            /**
+             * Note
+             * @description Plain note shown with an unclear month's cashflows.
+             */
+            note?: string | null;
         };
         /** MonthlyIncomePointDto */
         MonthlyIncomePointDto: {

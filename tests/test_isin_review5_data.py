@@ -127,7 +127,7 @@ def test_review5_1a_isin_change_then_amfi_sync_exports_and_roundtrips(
         "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;"
         "Net Asset Value;Date\n\n"
         "Open Ended Schemes(Other Scheme - Other ETFs)\n\nTest Mutual Fund\n"
-        "900301;INF000A01029;-;Gamma Nifty ETF - Direct Plan - Growth;Direct;Growth;10.0000;17-Dec-2026\n"
+        "900301;INF000A01029;-;Gamma Nifty ETF - Direct Plan - Growth;Direct;Growth;10.0000;09-Dec-2026\n"
     )
     sync_amfi_nav(world.conn, raw_text=amfi)
     old_kind = world.conn.execute("SELECT kind, category FROM instruments WHERE id = ?", (old,)).fetchone()
