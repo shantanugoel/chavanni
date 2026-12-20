@@ -142,7 +142,7 @@ test("B3: typing and choosing in the matching form keeps text and focus", async 
 test("N5: a failed column read hides the old Still needed list until Try again succeeds", async ({ page }) => {
   await openApp(page, "/inbox");
   await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
-  let failPlan = true;
+  let failPlan = false;
   await page.route("**/api/imports/mapping/plan", async (route) => {
     if (failPlan) {
       failPlan = false;
@@ -170,6 +170,7 @@ test("N5: a failed column read hides the old Still needed list until Try again s
   const panel = page.getByRole("region", { name: "Match the columns yourself" });
   await expect(panel).toBeVisible();
   await expect(panel.getByText("Still needed")).toBeVisible();
+  failPlan = true;
   await panel.getByLabel("Account name").fill("N5 Account");
   await expect(panel.getByRole("alert")).toContainText("Could not read the columns (test).");
   await expect(panel.getByText("Still needed")).toHaveCount(0);
