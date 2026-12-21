@@ -1,9 +1,14 @@
-import { AlertTriangle, CheckCircle2, Upload } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { EmptyState } from "../components/common/EmptyState";
 import { Money } from "../components/money/Money";
 import { sourceKindLabel } from "../lib/sourceLabels";
+import { Badge } from "../components/ui/Badge";
+import { Button, ButtonLink } from "../components/ui/Button";
+import { SegmentedControl } from "../components/ui/SegmentedControl";
+import { StatCard } from "../components/ui/StatCard";
+import { AlertIcon, CheckCircleIcon, UploadIcon } from "../components/ui/icons";
+import { ScrollArea } from "../components/ui/ScrollArea";
 
 type ReconcileRowDto = components["schemas"]["ReconcileRowDto"];
 type PossibleDoubleCountDto = components["schemas"]["PossibleDoubleCountDto"];
@@ -35,27 +40,27 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
   }, [rows, filter]);
 
   const badgeClass = nothingChecked
-    ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
+    ? "border-rule-strong bg-surface-sunken text-ink-muted"
     : mismatchCount > 0
-    ? "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
+    ? "border-warning bg-warning-soft text-warning"
     : compareCount > 0
-    ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
-    : "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]";
+    ? "border-rule-strong bg-surface-sunken text-ink-muted"
+    : "border-gain bg-gain-soft text-gain";
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">
+          <h1 className="text-2xl font-semibold">
             Reconcile statements vs computed ledger
           </h1>
-          <p className="text-[13px] text-[var(--cv-ink-muted)]">
+          <p className="max-w-prose text-sm text-ink-muted">
             Closing units on CAMS/KFintech and CDSL statements, against the units your transactions
             add up to on that date.
           </p>
         </div>
         <span
-          className={`px-3 py-1 rounded-[2px] border text-[12px] font-semibold whitespace-nowrap ${badgeClass}`}
+          className={`px-3 py-1 rounded-sm border text-xs font-medium whitespace-nowrap ${badgeClass}`}
         >
           {nothingChecked
             ? "Nothing checked yet"
@@ -71,13 +76,14 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
         <EmptyState
           title="Nothing checked yet"
           action={
-            <a
+            <ButtonLink
               href="#inbox"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+              variant="primary"
+              size="md"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <UploadIcon className="w-3.5 h-3.5" />
               <span>Import statements</span>
-            </a>
+            </ButtonLink>
           }
         >
           <p>
@@ -94,83 +100,54 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
         <>
           {/* Summary Strip + Filter */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 w-full sm:w-auto">
-              <div className="cv-card px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-                  Checked
-                </div>
-                <div className="text-[17px] font-semibold">{rows.length}</div>
-              </div>
-              <div className="cv-card px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-                  Matched ✓
-                </div>
-                <div
-                  className={`text-[17px] font-semibold ${
-                    matchedCount > 0 ? "text-[var(--cv-gain)]" : "text-[var(--cv-ink-muted)]"
-                  }`}
-                >
-                  {matchedCount}
-                </div>
-              </div>
-              <div className="cv-card px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-                  Mismatches
-                </div>
-                <div
-                  className={`text-[17px] font-semibold ${
-                    mismatchCount > 0 ? "text-[var(--cv-warning)]" : "text-[var(--cv-ink-muted)]"
-                  }`}
-                >
-                  {mismatchCount}
-                </div>
-              </div>
-              <div className="cv-card px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-                  Can&apos;t compare
-                </div>
-                <div
-                  className={`text-[17px] font-semibold ${
-                    compareCount > 0 ? "text-[var(--cv-warning)]" : "text-[var(--cv-ink-muted)]"
-                  }`}
-                >
-                  {compareCount}
-                </div>
-              </div>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4 w-full lg:w-auto lg:min-w-[560px]">
+              <StatCard label="Checked" value={rows.length} />
+              <StatCard
+                label="Matched ✓"
+                value={
+                  <span className={matchedCount > 0 ? "text-gain" : "text-ink-muted"}>
+                    {matchedCount}
+                  </span>
+                }
+              />
+              <StatCard
+                label="Mismatches"
+                value={
+                  <span className={mismatchCount > 0 ? "text-warning" : "text-ink-muted"}>
+                    {mismatchCount}
+                  </span>
+                }
+              />
+              <StatCard
+                label="Can't compare"
+                value={
+                  <span className={compareCount > 0 ? "text-warning" : "text-ink-muted"}>
+                    {compareCount}
+                  </span>
+                }
+              />
             </div>
 
-            <div className="inline-flex flex-wrap items-center border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 text-[12px] shadow-[var(--cv-shadow-card)]">
-              {(
-                [
-                  ["all", `All (${rows.length})`],
-                  ["mismatch", `Mismatches (${mismatchCount})`],
-                  ["ok", `Matched (${matchedCount})`],
-                  ["compare", `Can't compare (${compareCount})`],
-                ] as const
-              ).map(([id, lbl]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setFilter(id)}
-                  className={`px-2.5 py-1 rounded-[2px] ${
-                    filter === id
-                      ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                      : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              ariaLabel="Filter reconciled rows"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: "all", label: `All (${rows.length})` },
+                { value: "mismatch", label: `Mismatches (${mismatchCount})` },
+                { value: "ok", label: `Matched (${matchedCount})` },
+                { value: "compare", label: `Can't compare (${compareCount})` },
+              ]}
+            />
           </div>
 
           {doubleCounts.length > 0 && (
             <div
               role="alert"
-              className="cv-card p-3.5 border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/50 text-[12.5px] text-[var(--cv-ink)] space-y-2"
+              className="cv-card p-3.5 border-warning/60 bg-warning-soft/50 text-sm text-ink space-y-2"
             >
               <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-[var(--cv-warning)] shrink-0 mt-0.5" />
+                <AlertIcon className="w-4 h-4 text-warning shrink-0 mt-0.5" />
                 <span>
                   <strong>
                     {doubleCounts.length} holding{doubleCounts.length === 1 ? " may" : "s may"} be
@@ -185,7 +162,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
               <ul className="pl-6 space-y-1">
                 {doubleCounts.map((d) => (
                   <li key={`${d.instrument_id}-${d.depository_event_ids.join("-")}`}>
-                    <span className="font-semibold">{d.instrument_name}</span>:{" "}
+                    <span className="font-medium">{d.instrument_name}</span>:{" "}
                     {Number(d.units).toFixed(4)} units · depository import
                     {d.depository_import_ids.length === 1 ? "" : "s"}{" "}
                     {d.depository_import_ids.map((i) => `#${i}`).join(", ") || "—"} ·{" "}
@@ -197,8 +174,8 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
           )}
 
           {mismatchCount > 0 && (
-            <div className="cv-card p-3.5 border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/50 text-[12.5px] text-[var(--cv-ink)] flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-[var(--cv-warning)] shrink-0 mt-0.5" />
+            <div className="cv-card p-3.5 border-warning/60 bg-warning-soft/50 text-sm text-ink flex items-start gap-2.5">
+              <AlertIcon className="w-4 h-4 text-warning shrink-0 mt-0.5" />
               <span>
                 Mismatches usually indicate a missing opening lot prior to your earliest uploaded
                 statement, or an unrecorded stock split/bonus. Click <strong>Inspect / fix →</strong>{" "}
@@ -207,8 +184,8 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
             </div>
           )}
 
-          <div className="cv-card overflow-x-auto" tabIndex={0} aria-label="Reconcile statement balances">
-            <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
+          <ScrollArea label="Reconcile statement balances" frame="card">
+            <table className="cv-ledger-table cv-ledger-table-compact text-xs">
               <thead>
                 <tr>
                   <th>Status</th>
@@ -225,7 +202,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
               <tbody>
                 {filteredRows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="text-center py-8 text-[var(--cv-ink-muted)]">
+                    <td colSpan={9} className="text-center py-8 text-ink-muted">
                       {rows.length === 0
                         ? "No statements checked yet. Import a CAMS/KFintech mutual fund statement or a CDSL depository statement in Imports."
                         : "No rows match this filter."}
@@ -239,36 +216,36 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                     return (
                       <tr
                         key={`${r.account_id}-${r.instrument_id}-${r.as_of}-${r.status}`}
-                        className={isMismatch ? "bg-[var(--cv-warning-soft)]/35" : ""}
+                        className={isMismatch ? "bg-warning-soft/35" : ""}
                       >
                         <td>
                           {isMismatch ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[11px] font-semibold whitespace-nowrap">
-                              <AlertTriangle className="w-3 h-3" />
+                            <Badge tone="warning" className="whitespace-nowrap">
+                              <AlertIcon className="w-3 h-3" />
                               Mismatch
-                            </span>
+                            </Badge>
                           ) : isCompare ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)] text-[11px] font-semibold whitespace-nowrap">
-                              <AlertTriangle className="w-3 h-3" />
+                            <Badge className="whitespace-nowrap">
+                              <AlertIcon className="w-3 h-3" />
                               Can&apos;t compare
-                            </span>
+                            </Badge>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[2px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[11px] font-semibold whitespace-nowrap">
-                              <CheckCircle2 className="w-3 h-3" />✓ Matches
-                            </span>
+                            <Badge tone="positive" className="whitespace-nowrap">
+                              <CheckCircleIcon className="w-3 h-3" />✓ Matches
+                            </Badge>
                           )}
                         </td>
                         <td className="max-w-[170px]">
-                          <div className="font-semibold break-words">{r.instrument_name}</div>
-                          <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+                          <div className="font-medium break-words">{r.instrument_name}</div>
+                          <div className="font-mono text-2xs text-ink-muted">
                             {r.isin || sourceKindLabel(r.source_kind)}
                           </div>
                         </td>
-                        <td className="text-[12px] max-w-[220px] break-words">
+                        <td className="text-xs max-w-[220px] break-words">
                           <div>{r.account_label}</div>
                           {((r.breakdown ?? []).length > 0 || r.note) && (
-                            <details className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
-                              <summary className="cursor-pointer text-[var(--cv-accent)] font-semibold whitespace-nowrap">
+                            <details className="text-2xs text-ink-muted mt-0.5">
+                              <summary className="cursor-pointer text-accent font-medium whitespace-nowrap">
                                 Details
                               </summary>
                               {(r.breakdown ?? []).length > 0 && (
@@ -289,12 +266,12 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                             </details>
                           )}
                         </td>
-                        <td className="font-mono-code text-[12px] whitespace-nowrap">{r.as_of}</td>
+                        <td className="font-mono text-xs whitespace-nowrap">{r.as_of}</td>
                         <td className="num">{Number(r.reported_units).toFixed(4)}</td>
                         <td className="num">{Number(r.computed_units).toFixed(4)}</td>
                         <td
-                          className={`num font-semibold whitespace-nowrap ${
-                            isMismatch ? "text-[var(--cv-loss)]" : "text-[var(--cv-ink-muted)]"
+                          className={`num font-medium whitespace-nowrap ${
+                            isMismatch ? "text-loss" : "text-ink-muted"
                           }`}
                         >
                           {isCompare
@@ -308,13 +285,13 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                         </td>
                         <td className="whitespace-nowrap pr-2">
                           {isMismatch && (
-                            <button
-                              type="button"
+                            <Button
                               onClick={() => onFixOpeningLot(r)}
-                              className="text-[12px] text-[var(--cv-accent)] font-semibold hover:underline whitespace-nowrap"
+                              variant="link"
+                              size="sm"
                             >
                               Inspect / fix →
-                            </button>
+                            </Button>
                           )}
                         </td>
                       </tr>
@@ -323,7 +300,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                 )}
               </tbody>
             </table>
-          </div>
+          </ScrollArea>
         </>
       )}
     </div>

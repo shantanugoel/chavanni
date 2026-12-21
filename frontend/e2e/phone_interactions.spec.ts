@@ -197,7 +197,9 @@ test("Overview Unrealized P&L stays inside its cell, also for crores", async ({ 
     await page.setViewportSize({ width, height: 800 });
     for (figure of figures) {
       await page.goto(`${server.url}/overview`);
-      const cell = page.getByText("Unrealized P&L", { exact: true }).locator("..");
+      const cell = page
+        .getByTestId("stat-card")
+        .filter({ has: page.getByText("Unrealized P&L", { exact: true }) });
       await expect(cell).toBeVisible();
       if (figure) await expect(cell).toContainText(`${figure[1].replace("-", "")}%`);
       const space = await cell.evaluate((el) => {

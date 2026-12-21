@@ -7,6 +7,7 @@ import {
   type QualityLike,
 } from "../../lib/quality";
 import { InfoTip } from "./InfoTip";
+import { cx } from "../ui/cx";
 
 type QualityDto = components["schemas"]["QualityDto"];
 
@@ -34,13 +35,6 @@ export interface QualityBadgeProps {
   subject?: string;
 }
 
-function badgeTone(state: string): string {
-  if (state === "estimated") {
-    return "text-[var(--cv-gold)] decoration-[var(--cv-gold)]";
-  }
-  return "text-[var(--cv-accent)] decoration-[var(--cv-accent)]";
-}
-
 export const QualityBadge: React.FC<QualityBadgeProps> = ({
   quality,
   compact = false,
@@ -65,9 +59,10 @@ export const QualityBadge: React.FC<QualityBadgeProps> = ({
         onNavigate={linkPath && (ui.navigate || ui.fix) ? handleNavigate : undefined}
       >
         <span
-          className={`cv-quality-badge-label ${compact ? "text-[9px]" : "text-[9.5px]"} font-mono-code font-semibold uppercase tracking-[0.05em] underline decoration-dotted underline-offset-2 whitespace-nowrap ${badgeTone(
-            quality.state
-          )}`}
+          className={cx(
+            "cv-quality-badge-label whitespace-nowrap font-medium text-warning underline decoration-dotted underline-offset-2",
+            compact ? "text-2xs" : "text-xs"
+          )}
         >
           {quality.label}
         </span>

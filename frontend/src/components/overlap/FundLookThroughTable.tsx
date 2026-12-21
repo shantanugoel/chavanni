@@ -3,19 +3,12 @@ import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
 import { Money } from "../money/Money";
+import { Badge, type BadgeTone } from "../ui/Badge";
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 type FundLookThroughDto = components["schemas"]["FundLookThroughDto"];
 
-function statusClass(status: string): string {
-  if (status === "covered") {
-    return "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]";
-  }
-  if (status === "partial") {
-    return "border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)]";
-  }
-  return "border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
-}
+const statusTone = (status: string): BadgeTone => (status === "covered" ? "positive" : "warning");
 
 /** Fund and ETF disclosure table, including each fund's "not in shares" part. */
 export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy: boolean }> = ({ data, privacy }) => {
@@ -26,8 +19,8 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         header: "Fund / ETF",
         cell: ({ row }) => (
           <div>
-            <div className="font-semibold">{row.original.name}</div>
-            <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+            <div className="font-medium">{row.original.name}</div>
+            <div className="font-mono text-2xs text-ink-muted">
               {row.original.isin ?? "No ISIN"} · {row.original.kind}
             </div>
           </div>
@@ -37,7 +30,7 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         accessorKey: "asset_class",
         header: "Class",
         cell: ({ row }) => (
-          <span className="text-[12px]">{row.original.asset_class}</span>
+          <span className="text-xs">{row.original.asset_class}</span>
         ),
       },
       {
@@ -53,19 +46,17 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         header: "Looks through",
         cell: ({ row }) => (
           <div className="space-y-0.5">
-            <span
-              className={`inline-flex px-1.5 py-0.5 rounded-[2px] border text-[10.5px] font-semibold ${statusClass(
-                row.original.status
-              )}`}
+            <Badge
+              tone={statusTone(row.original.status)}
             >
               {row.original.status === "covered"
                 ? "Covered"
                 : row.original.status === "partial"
                 ? "Partial"
                 : "Uncovered"}
-            </span>
+            </Badge>
             {row.original.status !== "covered" && row.original.reason_label && (
-              <div className="text-[11px] text-[var(--cv-ink-muted)] max-w-[240px] leading-snug">
+              <div className="text-xs text-ink-muted max-w-[240px] leading-snug">
                 {row.original.reason_label}
                 {row.original.reason_detail ? ` — ${row.original.reason_detail}` : ""}
               </div>
@@ -77,7 +68,7 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         accessorKey: "disclosure_month",
         header: "Disclosure",
         cell: ({ row }) => (
-          <span className="font-mono-code text-[11px]">
+          <span className="font-mono text-2xs">
             {row.original.disclosure_month ?? "—"}
           </span>
         ),
@@ -108,12 +99,12 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
             {row.original.not_in_shares_value !== null ? (
               <>
                 <Money value={row.original.not_in_shares_value} privacy={privacy} decimals={2} />
-                <div className="text-[10.5px] text-[var(--cv-ink-muted)]">
+                <div className="text-2xs text-ink-muted">
                   {row.original.not_in_shares_weight_pct}% of the fund
                 </div>
                 {row.original.trust_units_value !== null &&
                   Number(row.original.trust_units_value) > 0 && (
-                    <div className="text-[10.5px] text-[var(--cv-ink-muted)]">
+                    <div className="text-2xs text-ink-muted">
                       incl. trust units{" "}
                       <Money
                         value={row.original.trust_units_value}
@@ -136,11 +127,11 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
 
   return (
     <section className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[15px] font-semibold">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-md font-medium">
           Fund &amp; ETF look-through ({data.funds.length})
         </h2>
-        <span className="text-[11px] text-[var(--cv-ink-muted)]">
+        <span className="text-2xs text-ink-muted">
           Disclosure month per fund and the rest not in shares
         </span>
       </div>

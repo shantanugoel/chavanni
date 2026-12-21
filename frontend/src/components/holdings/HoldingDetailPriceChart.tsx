@@ -1,6 +1,8 @@
 import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerChart } from "../../charts/LedgerChart";
+import { areaGradient, categoryAxis, chartTooltip, valueAxis } from "../../charts/options";
+import type { ChartTokens } from "../../charts/theme";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 
@@ -11,49 +13,22 @@ export const HoldingDetailPriceChart: React.FC<{
 }> = ({ detail, privacy, themeKey }) => {
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
-    return (tokens: ReturnType<typeof import("../../charts/theme").readChartTokens>) => {
-      const areaGrad = {
-        type: "linear" as const,
-        x: 0,
-        y: 0,
-        x2: 0,
-        y2: 1,
-        colorStops: [
-          { offset: 0, color: tokens.areaFrom },
-          { offset: 1, color: tokens.areaTo },
-        ],
-      };
+    return (tokens: ChartTokens) => {
       return {
         tooltip: {
-          trigger: "axis" as const,
-          backgroundColor: tokens.surfaceRaised,
-          borderColor: tokens.rule,
-          textStyle: { color: tokens.ink, fontSize: 12 },
+          ...chartTooltip(tokens),
           ...(privacy ? { valueFormatter: () => "₹ •••••" } : {}),
         },
         grid: { left: 48, right: 12, top: 12, bottom: 24 },
-        xAxis: {
-          type: "category" as const,
-          data: hist.map((p) => p.as_of),
-          axisLabel: { color: tokens.inkMuted, fontSize: 10 },
-        },
-        yAxis: {
-          type: "value" as const,
-          scale: true,
-          axisLabel: {
-            color: tokens.inkMuted,
-            fontSize: 10,
-            ...(privacy ? { formatter: () => "₹••••" } : {}),
-          },
-          splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-        },
+        xAxis: categoryAxis(tokens, hist.map((p) => p.as_of)),
+        yAxis: { ...valueAxis(tokens, privacy ? () => "₹••••" : undefined), scale: true },
         series: [
           {
             name: "Price / NAV",
             type: "line" as const,
             showSymbol: false,
-            lineStyle: { color: tokens.accent, width: 2 },
-            areaStyle: { color: areaGrad },
+            lineStyle: { color: tokens.brand, width: 2 },
+            areaStyle: { color: areaGradient(tokens) },
             data: hist.map((p) => Number(p.price)),
           },
         ],

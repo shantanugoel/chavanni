@@ -3,6 +3,7 @@ import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
 import { Money } from "../money/Money";
+import { Swatch } from "../ui/Meter";
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 type UnderlyingStockDto = components["schemas"]["UnderlyingStockDto"];
@@ -16,12 +17,12 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
         header: "Company",
         cell: ({ row }) => (
           <div>
-            <div className="font-semibold">{row.original.name}</div>
-            <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+            <div className="font-medium">{row.original.name}</div>
+            <div className="font-mono text-2xs text-ink-muted">
               {row.original.isin ?? "No ISIN"}
             </div>
             {row.original.note && (
-              <div className="text-[10.5px] text-[var(--cv-warning)] leading-snug max-w-[260px]">
+              <div className="text-xs text-warning leading-snug max-w-[260px]">
                 {row.original.note}
               </div>
             )}
@@ -33,7 +34,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
         accessorFn: (r) => `${r.sector} · ${r.market_cap}`,
         header: "Sector / Cap",
         cell: ({ row }) => (
-          <span className="text-[12px] text-[var(--cv-ink-muted)]">
+          <span className="text-xs text-ink-muted">
             {row.original.sector} · {row.original.market_cap}
           </span>
         ),
@@ -61,17 +62,17 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
           return (
             <div className="inline-flex items-center justify-end gap-2">
               <div
-                className="w-12 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden hidden sm:flex"
+                className="w-12 h-1.5 rounded-full bg-track overflow-hidden hidden sm:flex"
                 title={`Direct ${dPct}% · Via funds & ETFs ${fPct}%`}
               >
                 <div
-                  style={{ width: `${(dPct / tot) * 100}%`, backgroundColor: "var(--cv-accent)" }}
+                  style={{ width: `${(dPct / tot) * 100}%`, backgroundColor: "var(--cv-chart-1)" }}
                 />
                 <div
-                  style={{ width: `${(fPct / tot) * 100}%`, backgroundColor: "var(--cv-gold)" }}
+                  style={{ width: `${(fPct / tot) * 100}%`, backgroundColor: "var(--cv-chart-2)" }}
                 />
               </div>
-              <span className="font-semibold">{row.original.total_pct}%</span>
+              <span className="font-medium">{row.original.total_pct}%</span>
             </div>
           );
         },
@@ -92,7 +93,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
           return (
             <span
               title={text}
-              className="text-[11px] text-[var(--cv-ink-muted)] max-w-[240px] truncate block"
+              className="text-2xs text-ink-muted max-w-[240px] truncate block"
             >
               {text}
             </span>
@@ -105,16 +106,16 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
 
   return (
     <section className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[15px] font-semibold">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-md font-medium">
           True Underlying Company Exposure ({data.underlying_stocks.length} companies)
         </h2>
-        <div className="flex items-center gap-3 text-[11px] text-[var(--cv-ink-muted)]">
+        <div className="flex items-center gap-3 text-2xs text-ink-muted">
           <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2 rounded-[2px] bg-[var(--cv-accent)]" /> Direct
+            <Swatch color="var(--cv-chart-1)" /> Direct
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2 rounded-[2px] bg-[var(--cv-gold)]" /> Via funds &amp; ETFs
+            <Swatch color="var(--cv-chart-2)" /> Via funds &amp; ETFs
           </span>
           <span>% of {data.stock_pct_base}</span>
         </div>

@@ -1,10 +1,11 @@
-import { Database, Lock, Network, Users } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
 import { SettingsFamilyTab } from "../components/settings/SettingsFamilyTab";
 import { SettingsMcpTab } from "../components/settings/SettingsMcpTab";
 import { SettingsSecurityTab } from "../components/settings/SettingsSecurityTab";
 import { SettingsSystemTab } from "../components/settings/SettingsSystemTab";
+import { SegmentedControl } from "../components/ui/SegmentedControl";
+import { DatabaseIcon, LockIcon, NetworkIcon, UsersIcon } from "../components/ui/icons";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
@@ -311,50 +312,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">Settings</h1>
-          <p className="text-[13px] text-[var(--cv-ink-muted)]">
+          <h1 className="text-2xl font-semibold">Settings</h1>
+          <p className="max-w-prose text-sm text-ink-muted">
             Manage family PANs, automated sync schedules, passkeys, encrypted CAS passwords, and
             AI MCP access.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
-          {(
-            [
-              ["family", "Family & PANs", Users],
-              ["system", "Sync & Backups", Database],
-              ["security", "Security & Secrets", Lock],
-              ["mcp", "MCP & AI Agents", Network],
-            ] as const
-          ).map(([id, lbl, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setSubTab(id);
-                setErrMsg(null);
-                setStatusMsg(null);
-                setConfirmRevokeId(null);
-                setConfirmPasskeyId(null);
-                setConfirmSecretName(null);
-                setCopiedKey(null);
-                setCopyFailedKey(null);
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-[2px] text-[13px] transition-colors ${
-                subTab === id
-                  ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                  : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{lbl}</span>
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          ariaLabel="Settings section"
+          size="md"
+          value={subTab}
+          onChange={(next) => {
+            setSubTab(next);
+            setErrMsg(null);
+            setStatusMsg(null);
+            setConfirmRevokeId(null);
+            setConfirmPasskeyId(null);
+            setConfirmSecretName(null);
+            setCopiedKey(null);
+            setCopyFailedKey(null);
+          }}
+          options={[
+            { value: "family", label: "Family & PANs", icon: UsersIcon },
+            { value: "system", label: "Sync & Backups", icon: DatabaseIcon },
+            { value: "security", label: "Security & Secrets", icon: LockIcon },
+            { value: "mcp", label: "MCP & AI Agents", icon: NetworkIcon },
+          ]}
+        />
       </div>
 
       {dataMode === "sample" && (
-        <div className="rounded-[2px] border border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] px-3 py-2 text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
+        <div className="rounded-sm border border-gold/50 bg-gold-soft px-3 py-2 text-xs text-ink-muted leading-relaxed">
           You are viewing sample data settings. Family members, preferences, secrets and backups on
           this page belong only to the disposable sample database. Sign-in, passkeys, sessions,
           recovery keys and MCP always use your real installation and are unchanged.
@@ -362,12 +351,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       )}
 
       {statusMsg && (
-        <div className="p-2.5 rounded-[2px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold">
+        <div className="p-2.5 rounded-md border border-gain bg-gain-soft text-gain text-sm font-medium">
           {statusMsg}
         </div>
       )}
       {errMsg && (
-        <div className="p-2.5 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[13px]">
+        <div className="p-2.5 rounded-md border border-error bg-error-soft text-error text-sm">
           {errMsg}
         </div>
       )}

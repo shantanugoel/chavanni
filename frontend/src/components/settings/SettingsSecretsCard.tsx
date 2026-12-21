@@ -1,4 +1,7 @@
 import React from "react";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Field";
+import { ScrollArea } from "../ui/ScrollArea";
 
 export const SettingsSecretsCard: React.FC<{
   secretNames: string[];
@@ -26,14 +29,15 @@ export const SettingsSecretsCard: React.FC<{
   setStatusMsg,
 }) => (
           <div className="cv-card p-5 space-y-3">
-            <h2 className="text-[15px] font-semibold">
+            <h2 className="text-md font-medium">
               Encrypted Secrets &amp; CAS PDF Passwords
             </h2>
-            <p className="text-[12px] text-[var(--cv-ink-muted)]">
-              Secrets prefixed with <span className="font-mono-code">cas_password</span> are tried
+            <p className="max-w-prose text-xs text-ink-muted">
+              Secrets prefixed with <span className="font-mono">cas_password</span> are tried
               automatically when uploading password-protected CAMS/KFintech/NSDL/CDSL CAS PDFs.
             </p>
             <form
+              aria-label="Save an encrypted secret"
               onSubmit={async (e) => {
                 e.preventDefault();
                 setErrMsg(null);
@@ -48,31 +52,36 @@ export const SettingsSecretsCard: React.FC<{
               className="space-y-2"
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
+                <Input
                   required
                   value={secretName}
                   onChange={(e) => setSecretName(e.target.value)}
+                  aria-label="Secret name"
                   placeholder="cas_password_aarav"
-                  className="px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] font-mono-code text-[13px]"
+                  fieldSize="md"
+                  mono
                 />
-                <input
+                <Input
                   required
                   type="password"
+                  autoComplete="off"
                   value={secretVal}
                   onChange={(e) => setSecretVal(e.target.value)}
+                  aria-label="Secret value"
                   placeholder="Secret / CAS password"
-                  className="px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px]"
+                  fieldSize="md"
                 />
               </div>
-              <button
+              <Button
                 type="submit"
-                className="px-3.5 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[13px] font-semibold hover:border-[var(--cv-accent)]"
+                variant="secondary"
+                size="md"
               >
                 Save encrypted secret
-              </button>
+              </Button>
             </form>
 
-            <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
+            <ScrollArea label="Saved secrets">
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
@@ -83,19 +92,18 @@ export const SettingsSecretsCard: React.FC<{
                 <tbody>
                   {secretNames.length === 0 ? (
                     <tr>
-                      <td colSpan={2} className="text-center py-4 text-[var(--cv-ink-muted)]">
+                      <td colSpan={2} className="text-center py-4 text-ink-muted">
                         No encrypted secrets stored.
                       </td>
                     </tr>
                   ) : (
                     secretNames.map((n) => (
                       <tr key={n}>
-                        <td className="font-mono-code font-semibold">{n}</td>
+                        <td className="font-mono font-medium">{n}</td>
                         <td>
                           {confirmSecretName === n ? (
-                            <span className="inline-flex items-center gap-1.5 text-[11px]">
-                              <button
-                                type="button"
+                            <span className="inline-flex items-center gap-1.5 text-2xs">
+                              <Button
                                 onClick={async () => {
                                   setErrMsg(null);
                                   try {
@@ -110,26 +118,27 @@ export const SettingsSecretsCard: React.FC<{
                                     );
                                   }
                                 }}
-                                className="px-2 py-0.5 rounded-[2px] bg-[var(--cv-loss)] text-white font-semibold"
+                                variant="danger"
+                                size="xs"
                               >
                                 Delete
-                              </button>
-                              <button
-                                type="button"
+                              </Button>
+                              <Button
                                 onClick={() => setConfirmSecretName(null)}
-                                className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)]"
+                                variant="secondary"
+                                size="xs"
                               >
                                 Cancel
-                              </button>
+                              </Button>
                             </span>
                           ) : (
-                            <button
-                              type="button"
+                            <Button
                               onClick={() => setConfirmSecretName(n)}
-                              className="text-[12px] text-[var(--cv-loss)] hover:underline"
+                              variant="linkDanger"
+                              size="sm"
                             >
                               Delete
-                            </button>
+                            </Button>
                           )}
                         </td>
                       </tr>
@@ -137,6 +146,6 @@ export const SettingsSecretsCard: React.FC<{
                   )}
                 </tbody>
               </table>
-            </div>
+            </ScrollArea>
           </div>
   );

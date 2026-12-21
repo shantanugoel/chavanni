@@ -3,6 +3,7 @@ import type { components } from "../../api/schema";
 import { LedgerChart } from "../../charts/LedgerChart";
 import { buildHeroChartOption } from "../../lib/overviewCharts";
 import { PERIODS } from "../../lib/overview";
+import { SegmentedControl } from "../ui/SegmentedControl";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -32,55 +33,22 @@ export const OverviewPerformanceChart: React.FC<{
             themeKey={`${themeKey}-${perfMode}-${privacy}-${selectedPeriod}`}
             buildOption={heroChartOption}
             headerExtra={
-              <div className="flex flex-wrap items-center gap-2">
-                <div
-                  className="inline-flex items-center border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface)] p-0.5 text-[11px]"
-                  role="group"
-                  aria-label="Chart period"
-                >
-                  {PERIODS.map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      aria-pressed={selectedPeriod === p}
-                      onClick={() => onSelectPeriod(p)}
-                      className={`px-2 py-0.5 rounded-[2px] transition-colors ${
-                        selectedPeriod === p
-                          ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                          : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                      }`}
-                    >
-                      {p}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="inline-flex items-center border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface)] p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    aria-pressed={perfMode === "twr"}
-                    onClick={() => setPerfMode("twr")}
-                    className={`px-2 py-0.5 rounded-[2px] ${
-                      perfMode === "twr"
-                        ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                        : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                    }`}
-                  >
-                    Returns vs Nifty 50
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={perfMode === "wealth"}
-                    onClick={() => setPerfMode("wealth")}
-                    className={`px-2 py-0.5 rounded-[2px] ${
-                      perfMode === "wealth"
-                        ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                        : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                    }`}
-                  >
-                    Wealth Growth (₹)
-                  </button>
-                </div>
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                <SegmentedControl
+                  ariaLabel="Chart period"
+                  value={selectedPeriod}
+                  onChange={onSelectPeriod}
+                  options={PERIODS.map((p) => ({ value: p, label: p }))}
+                />
+                <SegmentedControl
+                  ariaLabel="Chart measure"
+                  value={perfMode}
+                  onChange={setPerfMode}
+                  options={[
+                    { value: "twr", label: "Returns vs Nifty 50" },
+                    { value: "wealth", label: "Wealth Growth (₹)" },
+                  ]}
+                />
               </div>
             }
             tableHeaders={["Date", "Portfolio Value (₹)", "Invested (₹)", "TWR %", "Nifty 50 %"]}

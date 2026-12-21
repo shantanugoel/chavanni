@@ -1,26 +1,28 @@
-import {
-  Activity,
-  ArrowLeftRight,
-  Eye,
-  FileSpreadsheet,
-  Inbox,
-  Keyboard,
-  Layers,
-  LayoutDashboard,
-  PieChart,
-  Plus,
-  RefreshCw,
-  Search,
-  Settings,
-  SunMoon,
-  Users,
-  X,
-} from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { panOptionLabel } from "../../lib/pan";
 import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { components } from "../../api/schema";
 import type { NavTab, PanOption, ThemeMode } from "../shell/AppShell";
+import { IconButton } from "../ui/IconButton";
+import {
+  ActivityIcon,
+  CloseIcon,
+  DashboardIcon,
+  EyeIcon,
+  InboxIcon,
+  ShortcutsIcon,
+  LayersIcon,
+  PieChartIcon,
+  PlusIcon,
+  RefreshIcon,
+  SearchIcon,
+  SettingsIcon,
+  TaxIcon,
+  ThemeSwitchIcon,
+  TransferIcon,
+  UsersIcon,
+  type IconComponent,
+} from "../ui/icons";
 
 type HoldingDto = components["schemas"]["HoldingDto"];
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
@@ -50,7 +52,7 @@ interface PaletteItem {
   label: string;
   sub?: string;
   shortcut?: string;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: IconComponent;
   onSelect: () => void;
 }
 
@@ -136,7 +138,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Summary",
         sub: "Net worth, returns & margin notes",
         shortcut: "g o",
-        icon: LayoutDashboard,
+        icon: DashboardIcon,
         onSelect: () => onNavigate("overview"),
       },
       {
@@ -145,7 +147,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Holdings & Ledger",
         sub: "Positions, FIFO lots & transactions",
         shortcut: "g h",
-        icon: Layers,
+        icon: LayersIcon,
         onSelect: () => onNavigate("holdings"),
       },
       {
@@ -154,7 +156,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Quality",
         sub: "Completeness, what to fix first, sources, feeds & backups",
         shortcut: "g d",
-        icon: Activity,
+        icon: ActivityIcon,
         onSelect: () => onNavigate("health"),
       },
       {
@@ -163,7 +165,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Tax",
         sub: "Schedule 112A, harvesting, dividends & interest",
         shortcut: "g t",
-        icon: FileSpreadsheet,
+        icon: TaxIcon,
         onSelect: () => onNavigate("tax"),
       },
       {
@@ -172,7 +174,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Imports",
         sub: "Upload CAS PDFs, Zerodha, CDSL & sync jobs",
         shortcut: "g i",
-        icon: Inbox,
+        icon: InboxIcon,
         onSelect: () => onNavigate("inbox"),
       },
       {
@@ -181,7 +183,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Reconcile",
         sub: "Compare statements vs computed ledger",
         shortcut: "g r",
-        icon: ArrowLeftRight,
+        icon: TransferIcon,
         onSelect: () => onNavigate("reconcile"),
       },
       {
@@ -190,7 +192,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Look-through",
         sub: "Exposure, SEBI overlap & plan audit",
         shortcut: "g l",
-        icon: PieChart,
+        icon: PieChartIcon,
         onSelect: () => onNavigate("overlap"),
       },
       {
@@ -199,7 +201,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Settings",
         sub: "Family PANs, backups, passkeys & MCP agents",
         shortcut: "g s",
-        icon: Settings,
+        icon: SettingsIcon,
         onSelect: () => onNavigate("settings"),
       },
       {
@@ -207,7 +209,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         section: "Actions",
         label: "Add manual transaction or asset",
         sub: "Record a buy, sell, dividend, EPF/PPF contribution",
-        icon: Plus,
+        icon: PlusIcon,
         onSelect: onOpenManual,
       },
       ...(sampleMode
@@ -218,7 +220,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               section: "Actions",
               label: "Sync feeds",
               sub: "Refresh AMFI NAVs, NSE Bhavcopy & Nifty 50 TRI",
-              icon: RefreshCw,
+              icon: RefreshIcon,
               onSelect: onSyncAll,
             },
           ]),
@@ -228,7 +230,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: privacy ? "Disable privacy masking" : "Enable privacy masking",
         sub: "Hide or reveal ₹ rupee values across the app",
         shortcut: "P",
-        icon: Eye,
+        icon: EyeIcon,
         onSelect: onTogglePrivacy,
       },
       {
@@ -236,7 +238,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         section: "Actions",
         label: `Cycle theme (current: ${themeMode})`,
         sub: "Switch between System, Light, and Dark",
-        icon: SunMoon,
+        icon: ThemeSwitchIcon,
         onSelect: onCycleTheme,
       },
       {
@@ -244,7 +246,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         section: "Switch PAN Scope",
         label: "Family (All PANs)",
         sub: selectedPan === "" ? "Currently active" : "View combined household",
-        icon: Users,
+        icon: UsersIcon,
         onSelect: () => onSelectPan(""),
       },
       ...pans.map((p) => ({
@@ -252,7 +254,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         section: "Switch PAN Scope",
         label: panOptionLabel(p),
         sub: selectedPan === p.pan_id ? "Currently active" : "Scope all views to this PAN",
-        icon: Users,
+        icon: UsersIcon,
         onSelect: () => onSelectPan(p.pan_id),
       })),
     ];
@@ -265,7 +267,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       section: "Holdings",
       label: h.name,
       sub: `${h.isin || h.ticker || h.kind.toUpperCase()} · Click to inspect lots`,
-      icon: Layers,
+      icon: LayersIcon,
       onSelect: () => onNavigate("holdings", { instrumentId: h.instrument_id }),
     }));
 
@@ -276,7 +278,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         section: "Catalog",
         label: r.name,
         sub: `${r.kind.toUpperCase()} · ${r.isin || r.ticker || "Catalog"} (open Holdings)`,
-        icon: Search,
+        icon: SearchIcon,
         onSelect: () => onNavigate("holdings", { instrumentId: r.id }),
       }));
 
@@ -334,7 +336,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   if (shortcutsOpen) {
     return (
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+        className="fixed inset-0 z-dialog flex items-center justify-center bg-scrim p-4"
         onClick={onCloseShortcuts}
       >
         <div
@@ -344,26 +346,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           aria-label="Keyboard shortcuts"
           tabIndex={-1}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-md rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] overflow-hidden outline-none"
+          className="w-full max-w-md overflow-hidden rounded-lg border border-rule bg-surface-raised shadow-raised outline-hidden"
         >
-          <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--cv-rule)]">
-            <div className="flex items-center gap-2 font-semibold text-[14px]">
-              <Keyboard className="w-4 h-4 text-[var(--cv-accent)]" />
+          <div className="flex items-center justify-between px-4 py-3 border-b border-rule">
+            <div className="flex items-center gap-2 font-medium text-base">
+              <ShortcutsIcon className="size-4 text-ink-muted" />
               <span>Keyboard shortcuts</span>
             </div>
-            <button
-              type="button"
+            <IconButton
               onClick={onCloseShortcuts}
               aria-label="Close shortcuts"
-              className="p-1 rounded-[2px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
             >
-              <X className="w-4 h-4" />
-            </button>
+              <CloseIcon className="w-4 h-4" />
+            </IconButton>
           </div>
-          <div className="p-4 divide-y divide-[var(--cv-rule)] max-h-[70vh] overflow-y-auto">
+          <div className="p-4 divide-y divide-rule max-h-[70dvh] cv-scroll-y">
             {SHORTCUTS_LIST.map((s) => (
-              <div key={s.label} className="py-2 flex items-center justify-between gap-3 text-[13px]">
-                <span className="text-[var(--cv-ink)]">{s.label}</span>
+              <div key={s.label} className="py-2 flex items-center justify-between gap-3 text-sm">
+                <span className="text-ink">{s.label}</span>
                 <span className="inline-flex items-center gap-1 shrink-0">
                   {s.keys.map((k) => (
                     <kbd key={k} className="cv-kbd">
@@ -383,7 +383,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 pt-[12vh] p-4"
+      className="fixed inset-0 z-dialog flex items-start justify-center bg-scrim p-4 pt-24"
       onClick={onClose}
     >
       <div
@@ -393,10 +393,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         aria-label="Command palette"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] overflow-hidden outline-none"
+        className="w-full max-w-xl overflow-hidden rounded-lg border border-rule bg-surface-raised shadow-raised outline-hidden"
       >
-        <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-[var(--cv-rule)]">
-          <Search className="w-4 h-4 text-[var(--cv-ink-muted)] shrink-0" />
+        <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-rule">
+          <SearchIcon className="w-4 h-4 text-ink-muted shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -404,14 +404,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Jump to a screen, holding, PAN scope, or action…"
-            className="flex-1 min-w-0 bg-transparent text-[14px] text-[var(--cv-ink)] placeholder:text-[var(--cv-ink-muted)]"
+            className="flex-1 min-w-0 bg-transparent text-base outline-hidden text-ink placeholder:text-ink-muted"
           />
           <kbd className="cv-kbd">Esc</kbd>
         </div>
 
-        <div className="max-h-[55vh] overflow-y-auto p-1.5 space-y-0.5">
+        <div className="max-h-[55dvh] cv-scroll-y p-1.5 space-y-0.5">
           {items.length === 0 ? (
-            <div className="py-8 text-center text-[13px] text-[var(--cv-ink-muted)]">
+            <div className="py-8 text-center text-sm text-ink-muted">
               No matching commands or holdings for &ldquo;{query}&rdquo;.
             </div>
           ) : (
@@ -422,7 +422,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               return (
                 <React.Fragment key={item.id}>
                   {item.section !== prevSection && (
-                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--cv-ink-muted)]">
+                    <div className="px-2.5 pt-2 pb-1 text-2xs font-medium text-ink-muted">
                       {item.section}
                     </div>
                   )}
@@ -433,22 +433,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       item.onSelect();
                       onClose();
                     }}
-                    className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-[2px] text-left transition-colors ${
+                    className={`w-full flex items-center justify-between gap-3 px-2.5 py-2 rounded-sm text-left transition-colors ${
                       isActive
-                        ? "bg-[var(--cv-accent-soft)] text-[var(--cv-ink)]"
-                        : "hover:bg-[var(--cv-surface-sunken)]"
+                        ? "bg-hover text-ink"
+                        : ""
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Icon
                         className={`w-4 h-4 shrink-0 ${
-                          isActive ? "text-[var(--cv-accent)]" : "text-[var(--cv-ink-muted)]"
+                          isActive ? "text-brand" : "text-ink-muted"
                         }`}
                       />
                       <div className="min-w-0">
-                        <div className="text-[13px] font-semibold truncate">{item.label}</div>
+                        <div className="text-sm font-medium truncate">{item.label}</div>
                         {item.sub && (
-                          <div className="text-[11px] text-[var(--cv-ink-muted)] truncate">
+                          <div className="text-2xs text-ink-muted truncate">
                             {item.sub}
                           </div>
                         )}

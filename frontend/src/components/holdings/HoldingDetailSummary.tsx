@@ -1,4 +1,3 @@
-import { Plus } from "lucide-react";
 import React from "react";
 import type { components } from "../../api/schema";
 import { QualityBadge } from "../common/QualityBadge";
@@ -8,6 +7,8 @@ import { accountNameWithOwner } from "../../lib/pan";
 import { Fmv2018Panel } from "./Fmv2018Panel";
 import { SgbDetailsPanel } from "./SgbDetailsPanel";
 import { TaxClassPanel } from "./TaxClassPanel";
+import { Button } from "../ui/Button";
+import { PlusIcon } from "../ui/icons";
 export const HoldingDetailSummary: React.FC<{
   detail: components["schemas"]["HoldingDetailResponse"];
   privacy: boolean;
@@ -42,14 +43,14 @@ export const HoldingDetailSummary: React.FC<{
   ownerByAccount = new Map(),
 }) => (
   <>
-          <div className="grid grid-cols-2 gap-3 p-3.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
+          <div className="grid grid-cols-2 gap-3 p-3.5 rounded-md border border-rule bg-surface">
             <div className="space-y-0.5 min-w-0">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+              <div className="text-2xs font-medium text-ink-muted">
                 Market value
               </div>
-              <div className="text-[16px] font-semibold">
+              <div className="text-lg font-medium">
                 {isSoldOut ? (
-                  <span className="text-[var(--cv-ink-muted)]" title="No units held">
+                  <span className="text-ink-muted" title="No units held">
                     —
                   </span>
                 ) : detail.holding.market_value === null ? (
@@ -63,12 +64,12 @@ export const HoldingDetailSummary: React.FC<{
               </div>
             </div>
             <div className="space-y-0.5 min-w-0">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+              <div className="text-2xs font-medium text-ink-muted">
                 Unrealized P&amp;L
               </div>
-              <div className="text-[14px] font-semibold">
+              <div className="text-base font-medium">
                 {isSoldOut ? (
-                  <span className="text-[var(--cv-ink-muted)]" title="No units held">
+                  <span className="text-ink-muted" title="No units held">
                     —
                   </span>
                 ) : detail.holding.unrealized_gain === null ? (
@@ -90,12 +91,12 @@ export const HoldingDetailSummary: React.FC<{
               </div>
             </div>
             <div className="space-y-0.5 min-w-0">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+              <div className="text-2xs font-medium text-ink-muted">
                 Cost basis
               </div>
-              <div className="text-[13px] font-medium">
+              <div className="text-sm font-medium">
                 {isSoldOut ? (
-                  <span className="text-[var(--cv-ink-muted)]" title="No units held">
+                  <span className="text-ink-muted" title="No units held">
                     —
                   </span>
                 ) : detail.holding.cost_basis === null ? (
@@ -109,7 +110,7 @@ export const HoldingDetailSummary: React.FC<{
               </div>
             </div>
             <div className="space-y-0.5 min-w-0">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+              <div className="text-2xs font-medium text-ink-muted">
                 XIRR Return
               </div>
               <div className="whitespace-nowrap">
@@ -129,7 +130,7 @@ export const HoldingDetailSummary: React.FC<{
           {detail.holding.quality_note && (
             <div
               role="note"
-              className="p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] text-[12px] text-[var(--cv-ink-muted)] leading-snug"
+              className="p-2.5 rounded-md border border-rule bg-surface-sunken text-xs text-ink-muted leading-snug"
             >
               {detail.holding.quality_note}
             </div>
@@ -148,9 +149,9 @@ export const HoldingDetailSummary: React.FC<{
           {Number(detail.holding.bonus_stripping_adjustment ?? "0") > 0 && (
             <div
               role="note"
-              className="p-2.5 rounded-[2px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
+              className="p-2.5 rounded-md border border-warning/50 bg-warning-soft text-xs text-ink space-y-1"
             >
-              <div className="font-semibold text-[var(--cv-warning)]">
+              <div className="font-medium text-warning">
                 Bonus-stripping adjustment{" "}
                 <Money
                   value={detail.holding.bonus_stripping_adjustment}
@@ -158,13 +159,13 @@ export const HoldingDetailSummary: React.FC<{
                   decimals={2}
                 />
               </div>
-              <p className="text-[var(--cv-ink-muted)] leading-snug">
+              <p className="max-w-prose text-ink-muted leading-snug">
                 Paid cost stays <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />.
                 Tax cost is <Money value={detail.holding.tax_cost_basis} privacy={privacy} decimals={2} />,
                 which includes the ignored loss added to the bonus units.
               </p>
               {detail.holding.bonus_stripping_note && (
-                <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+                <p className="max-w-prose text-xs text-ink-muted leading-snug">
                   {detail.holding.bonus_stripping_note}
                 </p>
               )}
@@ -174,20 +175,20 @@ export const HoldingDetailSummary: React.FC<{
           {detail.pending_bonus.length > 0 && (
             <div
               role="note"
-              className="p-2.5 rounded-[2px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
+              className="p-2.5 rounded-md border border-warning/50 bg-warning-soft text-xs text-ink space-y-1"
             >
-              <div className="font-semibold text-[var(--cv-warning)]">
+              <div className="font-medium text-warning">
                 {detail.holding.pending_bonus_note || "Bonus shares not credited yet"}
               </div>
               <ul className="space-y-0.5">
                 {detail.pending_bonus.map((due) => (
                   <li key={`${due.action_id}-${due.account_label}`}>
                     {due.note}
-                    <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">{due.account_label}</span>
+                    <span className="block text-xs text-ink-muted">{due.account_label}</span>
                   </li>
                 ))}
               </ul>
-              <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+              <p className="max-w-prose text-xs text-ink-muted leading-snug">
                 Their value is counted from the ex-date at today's price, because the price already
                 reflects the bonus. The units are added on the allotment date.
               </p>
@@ -195,7 +196,7 @@ export const HoldingDetailSummary: React.FC<{
           )}
 
           {(detail.holding.kind === "mutual_fund" || detail.holding.kind === "etf") && (
-            <div ref={taxClassRef} tabIndex={-1} className="outline-none">
+            <div ref={taxClassRef} tabIndex={-1} className="outline-hidden">
               <TaxClassPanel
                 instrumentId={detail.holding.instrument_id}
                 privacy={privacy}
@@ -209,9 +210,9 @@ export const HoldingDetailSummary: React.FC<{
           {unmatchedSales.length > 0 && (
             <div
               role="note"
-              className="p-2.5 rounded-[2px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
+              className="p-2.5 rounded-md border border-warning/50 bg-warning-soft text-xs text-ink space-y-1"
             >
-              <div className="font-semibold text-[var(--cv-warning)] flex flex-wrap items-center gap-2">
+              <div className="font-medium text-warning flex flex-wrap items-center gap-2">
                 <span>
                   {unmatchedSectionTitle(unmatchedSales)} ({unmatchedSales.length})
                 </span>
@@ -220,12 +221,12 @@ export const HoldingDetailSummary: React.FC<{
               <ul className="space-y-1">
                 {unmatchedSales.map((sale) => (
                   <li key={sale.event_id}>
-                    <span className="font-mono-code">{sale.sell_date}</span> ·{" "}
+                    <span className="font-mono">{sale.sell_date}</span> ·{" "}
                     {Number(sale.units).toLocaleString("en-IN", {
                       maximumFractionDigits: 4,
                     })}{" "}
                     units ({sale.event_type}) · {accountNameWithOwner(sale.account_label, ownerByAccount.get(sale.account_id))}
-                    <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">
+                    <span className="block text-xs text-ink-muted">
                       {sale.cause}
                     </span>
                   </li>
@@ -234,19 +235,20 @@ export const HoldingDetailSummary: React.FC<{
             </div>
           )}
 
-          <button
-            type="button"
+          <Button
             onClick={() => onQuickAddTransaction(detail.holding)}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-[2px] border border-[var(--cv-accent)]/50 bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[12px] font-semibold hover:bg-[var(--cv-accent)] hover:text-[var(--cv-accent-ink)] transition-colors"
+            variant="secondary"
+            size="sm"
+            className="w-full"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <PlusIcon className="w-3.5 h-3.5" />
             <span>Record transaction for this holding</span>
-          </button>
+          </Button>
 
           {(detail.fmv_2018_applicable ||
             detail.fmv_2018_01_31 !== null ||
             fmvMissingDetail) && (
-            <div ref={fmvRef} tabIndex={-1} className="outline-none">
+            <div ref={fmvRef} tabIndex={-1} className="outline-hidden">
               <Fmv2018Panel
                 instrumentId={detail.holding.instrument_id}
                 fmv={detail.fmv_2018_01_31}

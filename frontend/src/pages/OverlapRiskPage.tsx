@@ -1,4 +1,3 @@
-import { AlertTriangle, RefreshCw, Upload } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
@@ -11,6 +10,14 @@ import { OverlapMatrix } from "../components/overlap/OverlapMatrix";
 import { PlanAuditTable } from "../components/overlap/PlanAuditTable";
 import { UncoveredHoldingsTable } from "../components/overlap/UncoveredHoldingsTable";
 import { UnderlyingStocksTable } from "../components/overlap/UnderlyingStocksTable";
+import { categoryAxis, chartTooltip, valueAxis } from "../charts/options";
+import type { ChartTokens } from "../charts/theme";
+import { Badge } from "../components/ui/Badge";
+import { Button, ButtonLink } from "../components/ui/Button";
+import { Meter } from "../components/ui/Meter";
+import { PageHeader } from "../components/ui/PageHeader";
+import { StatCard } from "../components/ui/StatCard";
+import { AlertIcon, RefreshIcon, UploadIcon } from "../components/ui/icons";
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 
@@ -32,31 +39,18 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   const [syncingMf, setSyncingMf] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const sectorOption = useMemo(
-    () => (tokens: ReturnType<typeof import("../charts/theme").readChartTokens>) => {
+    () => (tokens: ChartTokens) => {
       const top = data.sector_allocation.slice(0, 8).reverse();
       return {
-        tooltip: {
-          trigger: "axis" as const,
-          backgroundColor: tokens.surfaceRaised,
-          borderColor: tokens.rule,
-          textStyle: { color: tokens.ink, fontSize: 12 },
-        },
+        tooltip: chartTooltip(tokens),
         grid: { left: 138, right: 38, top: 10, bottom: 24 },
-        xAxis: {
-          type: "value" as const,
-          axisLabel: { color: tokens.inkMuted, fontSize: 11, formatter: "{value}%" },
-          splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-        },
-        yAxis: {
-          type: "category" as const,
-          data: top.map((s) => s.label),
-          axisLabel: { color: tokens.ink, fontSize: 11 },
-        },
+        xAxis: valueAxis(tokens, "{value}%"),
+        yAxis: categoryAxis(tokens, top.map((s) => s.label)),
         series: [
           {
             type: "bar" as const,
             data: top.map((s) => Number(s.pct)),
-            itemStyle: { color: tokens.accent, borderRadius: [0, 4, 4, 0] },
+            itemStyle: { color: tokens.brand, borderRadius: [0, 4, 4, 0] },
             barMaxWidth: 18,
           },
         ],
@@ -66,31 +60,18 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   );
 
   const capOption = useMemo(
-    () => (tokens: ReturnType<typeof import("../charts/theme").readChartTokens>) => {
+    () => (tokens: ChartTokens) => {
       const slices = data.market_cap_allocation.slice().reverse();
       return {
-        tooltip: {
-          trigger: "axis" as const,
-          backgroundColor: tokens.surfaceRaised,
-          borderColor: tokens.rule,
-          textStyle: { color: tokens.ink, fontSize: 12 },
-        },
+        tooltip: chartTooltip(tokens),
         grid: { left: 110, right: 38, top: 10, bottom: 24 },
-        xAxis: {
-          type: "value" as const,
-          axisLabel: { color: tokens.inkMuted, fontSize: 11, formatter: "{value}%" },
-          splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-        },
-        yAxis: {
-          type: "category" as const,
-          data: slices.map((s) => s.label),
-          axisLabel: { color: tokens.ink, fontSize: 11 },
-        },
+        xAxis: valueAxis(tokens, "{value}%"),
+        yAxis: categoryAxis(tokens, slices.map((s) => s.label)),
         series: [
           {
             type: "bar" as const,
             data: slices.map((s) => Number(s.pct)),
-            itemStyle: { color: tokens.gold, borderRadius: [0, 4, 4, 0] },
+            itemStyle: { color: tokens.palette[1], borderRadius: [0, 4, 4, 0] },
             barMaxWidth: 20,
           },
         ],
@@ -104,10 +85,10 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
     effNum === null
       ? null
       : effNum < 10
-      ? { label: "Concentrated", cls: "text-[var(--cv-warning)] bg-[var(--cv-warning-soft)]" }
+      ? { label: "Concentrated", tone: "warning" as const }
       : effNum <= 20
-      ? { label: "Moderate", cls: "text-[var(--cv-accent)] bg-[var(--cv-accent-soft)]" }
-      : { label: "Diversified", cls: "text-[var(--cv-gain)] bg-[var(--cv-gain-soft)]" };
+      ? { label: "Moderate", tone: "neutral" as const }
+      : { label: "Diversified", tone: "positive" as const };
 
   const top10Num =
     data.top_10_concentration_pct !== null ? Number(data.top_10_concentration_pct) : null;
@@ -126,24 +107,21 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
   if (nothingToLookThrough) {
     return (
       <div className="space-y-6">
-        <div>
-          <h1 className="text-[20px] font-semibold tracking-tight">
-            Look-through
-          </h1>
-          <p className="text-[13px] text-[var(--cv-ink-muted)]">
-            Direct shares plus ETF and fund disclosures under SEBI Feb-2026 overlap rules.
-          </p>
-        </div>
+        <PageHeader
+        title="Look-through"
+        description="Direct shares plus ETF and fund disclosures under SEBI Feb-2026 overlap rules."
+      />
         <EmptyState
           title="Nothing to look through yet"
           action={
-            <a
+            <ButtonLink
               href="#inbox"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+              variant="primary"
+              size="md"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <UploadIcon className="w-3.5 h-3.5" />
               <span>Import statements</span>
-            </a>
+            </ButtonLink>
           }
         >
           <p>
@@ -162,23 +140,19 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-[20px] font-semibold tracking-tight">
-          Look-through
-        </h1>
-        <p className="text-[13px] text-[var(--cv-ink-muted)]">
-          Direct shares plus ETF and fund disclosures under SEBI Feb-2026 overlap rules.
-        </p>
-      </div>
+      <PageHeader
+        title="Look-through"
+        description="Direct shares plus ETF and fund disclosures under SEBI Feb-2026 overlap rules."
+      />
 
       {/* Coverage headline: what is in the base, what is covered, what is not */}
       <section className="cv-card p-4 space-y-3" aria-label="Look-through coverage">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+            <div className="text-sm font-medium text-ink-muted">
               Look-through coverage
             </div>
-            <div className="text-[20px] font-semibold flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xl font-semibold">
               {coverageKnown ? (
                 <>
                   <span>
@@ -204,10 +178,10 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
               )}
             </div>
           </div>
-          <div className="flex flex-wrap gap-x-5 gap-y-1 text-[12px]">
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs">
             <div>
-              <span className="text-[var(--cv-ink-muted)]">Covered </span>
-              <span className="font-semibold">
+              <span className="text-ink-muted">Covered </span>
+              <span className="font-medium">
                 <Money
                   value={coverageKnown ? data.covered_value : null}
                   privacy={privacy}
@@ -216,8 +190,8 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
               </span>
             </div>
             <div>
-              <span className="text-[var(--cv-ink-muted)]">Not in shares </span>
-              <span className="font-semibold">
+              <span className="text-ink-muted">Not in shares </span>
+              <span className="font-medium">
                 <Money
                   value={coverageKnown ? data.not_in_shares_value : null}
                   privacy={privacy}
@@ -226,8 +200,8 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
               </span>
             </div>
             <div>
-              <span className="text-[var(--cv-ink-muted)]">Uncovered </span>
-              <span className="font-semibold">
+              <span className="text-ink-muted">Uncovered </span>
+              <span className="font-medium">
                 <Money
                   value={coverageKnown ? data.uncovered_value : null}
                   privacy={privacy}
@@ -235,14 +209,14 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
                 />
               </span>
               {unpricedUncovered > 0 && (
-                <span className="text-[var(--cv-ink-muted)]">
+                <span className="text-ink-muted">
                   {" "}+ {unpricedUncovered} with no price (value unknown)
                 </span>
               )}
             </div>
           </div>
         </div>
-        <div className="space-y-1 text-[11.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+        <div className="space-y-1 text-xs text-ink-muted leading-relaxed">
           <p>{data.base_description}</p>
           <p>{data.coverage_description}</p>
           <p>Company percentages below are shares of {data.stock_pct_base}.</p>
@@ -251,84 +225,62 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
 
       {/* Headline Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="cv-card p-4 space-y-1">
-          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-            Covered Value
-          </div>
-          <div className="text-[20px] font-semibold">
+        <StatCard
+          label="Covered Value"
+          value={
             <Money
               value={coverageKnown ? data.covered_value : null}
               privacy={privacy}
               decimals={2}
             />
-          </div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)]">
-            Direct shares + fund share rows
-          </div>
-        </div>
-
-        <div className="cv-card p-4 space-y-1">
-          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1">
-            <span>Effective Stocks (1 / Σw²)</span>
-            <InfoTip term="EFFECTIVE_STOCKS" />
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-[20px] font-semibold">{data.effective_stocks ?? "—"}</span>
-            {effHealth && (
-              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${effHealth.cls}`}>
-                {effHealth.label}
-              </span>
-            )}
-          </div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)]">
-            {data.underlying_stocks.length} company exposures
-          </div>
-        </div>
-
-        <div className="cv-card p-4 space-y-1.5">
-          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-            Top-10 Concentration
-          </div>
-          <div className="text-[20px] font-semibold">
-            {top10Num !== null ? `${data.top_10_concentration_pct}%` : "—"}
-          </div>
-          {top10Num !== null && (
-            <div className="h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
-              <div
-                className={`h-full ${
-                  top10Num >= 75 ? "bg-[var(--cv-warning)]" : "bg-[var(--cv-accent)]"
-                }`}
-                style={{ width: `${Math.min(100, top10Num)}%` }}
-              />
-            </div>
-          )}
-          <div className="text-[11px] text-[var(--cv-ink-muted)]">Of company exposure</div>
-        </div>
-
-        <div className="cv-card p-4 space-y-1">
-          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-            Regular-plan fee drag / yr
-          </div>
-          {feeDragNum > 0 ? (
+          }
+          caption="Direct shares + fund share rows"
+        />
+        <StatCard
+          label={
             <>
-              <div className="text-[20px] font-semibold text-[var(--cv-warning)]">
+              <span>Effective Stocks (1 / Σw²)</span>
+              <InfoTip term="EFFECTIVE_STOCKS" />
+            </>
+          }
+          value={
+            <span className="flex flex-wrap items-center gap-2">
+              <span>{data.effective_stocks ?? "—"}</span>
+              {effHealth && <Badge tone={effHealth.tone}>{effHealth.label}</Badge>}
+            </span>
+          }
+          caption={`${data.underlying_stocks.length} company exposures`}
+        />
+        <StatCard
+          label="Top-10 Concentration"
+          value={top10Num !== null ? `${data.top_10_concentration_pct}%` : "—"}
+          caption={
+            <>
+              {top10Num !== null && (
+                <div className="my-1.5">
+                  <Meter
+                    percent={top10Num}
+                    color={top10Num >= 75 ? "var(--cv-warning)" : undefined}
+                  />
+                </div>
+              )}
+              Of company exposure
+            </>
+          }
+        />
+        <StatCard
+          label="Regular-plan fee drag / yr"
+          value={
+            feeDragNum > 0 ? (
+              <span className="text-warning">
                 <Money value={data.estimated_annual_commission_drag} privacy={privacy} />
-              </div>
-              <div className="text-[11px] text-[var(--cv-ink-muted)]">
-                Switching to Direct saves this
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="text-[20px] font-semibold text-[var(--cv-gain)]">
-                ₹0 · All Direct ✓
-              </div>
-              <div className="text-[11px] text-[var(--cv-ink-muted)]">
-                No plan commission drag
-              </div>
-            </>
-          )}
-        </div>
+              </span>
+            ) : (
+              <span className="text-gain">₹0 · All Direct ✓</span>
+            )
+          }
+          caption={feeDragNum > 0 ? "Switching to Direct saves this" : "No plan commission drag"}
+        />
       </div>
 
       <UncoveredHoldingsTable data={data} privacy={privacy} />
@@ -369,26 +321,25 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
 
       {/* Empty-disclosures prompt when user holds MFs whose disclosures haven't been synced */}
       {mfNoDisclosure.length > 0 && (
-        <div className="cv-card p-4 border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] flex flex-wrap items-center justify-between gap-3">
+        <div className="cv-card p-4 border-warning/60 bg-warning-soft flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--cv-warning)]">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
+            <div className="flex items-center gap-2 text-sm font-medium text-warning">
+              <AlertIcon className="w-4 h-4 shrink-0" />
               <span>Mutual fund portfolio disclosures not yet synced</span>
             </div>
-            <p className="text-[12px] text-[var(--cv-ink)] leading-relaxed">
+            <p className="max-w-prose text-xs text-ink leading-relaxed">
               {mfNoDisclosure.length} mutual fund scheme
               {mfNoDisclosure.length === 1 ? "" : "s"}{" "}
               {mfNoDisclosure.length === 1 ? "has" : "have"} no monthly underlying stock disclosure
               yet—so their values are listed as uncovered and not spread over companies.
             </p>
             {syncError && (
-              <p className="text-[12px] text-[var(--cv-error)] font-semibold">{syncError}</p>
+              <p className="text-xs text-error font-medium">{syncError}</p>
             )}
           </div>
           {onRunJob && (
             <div className="flex flex-col items-end gap-1 shrink-0">
-              <button
-                type="button"
+              <Button
                 disabled={syncingMf || sampleMode}
                 title={sampleMode ? "Not available with sample data" : undefined}
                 onClick={async () => {
@@ -404,13 +355,15 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
                     setSyncingMf(false);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-60 shrink-0"
+                variant="primary"
+                size="md"
+                className="shrink-0"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingMf ? "animate-spin" : ""}`} />
+                <RefreshIcon className={`w-3.5 h-3.5 ${syncingMf ? "animate-spin" : ""}`} />
                 <span>{syncingMf ? "Syncing MF Holdings…" : "Sync MF Holdings Now"}</span>
-              </button>
+              </Button>
               {sampleMode && (
-                <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                <span className="text-2xs text-ink-muted">
                   Not available with sample data
                 </span>
               )}

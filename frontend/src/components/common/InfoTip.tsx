@@ -1,7 +1,7 @@
-import { HelpCircle } from "lucide-react";
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getTopFocusTrapRoot } from "../../hooks/useFocusTrap";
+import { HelpIcon } from "../ui/icons";
 
 export const GLOSSARY = {
   TWR: {
@@ -304,9 +304,9 @@ export const InfoTip: React.FC<InfoTipProps> = ({
           setOpen(!closingTapRef.current);
           closingTapRef.current = false;
         }}
-        className="inline-flex items-center justify-center text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] rounded-full p-0.5 transition-colors"
+        className="inline-flex items-center justify-center size-6 shrink-0 -m-1 rounded-full text-ink-muted transition-colors hover:text-accent active:text-ink"
       >
-        <HelpCircle className="w-3.5 h-3.5" />
+        <HelpIcon className="w-3.5 h-3.5" />
       </button>
       {open &&
         createPortal(
@@ -345,10 +345,10 @@ export const InfoTip: React.FC<InfoTipProps> = ({
               if (inOuterScrollbar || inInnerScrollbar) return;
               setOpen(false);
             }}
-            className="fixed z-[100] w-64 sm:w-72 max-w-[calc(100vw-16px)] p-2.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed flex flex-col overflow-hidden whitespace-pre-line"
+            className="fixed z-tooltip w-64 sm:w-72 max-w-[calc(100vw-16px)] p-2.5 rounded-md border border-rule-strong bg-surface-raised text-ink shadow-raised text-left normal-case font-normal leading-relaxed flex flex-col overflow-hidden whitespace-pre-line"
           >
             {title && (
-              <span className="block shrink-0 text-[11px] font-semibold text-[var(--cv-accent)] mb-0.5">
+              <span className="block shrink-0 text-2xs font-medium text-accent mb-0.5">
                 {title}
               </span>
             )}
@@ -366,7 +366,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
                   focusAfter(buttonRef.current as HTMLButtonElement, tipRef.current);
                 }
               }}
-              className="block min-h-0 overflow-y-auto text-[11.5px] text-[var(--cv-ink-muted)] whitespace-pre-line"
+              className="block min-h-0 cv-scroll-y text-xs text-ink-muted whitespace-pre-line"
             >
               {body}
             </span>
@@ -403,7 +403,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
                     focusAfter(buttonRef.current as HTMLButtonElement, tipRef.current);
                   }
                 }}
-                className="mt-1.5 shrink-0 inline-block text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+                className="mt-1.5 shrink-0 inline-block text-xs font-medium text-accent hover:underline"
               >
                 {linkLabel || "Open the fix"} →
               </a>

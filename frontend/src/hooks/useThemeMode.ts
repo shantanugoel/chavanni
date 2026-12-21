@@ -14,6 +14,11 @@ export function useThemeMode() {
     const apply = () => {
       const target = themeMode === "system" ? (mq.matches ? "dark" : "light") : themeMode;
       document.documentElement.setAttribute("data-theme", target);
+      // The browser bar follows the app's theme, which can differ from the system's.
+      const page = getComputedStyle(document.documentElement).getPropertyValue("--cv-page").trim();
+      document
+        .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
+        .forEach((meta) => meta.setAttribute("content", page));
       setResolvedTheme(target);
     };
     apply();

@@ -1,10 +1,14 @@
-import { Check, Copy, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import React from "react";
 import type { components } from "../../api/schema";
 import { ToggleSwitch } from "../common/ToggleSwitch";
 import { formatIst, formatIstDate } from "../../lib/istDate";
 import { maskPan, maskPanText } from "../../lib/pan";
 import { SettingsMcpConfig } from "./SettingsMcpConfig";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { Input, Select } from "../ui/Field";
+import { CheckIcon, CopyIcon, PlusIcon, ShieldCheckIcon, TrashIcon } from "../ui/icons";
+import { ScrollArea } from "../ui/ScrollArea";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
@@ -65,19 +69,19 @@ export const SettingsMcpTab: React.FC<{
           <div className="cv-card p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-[16px] font-semibold flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-medium flex flex-wrap items-center gap-2">
                   <span>Connect AI assistants (read-only)</span>
-                  <span className="px-2 py-0.5 text-[11px] rounded-[2px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]">
+                  <Badge tone="positive">
                     Read-only access enforced
-                  </span>
+                  </Badge>
                 </h2>
-                <p className="text-[12px] text-[var(--cv-ink-muted)] mt-1">
+                <p className="max-w-prose text-xs text-ink-muted mt-1">
                   Allows AI clients on other machines to query your portfolio at{" "}
-                  <span className="font-mono-code text-[var(--cv-ink)]">
+                  <span className="font-mono text-ink">
                     {summary?.mcp_http_url || "/mcp"}
                   </span>{" "}
                   using a Bearer token. Also available standalone via{" "}
-                  <span className="font-mono-code">chavanni mcp --http --port 8766</span>, which
+                  <span className="font-mono">chavanni mcp --http --port 8766</span>, which
                   listens on this machine only and serves plain HTTP; put a TLS proxy in front
                   before using it from another machine.
                 </p>
@@ -106,8 +110,9 @@ export const SettingsMcpTab: React.FC<{
 
           {/* Create Bearer Token */}
           <div className="cv-card p-5 space-y-3">
-            <h3 className="text-[14px] font-semibold">Issue MCP Bearer token</h3>
+            <h3 className="text-base font-medium">Issue MCP Bearer token</h3>
             <form
+              aria-label="Issue an MCP token"
               onSubmit={async (e) => {
                 e.preventDefault();
                 setErrMsg(null);
@@ -129,43 +134,46 @@ export const SettingsMcpTab: React.FC<{
               }}
               className="flex flex-wrap items-center gap-2"
             >
-              <input
+              <Input
                 type="text"
                 required
                 value={tokenLabel}
                 onChange={(e) => setTokenLabel(e.target.value)}
+                aria-label="Client name"
                 placeholder="Client name (e.g. Laptop Claude Code)"
-                className="flex-1 min-w-[220px] px-3 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px]"
+                fieldSize="md"
+                className="flex-1"
               />
-              <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--cv-ink-muted)]">
+              <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
                 <span>Expires</span>
-                <select
+                <Select
                   value={tokenExpiry}
                   onChange={(e) => setTokenExpiry(e.target.value)}
                   aria-label="Token expiry"
-                  className="px-2 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px] text-[var(--cv-ink)]"
+                  fieldSize="md"
                 >
                   <option value="30">in 30 days</option>
                   <option value="90">in 90 days</option>
                   <option value="365">in 1 year</option>
                   <option value="">never</option>
-                </select>
+                </Select>
               </label>
-              <button
+              <Button
                 type="submit"
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
+                variant="primary"
+                size="md"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <PlusIcon className="w-3.5 h-3.5" />
                 <span>Create token</span>
-              </button>
+              </Button>
             </form>
-            <fieldset className="text-[12px]">
-              <legend className="text-[var(--cv-ink-muted)] mb-1">
+            <fieldset className="text-xs">
+              <legend className="text-ink-muted mb-1">
                 Which PANs can this token read?{" "}
                 {tokenPanIds.length === 0 ? (
-                  <span className="text-[var(--cv-ink)]">All PANs</span>
+                  <span className="text-ink">All PANs</span>
                 ) : (
-                  <span className="text-[var(--cv-ink)]">
+                  <span className="text-ink">
                     Only the {tokenPanIds.length} ticked below
                   </span>
                 )}
@@ -191,41 +199,41 @@ export const SettingsMcpTab: React.FC<{
                   </label>
                 ))}
               </div>
-              <p className="mt-1 text-[var(--cv-ink-muted)]">
+              <p className="max-w-prose mt-1 text-ink-muted">
                 Leave all unticked to allow every PAN. A limited token cannot see, or ask for, any
                 other PAN in any tool.
               </p>
             </fieldset>
 
             {createdToken && (
-              <div className="p-3.5 rounded-[2px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] space-y-2">
-                <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--cv-gain)]">
+              <div className="p-3.5 rounded-md border border-gain bg-gain-soft space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-medium text-gain">
                   <span className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4" />
+                    <ShieldCheckIcon className="w-4 h-4" />
                     Copy your new MCP Bearer token now (shown once):
                   </span>
-                  <button
-                    type="button"
+                  <Button
                     onClick={() => copyText("tok", createdToken.token)}
-                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[2px] border border-[var(--cv-gain)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)]"
+                    variant="secondary"
+                    size="sm"
                   >
                     {copiedKey === "tok" ? (
-                      <Check className="w-3 h-3 text-[var(--cv-gain)]" aria-hidden="true" />
+                      <CheckIcon className="w-3 h-3 text-gain" aria-hidden="true" />
                     ) : (
-                      <Copy className="w-3 h-3" aria-hidden="true" />
+                      <CopyIcon className="w-3 h-3" aria-hidden="true" />
                     )}
                     <span>{copiedKey === "tok" ? "Copied" : "Copy"}</span>
-                  </button>
+                  </Button>
                 </div>
                 {copyFailedKey === "tok" && (
-                  <p role="status" className="text-[11px] text-[var(--cv-warning)]">
+                  <p role="status" className="text-2xs text-warning">
                     Couldn&apos;t copy automatically — select the token and copy it by hand.
                   </p>
                 )}
-                <div className="font-mono-code text-[13px] p-2.5 rounded-[2px] bg-[var(--cv-surface-raised)] border border-[var(--cv-rule)] select-all break-all">
+                <div className="font-mono text-sm p-2.5 rounded-md bg-surface-raised border border-rule select-all break-all">
                   {createdToken.token}
                 </div>
-                <div className="text-[12px] text-[var(--cv-ink-muted)]">
+                <div className="text-xs text-ink-muted">
                   {createdToken.expires_at
                     ? `Expires ${formatIstDate(createdToken.expires_at)}.`
                     : "Never expires."}{" "}
@@ -236,7 +244,7 @@ export const SettingsMcpTab: React.FC<{
               </div>
             )}
 
-            <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
+            <ScrollArea label="MCP tokens">
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
@@ -253,42 +261,41 @@ export const SettingsMcpTab: React.FC<{
                 <tbody>
                   {mcpTokens.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="text-center py-4 text-[var(--cv-ink-muted)]">
+                      <td colSpan={8} className="text-center py-4 text-ink-muted">
                         No MCP tokens issued yet. Create one above for remote agents.
                       </td>
                     </tr>
                   ) : (
                     mcpTokens.map((t) => (
                       <tr key={t.id}>
-                        <td className="font-semibold">{t.label}</td>
-                        <td className="font-mono-code text-[12px]">{t.token_prefix}…</td>
-                        <td className="font-mono-code text-[12px]">{formatIstDate(t.created_at)}</td>
-                        <td className="font-mono-code text-[12px]">
+                        <td className="font-medium">{t.label}</td>
+                        <td className="font-mono text-xs">{t.token_prefix}…</td>
+                        <td className="font-mono text-xs">{formatIstDate(t.created_at)}</td>
+                        <td className="font-mono text-xs">
                           {t.last_used_at ? formatIst(t.last_used_at) : "—"}
                         </td>
-                        <td className="font-mono-code text-[12px]">
+                        <td className="font-mono text-xs">
                           {t.expires_at ? formatIstDate(t.expires_at) : "No expiry"}
                         </td>
-                        <td className="text-[12px]">
+                        <td className="text-xs">
                           {t.allowed_pans
                             ? t.allowed_pans.map((p) => maskPanText(p.label)).join(", ")
                             : "All PANs"}
                         </td>
                         <td>
                           {t.revoked_at ? (
-                            <span className="text-[var(--cv-ink-muted)]">Revoked</span>
+                            <span className="text-ink-muted">Revoked</span>
                           ) : t.expired ? (
-                            <span className="text-[var(--cv-loss)] font-semibold">Expired</span>
+                            <span className="text-loss font-medium">Expired</span>
                           ) : (
-                            <span className="text-[var(--cv-gain)] font-semibold">Active</span>
+                            <span className="text-gain font-medium">Active</span>
                           )}
                         </td>
                         <td>
                           {!t.revoked_at &&
                             (confirmRevokeId === t.id ? (
-                              <span className="inline-flex items-center gap-1.5 text-[11px]">
-                                <button
-                                  type="button"
+                              <span className="inline-flex items-center gap-1.5 text-2xs">
+                                <Button
                                   onClick={async () => {
                                     setErrMsg(null);
                                     try {
@@ -303,27 +310,28 @@ export const SettingsMcpTab: React.FC<{
                                       );
                                     }
                                   }}
-                                  className="px-2 py-0.5 rounded-[2px] bg-[var(--cv-loss)] text-white font-semibold"
+                                  variant="danger"
+                                  size="xs"
                                 >
                                   Revoke
-                                </button>
-                                <button
-                                  type="button"
+                                </Button>
+                                <Button
                                   onClick={() => setConfirmRevokeId(null)}
-                                  className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)]"
+                                  variant="secondary"
+                                  size="xs"
                                 >
                                   Cancel
-                                </button>
+                                </Button>
                               </span>
                             ) : (
-                              <button
-                                type="button"
+                              <Button
                                 onClick={() => setConfirmRevokeId(t.id)}
-                                className="inline-flex items-center gap-1 text-[12px] text-[var(--cv-loss)] hover:underline"
+                                variant="linkDanger"
+                                size="sm"
                               >
-                                <Trash2 className="w-3 h-3" />
+                                <TrashIcon className="w-3 h-3" />
                                 <span>Revoke</span>
-                              </button>
+                              </Button>
                             ))}
                         </td>
                       </tr>
@@ -331,7 +339,7 @@ export const SettingsMcpTab: React.FC<{
                   )}
                 </tbody>
               </table>
-            </div>
+            </ScrollArea>
           </div>
 
       <SettingsMcpConfig

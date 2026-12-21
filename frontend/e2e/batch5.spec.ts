@@ -265,7 +265,7 @@ test("phone holdings card keeps long names whole beside Locked and shows one sea
   await expect(card).toBeVisible();
   await expect(card.getByText("Locked")).toBeVisible();
   await expect(card.getByText("Holding period not verified")).toBeVisible();
-  const title = card.locator("div.font-semibold").filter({ hasText: longName }).first();
+  const title = card.getByTestId("holding-name");
   const brokenWords = await title.evaluate((el, name) => {
     const nodes: Text[] = [];
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);

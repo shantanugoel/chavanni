@@ -5,12 +5,13 @@ import { makeSaveKey } from "../../lib/saveKey";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import {
   accountsForHolding,
-  field,
   labelCls,
   todayIstDate,
   type NpsAccount,
   type NpsHolding,
 } from "./npsShared";
+import { Button } from "../ui/Button";
+import { Input, Select } from "../ui/Field";
 
 export interface NpsSchemeChangeFormProps {
   accounts: NpsAccount[];
@@ -192,7 +193,7 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
       className="space-y-2"
     >
       {holdings.length === 0 && (
-        <p className="text-[12px] text-[var(--cv-warning)]">
+        <p className="text-xs text-warning">
           Record a contribution first; a scheme change moves existing units and carries their cost.
         </p>
       )}
@@ -211,7 +212,7 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
         <label className="block">
           <span className={labelCls}>From scheme</span>
-          <select
+          <Select
             required
             value={form.from_instrument_id}
             onChange={(e) => {
@@ -228,7 +229,8 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
               setUnitsInTouched(false);
               setNavs(null);
             }}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           >
             <option value="">Select scheme…</option>
             {holdings.map((h) => (
@@ -236,15 +238,16 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
                 {h.name} ({h.nps_details?.scheme_code})
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label className="block">
           <span className={labelCls}>NPS account</span>
-          <select
+          <Select
             required
             value={form.account_id}
             onChange={(e) => setForm({ ...form, account_id: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           >
             <option value="">Select account…</option>
             {accountOptions.map((a) => (
@@ -252,11 +255,11 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
                 {accountNameWithOwner(a.label, a.owner_pan)}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label className="block">
           <span className={labelCls}>Units leaving</span>
-          <input
+          <Input
             required
             inputMode="decimal"
             value={form.units_out}
@@ -264,12 +267,13 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
               setForm({ ...form, units_out: e.target.value });
               setUnitsInTouched(false);
             }}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>Date</span>
-          <input
+          <Input
             required
             type="date"
             value={form.trade_date}
@@ -278,14 +282,15 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
               setUnitsInTouched(false);
               setNavs(null);
             }}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
         <label className="block">
           <span className={labelCls}>To scheme code</span>
-          <input
+          <Input
             required
             value={form.to_scheme_code}
             onChange={(e) => {
@@ -293,52 +298,56 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
               setUnitsInTouched(false);
               setNavs(null);
             }}
-            className={`${field} font-mono-code`}
+            fieldSize="sm"
+            mono className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>To pension fund manager</span>
-          <input
+          <Input
             required
             value={form.to_pension_fund_manager}
             onChange={(e) => setForm({ ...form, to_pension_fund_manager: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>To asset class</span>
-          <select
+          <Select
             value={form.to_asset_class}
             onChange={(e) => setForm({ ...form, to_asset_class: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           >
             <option value="">Unknown</option>
             <option value="E">E · Equity</option>
             <option value="C">C · Corporate debt</option>
             <option value="G">G · Govt bonds</option>
             <option value="A">A · Alternative</option>
-          </select>
+          </Select>
         </label>
         <label className="block">
           <span className={labelCls}>To tier</span>
-          <select
+          <Select
             value={form.to_tier}
             onChange={(e) => {
               setForm({ ...form, to_tier: e.target.value, units_in: "" });
               setUnitsInTouched(false);
               setNavs(null);
             }}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           >
             <option value="I">Tier I (locked)</option>
             {sourceTier !== "I" && <option value="II">Tier II</option>}
-          </select>
+          </Select>
         </label>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
         <label className="block">
           <span className={labelCls}>Units arriving</span>
-          <input
+          <Input
             required
             inputMode="decimal"
             value={form.units_in}
@@ -346,26 +355,30 @@ export const NpsSchemeChangeForm: React.FC<NpsSchemeChangeFormProps> = ({
               setForm({ ...form, units_in: e.target.value });
               setUnitsInTouched(true);
             }}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>To scheme name (optional)</span>
-          <input
+          <Input
             value={form.to_name}
             onChange={(e) => setForm({ ...form, to_name: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
-        <button
+        <Button
           type="submit"
           disabled={busy || holdings.length === 0}
-          className="px-3 py-2 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50 sm:col-span-2"
+          variant="primary"
+          size="sm"
+          className="sm:col-span-2"
         >
           Move units to the new scheme
-        </button>
+        </Button>
       </div>
-      <p className="text-[11px] text-[var(--cv-ink-muted)]">
+      <p className="max-w-prose text-2xs text-ink-muted">
         {navs ? (
           <>
             Both NAVs for this date are known: units arriving are filled as units × NAV out ÷ NAV

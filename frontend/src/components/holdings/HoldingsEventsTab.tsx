@@ -1,4 +1,3 @@
-import { Trash2 } from "lucide-react";
 import React from "react";
 import { ApiError } from "../../lib/api";
 import { EmptyState } from "../common/EmptyState";
@@ -6,6 +5,9 @@ import { LedgerTable } from "../common/LedgerTable";
 import { HoldingsEventEditForm } from "./HoldingsEventEditForm";
 import type { HoldingsEventsState } from "../../hooks/useHoldingsEvents";
 import type { EventEditPayload } from "../../lib/eventEdit";
+import { Button } from "../ui/Button";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { TrashIcon } from "../ui/icons";
 
 export const HoldingsEventsTab: React.FC<{
   ev: HoldingsEventsState;
@@ -62,14 +64,13 @@ export const HoldingsEventsTab: React.FC<{
             onRowClick={(e) => onSelectInstrument(e.instrument_id)}
             isRowExpanded={(r) => confirmDeleteEvId === r.id}
             renderExpandedRow={(evRow) => (
-              <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                <span className="font-semibold text-[var(--cv-ink)]">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium text-ink">
                   {evRow.nps_scheme_change
                     ? "Delete the whole NPS scheme change (all its rows)?"
                     : "Delete this transaction?"}
                 </span>
-                <button
-                  type="button"
+                <Button
                   disabled={actionBusy}
                   onClick={async () => {
                     setActionBusy(true);
@@ -109,88 +110,76 @@ export const HoldingsEventsTab: React.FC<{
                       setActionBusy(false);
                     }
                   }}
-                  className="px-2 py-1 rounded-[2px] bg-[var(--cv-error)] text-white font-semibold disabled:opacity-50"
+                  variant="danger"
+                  size="xs"
                 >
                   {actionBusy ? "Deleting…" : "Confirm"}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
                   onClick={() => setConfirmDeleteEvId(null)}
-                  className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)]"
+                  variant="secondary"
+                  size="xs"
                 >
                   Cancel
-                </button>
+                </Button>
               </div>
             )}
             renderToolbar={(filtered) => (
-              <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                <div className="inline-flex items-center border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-0.5">
-                  {(
-                    [
-                      ["all", "All"],
-                      ["buys", "Buys"],
-                      ["sells", "Sells"],
-                      ["income", "Div & Int"],
-                      ["other", "PF / Other"],
-                    ] as const
-                  ).map(([id, lbl]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setEvFilter(id)}
-                      className={`px-2 py-0.5 rounded-[2px] ${
-                        evFilter === id
-                          ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                          : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <SegmentedControl
+                  ariaLabel="Filter ledger events"
+                  value={evFilter}
+                  onChange={setEvFilter}
+                  options={[
+                    { value: "all", label: "All" },
+                    { value: "buys", label: "Buys" },
+                    { value: "sells", label: "Sells" },
+                    { value: "income", label: "Div & Int" },
+                    { value: "other", label: "PF / Other" },
+                  ]}
+                />
 
                 {filtered.length > 0 && (
-                  <button
-                    type="button"
+                  <Button
                     onClick={() => {
                       setConfirmBulkDelete(false);
                       setSelectedEventIds(new Set(filtered.map((r) => r.id)));
                     }}
-                    className="px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)]"
+                    variant="secondary"
+                    size="sm"
                   >
                     Select visible ({filtered.length})
-                  </button>
+                  </Button>
                 )}
                 {selectedEventIds.size > 0 && (
                   <>
-                    <button
-                      type="button"
+                    <Button
                       onClick={() => {
                         setConfirmBulkDelete(false);
                         setSelectedEventIds(new Set());
                       }}
-                      className="px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                      variant="secondary"
+                      size="sm"
                     >
                       Clear
-                    </button>
+                    </Button>
                     {!confirmBulkDelete ? (
-                      <button
-                        type="button"
+                      <Button
                         onClick={() => setConfirmBulkDelete(true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[2px] border border-[var(--cv-loss)] bg-[var(--cv-loss-soft)] text-[var(--cv-loss)] font-semibold"
+                        variant="dangerOutline"
+                        size="sm"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <TrashIcon className="w-3 h-3" />
                         <span>Delete selected ({selectedEventIds.size})</span>
-                      </button>
+                      </Button>
                     ) : (
                       <span className="inline-flex flex-wrap items-center gap-1">
                         {selectedHasSchemeChange && (
-                          <span className="text-[11px] font-semibold text-[var(--cv-warning)]">
+                          <span className="text-2xs font-medium text-warning">
                             Includes NPS scheme changes: all rows of each change will be deleted.
                           </span>
                         )}
-                        <button
-                          type="button"
+                        <Button
                           disabled={actionBusy}
                           onClick={async () => {
                             setActionBusy(true);
@@ -229,17 +218,18 @@ export const HoldingsEventsTab: React.FC<{
                               setActionBusy(false);
                             }
                           }}
-                          className="px-2.5 py-1 rounded-[2px] bg-[var(--cv-loss)] text-white font-semibold disabled:opacity-50"
+                          variant="danger"
+                          size="sm"
                         >
                           {actionBusy ? "Deleting…" : `Confirm delete (${selectedEventIds.size})`}
-                        </button>
-                        <button
-                          type="button"
+                        </Button>
+                        <Button
                           onClick={() => setConfirmBulkDelete(false)}
-                          className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)]"
+                          variant="secondary"
+                          size="xs"
                         >
                           Cancel
-                        </button>
+                        </Button>
                       </span>
                     )}
                   </>

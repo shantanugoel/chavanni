@@ -1,5 +1,6 @@
 import React from "react";
 import type { Shortfall } from "../../lib/api";
+import { Button } from "../ui/Button";
 
 export interface ShortfallNoticeProps {
   shortfalls: Shortfall[];
@@ -24,37 +25,37 @@ export const ShortfallNotice: React.FC<ShortfallNoticeProps> = ({
 }) => (
   <div
     role="alert"
-    className="p-2.5 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12px] space-y-2"
+    className="p-2.5 rounded-md border border-warning bg-warning-soft text-xs space-y-2"
   >
-    <div className="font-semibold text-[var(--cv-warning)]">
+    <div className="font-medium text-warning">
       {message || "This would leave sales with no matching purchase on record."}
     </div>
-    <ul className="space-y-1 text-[var(--cv-ink)]">
+    <ul className="space-y-1 text-ink">
       {shortfalls.map((s) => (
         <li key={`${s.account_id}-${s.instrument_id}-${s.trade_date}`}>
-          <span className="font-semibold">{s.instrument_name}</span> · {s.account_label} ·{" "}
-          <span className="font-mono-code">{s.trade_date}</span> ·{" "}
+          <span className="font-medium">{s.instrument_name}</span> · {s.account_label} ·{" "}
+          <span className="font-mono">{s.trade_date}</span> ·{" "}
           {Number(s.units_short).toLocaleString("en-IN", { maximumFractionDigits: 4 })} units short
         </li>
       ))}
     </ul>
     <div className="flex items-center gap-2">
-      <button
-        type="button"
+      <Button
         disabled={busy}
         onClick={onConfirm}
-        className="px-2.5 py-1 rounded-[2px] bg-[var(--cv-warning)] text-[var(--cv-warning-ink)] font-semibold disabled:opacity-50"
+        variant="warning"
+        size="sm"
       >
         {busy ? "Saving…" : confirmLabel}
-      </button>
-      <button
-        type="button"
+      </Button>
+      <Button
         disabled={busy}
         onClick={onCancel}
-        className="px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+        variant="secondary"
+        size="sm"
       >
         Cancel
-      </button>
+      </Button>
     </div>
   </div>
 );

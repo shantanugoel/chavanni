@@ -3,6 +3,8 @@ import type { components } from "../../api/schema";
 import { apiJson } from "../../lib/api";
 import { InfoTip } from "../common/InfoTip";
 import { Money } from "../money/Money";
+import { Button } from "../ui/Button";
+import { Select } from "../ui/Field";
 
 type Classification = components["schemas"]["InstrumentClassificationResponse"];
 type Preview = components["schemas"]["ClassPreviewResponse"];
@@ -147,7 +149,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
     }
   };
 
-  if (!info) return err ? <div role="alert" className="text-[12px] text-[var(--cv-loss)]">{err}</div> : null;
+  if (!info) return err ? <div role="alert" className="text-xs text-loss">{err}</div> : null;
   if (!info.can_override) return null;
 
   const guessed =
@@ -160,10 +162,10 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
   };
 
   const select = (field: keyof Choice, label: string) => (
-    <label className="flex flex-col gap-1 text-[11px] text-[var(--cv-ink-muted)]">
+    <label className="flex flex-col gap-1 text-2xs text-ink-muted">
       {label}
-      <select
-        className="px-2 py-2 min-h-[36px] rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12.5px] text-[var(--cv-ink)]"
+      <Select
+        fieldSize="sm"
         value={shown[field]}
         disabled={busy}
         onChange={(e) => change({ ...shown, [field]: e.target.value })}
@@ -173,22 +175,22 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
             {CLASS_LABELS[c] ?? c}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 
   return (
     <section
       aria-label="Tax class"
-      className={`p-2.5 rounded-[2px] border text-[12px] space-y-2 ${
+      className={`p-2.5 rounded-sm border text-xs space-y-2 ${
         guessed
-          ? "border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)]"
-          : "border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+          ? "border-warning/50 bg-warning-soft"
+          : "border-rule bg-surface"
       }`}
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div className="font-semibold">Tax class</div>
-        <div className={guessed ? "font-semibold text-[var(--cv-warning)]" : "text-[var(--cv-ink-muted)]"}>
+        <div className="font-medium">Tax class</div>
+        <div className={guessed ? "font-medium text-warning" : "text-ink-muted"}>
           {info.effective_sources.before_fy2025_26 === info.effective_sources.from_fy2025_26
             ? SOURCE_LABELS[info.effective_sources.before_fy2025_26] ??
               info.effective_sources.before_fy2025_26
@@ -202,7 +204,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
         </div>
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
-        <dt className="text-[var(--cv-ink-muted)]">Sold before 1 Apr 2025</dt>
+        <dt className="text-ink-muted">Sold before 1 Apr 2025</dt>
         <dd className="inline-flex items-center gap-1">
           {CLASS_LABELS[info.effective.before_fy2025_26] ?? info.effective.before_fy2025_26}
           <InfoTip
@@ -210,7 +212,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
             explanation={CLASS_HELP[info.effective.before_fy2025_26]}
           />
         </dd>
-        <dt className="text-[var(--cv-ink-muted)]">Sold from 1 Apr 2025</dt>
+        <dt className="text-ink-muted">Sold from 1 Apr 2025</dt>
         <dd className="inline-flex items-center gap-1">
           {CLASS_LABELS[info.effective.from_fy2025_26] ?? info.effective.from_fy2025_26}
           <InfoTip
@@ -219,7 +221,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
           />
         </dd>
       </dl>
-      <p className="text-[var(--cv-ink-muted)] leading-snug">
+      <p className="max-w-prose text-ink-muted leading-snug">
         The rules split at 1 Apr 2025: before then a fund was &quot;specified&quot; if not more than 35%
         was in domestic equity shares; from then on only a fund with more than 65% in debt and
         money-market instruments is specified.
@@ -230,7 +232,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
           {CLASS_LABELS[info.automatic.before_fy2025_26]} / {CLASS_LABELS[info.automatic.from_fy2025_26]}).
         </p>
       )}
-      <p className="text-[var(--cv-ink-muted)] leading-snug">
+      <p className="max-w-prose text-ink-muted leading-snug">
         {info.user_override ? `Automatic class reason: ${info.automatic_note}` : info.automatic_note}
       </p>
 
@@ -238,7 +240,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
         <summary
           ref={summaryRef}
           tabIndex={0}
-          className="cursor-pointer font-semibold text-[var(--cv-accent)] py-1.5 min-h-[32px] inline-flex items-center"
+          className="cursor-pointer font-medium text-accent py-1.5 min-h-[32px] inline-flex items-center"
         >
           {info.user_override ? "Change your choice" : "Set the class yourself"}
         </summary>
@@ -250,7 +252,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
           {preview && (
             <div role="status" className="space-y-1.5">
               {preview.sales.length === 0 ? (
-                <p className="text-[var(--cv-ink-muted)]">
+                <p className="max-w-prose text-ink-muted">
                   {previewMode === "back"
                     ? "No sale changes going back to automatic"
                     : "No sale of this fund changes"}
@@ -258,7 +260,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
                 </p>
               ) : (
                 <>
-                  <p className="font-semibold">
+                  <p className="font-medium">
                     {previewMode === "back"
                       ? preview.sales.length === 1
                         ? "Going back to automatic: 1 sale changes:"
@@ -279,11 +281,11 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
                       </li>
                     ))}
                   </ul>
-                  <ul className="space-y-0.5 text-[11.5px] text-[var(--cv-ink-muted)]">
+                  <ul className="space-y-0.5 text-xs text-ink-muted">
                     {preview.sales.map((s) => (
                       <li key={`${s.sell_event_id}-${s.lot_id}`}>
                         {!selectedPan && panLabel(s.pan_id) ? `${panLabel(s.pan_id)} · ` : ""}
-                        <span className="font-mono-code">{s.sell_date}</span> · gain{" "}
+                        <span className="font-mono">{s.sell_date}</span> · gain{" "}
                         <Money value={s.gain} privacy={privacy} decimals={2} />
                         {s.after_gain !== s.gain && (
                           <>
@@ -298,13 +300,13 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
                       </li>
                     ))}
                   </ul>
-                  <p className="text-[11px] text-[var(--cv-ink-muted)]">
+                  <p className="max-w-prose text-2xs text-ink-muted">
                     The estimate leaves out slab-rate gains (your slab is not known) and is not tax advice.
                   </p>
                 </>
               )}
               {preview.other_changed_sales > 0 && (
-                <p className="text-[11.5px] font-semibold text-[var(--cv-warning)]">
+                <p className="text-xs font-medium text-warning">
                   Saving also changes{" "}
                   {preview.other_changed_sales === 1
                     ? "1 sale"
@@ -315,23 +317,23 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="px-3 py-2 min-h-[36px] rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-50" disabled={busy || !draft} onClick={() => void save()}>
+            <Button variant="primary" size="sm" disabled={busy || !draft} onClick={() => void save()}>
               Save my choice
-            </button>
+            </Button>
             {info.user_override && (
-              <button
-                type="button"
-                className="px-3 py-2 min-h-[36px] rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold disabled:opacity-50"
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={busy}
                 onClick={() => void backToAutomatic()}
               >
                 Back to automatic
-              </button>
+              </Button>
             )}
             {info.user_override && (
-              <button
-                type="button"
-                className="px-3 py-2 min-h-[36px] rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold disabled:opacity-50"
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={busy}
                 onClick={() => {
                   setDraft(null);
@@ -339,13 +341,13 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
                 }}
               >
                 Preview going back
-              </button>
+              </Button>
             )}
           </div>
         </div>
       </details>
       {err && (
-        <div role="alert" className="text-[var(--cv-loss)]">
+        <div role="alert" className="text-loss">
           {err}
         </div>
       )}

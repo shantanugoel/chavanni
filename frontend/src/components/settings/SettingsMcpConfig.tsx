@@ -1,5 +1,6 @@
-import { Check, Copy } from "lucide-react";
 import React from "react";
+import { Button } from "../ui/Button";
+import { CheckIcon, CopyIcon } from "../ui/icons";
 
 export const SettingsMcpConfig: React.FC<{
   httpConfigSnippet: string;
@@ -10,56 +11,66 @@ export const SettingsMcpConfig: React.FC<{
 }> = ({ httpConfigSnippet, stdioConfigSnippet, copiedKey, copyFailedKey, copyText }) => (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="cv-card overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)] flex items-center justify-between">
-                <h3 className="text-[13px] font-semibold">
+              <div className="px-4 py-2.5 border-b border-rule bg-surface flex items-center justify-between gap-3">
+                <h3 className="text-sm font-medium">
                   Remote Client Config (Streamable HTTP)
                 </h3>
-                <button
-                  type="button"
+                <Button
                   onClick={() => copyText("http_cfg", httpConfigSnippet)}
-                  className="inline-flex items-center gap-1 text-[12px] px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)]"
+                  variant="secondary"
+                  size="sm"
                 >
                   {copiedKey === "http_cfg" ? (
-                    <Check className="w-3 h-3 text-[var(--cv-gain)]" aria-hidden="true" />
+                    <CheckIcon className="w-3 h-3 text-gain" aria-hidden="true" />
                   ) : (
-                    <Copy className="w-3 h-3" aria-hidden="true" />
+                    <CopyIcon className="w-3 h-3" aria-hidden="true" />
                   )}
                   <span>{copiedKey === "http_cfg" ? "Copied" : "Copy"}</span>
-                </button>
+                </Button>
               </div>
               {copyFailedKey === "http_cfg" && (
-                <p role="status" className="px-4 pt-2 text-[11px] text-[var(--cv-warning)]">
+                <p role="status" className="px-4 pt-2 text-2xs text-warning">
                   Couldn&apos;t copy automatically — select the text and copy it by hand.
                 </p>
               )}
-              <pre className="p-4 font-mono-code text-[11.5px] overflow-x-auto" tabIndex={0}>
-                {httpConfigSnippet}
+              <pre
+                className="p-4 font-mono text-xs overflow-x-auto"
+                tabIndex={0}
+                role="region"
+                aria-label="Remote client config"
+              >
+                <code>{httpConfigSnippet}</code>
               </pre>
             </div>
 
             <div className="cv-card overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)] flex items-center justify-between">
-                <h3 className="text-[13px] font-semibold">Local Client Config (stdio)</h3>
-                <button
-                  type="button"
+              <div className="px-4 py-2.5 border-b border-rule bg-surface flex items-center justify-between gap-3">
+                <h3 className="text-sm font-medium">Local Client Config (stdio)</h3>
+                <Button
                   onClick={() => copyText("stdio_cfg", stdioConfigSnippet)}
-                  className="inline-flex items-center gap-1 text-[12px] px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)]"
+                  variant="secondary"
+                  size="sm"
                 >
                   {copiedKey === "stdio_cfg" ? (
-                    <Check className="w-3 h-3 text-[var(--cv-gain)]" aria-hidden="true" />
+                    <CheckIcon className="w-3 h-3 text-gain" aria-hidden="true" />
                   ) : (
-                    <Copy className="w-3 h-3" aria-hidden="true" />
+                    <CopyIcon className="w-3 h-3" aria-hidden="true" />
                   )}
                   <span>{copiedKey === "stdio_cfg" ? "Copied" : "Copy"}</span>
-                </button>
+                </Button>
               </div>
               {copyFailedKey === "stdio_cfg" && (
-                <p role="status" className="px-4 pt-2 text-[11px] text-[var(--cv-warning)]">
+                <p role="status" className="px-4 pt-2 text-2xs text-warning">
                   Couldn&apos;t copy automatically — select the text and copy it by hand.
                 </p>
               )}
-              <pre className="p-4 font-mono-code text-[11.5px] overflow-x-auto" tabIndex={0}>
-                {stdioConfigSnippet}
+              <pre
+                className="p-4 font-mono text-xs overflow-x-auto"
+                tabIndex={0}
+                role="region"
+                aria-label="Local client config"
+              >
+                <code>{stdioConfigSnippet}</code>
               </pre>
             </div>
           </div>

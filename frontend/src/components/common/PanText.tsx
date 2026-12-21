@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
 import { maskPan } from "../../lib/pan";
+import { IconButton } from "../ui/IconButton";
+import { EyeIcon, EyeOffIcon } from "../ui/icons";
 
 export interface PanTextProps {
   pan: string | null | undefined;
@@ -25,25 +26,25 @@ export const PanText: React.FC<PanTextProps> = ({ pan, privacy, className, empty
   if (!pan) return <span className={className}>{empty}</span>;
 
   const shown = revealed && !privacy;
+  // The last four are already on screen, and tell one PAN's button from another's.
+  const toggleLabel = `${shown ? "Hide" : "Reveal"} PAN ending ${pan.slice(-4)}`;
   return (
     <span className={`inline-flex items-center gap-1 ${className || ""}`}>
-      <span className="font-mono-code" aria-label={shown ? `PAN ${pan}` : "PAN hidden"}>
+      <span className="font-mono" role="img" aria-label={shown ? `PAN ${pan}` : "PAN hidden"}>
         {shown ? pan : maskPan(pan)}
       </span>
       {!privacy && (
-        <button
-          type="button"
+        <IconButton
           onClick={(e) => {
             e.stopPropagation();
             setRevealed((v) => !v);
           }}
-          className="inline-flex items-center justify-center w-5 h-5 rounded-[2px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)] cursor-pointer"
-          aria-label={shown ? "Hide PAN" : "Reveal PAN"}
+          aria-label={toggleLabel}
           aria-pressed={shown}
-          title={shown ? "Hide PAN" : "Reveal PAN"}
+          title={toggleLabel}
         >
-          {shown ? <EyeOff size={12} aria-hidden /> : <Eye size={12} aria-hidden />}
-        </button>
+          {shown ? <EyeOffIcon className="size-3" /> : <EyeIcon className="size-3" />}
+        </IconButton>
       )}
     </span>
   );

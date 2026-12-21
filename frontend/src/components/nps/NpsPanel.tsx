@@ -1,4 +1,3 @@
-import { ChevronDown, ChevronUp } from "lucide-react";
 import React, { useCallback, useEffect, useState } from "react";
 import { apiJson } from "../../lib/api";
 import { NpsAccountForm } from "./NpsAccountForm";
@@ -8,6 +7,10 @@ import { NpsNavForm } from "./NpsNavForm";
 import { NpsSchemeChangeForm } from "./NpsSchemeChangeForm";
 import { NpsSummary } from "./NpsSummary";
 import type { MetaResponse, NpsSummaryResponse } from "./npsShared";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { ChevronDownIcon, ChevronUpIcon } from "../ui/icons";
 
 export interface NpsPanelProps {
   privacy: boolean;
@@ -99,22 +102,22 @@ const NpsPanel: React.FC<NpsPanelProps> = ({ privacy, selectedPan, onChanged }) 
     <section className="cv-card p-3.5 sm:p-4 space-y-3" aria-label="NPS holdings">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <h2 className="text-[14px] font-semibold flex items-center gap-2">
+          <h2 className="text-base font-medium flex items-center gap-2">
             NPS (National Pension System)
-            <span className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] text-[10px] font-semibold text-[var(--cv-ink-muted)]">
+            <Badge>
               {holdings.length} scheme{holdings.length === 1 ? "" : "s"}
-            </span>
+            </Badge>
           </h2>
         </div>
-        <button
-          type="button"
+        <Button
           onClick={() => setOpen((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold hover:border-[var(--cv-accent)]"
+          variant="secondary"
+          size="sm"
           aria-expanded={open}
         >
-          {open ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          {open ? <ChevronUpIcon className="w-3.5 h-3.5" /> : <ChevronDownIcon className="w-3.5 h-3.5" />}
           <span>Add or manage NPS</span>
-        </button>
+        </Button>
       </div>
 
       <NpsSummary
@@ -129,41 +132,29 @@ const NpsPanel: React.FC<NpsPanelProps> = ({ privacy, selectedPan, onChanged }) 
       />
 
       {open && (
-        <div className="space-y-3 border-t border-[var(--cv-rule)] pt-3">
-          <div className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 text-[12px] w-fit">
-            {(
-              [
-                ["account", "Add account"],
-                ["contribution", "Contribution"],
-                ["change", "Scheme change"],
-                ["charge", "Charge"],
-                ["nav", "Enter NAV"],
-              ] as const
-            ).map(([id, text]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setFormTab(id)}
-                className={`px-2.5 py-1 rounded-[2px] ${
-                  formTab === id
-                    ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                    : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                }`}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
+        <div className="space-y-3 border-t border-rule pt-3">
+          <SegmentedControl
+            ariaLabel="NPS entry type"
+            value={formTab}
+            onChange={setFormTab}
+            options={[
+              { value: "account", label: "Add account" },
+              { value: "contribution", label: "Contribution" },
+              { value: "change", label: "Scheme change" },
+              { value: "charge", label: "Charge" },
+              { value: "nav", label: "Enter NAV" },
+            ]}
+          />
           {error && (
             <div
               role="alert"
-              className="p-2 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]"
+              className="p-2 rounded-sm border border-error bg-error-soft text-error text-xs"
             >
               {error}
             </div>
           )}
           {notice && (
-            <div className="p-2 rounded-[2px] border border-[var(--cv-gain)]/50 bg-[var(--cv-gain-soft)] text-[12px]">
+            <div className="p-2 rounded-sm border border-gain/50 bg-gain-soft text-xs">
               {notice}
             </div>
           )}

@@ -56,6 +56,11 @@ function hasSaveKeyBody(init?: RequestInit): boolean {
   }
 }
 
+// Dev only: the worst-case data switch (src/dev). Vite drops this branch from production builds.
+const devTransform: Promise<(<B>(body: B) => B) | null> = import.meta.env.DEV
+  ? import("../dev/worstCase").then((m) => (m.devDataMode() === "worst" ? m.worstCase : null))
+  : Promise.resolve(null);
+
 export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (url.startsWith("/api/") && !headers.has("X-Chavanni-Data-Mode")) {
@@ -96,5 +101,10 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(res.status, msg, detail, body);
   }
-  return (await res.json()) as T;
+  const body = (await res.json()) as T;
+  if (import.meta.env.DEV) {
+    const transform = await devTransform;
+    if (transform) return transform(body);
+  }
+  return body;
 }

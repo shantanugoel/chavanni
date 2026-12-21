@@ -190,7 +190,7 @@ describe("HoldingsPage positions", () => {
     const sort = screen.getByLabelText("Sort holdings by");
     fireEvent.change(sort, { target: { value: "market_value:asc" } });
     const names = Array.from(cards.querySelectorAll("article")).map((el) =>
-      el.querySelector(".font-semibold")?.textContent
+      el.querySelector('[data-testid="holding-name"]')?.textContent
     );
     expect(names).toEqual(["Loser Ltd", "SBI NPS Scheme E Tier I", "Winner Ltd"]);
     const firstRow = container.querySelector("table.cv-ledger-table tbody tr");

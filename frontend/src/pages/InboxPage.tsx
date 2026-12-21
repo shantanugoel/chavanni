@@ -5,6 +5,7 @@ import { InboxStaleBanner } from "../components/inbox/InboxStaleBanner";
 import { InboxUploadTab } from "../components/inbox/InboxUploadTab";
 import { useInboxImport } from "../hooks/useInboxImport";
 import type { InboxPageProps, InboxSubTab } from "../lib/inbox";
+import { SegmentedControl } from "../components/ui/SegmentedControl";
 
 export type { InboxSubTab } from "../lib/inbox";
 
@@ -39,32 +40,21 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[20px] font-semibold tracking-tight">Imports</h1>
-        <div className="flex items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
-          {(
-            [
-              ["upload", "Import statement"],
-              ["history", `Import history (${imports.length})`],
-              ["jobs", "Auto-sync & backups"],
-            ] as const
-          ).map(([id, lbl]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                s.setError(null);
-                setSubTab(id);
-              }}
-              className={`px-3 py-1 rounded-[2px] text-[13px] transition-colors ${
-                subTab === id
-                  ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                  : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-              }`}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
+        <h1 className="text-2xl font-semibold">Imports</h1>
+        <SegmentedControl
+          ariaLabel="Imports view"
+          size="md"
+          value={subTab}
+          onChange={(next) => {
+            s.setError(null);
+            setSubTab(next);
+          }}
+          options={[
+            { value: "upload", label: "Import statement" },
+            { value: "history", label: `Import history (${imports.length})` },
+            { value: "jobs", label: "Auto-sync & backups" },
+          ]}
+        />
       </div>
 
       <InboxStaleBanner

@@ -1,3 +1,5 @@
+import type { BadgeTone } from "../components/ui/Badge";
+import { croreText } from "./indianNumber";
 const EVIDENCE_TEXT: Record<string, string> = {
   verified: "Verified",
   supported: "Based on secondary sources",
@@ -46,17 +48,11 @@ export function rowEvidence(evidence?: string | null, status?: string | null): s
   return "unverified";
 }
 
-export function evidencePillClass(evidence: string | null | undefined, unsupported?: boolean): string {
-  if (unsupported) {
-    return "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
+export function evidenceTone(evidence: string | null | undefined, unsupported?: boolean): BadgeTone {
+  if (unsupported || !evidence || evidence === "unverified" || evidence === "supported") {
+    return "warning";
   }
-  if (!evidence || evidence === "unverified") {
-    return "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
-  }
-  if (evidence === "supported") {
-    return "border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)]";
-  }
-  return "border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]";
+  return "neutral";
 }
 
 export function evidenceLabel(evidence: string | null | undefined, unsupported?: boolean): string {
@@ -89,7 +85,7 @@ export function lowerOrUpper(upperLimit?: boolean): string {
 export function fmtCompactInrAxis(val: number, privacy: boolean): string {
   if (privacy) return "₹••••";
   const abs = Math.abs(val);
-  if (abs >= 1e7) return `₹${(abs / 1e7).toFixed(1)}Cr`;
+  if (abs >= 1e7) return `₹${croreText(abs, 1)}Cr`;
   if (abs >= 1e5) return `₹${(abs / 1e5).toFixed(1)}L`;
   if (abs >= 1e3) return `₹${(abs / 1e3).toFixed(0)}K`;
   return `₹${abs.toFixed(0)}`;

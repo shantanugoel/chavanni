@@ -1,4 +1,3 @@
-import { RotateCcw } from "lucide-react";
 import React, { useState } from "react";
 import { formatIst } from "../../lib/istDate";
 import { ApiError } from "../../lib/api";
@@ -7,6 +6,11 @@ import type { InboxImportState } from "../../hooks/useInboxImport";
 import { InboxErrorBanner } from "./InboxErrorBanner";
 import { sourceKindLabel } from "../../lib/sourceLabels";
 import { maskPanText } from "../../lib/pan";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Field";
+import { UndoIcon } from "../ui/icons";
+import { ScrollArea } from "../ui/ScrollArea";
 
 function isPasswordRequired(err: unknown): boolean {
   return (
@@ -60,20 +64,20 @@ export const InboxHistoryTab: React.FC<{
       {undoResult && (
         <div
           role="status"
-          className="p-3 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[13px] space-y-2"
+          className="p-3 rounded-md border border-warning bg-warning-soft text-sm space-y-2"
         >
-          <p className="font-semibold">
+          <p className="font-medium">
             The import was undone: {undoResult.reversed_events} event
             {undoResult.reversed_events === 1 ? "" : "s"} reversed, {undoResult.restored_events} event
             {undoResult.restored_events === 1 ? "" : "s"} restored.
           </p>
-          <p className="text-[var(--cv-ink-muted)]">
+          <p className="max-w-prose text-ink-muted">
             Undo reverses only the import's ledger rows. People, accounts and instruments created
             by the import stay.
           </p>
           {undoResult.decisions.length > 0 ? (
             <>
-              <p className="font-semibold">
+              <p className="font-medium">
                 {undoResult.decisions.length === 1
                   ? "One thing was decided for you, because nobody was asked about it:"
                   : `${undoResult.decisions.length} things were decided for you, because nobody was asked about them:`}
@@ -82,30 +86,30 @@ export const InboxHistoryTab: React.FC<{
                 {undoResult.decisions.map((d, i) => (
                   <li key={`${d.import_file_id}-${i}`} className="break-words">
                     <span>{maskPanText(d.what_was_done)}</span>{" "}
-                    <span className="text-[var(--cv-ink-muted)]">{maskPanText(d.if_wrong)}</span>
+                    <span className="text-ink-muted">{maskPanText(d.if_wrong)}</span>
                   </li>
                 ))}
               </ul>
             </>
           ) : (
-            <p className="text-[var(--cv-ink-muted)]">No other decisions were needed.</p>
+            <p className="max-w-prose text-ink-muted">No other decisions were needed.</p>
           )}
-          <button
-            type="button"
+          <Button
             onClick={() => setUndoResult(null)}
-            className="px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[12px]"
+            variant="secondary"
+            size="xs"
           >
             Dismiss
-          </button>
+          </Button>
         </div>
       )}
       {imports.length === 0 ? (
-        <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+        <div className="cv-card p-5 text-center text-sm text-ink-muted leading-relaxed">
           No statements imported yet. Import a CAS PDF or broker tradebook above and it will be
           listed here with what it added and an option to reverse it.
         </div>
       ) : (
-        <div className="cv-card overflow-x-auto" tabIndex={0}>
+        <ScrollArea label="Import history" frame="card">
           <table className="cv-ledger-table">
             <thead>
               <tr>
@@ -121,32 +125,29 @@ export const InboxHistoryTab: React.FC<{
             <tbody>
               {imports.map((imp) => (
                 <tr key={imp.id}>
-                  <td className="font-mono-code">#{imp.id}</td>
-                  <td className="font-semibold">{maskPanText(imp.filename)}</td>
+                  <td className="font-mono">#{imp.id}</td>
+                  <td className="font-medium">{maskPanText(imp.filename)}</td>
                   <td>{sourceKindLabel(imp.source_kind)}</td>
-                  <td className="font-mono-code text-[12px]">
+                  <td className="font-mono text-xs">
                     {formatIst(imp.imported_at)}
                   </td>
                   <td className="num">{imp.event_count}</td>
                   <td>
-                    <span
-                      className={`px-1.5 py-0.5 text-[11px] rounded-[2px] border font-semibold ${
-                        imp.status === "committed"
-                          ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
-                          : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
-                      }`}
+                    <Badge
+                      tone={imp.status === "committed"
+                          ? "positive"
+                          : "neutral"}
                     >
                       {imp.status}
-                    </span>
+                    </Badge>
                   </td>
                   <td>
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {imp.status === "committed" &&
                           (confirmReverseId === imp.id ? (
-                            <span className="inline-flex items-center gap-1.5 text-[11px]">
-                              <button
-                                type="button"
+                            <span className="inline-flex items-center gap-1.5 text-2xs">
+                              <Button
                                 onClick={async () => {
                                   setError(null);
                                   setUndoResult(null);
@@ -160,66 +161,69 @@ export const InboxHistoryTab: React.FC<{
                                     setConfirmReverseId(null);
                                   }
                                 }}
-                                className="px-2 py-0.5 rounded-[2px] bg-[var(--cv-loss)] text-[var(--cv-loss-ink)] font-semibold"
+                                variant="danger"
+                                size="xs"
                               >
                                 Reverse import
-                              </button>
-                              <button
-                                type="button"
+                              </Button>
+                              <Button
                                 onClick={() => setConfirmReverseId(null)}
-                                className="px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)]"
+                                variant="secondary"
+                                size="xs"
                               >
                                 Cancel
-                              </button>
+                              </Button>
                             </span>
                           ) : (
-                            <button
-                              type="button"
+                            <Button
                               onClick={() => setConfirmReverseId(imp.id)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[12px] hover:border-[var(--cv-loss)] hover:text-[var(--cv-loss)]"
+                              variant="secondary"
+                              size="xs"
                             >
-                              <RotateCcw className="w-3 h-3" />
+                              <UndoIcon className="w-3 h-3" />
                               <span>Reverse</span>
-                            </button>
+                            </Button>
                           ))}
-                        <button
-                          type="button"
+                        <Button
                           disabled={rereadBusy}
                           onClick={() => void doReread(imp.id)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[12px] hover:border-[var(--cv-accent)] hover:text-[var(--cv-accent)] disabled:opacity-50"
+                          variant="secondary"
+                          size="xs"
                         >
                           Read this file again
-                        </button>
+                        </Button>
                       </div>
                       {rereadPromptId === imp.id && (
-                        <div className="p-2 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[11px] space-y-1">
+                        <div className="p-2 rounded-sm border border-warning bg-warning-soft text-2xs space-y-1">
                           <div>This PDF is locked. Enter its password to read it again.</div>
                           <div className="flex items-center gap-1.5">
-                            <input
+                            <Input
                               type="password"
+                  autoComplete="off"
                               aria-label={`PDF password for ${maskPanText(imp.filename)}`}
                               value={rereadPassword}
                               onChange={(e) => setRereadPassword(e.target.value)}
-                              className="w-36 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+                              fieldSize="xs"
+                              className="w-36"
                             />
-                            <button
-                              type="button"
+                            <Button
                               disabled={rereadBusy}
                               onClick={() => void doReread(imp.id, rereadPassword)}
-                              className="px-2 py-0.5 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
+                              variant="primary"
+                              size="xs"
                             >
                               Read with password
-                            </button>
-                            <button
-                              type="button"
+                            </Button>
+                            <Button
                               onClick={() => {
                                 setRereadPromptId(null);
                                 setRereadPassword("");
                               }}
-                              className="px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)]"
+                              variant="secondary"
+                              size="xs"
                             >
                               Cancel
-                            </button>
+                            </Button>
                           </div>
                         </div>
                       )}
@@ -229,7 +233,7 @@ export const InboxHistoryTab: React.FC<{
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollArea>
       )}
     </div>
   );

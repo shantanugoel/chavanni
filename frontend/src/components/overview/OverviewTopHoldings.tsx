@@ -5,6 +5,10 @@ import { Money } from "../money/Money";
 import type { OverviewNavigate } from "../../lib/overview";
 import { fmtCompactInr } from "../../lib/overview";
 import { buildMonthlyCashflowOption } from "../../lib/overviewCharts";
+import { Button } from "../ui/Button";
+import { CardHeader } from "../ui/CardHeader";
+import { Meter } from "../ui/Meter";
+import { ScrollArea } from "../ui/ScrollArea";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -33,36 +37,28 @@ export const OverviewTopHoldings: React.FC<{
   return (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <section className="cv-card p-4 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <div>
-                  <h3 className="text-[13px] font-semibold tracking-tight">
-                    Top Holdings by Weight
-                  </h3>
-                  <p className="text-[11px] text-[var(--cv-ink-muted)]">
-                    Click any row to inspect lots &amp; transactions
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onNavigate("holdings")}
-                    className="text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
-                  >
-                    All →
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={topHoldingsShowTable}
-                    onClick={() => setTopHoldingsShowTable((v) => !v)}
-                    className="text-[11px] font-semibold px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                  >
-                    {topHoldingsShowTable ? "Bars" : "Table"}
-                  </button>
-                </div>
-              </div>
+              <CardHeader
+                className="mb-3"
+                title="Top Holdings by Weight"
+                description="Click any row to inspect lots & transactions"
+                actions={
+                  <>
+                    <Button variant="link" onClick={() => onNavigate("holdings")}>
+                      All →
+                    </Button>
+                    <Button
+                      aria-pressed={topHoldingsShowTable}
+                      onClick={() => setTopHoldingsShowTable((v) => !v)}
+                    >
+                      {topHoldingsShowTable ? "Bars" : "Table"}
+                    </Button>
+                  </>
+                }
+              />
+
 
               {topHoldingsShowTable ? (
-                <div className="overflow-auto max-h-[240px] border border-[var(--cv-rule)] rounded-[2px]" tabIndex={0}>
+                <ScrollArea label="Top holdings table" className="max-h-[240px]">
                   <table className="cv-ledger-table cv-ledger-table-compact">
                     <thead>
                       <tr>
@@ -81,10 +77,10 @@ export const OverviewTopHoldings: React.FC<{
                           }
                           className="cursor-pointer"
                         >
-                          <td className="font-semibold max-w-[180px]">
-                            <div className="truncate">{h.name}</div>
+                          <td className="font-medium max-w-[180px]">
+                            <div className="truncate" title={h.name}>{h.name}</div>
                             {h.pending_bonus_note && (
-                              <div className="text-[10px] font-normal text-[var(--cv-warning)] whitespace-normal leading-snug">
+                              <div className="text-xs font-normal text-warning whitespace-normal leading-snug">
                                 {h.pending_bonus_note}
                               </div>
                             )}
@@ -100,9 +96,9 @@ export const OverviewTopHoldings: React.FC<{
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </ScrollArea>
               ) : (
-                <div className="space-y-2">
+                <div className="space-y-0.5">
                   {topHoldings.map((h) => {
                     const barPct = Math.min(
                       100,
@@ -115,35 +111,32 @@ export const OverviewTopHoldings: React.FC<{
                         key={h.instrument_id}
                         type="button"
                         onClick={() => onNavigate("holdings", { instrumentId: h.instrument_id })}
-                        className="w-full text-left p-1.5 -mx-1.5 rounded-[2px] hover:bg-[var(--cv-surface-sunken)] transition-colors space-y-1"
+                        className="-mx-2 w-[calc(100%+16px)] space-y-1.5 rounded-sm p-2 text-left transition-colors duration-fast hover:bg-hover active:bg-selected"
                       >
-                        <div className="flex items-center justify-between gap-2 text-[12px]">
-                          <span className="font-semibold truncate text-[var(--cv-ink)]">
+                        <div className="flex items-center justify-between gap-2 text-sm">
+                          <span className="truncate font-medium text-ink" title={h.name}>
                             {h.name}
                           </span>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                            <span className="text-2xs text-ink-muted">
                               <Money value={h.market_value} privacy={privacy} compact />
                             </span>
-                            <span className="font-semibold w-11 text-right">{h.weight_pct}%</span>
+                            <span className="font-medium w-11 text-right">{h.weight_pct}%</span>
                           </div>
                         </div>
                         {h.pending_bonus_note && (
-                          <div className="text-[10px] text-[var(--cv-warning)] leading-snug">
+                          <div className="text-xs text-warning leading-snug">
                             {h.pending_bonus_note}
                           </div>
                         )}
                         <div className="flex items-center gap-2">
-                          <div className="flex-1 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
-                            <div
-                              className="h-full rounded-full bg-[var(--cv-accent)]"
-                              style={{ width: `${barPct}%` }}
-                            />
+                          <div className="flex-1">
+                            <Meter percent={barPct} />
                           </div>
                           {gainNum !== null && (
                             <span
-                              className={`text-[10px] font-semibold w-12 text-right ${
-                                gainNum >= 0 ? "text-[var(--cv-gain)]" : "text-[var(--cv-loss)]"
+                              className={`text-2xs font-medium w-12 text-right ${
+                                gainNum >= 0 ? "text-gain" : "text-loss"
                               }`}
                             >
                               {gainNum >= 0 ? "+" : "−"}
@@ -178,7 +171,7 @@ export const OverviewTopHoldings: React.FC<{
               {unclearMonths.length > 0 && (
                 <p
                   role="note"
-                  className="mt-1.5 text-[11px] text-[var(--cv-warning)] leading-snug"
+                  className="mt-1.5 text-xs text-warning leading-snug"
                 >
                   Unclear transfers in {unclearMonths.map((m) => m.label).join(", ")}{" "}
                   could not be matched between family members; their amounts are left out of

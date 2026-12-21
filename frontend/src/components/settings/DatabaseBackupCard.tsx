@@ -1,7 +1,9 @@
-import { Check, Copy, RefreshCw, RotateCcw } from "lucide-react";
 import React, { useState } from "react";
 import type { components } from "../../api/schema";
 import { formatIst } from "../../lib/istDate";
+import { Button } from "../ui/Button";
+import { CheckIcon, CopyIcon, RefreshIcon, UndoIcon } from "../ui/icons";
+import { ScrollArea } from "../ui/ScrollArea";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type BackupFileDto = components["schemas"]["BackupFileDto"];
@@ -48,11 +50,10 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
   };
 
   return (
-    <div className="cv-card p-5 space-y-3 text-[13px]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[15px] font-semibold">Database &amp; Backups</h2>
-        <button
-          type="button"
+    <div className="cv-card p-5 space-y-3 text-sm">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-md font-medium">Database &amp; Backups</h2>
+        <Button
           disabled={busy}
           onClick={async () => {
             setBusy(true);
@@ -67,16 +68,17 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
               setBusy(false);
             }
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50"
+          variant="secondary"
+          size="sm"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
+          <RefreshIcon className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
           <span>Run backup now</span>
-        </button>
+        </Button>
       </div>
-      <div className="space-y-1 text-[12px] text-[var(--cv-ink-muted)]">
+      <div className="space-y-1 text-xs text-ink-muted">
         <div>
           Database file:{" "}
-          <span className="font-mono-code text-[var(--cv-ink)] break-all">{summary?.db_path}</span>
+          <span className="font-mono text-ink break-all">{summary?.db_path}</span>
         </div>
         <div>
           Database version {summary?.schema_version} · Size:{" "}
@@ -84,16 +86,16 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
         </div>
       </div>
       {message && (
-        <div className="rounded-[2px] border border-[var(--cv-gain)]/45 bg-[var(--cv-gain-soft)] px-2.5 py-1.5 text-[12px] text-[var(--cv-gain)]">
+        <div className="rounded-sm border border-gain/45 bg-gain-soft px-2.5 py-1.5 text-xs text-gain">
           {message}
         </div>
       )}
       {error && (
-        <div className="rounded-[2px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-2.5 py-1.5 text-[12px] text-[var(--cv-error)] break-words">
+        <div className="rounded-sm border border-error/50 bg-error-soft px-2.5 py-1.5 text-xs text-error break-words">
           {error}
         </div>
       )}
-      <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto max-h-[260px]" tabIndex={0}>
+      <ScrollArea label="Database backups" className="max-h-[260px]">
         <table className="cv-ledger-table min-w-[300px]">
           <thead>
             <tr>
@@ -105,38 +107,38 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
           <tbody>
             {backups.length === 0 ? (
               <tr>
-                <td colSpan={3} className="text-center py-4 text-[var(--cv-ink-muted)]">
+                <td colSpan={3} className="text-center py-4 text-ink-muted">
                   No backups created yet. Click &ldquo;Run backup now&rdquo; above.
                 </td>
               </tr>
             ) : (
               backups.map((b) => (
                 <tr key={`${b.kind}-${b.path ?? b.name}`}>
-                  <td className="font-mono-code text-[11.5px] break-all">
+                  <td className="font-mono text-xs break-all">
                     <div>
                       <span>{b.name}</span>
                       {b.verified === false && (
-                        <span className="ml-1.5 text-[10.5px] font-sans font-semibold text-[var(--cv-warning)]">
+                        <span className="ml-1.5 text-2xs font-sans font-medium text-warning">
                           unverified
                         </span>
                       )}
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] font-sans text-[var(--cv-ink-muted)]">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs font-sans text-ink-muted">
                       <span className="whitespace-nowrap">{formatIst(b.modified_at)}</span>
                       {b.restore_command && (
-                        <button
-                          type="button"
+                        <Button
                           onClick={() => copyCommand(b.restore_command!)}
-                          className="inline-flex items-center gap-0.5 whitespace-nowrap text-[var(--cv-accent)] hover:underline"
+                          variant="link"
+                          size="sm"
                           title={b.restore_command}
                         >
                           {copiedPath === b.restore_command ? (
-                            <Check className="w-3 h-3" />
+                            <CheckIcon className="w-3 h-3" />
                           ) : (
-                            <Copy className="w-3 h-3" />
+                            <CopyIcon className="w-3 h-3" />
                           )}
                           <span>{copiedPath === b.restore_command ? "Copied" : "Copy restore command"}</span>
-                        </button>
+                        </Button>
                       )}
                     </div>
                   </td>
@@ -147,35 +149,35 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
             )}
           </tbody>
         </table>
-      </div>
-      <div className="space-y-1 text-[11.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+      </ScrollArea>
+      <div className="space-y-1 text-xs text-ink-muted leading-relaxed">
         <p>
           Restore any copy from a shell after stopping the app:{" "}
-          <span className="font-mono-code text-[var(--cv-ink)]">
+          <span className="font-mono text-ink">
             uv run chavanni restore &lt;file&gt;
           </span>
           . In Docker use{" "}
-          <span className="font-mono-code">
+          <span className="font-mono">
             docker compose run --rm web chavanni restore &lt;file&gt;
           </span>
           . Restore saves the current database (and, for a full restore, the old key, config and
           statements) as one pre-restore entry under{" "}
-          <span className="font-mono-code">backups/pre-restore/</span> first and refuses while the
+          <span className="font-mono">backups/pre-restore/</span> first and refuses while the
           app or a job is running. Copy a file&apos;s restore command from the table above.
         </p>
-        <p className="rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] px-2.5 py-2">
-          <span className="font-semibold text-[var(--cv-ink)]">What each copy leaves out: </span>
+        <p className="rounded-sm border border-rule bg-surface-sunken px-2.5 py-2">
+          <span className="font-medium text-ink">What each copy leaves out: </span>
           daily, monthly and second-folder copies are database copies only. They do not include
           the master key (so saved CAS passwords do not work from them),{" "}
-          <span className="font-mono-code">config.toml</span> or the raw statements under{" "}
-          <span className="font-mono-code break-all">{summary?.imports_path || "imports/"}</span>
+          <span className="font-mono">config.toml</span> or the raw statements under{" "}
+          <span className="font-mono break-all">{summary?.imports_path || "imports/"}</span>
           . Use the complete encrypted backup below to include those.
         </p>
         {[...kindsPresent]
           .filter((k) => KIND_NOTES[k])
           .map((k) => (
             <p key={k}>
-              <span className="font-semibold text-[var(--cv-ink)]">{KIND_LABELS[k]}: </span>
+              <span className="font-medium text-ink">{KIND_LABELS[k]}: </span>
               {KIND_NOTES[k]}
             </p>
           ))}
@@ -184,11 +186,11 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
           never pruned automatically, and pre-restore folders are listed as one entry that restores
           the database, master key, config and statements together.
         </p>
-        <div className="rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-2.5 space-y-1">
-          <div className="font-semibold text-[var(--cv-ink)]">Raw statements</div>
+        <div className="rounded-sm border border-rule bg-surface-sunken p-2.5 space-y-1">
+          <div className="font-medium text-ink">Raw statements</div>
           <p>
             Stored unencrypted (owner-only permissions) under{" "}
-            <span className="font-mono-code text-[var(--cv-ink)] break-all">
+            <span className="font-mono text-ink break-all">
               {summary?.imports_path || "imports/"}
             </span>
             : {summary?.raw_statements_count ?? 0} file
@@ -201,7 +203,7 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
           </p>
         </div>
         <div className="flex items-start gap-1.5">
-          <RotateCcw className="w-3 h-3 shrink-0 mt-0.5" />
+          <UndoIcon className="w-3 h-3 shrink-0 mt-0.5" />
           <span>
             An import made from a ledger export does not need its original statement file; undo
             history is kept inside the export archive.

@@ -1,4 +1,3 @@
-import { ChevronRight } from "lucide-react";
 import { EmptyState } from "../common/EmptyState";
 import { InfoTip } from "../common/InfoTip";
 import { LedgerTable } from "../common/LedgerTable";
@@ -10,6 +9,13 @@ import type { components } from "../../api/schema";
 import { holdingTotals } from "../../lib/holdingsTotals";
 import { unmatchedBadgeLabel, unmatchedSectionTitle, unmatchedUnitVerb } from "../../lib/unmatched";
 import { accountNameWithOwner } from "../../lib/pan";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { Select } from "../ui/Field";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { StatCard } from "../ui/StatCard";
+import { ChevronRightIcon } from "../ui/icons";
+import { ScrollArea } from "../ui/ScrollArea";
 
 type HoldingDto = components["schemas"]["HoldingDto"];
 type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
@@ -76,39 +82,41 @@ export const HoldingsPositionsTab: React.FC<{
           const unmatchedSales = h.unmatched_sales ?? [];
           return (
             <div className="min-w-[165px]">
-              <div className="font-semibold text-[var(--cv-ink)] flex items-center gap-1.5">
-                <span className="truncate max-w-[215px]">{h.name}</span>
+              <div className="font-medium text-ink flex items-center gap-1.5">
+                <span className="truncate max-w-[200px]" title={h.name}>{h.name}</span>
                 {h.nps_details?.locked && (
-                  <span className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)] shrink-0">
+                  <Badge className="shrink-0">
                     Locked
-                  </span>
+                  </Badge>
                 )}
                 {h.plan_type === "regular" && (
-                  <span className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] shrink-0">
+                  <Badge tone="warning" className="shrink-0">
                     Regular
-                  </span>
+                  </Badge>
                 )}
                 {unmatchedSales.length > 0 && (
-                  <span
+                  <Badge
                     title={unmatchedSales
                       .map(
                         (s) =>
                           `${s.units} units ${unmatchedUnitVerb([s])} on ${s.sell_date} (${accountName(s)}) — ${s.cause}`
                       )
                       .join("\n")}
-                    className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] shrink-0"
+                    tone="warning" className="shrink-0"
                   >
                     {unmatchedBadgeLabel(unmatchedSales)}
-                  </span>
+                  </Badge>
                 )}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 text-2xs text-ink-muted">
+                <span>
+                  <span className="font-mono">{h.isin || h.ticker || h.kind.toUpperCase()}</span>
+                  {h.sub_category ? ` · ${h.sub_category}` : ""}
+                </span>
                 <QualityBadge quality={h.quality} subject={h.name} compact />
               </div>
-              <div className="text-[11px] text-[var(--cv-ink-muted)] font-mono-code">
-                {h.isin || h.ticker || h.kind.toUpperCase()}
-                {h.sub_category ? ` · ${h.sub_category}` : ""}
-              </div>
               {h.pending_bonus_note && (
-                <div className="text-[10.5px] text-[var(--cv-warning)] leading-snug mt-0.5">
+                <div className="text-xs text-warning leading-snug mt-0.5">
                   {h.pending_bonus_note}
                 </div>
               )}
@@ -126,7 +134,7 @@ export const HoldingsPositionsTab: React.FC<{
         cell: ({ row }) => {
           if (totalValue === null || totalValue <= 0 || row.original.market_value === null) {
             return (
-              <span className="text-[var(--cv-ink-muted)]" title={row.original.market_value === null ? "Needs a price: share unavailable" : "The total value is ₹0"}>
+              <span className="text-ink-muted" title={row.original.market_value === null ? "Needs a price: share unavailable" : "The total value is ₹0"}>
                 —
               </span>
             );
@@ -134,13 +142,13 @@ export const HoldingsPositionsTab: React.FC<{
           const wt = (Number(row.original.market_value) / totalValue) * 100;
           return (
             <div className="inline-flex items-center justify-end gap-1.5">
-              <div className="w-6 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden hidden min-[1400px]:block">
+              <div className="w-8 h-1.5 rounded-full bg-track overflow-hidden hidden min-[1400px]:block">
                 <div
-                  className="h-full rounded-full bg-[var(--cv-accent)]"
+                  className="h-full rounded-full bg-brand"
                   style={{ width: `${Math.min(100, wt * 4)}%` }}
                 />
               </div>
-              <span className="text-[12px] font-medium w-10 text-right">{wt.toFixed(1)}%</span>
+              <span className="text-xs font-medium w-10 text-right">{wt.toFixed(1)}%</span>
             </div>
           );
         },
@@ -163,7 +171,7 @@ export const HoldingsPositionsTab: React.FC<{
         header: "Avg cost",
         cell: ({ row }) =>
           row.original.kind === "epf" || row.original.kind === "ppf" || row.original.avg_cost === null ? (
-            <span className="text-[var(--cv-ink-muted)]">—</span>
+            <span className="text-ink-muted">—</span>
           ) : (
             <Money value={row.original.avg_cost} privacy={privacy} decimals={2} />
           ),
@@ -174,12 +182,12 @@ export const HoldingsPositionsTab: React.FC<{
         header: "Price / NAV",
         cell: ({ row }) =>
           row.original.kind === "epf" || row.original.kind === "ppf" ? (
-            <span className="text-[var(--cv-ink-muted)]">—</span>
+            <span className="text-ink-muted">—</span>
           ) : (
             <div>
               <Money value={row.original.latest_price} privacy={privacy} decimals={2} />
               {row.original.price_date && (
-                <div className="text-[10px] text-[var(--cv-ink-muted)]">
+                <div className="text-2xs text-ink-muted">
                   {row.original.price_date}
                 </div>
               )}
@@ -197,7 +205,7 @@ export const HoldingsPositionsTab: React.FC<{
               <Money value={h.cost_basis} privacy={privacy} />
               {Number(h.bonus_stripping_adjustment ?? "0") > 0 && (
                 <span
-                  className="text-[10px] text-[var(--cv-ink-muted)]"
+                  className="text-2xs text-ink-muted"
                   title={h.bonus_stripping_note ?? "Bonus-stripping adjustment added to tax cost"}
                 >
                   +<Money value={h.bonus_stripping_adjustment} privacy={privacy} decimals={2} /> tax
@@ -213,7 +221,7 @@ export const HoldingsPositionsTab: React.FC<{
         accessorFn: (r) => (r.market_value !== null ? Number(r.market_value) : -1),
         header: "Market value",
         cell: ({ row }) => (
-          <span className="font-semibold">
+          <span className="font-medium">
             <Money value={row.original.market_value} privacy={privacy} />
           </span>
         ),
@@ -225,7 +233,7 @@ export const HoldingsPositionsTab: React.FC<{
         cell: ({ row }) =>
           row.original.cost_basis === null || row.original.market_value === null ? (
             <span
-              className="text-[var(--cv-ink-muted)]"
+              className="text-ink-muted"
               title={
                 row.original.market_value === null
                   ? "Needs a price: not guessed"
@@ -262,7 +270,7 @@ export const HoldingsPositionsTab: React.FC<{
               leftOutNote={row.original.xirr_note}
               compact
             />
-            <ChevronRight className="w-3.5 h-3.5 text-[var(--cv-ink-muted)]" />
+            <ChevronRightIcon className="w-3.5 h-3.5 text-ink-muted" />
           </div>
         ),
       },
@@ -283,93 +291,64 @@ export const HoldingsPositionsTab: React.FC<{
   return (
     <>
       {holdings.length > 0 && (
-        <div className="cv-card px-4 py-3 space-y-2 text-[13px]">
-          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-            <div className="min-w-[130px]">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-                Invested
-              </div>
-              <div className="text-[16px] font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
+        <div className="grid grid-cols-1 gap-3 min-[560px]:grid-cols-2 xl:grid-cols-4">
+          <StatCard
+            label="Invested"
+            value={
+              <span className="flex flex-wrap items-center gap-1.5">
                 <Money value={totalCost} privacy={privacy} />
                 {summary && (
-                  <QualityBadge
-                    quality={summary.invested_quality}
-                    subject="Holdings invested"
-                    compact
-                  />
+                  <QualityBadge quality={summary.invested_quality} subject="Holdings invested" compact />
                 )}
-              </div>
-            </div>
-            <div className="min-w-[130px]">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-                Current Value
-              </div>
-              <div className="text-[16px] font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
+              </span>
+            }
+          />
+          <StatCard
+            label="Current Value"
+            value={
+              <span className="flex flex-wrap items-center gap-1.5">
                 <Money value={totalValue} privacy={privacy} />
                 {summary && (
-                  <QualityBadge
-                    quality={summary.market_value_quality}
-                    subject="Holdings current value"
-                    compact
-                  />
+                  <QualityBadge quality={summary.market_value_quality} subject="Holdings current value" compact />
                 )}
-              </div>
-            </div>
-            <div className="min-w-[180px]">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-                Unrealized P&amp;L
-              </div>
-              <div className="text-[16px] font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
-                <Money value={totalGain} privacy={privacy} signed showArrow pct={totalGainPct} />
+              </span>
+            }
+          />
+          <StatCard
+            label={<span>Unrealized P&amp;L</span>}
+            value={
+              <span className="flex flex-wrap items-center gap-1.5">
+                <Money value={totalGain} privacy={privacy} signed showArrow pct={totalGainPct} wrapPct />
                 {summary && (
-                  <QualityBadge
-                    quality={summary.gain_quality}
-                    subject="Holdings unrealized P&L"
-                    compact
-                  />
+                  <QualityBadge quality={summary.gain_quality} subject="Holdings unrealized P&L" compact />
                 )}
-              </div>
-            </div>
-            <div className="min-w-[130px]">
-              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-                Positions
-              </div>
-              <div className="text-[16px] font-semibold mt-0.5">
+              </span>
+            }
+          />
+          <StatCard
+            label="Positions"
+            value={
+              <>
                 {holdings.length}{" "}
-                <span className="text-[12px] font-normal text-[var(--cv-ink-muted)]">
-                  · click row
-                </span>
-              </div>
-            </div>
-          </div>
-
+                <span className="text-xs font-normal text-ink-muted">· click row</span>
+              </>
+            }
+          />
         </div>
       )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex flex-wrap items-center border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-0.5 text-[12px] max-w-full">
-            {(
-              [
-                ["all", "All"],
-                ["profit", "In profit"],
-                ["loss", "In loss"],
-                ...(hasRegularPlans ? [["regular", "Regular plans"] as const] : []),
-              ] as Array<[PosFilter, string]>
-            ).map(([id, lbl]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => onPosFilter(id)}
-                className={`px-2.5 py-1 rounded-[2px] transition-colors ${
-                  posFilter === id
-                    ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                    : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                }`}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            ariaLabel="Filter holdings"
+            value={posFilter}
+            onChange={onPosFilter}
+            options={[
+              { value: "all", label: "All" },
+              { value: "profit", label: "In profit" },
+              { value: "loss", label: "In loss" },
+              ...(hasRegularPlans ? [{ value: "regular" as const, label: "Regular plans" }] : []),
+            ]}
+          />
         </div>
 
         <LedgerTable
@@ -455,9 +434,9 @@ export const HoldingsPositionsTab: React.FC<{
             return (
               <div className="space-y-2.5" data-testid="holdings-cards">
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--cv-ink-muted)]">
+                  <label className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
                     <span>Sort</span>
-                    <select
+                    <Select
                       aria-label="Sort holdings by"
                       value={sortKnown ? sortValue : ""}
                       onChange={(e) => {
@@ -469,56 +448,56 @@ export const HoldingsPositionsTab: React.FC<{
                         const [id, dir] = value.split(":");
                         table.setSorting([{ id, desc: dir === "desc" }]);
                       }}
-                      className="min-h-7 px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] text-[var(--cv-ink)]"
+                      fieldSize="sm"
                     >
                       {sortOptions.map(([value, label]) => (
                         <option key={value} value={value}>
                           {label}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </label>
-                  <span className="ml-auto text-[12px] text-[var(--cv-ink-muted)]">
+                  <span className="ml-auto text-xs text-ink-muted">
                     {rows.length} of {holdings.length} holdings
                   </span>
                 </div>
                 {rows.length > 0 && (
                   <div
-                    className="cv-card px-3.5 py-2.5 space-y-1.5 text-[12px]"
+                    className="cv-card px-3.5 py-2.5 space-y-1.5 text-xs"
                     data-testid="holdings-cards-total"
                   >
-                    <div className="font-semibold text-[var(--cv-ink)]">
+                    <div className="font-medium text-ink">
                       Total ({rows.length})
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-2.5">
                       <div className="min-w-0">
-                        <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                        <div className="text-2xs font-medium text-ink-muted">
                           Invested
                         </div>
-                        <div className="font-semibold break-words">
+                        <div className="font-medium break-words">
                           <Money value={totals.invested} privacy={privacy} />
                         </div>
                       </div>
                       <div className="min-w-0">
-                        <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                        <div className="text-2xs font-medium text-ink-muted">
                           Market value
                         </div>
-                        <div className="font-semibold break-words">
+                        <div className="font-medium break-words">
                           <Money value={totals.netWorth} privacy={privacy} />
                         </div>
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                      <div className="col-span-2 min-w-0">
+                        <div className="text-2xs font-medium text-ink-muted">
                           Unrealized P&amp;L
                         </div>
-                        <div className="font-semibold break-words">
+                        <div className="font-medium break-words">
                           <Money
                             value={totals.gain}
                             privacy={privacy}
                             signed
                             showArrow
                             pct={totals.gainPct}
-                            className="!whitespace-normal break-words"
+                            wrapPct
                           />
                         </div>
                       </div>
@@ -526,7 +505,7 @@ export const HoldingsPositionsTab: React.FC<{
                   </div>
                 )}
                 {rows.length === 0 ? (
-                  <div className="cv-card p-4 text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+                  <div className="cv-card p-4 text-sm text-ink-muted leading-relaxed">
                     {holdings.length === 0
                       ? "No holdings yet. Import a statement or add a transaction."
                       : "No holdings match this filter."}
@@ -540,35 +519,35 @@ export const HoldingsPositionsTab: React.FC<{
                         data-selected={selectedInstrumentId === h.instrument_id ? "true" : undefined}
                         onClick={() => onSelectInstrument(h.instrument_id)}
                         className={`cv-card p-3.5 space-y-2.5 cursor-pointer transition-colors ${
-                          selectedInstrumentId === h.instrument_id ? "border-[var(--cv-accent)]" : ""
+                          selectedInstrumentId === h.instrument_id ? "border-accent" : ""
                         }`}
                       >
                         <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
                           <div className="min-w-0 flex-1 basis-[12rem] space-y-0.5">
-                            <div className="font-semibold text-[13.5px] leading-snug text-[var(--cv-ink)] break-words">
+                            <div data-testid="holding-name" className="font-medium text-sm leading-snug text-ink break-words">
                               {h.name}
                             </div>
-                            <div className="text-[11px] text-[var(--cv-ink-muted)] font-mono-code break-all">
+                            <div className="text-2xs text-ink-muted font-mono break-all">
                               {h.isin || h.ticker || h.kind.toUpperCase()}
                               {h.sub_category ? ` · ${h.sub_category}` : ""}
                             </div>
                           </div>
                           <div className="flex max-w-full min-w-0 flex-wrap items-center justify-end gap-1">
                             {h.nps_details?.locked && (
-                              <span className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)] shrink-0 whitespace-nowrap">
+                              <Badge className="shrink-0 whitespace-nowrap">
                                 Locked
-                              </span>
+                              </Badge>
                             )}
                             {h.plan_type === "regular" && (
-                              <span className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]">
+                              <Badge tone="warning">
                                 Regular
-                              </span>
+                              </Badge>
                             )}
                             <QualityBadge quality={h.quality} subject={h.name} compact />
                           </div>
                         </div>
                         {(h.unmatched_sales ?? []).length > 0 && (
-                          <div className="text-[11px] text-[var(--cv-warning)] leading-snug">
+                          <div className="text-xs text-warning leading-snug">
                             {unmatchedBadgeLabel(h.unmatched_sales ?? [])}:{" "}
                             {(h.unmatched_sales ?? [])
                               .map(
@@ -579,27 +558,27 @@ export const HoldingsPositionsTab: React.FC<{
                           </div>
                         )}
                         {h.pending_bonus_note && (
-                          <div className="text-[11px] text-[var(--cv-warning)] leading-snug">
+                          <div className="text-xs text-warning leading-snug">
                             {h.pending_bonus_note}
                           </div>
                         )}
-                        <div className="grid grid-cols-2 gap-2 border-t border-[var(--cv-rule)] pt-2 text-[12px]">
+                        <div className="grid grid-cols-2 gap-2 border-t border-rule pt-2 text-xs">
                           <div className="min-w-0">
-                            <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                            <div className="text-2xs font-medium text-ink-muted">
                               Value
                             </div>
-                            <div className="font-semibold text-[14px] text-[var(--cv-ink)] break-words">
+                            <div className="font-medium text-base text-ink break-words">
                               <Money value={h.market_value} privacy={privacy} className="!whitespace-normal break-words" />
                             </div>
                           </div>
                           <div className="min-w-0 text-right">
-                            <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                            <div className="text-2xs font-medium text-ink-muted">
                               Unrealized P&amp;L
                             </div>
-                            <div className="font-semibold text-[13px] break-words">
+                            <div className="font-medium text-sm break-words">
                               {unknownGain ? (
                                 <span
-                                  className="text-[var(--cv-ink-muted)]"
+                                  className="text-ink-muted"
                                   title={
                                     h.market_value === null
                                       ? "Needs a price: not guessed"
@@ -623,7 +602,7 @@ export const HoldingsPositionsTab: React.FC<{
                           </div>
                         </div>
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                          <span className="text-2xs text-ink-muted">
                             {h.kind === "epf" || h.kind === "ppf"
                               ? "Tap for details"
                               : `${Number(h.units).toLocaleString("en-IN", {
@@ -631,17 +610,18 @@ export const HoldingsPositionsTab: React.FC<{
                                   maximumFractionDigits: 3,
                                 })} units · tap for details`}
                           </span>
-                          <button
-                            type="button"
+                          <Button
                             aria-label={`View details for ${h.name}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               onSelectInstrument(h.instrument_id);
                             }}
-                            className="shrink-0 text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+                            variant="link"
+                            size="sm"
+                            className="shrink-0"
                           >
                             Details →
-                          </button>
+                          </Button>
                         </div>
                       </article>
                     );
@@ -655,15 +635,15 @@ export const HoldingsPositionsTab: React.FC<{
       {soldOutSales.length > 0 && (
         <div className="cv-card p-3.5 space-y-2">
           <div>
-            <h3 className="text-[13px] font-semibold text-[var(--cv-ink)]">
+            <h3 className="text-sm font-medium text-ink">
               {unmatchedSectionTitle(soldOutSales)}
             </h3>
-            <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+            <p className="max-w-prose text-xs text-ink-muted leading-snug">
               Sold-out instruments whose units have no earlier purchase on record. They are left
               out of positions, totals and allocation until the earlier purchase is added.
             </p>
           </div>
-          <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
+          <ScrollArea label="Sold holdings">
             <table className="cv-ledger-table cv-ledger-table-compact">
               <thead>
                 <tr>
@@ -682,16 +662,16 @@ export const HoldingsPositionsTab: React.FC<{
                     onClick={() => onSelectInstrument(sale.instrument_id)}
                   >
                     <td>
-                      <div className="font-semibold">{sale.instrument_name}</div>
-                      <div className="text-[10.5px] text-[var(--cv-ink-muted)] font-mono-code">
+                      <div className="font-medium">{sale.instrument_name}</div>
+                      <div className="text-2xs text-ink-muted font-mono">
                         {sale.isin || sale.kind?.toUpperCase() || ""}
                       </div>
                     </td>
                     <td>
-                      <div className="font-mono-code text-[11.5px] whitespace-nowrap">
+                      <div className="font-mono text-xs whitespace-nowrap">
                         {sale.sell_date}
                       </div>
-                      <div className="text-[10px] text-[var(--cv-ink-muted)]">
+                      <div className="text-2xs text-ink-muted">
                         {sale.event_type}
                       </div>
                     </td>
@@ -700,13 +680,13 @@ export const HoldingsPositionsTab: React.FC<{
                         maximumFractionDigits: 4,
                       })}
                     </td>
-                    <td className="text-[11.5px]">{accountName(sale)}</td>
-                    <td className="text-[11px] text-[var(--cv-ink-muted)]">{sale.cause}</td>
+                    <td className="text-xs">{accountName(sale)}</td>
+                    <td className="text-2xs text-ink-muted">{sale.cause}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollArea>
         </div>
       )}
     </>

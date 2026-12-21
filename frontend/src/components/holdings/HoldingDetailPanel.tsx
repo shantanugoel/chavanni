@@ -291,7 +291,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       returnFocusKey={returnFocusKey}
     >
       {detail && (
-        <div className="space-y-4 text-[13px]">
+        <div className="space-y-4 text-sm">
           <HoldingDetailSummary
             detail={detail}
             privacy={privacy}

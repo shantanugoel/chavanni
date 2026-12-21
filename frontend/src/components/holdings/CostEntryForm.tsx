@@ -3,6 +3,8 @@ import type { components } from "../../api/schema";
 import { derivedPriceHint, rupeesInput, type EventEditPayload } from "../../lib/eventEdit";
 import { makeSaveKey } from "../../lib/saveKey";
 import { ACQUIRED_ON_EVENT_TYPES } from "../../lib/holdingsPanel";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Field";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 
@@ -51,10 +53,10 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
           setErr(ex instanceof Error ? ex.message : "Failed to save cost and date");
         }
       }}
-      className="p-2.5 rounded-[2px] border border-[var(--cv-warning)]/60 bg-[var(--cv-surface)] space-y-2 text-[12px]"
+      className="p-2.5 rounded-md border border-warning/60 bg-surface space-y-2 text-xs"
     >
-      <div className="font-semibold">Enter cost &amp; purchase date</div>
-      <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+      <div className="font-medium">Enter cost &amp; purchase date</div>
+      <p className="max-w-prose text-xs text-ink-muted leading-snug">
         For the {units} units recorded on {event.trade_date} ({event.account_label}). Use the total you paid
         for all of them, from your contract notes or broker statement.
         {" "}Leave a field empty if you don't know it yet.
@@ -62,7 +64,7 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
       {err && (
         <div
           role="alert"
-          className="p-2 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)]"
+          className="p-2 rounded-sm border border-error bg-error-soft text-error"
         >
           {err}
         </div>
@@ -70,53 +72,57 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
       <div className={`grid gap-1.5 ${dateField ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2"}`}>
         {dateField && (
           <label className="space-y-0.5">
-            <span className="block text-[11px] text-[var(--cv-ink-muted)]">Purchase date</span>
-            <input
+            <span className="block text-2xs text-ink-muted">Purchase date</span>
+            <Input
               type="date"
               value={acquiredOn}
               onChange={(e) => setAcquiredOn(e.target.value)}
-              className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+              fieldSize="sm"
+              className="w-full"
             />
           </label>
         )}
         <label className="space-y-0.5">
-          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Total cost (₹)</span>
-          <input
+          <span className="block text-2xs text-ink-muted">Total cost (₹)</span>
+          <Input
             type="text"
             inputMode="decimal"
             placeholder="e.g. 15000.00"
             value={cost}
             onChange={(e) => setCost(e.target.value)}
-            className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+            fieldSize="sm"
+            className="w-full"
           />
         </label>
         <label className="space-y-0.5">
-          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Charges (₹)</span>
-          <input
+          <span className="block text-2xs text-ink-muted">Charges (₹)</span>
+          <Input
             type="text"
             inputMode="decimal"
             value={charges}
             onChange={(e) => setCharges(e.target.value)}
-            className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+            fieldSize="sm"
+            className="w-full"
           />
         </label>
       </div>
       {costHint && (
-        <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">
+        <p className="max-w-prose text-2xs text-ink-muted" aria-live="polite">
           {costHint}
         </p>
       )}
       <div className="flex items-center gap-2">
-        <button
+        <Button
           type="submit"
           disabled={busy}
-          className="px-2.5 py-1 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+          variant="primary"
+          size="sm"
         >
           {busy ? "Saving…" : "Save cost & date"}
-        </button>
-        <button type="button" onClick={onCancel} className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)]">
+        </Button>
+        <Button onClick={onCancel} variant="secondary" size="xs">
           Cancel
-        </button>
+        </Button>
       </div>
     </form>
   );

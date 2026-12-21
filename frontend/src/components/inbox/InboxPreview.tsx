@@ -1,4 +1,3 @@
-import { CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
 import React, { useEffect, useRef } from "react";
 import { accountNameWithOwner, maskPan, panOptionLabel } from "../../lib/pan";
 import type { InboxImportState } from "../../hooks/useInboxImport";
@@ -6,6 +5,17 @@ import { cardKey, type AccountDto, type PanDto } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
 import { sourceKindLabel } from "../../lib/sourceLabels";
 import { maskPanText } from "../../lib/pan";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { Input, Select } from "../ui/Field";
+import { IconButton } from "../ui/IconButton";
+import {
+  CheckCircleIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  EyeIcon,
+  EyeOffIcon,
+} from "../ui/icons";
 
 export const InboxPreview: React.FC<{
   s: InboxImportState;
@@ -28,24 +38,24 @@ export const InboxPreview: React.FC<{
     }
   }, [previewFocusTick]);
   return (
-            <div className="cv-card p-4 sm:p-5 space-y-4 border-[var(--cv-rule-strong)]">
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--cv-rule)]">
+            <div className="cv-card p-4 sm:p-5 space-y-4 border-rule-strong">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-rule">
                 <div>
                   <h2
                     id="inbox-preview-heading"
                     ref={previewHeadingRef}
                     tabIndex={-1}
-                    className="text-[16px] font-semibold focus:outline-none"
+                    className="text-lg font-medium outline-hidden"
                   >
                     {batchItems.length === 1
                       ? `Diff preview: ${maskPanText(batchItems[0].fileName ?? batchItems[0].file.name)}`
                       : `Batch diff preview: ${batchItems.length} files`}
                   </h2>
-                  <p className="text-[12px] text-[var(--cv-ink-muted)]">
-                    <span className="text-[var(--cv-gain)] font-semibold">+{totalNew} new</span>,{" "}
+                  <p className="max-w-prose text-xs text-ink-muted">
+                    <span className="text-gain font-medium">+{totalNew} new</span>,{" "}
                     {totalSettles > 0 && (
                       <>
-                        <span className="text-[var(--cv-accent)] font-semibold">
+                        <span className="text-accent font-medium">
                           ≈ {totalSettles} settle broker trades
                         </span>
                         ,{" "}
@@ -53,20 +63,20 @@ export const InboxPreview: React.FC<{
                     )}
                     {totalQuestions > 0 && (
                       <>
-                        <span className="text-[var(--cv-warning)] font-semibold">
+                        <span className="text-warning font-medium">
                           ? {totalQuestions} need an answer
                         </span>
                         ,{" "}
                       </>
                     )}
                     <span>= {totalDups} duplicate</span>,{" "}
-                    <span className={totalConflicts > 0 ? "text-[var(--cv-warning)] font-semibold" : ""}>
+                    <span className={totalConflicts > 0 ? "text-warning font-semibold" : ""}>
                       ! {totalConflicts} conflict
                     </span>
                     {totalConflicts > 0 ? " (skip preselected)" : ""}
                     {totalSkippedBefore > 0 ? (
                       <>
-                        , <span className="font-semibold">↺ {totalSkippedBefore} skipped before</span>
+                        , <span className="font-medium">↺ {totalSkippedBefore} skipped before</span>
                       </>
                     ) : null}
                     , {totalSnaps} closing snapshots
@@ -83,9 +93,9 @@ export const InboxPreview: React.FC<{
                   {missingPoints.length > 0 && (
                     <div
                       role="alert"
-                      className="max-w-[360px] p-2.5 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12px] space-y-1"
+                      className="max-w-[360px] p-2.5 rounded-md border border-warning bg-warning-soft text-xs space-y-1"
                     >
-                      <div className="font-semibold text-[var(--cv-warning)]">
+                      <div className="font-medium text-warning">
                         Before you can commit:
                       </div>
                       <ul className="list-disc pl-4 space-y-0.5">
@@ -94,7 +104,7 @@ export const InboxPreview: React.FC<{
                             key={idx}
                             ref={idx === 0 ? firstMissingRef : undefined}
                             tabIndex={idx === 0 ? -1 : undefined}
-                            className="outline-none"
+                            className="outline-hidden"
                           >
                             {point}
                           </li>
@@ -103,7 +113,7 @@ export const InboxPreview: React.FC<{
                     </div>
                   )}
                   {lostEditMessages.length > 0 && (
-                    <label className="max-w-[260px] flex items-start gap-2 text-[12px] p-2 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)]">
+                    <label className="max-w-[260px] flex items-start gap-2 text-xs p-2 rounded-sm border border-warning bg-warning-soft">
                       <input
                         type="checkbox"
                         checked={confirmLostEdits}
@@ -120,13 +130,12 @@ export const InboxPreview: React.FC<{
                   {commitBlockedReason && (
                     <span
                       role="status"
-                      className="max-w-[260px] text-[11.5px] text-[var(--cv-ink-muted)] self-center"
+                      className="max-w-[260px] text-xs text-ink-muted self-center"
                     >
                       {commitBlockedReason}
                     </span>
                   )}
-                  <button
-                    type="button"
+                  <Button
                     title={commitBlockedReason || undefined}
                     disabled={
                       committableItems.length === 0 ||
@@ -137,7 +146,8 @@ export const InboxPreview: React.FC<{
                       needsLostEditConfirmation
                     }
                     onClick={handleCommit}
-                    className="px-4 py-2 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold disabled:opacity-50 transition-colors"
+                    variant="primary"
+                    size="md"
                   >
                     {committing
                       ? "Committing…"
@@ -158,13 +168,13 @@ export const InboxPreview: React.FC<{
                       : committableItems.length > 1
                       ? `Commit ${committableItems.length} files (${totalCommitCount} txns)`
                       : `Commit ${totalCommitCount} transaction${totalCommitCount === 1 ? "" : "s"}`}
-                  </button>
+                  </Button>
                 </div>
               </div>
 
               {mergedAccounts.length > 0 && (
                 <div className="space-y-2">
-                  <h3 className="text-[13px] font-semibold">Whose account is this?</h3>
+                  <h3 className="text-sm font-medium">Whose account is this?</h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {mergedAccounts.map((acc) => {
                       const key = cardKey(acc);
@@ -172,11 +182,11 @@ export const InboxPreview: React.FC<{
                       return (
                         <div
                           key={key}
-                          className="p-3 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2"
+                          className="p-3 rounded-md border border-rule bg-surface space-y-2"
                         >
                           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="min-w-0">
-                              <div className="text-[13px] font-semibold break-words">
+                              <div className="text-sm font-medium break-words">
                                 {accountNameWithOwner(
                                   `${acc.institution} · ${acc.external_id}`,
                                   panMap[key] ||
@@ -185,7 +195,7 @@ export const InboxPreview: React.FC<{
                                     acc.confirmed_pan
                                 )}
                               </div>
-                              <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                              <div className="text-2xs text-ink-muted">
                                 {acc.is_secondary_joint_copy
                                   ? "Secondary joint copy (skipped)"
                                   : acc.owner_choice_required
@@ -195,7 +205,7 @@ export const InboxPreview: React.FC<{
                                   : "Matched existing PAN"}
                               </div>
                               {batchItems.length > 1 && (
-                                <div className="text-[11px] text-[var(--cv-ink-muted)] break-all">
+                                <div className="text-2xs text-ink-muted break-all">
                                   File:{" "}
                                   {Array.from(
                                     new Set(
@@ -212,7 +222,7 @@ export const InboxPreview: React.FC<{
                               )}
                             </div>
                             {!isCustom ? (
-                              <select
+                              <Select
                                 aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
                                 disabled={previewing || committing}
                                 value={panIdFor(panMap[key] || "")}
@@ -232,7 +242,8 @@ export const InboxPreview: React.FC<{
                                     );
                                   }
                                 }}
-                                className="max-w-[165px] min-h-6 px-2 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
+                                fieldSize="xs"
+                                mono className="max-w-[165px]"
                               >
                                 <option value="">Select PAN…</option>
                                 {pans.map((p) => (
@@ -241,10 +252,10 @@ export const InboxPreview: React.FC<{
                                   </option>
                                 ))}
                                 <option value="__custom__">Other PAN…</option>
-                              </select>
+                              </Select>
                             ) : (
                               <div className="flex items-center gap-1">
-                                <input
+                                <Input
                                   type={
                                     !privacy && revealedPanInputs[key]
                                       ? "text"
@@ -258,27 +269,27 @@ export const InboxPreview: React.FC<{
                                   }
                                   onBlur={() => void repreviewWithPanMap(panMap)}
                                   placeholder="ABCDE1234F"
-                                  className="w-28 px-2 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
+                                  fieldSize="sm"
+                                  mono className="w-28"
                                 />
                                 {(privacy || !revealedPanInputs[key]) &&
                                   (panMap[key] || "").length >= 4 && (
                                     <span
-                                      className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]"
+                                      className="font-mono text-2xs text-ink-muted"
                                       aria-label="PAN hidden"
                                     >
                                       {maskPan(panMap[key])}
                                     </span>
                                   )}
                                 {!privacy && (
-                                  <button
-                                    type="button"
+                                  <IconButton
                                     onClick={() =>
                                       setRevealedPanInputs((r) => ({
                                         ...r,
                                         [key]: !r[key],
                                       }))
                                     }
-                                    className="inline-flex items-center justify-center w-6 h-6 shrink-0 rounded-[2px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)]"
+                                     className="w-6 shrink-0"
                                     aria-label={
                                       revealedPanInputs[key] ? "Hide PAN" : "Reveal PAN"
                                     }
@@ -286,15 +297,14 @@ export const InboxPreview: React.FC<{
                                     title={revealedPanInputs[key] ? "Hide PAN" : "Reveal PAN"}
                                   >
                                     {revealedPanInputs[key] ? (
-                                      <EyeOff size={12} aria-hidden />
+                                      <EyeOffIcon className="size-3.5" />
                                     ) : (
-                                      <Eye size={12} aria-hidden />
+                                      <EyeIcon className="size-3.5" />
                                     )}
-                                  </button>
+                                  </IconButton>
                                 )}
                                 {pans.length > 0 && (
-                                  <button
-                                    type="button"
+                                  <Button
                                     disabled={previewing || committing}
                                     onClick={() =>
                                       setCustomPanAccounts((p) => ({
@@ -302,10 +312,11 @@ export const InboxPreview: React.FC<{
                                         [key]: false,
                                       }))
                                     }
-                                    className="inline-flex items-center justify-center min-h-6 px-1 rounded-[2px] text-[11px] text-[var(--cv-accent)] hover:underline"
+                                    variant="link"
+                                    size="xs"
                                   >
                                     List
-                                  </button>
+                                  </Button>
                                 )}
                               </div>
                             )}
@@ -314,16 +325,16 @@ export const InboxPreview: React.FC<{
                           {accountErrors[key] && (
                             <div
                               role="alert"
-                              className="p-2 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[11.5px] leading-snug"
+                              className="p-2 rounded-sm border border-error bg-error-soft text-error text-xs leading-snug"
                             >
                               {accountErrors[key]}
                             </div>
                           )}
 
                           {!acc.is_secondary_joint_copy && accounts.length > 0 && (
-                            <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--cv-ink-muted)]">
+                            <label className="flex items-center justify-between gap-2 text-2xs text-ink-muted">
                               <span>Link to existing account</span>
-                              <select
+                              <Select
                                 value={accountOverrides[key] ?? ""}
                                 disabled={previewing || committing}
                                 onChange={(e) =>
@@ -332,7 +343,8 @@ export const InboxPreview: React.FC<{
                                     accounts.find((a) => a.id === Number(e.target.value)) ?? null
                                   )
                                 }
-                                className="max-w-[210px] min-h-6 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
+                                fieldSize="xs"
+                                className="max-w-[210px]"
                               >
                                 <option value="">Auto (create or match)</option>
                                 {accounts.map((a) => (
@@ -341,7 +353,7 @@ export const InboxPreview: React.FC<{
                                     {a.owner_pan ? maskPan(a.owner_pan) : "No PAN"})
                                   </option>
                                 ))}
-                              </select>
+                              </Select>
                             </label>
                           )}
                         </div>
@@ -358,26 +370,27 @@ export const InboxPreview: React.FC<{
                   return (
                     <div
                       key={item.id}
-                      className="border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface)] overflow-hidden"
+                      data-testid="import-file-card"
+                      className="overflow-hidden rounded-md border border-rule bg-surface-raised"
                     >
                       <button
                         type="button"
                         onClick={() =>
                           setExpandedIds((p) => ({ ...p, [item.id]: !p[item.id] }))
                         }
-                        className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-[var(--cv-surface-sunken)]"
+                        className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left transition-colors hover:bg-surface-sunken active:bg-hover focus-visible:-outline-offset-2"
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           {isOpen ? (
-                            <ChevronDown className="w-4 h-4 shrink-0 text-[var(--cv-ink-muted)]" />
+                            <ChevronDownIcon className="w-4 h-4 shrink-0 text-ink-muted" />
                           ) : (
-                            <ChevronRight className="w-4 h-4 shrink-0 text-[var(--cv-ink-muted)]" />
+                            <ChevronRightIcon className="w-4 h-4 shrink-0 text-ink-muted" />
                           )}
-                          <span className="font-semibold text-[13px] truncate">
+                          <span className="font-medium text-sm truncate">
                             {maskPanText(item.fileName ?? item.file.name)}
                           </span>
                           {prev && (
-                            <span className="text-[11px] text-[var(--cv-ink-muted)]">
+                            <span className="text-2xs text-ink-muted">
                               {sourceKindLabel(prev.source_kind)} · +{prev.new_count} new
                               {prev.settles_count > 0 ? `, ≈ ${prev.settles_count} settle trades` : ""}
                               {prev.question_count > 0 ? `, ? ${prev.question_count} to answer` : ""}
@@ -388,40 +401,40 @@ export const InboxPreview: React.FC<{
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-2 text-[11px] shrink-0">
+                        <div className="flex items-center gap-2 text-2xs shrink-0">
                           {item.error && (
-                            <span className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] font-semibold">
+                            <Badge tone="negative">
                               Parse error
-                            </span>
+                            </Badge>
                           )}
                           {item.answerNotice && (
-                            <span
+                            <Badge
                               title={item.answerNotice}
-                              className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold"
+                              tone="warning"
                             >
                               Answer reset
-                            </span>
+                            </Badge>
                           )}
                           {item.commitError && (
-                            <span className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] font-semibold">
+                            <Badge tone="negative">
                               Commit error
-                            </span>
+                            </Badge>
                           )}
                           {item.commitResult && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] font-semibold">
-                              <CheckCircle2 className="w-3 h-3" />
+                            <Badge tone="positive">
+                              <CheckCircleIcon className="w-3 h-3" />
                               Committed +{item.commitResult.inserted_events}
                               {(item.commitResult.settled_events ?? 0) +
                                 (item.commitResult.settled_stored_rows ?? 0) >
                               0
                                 ? ` · settled ${(item.commitResult.settled_events ?? 0) + (item.commitResult.settled_stored_rows ?? 0)}`
                                 : ""}
-                            </span>
+                            </Badge>
                           )}
                           {prev?.already_imported && (
-                            <span className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)]">
+                            <Badge>
                               Already imported
-                            </span>
+                            </Badge>
                           )}
                         </div>
                       </button>

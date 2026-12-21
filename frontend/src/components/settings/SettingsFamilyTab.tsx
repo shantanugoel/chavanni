@@ -2,6 +2,10 @@ import React, { useEffect } from "react";
 import type { components } from "../../api/schema";
 import { PanText } from "../common/PanText";
 import { accountNameWithOwner, maskPan, maskPanText } from "../../lib/pan";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { Input, Select } from "../ui/Field";
+import { ScrollArea } from "../ui/ScrollArea";
 
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
@@ -69,8 +73,9 @@ export const SettingsFamilyTab: React.FC<{
   return (
         <div className="space-y-5">
           <div className="cv-card p-5 space-y-3">
-            <h2 className="text-[15px] font-semibold">Add or rename family PAN</h2>
+            <h2 className="text-md font-medium">Add or rename family PAN</h2>
             <form
+              aria-label="Add or rename a family PAN"
               onSubmit={async (e) => {
                 e.preventDefault();
                 setErrMsg(null);
@@ -85,28 +90,30 @@ export const SettingsFamilyTab: React.FC<{
               className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end"
             >
               <label className="block">
-                <span className="text-[12px] text-[var(--cv-ink-muted)]">PAN (10 chars)</span>
-                <input
+                <span className="text-xs text-ink-muted">PAN (10 chars)</span>
+                <Input
                   required
                   maxLength={10}
                   value={panForm.pan}
                   onChange={(e) => setPanForm({ ...panForm, pan: e.target.value.toUpperCase() })}
                   placeholder="ABCDE1234F"
-                  className="mt-1 w-full px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] font-mono-code text-[13px]"
+                  fieldSize="md"
+                  mono className="mt-1 w-full"
                 />
               </label>
               <label className="block sm:col-span-2">
-                <span className="text-[12px] text-[var(--cv-ink-muted)]">Member label</span>
-                <input
+                <span className="text-xs text-ink-muted">Member label</span>
+                <Input
                   required
                   value={panForm.label}
                   onChange={(e) => setPanForm({ ...panForm, label: e.target.value })}
                   placeholder="e.g. Aarav (Primary)"
-                  className="mt-1 w-full px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px]"
+                  fieldSize="md"
+                  className="mt-1 w-full"
                 />
               </label>
               <div className="flex items-center gap-3">
-                <label className="inline-flex items-center gap-1.5 text-[12px]">
+                <label className="inline-flex items-center gap-1.5 text-xs">
                   <input
                     type="checkbox"
                     checked={panForm.isPrimary}
@@ -114,22 +121,23 @@ export const SettingsFamilyTab: React.FC<{
                   />
                   <span>Primary</span>
                 </label>
-                <button
+                <Button
                   type="submit"
-                  className="px-3.5 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
+                  variant="primary"
+                  size="md"
                 >
                   Save PAN
-                </button>
+                </Button>
               </div>
             </form>
 
             {pans.length === 0 ? (
-              <div className="rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-4 text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+              <div className="rounded-sm border border-rule bg-surface-sunken p-4 text-sm text-ink-muted leading-relaxed">
                 No family members yet. Import a statement or add a PAN above; each person will be
                 listed here with their PAN and label.
               </div>
             ) : (
-              <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
+              <ScrollArea label="Family PANs">
                 <table className="cv-ledger-table">
                   <thead>
                     <tr>
@@ -141,15 +149,15 @@ export const SettingsFamilyTab: React.FC<{
                   <tbody>
                     {pans.map((p) => (
                       <tr key={p.pan_id}>
-                        <td className="font-semibold">
+                        <td className="font-medium">
                           <PanText pan={p.pan} privacy={privacy} />
                         </td>
                         <td>{maskPanText(p.label)}</td>
                         <td>
                           {p.is_primary ? (
-                            <span className="px-2 py-0.5 rounded-[2px] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[11px] font-semibold">
+                            <Badge tone="accent">
                               Primary
-                            </span>
+                            </Badge>
                           ) : (
                             "Member"
                           )}
@@ -158,23 +166,23 @@ export const SettingsFamilyTab: React.FC<{
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollArea>
             )}
           </div>
 
           <div className="cv-card p-5 space-y-3">
-            <h2 className="text-[15px] font-semibold">Accounts &amp; Folios: who owns what</h2>
-            <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+            <h2 className="text-md font-medium">Accounts &amp; Folios: who owns what</h2>
+            <p className="max-w-prose text-xs text-ink-muted leading-snug">
               Reassigning an NPS account moves all active accounts of that PRAN together (Tier I
               and Tier II).
             </p>
             {accounts.length === 0 ? (
-              <div className="rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-4 text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+              <div className="rounded-sm border border-rule bg-surface-sunken p-4 text-sm text-ink-muted leading-relaxed">
                 No accounts or folios yet. Import a statement or add a holding to create one; you
                 can change which person owns each account here.
               </div>
             ) : (
-            <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
+            <ScrollArea label="Accounts and folios">
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
@@ -193,19 +201,19 @@ export const SettingsFamilyTab: React.FC<{
                       data-account-id={a.id}
                       className={
                         focusAccountId === a.id
-                          ? "outline outline-2 outline-[var(--cv-accent)] outline-offset-[-2px]"
+                          ? "outline outline-2 outline-accent outline-offset-[-2px]"
                           : undefined
                       }
                     >
                       <td>{a.kind}</td>
-                      <td className="font-semibold">{a.institution}</td>
-                      <td className="font-mono-code text-[12px]">
+                      <td className="font-medium">{a.institution}</td>
+                      <td className="font-mono text-xs">
                         {accountNameWithOwner(a.external_id, a.owner_pan)}
                       </td>
-                      <td className="text-[12px]">
+                      <td className="text-xs">
                         <PanText pan={a.owner_pan} privacy={privacy} empty="Unassigned" />
                       </td>
-                      <td className="text-[12px]">
+                      <td className="text-xs">
                         {isBrokerAccount(a) ? (
                           <div className="space-y-1">
                             <div>
@@ -213,7 +221,7 @@ export const SettingsFamilyTab: React.FC<{
                               (a.settles_into_account_id !== null && a.settles_into_label) ? (
                                 <>
                                   Settles into:{" "}
-                                  <span className="font-semibold">
+                                  <span className="font-medium">
                                     {a.settles_into_source === "outside"
                                       ? "A demat that isn't in Chavanni"
                                       : a.settles_into_label}
@@ -235,11 +243,11 @@ export const SettingsFamilyTab: React.FC<{
                                 a.stored_link_outside_demat === true) &&
                               a.proven_link_account_id !== null &&
                               a.proven_link_account_id !== a.stored_link_account_id && (
-                                <div className="text-[11px] text-[var(--cv-warning)]">
+                                <div className="text-2xs text-warning">
                                   Your files show {a.proven_link_label}; your choice is used.
                                 </div>
                               )}
-                            <select
+                            <Select
                               aria-label={`Settles into for ${a.institution} ${a.external_id}`}
                               value={
                                 a.settles_into_source === "outside"
@@ -269,7 +277,7 @@ export const SettingsFamilyTab: React.FC<{
                                   setErrMsg(err instanceof Error ? err.message : "Failed to save the link");
                                 }
                               }}
-                              className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                              fieldSize="sm"
                             >
                               <option
                                 value=""
@@ -290,17 +298,17 @@ export const SettingsFamilyTab: React.FC<{
                                 </option>
                               ))}
                               <option value="outside">A demat that isn&apos;t in Chavanni</option>
-                            </select>
+                            </Select>
                             {(a.folio_links ?? []).map((fl) => (
                               <div key={fl.instrument_id} className="space-y-1">
                                 <div>
                                   Fund folio for {fl.instrument_name}:{" "}
                                   {fl.separate_units ? (
-                                    <span className="font-semibold">these are separate units</span>
+                                    <span className="font-medium">these are separate units</span>
                                   ) : fl.settles_into_folio_account_id !== null &&
                                     fl.settles_into_folio_label ? (
                                     <>
-                                      <span className="font-semibold">
+                                      <span className="font-medium">
                                         {fl.settles_into_folio_label}
                                       </span>{" "}
                                       (your choice)
@@ -310,11 +318,11 @@ export const SettingsFamilyTab: React.FC<{
                                   )}
                                 </div>
                                 {fl.blocked && (
-                                  <div className="text-[11px] text-[var(--cv-warning)]">
+                                  <div className="text-2xs text-warning">
                                     Not used: {fl.blocked_reason ?? "the records contradict this choice."}
                                   </div>
                                 )}
-                                <select
+                                <Select
                                   aria-label={`Fund folio for ${a.institution} ${a.external_id} ${fl.instrument_name}`}
                                   data-folio-instrument-id={fl.instrument_id}
                                   value={
@@ -358,7 +366,7 @@ export const SettingsFamilyTab: React.FC<{
                                       setErrMsg(err instanceof Error ? err.message : "Failed to save the link");
                                     }
                                   }}
-                                  className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                                  fieldSize="sm"
                                 >
                                   <option value="">Not linked</option>
                                   {(fl.folio_choices ?? []).map((c) => (
@@ -367,23 +375,24 @@ export const SettingsFamilyTab: React.FC<{
                                     </option>
                                   ))}
                                   <option value="__separate__">These are separate units</option>
-                                </select>
+                                </Select>
                               </div>
                             ))}
                           </div>
                         ) : (
-                          <span className="text-[var(--cv-ink-muted)]">—</span>
+                          <span className="text-ink-muted">—</span>
                         )}
                       </td>
                       <td>
                         <div className="flex items-center gap-1.5">
-                          <select
+                          <Select
                             aria-label={`Owner PAN for ${a.institution} ${a.external_id}`}
                             value={acctPanDraft[a.id] ?? a.owner_pan ?? ""}
                             onChange={(e) =>
                               setAcctPanDraft({ ...acctPanDraft, [a.id]: e.target.value })
                             }
-                            className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] font-mono-code text-[12px]"
+                            fieldSize="sm"
+                            mono
                           >
                             <option value="">Select PAN…</option>
                             {pans.map((p) => (
@@ -391,9 +400,8 @@ export const SettingsFamilyTab: React.FC<{
                                 {maskPan(p.pan)} ({maskPanText(p.label)})
                               </option>
                             ))}
-                          </select>
-                          <button
-                            type="button"
+                          </Select>
+                          <Button
                             onClick={async () => {
                               const target = acctPanDraft[a.id] ?? a.owner_pan;
                               if (!target) return;
@@ -411,17 +419,19 @@ export const SettingsFamilyTab: React.FC<{
                                 );
                               }
                             }}
-                            className="px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] text-[12px] font-semibold hover:border-[var(--cv-accent)]"
+                            aria-label={`Apply new owner to ${a.institution} ${a.external_id}`}
+                            variant="secondary"
+                            size="sm"
                           >
                             Apply
-                          </button>
+                          </Button>
                         </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollArea>
             )}
           </div>
         </div>

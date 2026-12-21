@@ -3,6 +3,8 @@ import type { components } from "../../api/schema";
 import { apiJson } from "../../lib/api";
 import { InfoTip } from "../common/InfoTip";
 import { Money } from "../money/Money";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Field";
 
 type FmvResponse = components["schemas"]["Fmv2018Response"];
 
@@ -114,53 +116,53 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
   return (
     <section
       aria-label="31 Jan 2018 value"
-      className="p-2.5 rounded-[2px] border border-[var(--cv-gold)]/40 bg-[var(--cv-gold-soft)]/50 text-[12px] space-y-2"
+      className="p-2.5 rounded-md border border-gold/40 bg-gold-soft/50 text-xs space-y-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1 text-[var(--cv-ink)]">
+        <span className="inline-flex items-center gap-1 text-ink">
           <span>31 Jan 2018 FMV</span>
           <InfoTip term="GRANDFATHERING" />
         </span>
         {fmv !== null ? (
-          <span className="font-semibold font-mono-code">
+          <span className="font-medium font-mono">
             <Money value={fmv} privacy={privacy} decimals={2} />
           </span>
         ) : (
-          <span className="text-[var(--cv-ink-muted)]">Not known</span>
+          <span className="text-ink-muted">Not known</span>
         )}
       </div>
-      <p className="text-[11px] text-[var(--cv-ink-muted)]">
+      <p className="max-w-prose text-2xs text-ink-muted">
         Family-wide.
       </p>
       {fmv !== null && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
+          <span className="text-xs text-ink-muted">
             {enteredByUser ? "Entered by you" : sourceLabel}
           </span>
           {!editing && (
             <span className="inline-flex items-center gap-1.5">
-              <button
+              <Button
                 ref={actionRef}
-                type="button"
                 disabled={busy}
                 onClick={() => {
                   setValue(privacy ? "" : fmv);
                   setErr(null);
                   setEditing(true);
                 }}
-                className="px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[11px] font-semibold disabled:opacity-50"
+                variant="secondary"
+                size="xs"
               >
                 {enteredByUser ? "Edit" : "Change"}
-              </button>
+              </Button>
               {enteredByUser && (
-                <button
-                  type="button"
+                <Button
                   disabled={busy}
                   onClick={() => void remove()}
-                  className="px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[11px] font-semibold disabled:opacity-50"
+                  variant="secondary"
+                  size="xs"
                 >
                   Remove
-                </button>
+                </Button>
               )}
             </span>
           )}
@@ -168,28 +170,28 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
       )}
       {fmv === null && !editing && canEnter && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
+          <span className="text-xs text-ink-muted">
             Enter the value of one share or unit on that day; it is kept as entered by you.
           </span>
-          <button
+          <Button
             ref={actionRef}
-            type="button"
             disabled={busy}
             onClick={() => {
               setValue("");
               setErr(null);
               setEditing(true);
             }}
-            className="px-2 py-0.5 rounded-[2px] border border-[var(--cv-rule)] text-[11px] font-semibold disabled:opacity-50"
+            variant="secondary"
+            size="xs"
           >
             Enter value
-          </button>
+          </Button>
         </div>
       )}
       {err && (
         <div
           role="alert"
-          className="p-2 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)]"
+          className="p-2 rounded-sm border border-error bg-error-soft text-error"
         >
           {err}
         </div>
@@ -203,7 +205,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
           }}
           className="space-y-2"
         >
-          <p id={hintId} className="text-[11.5px] text-[var(--cv-ink)]">
+          <p id={hintId} className="text-xs text-ink">
             {splitOn === null ? (
               <>
                 Enter the value of one share <strong>as counted in the transactions below</strong>.
@@ -221,12 +223,12 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
             )}
           </p>
           <label className="block space-y-0.5">
-            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+            <span className="block text-2xs text-ink-muted">
               {splitOn === null
                 ? "Value on 31 Jan 2018 per share or unit (₹)"
                 : `Value on 31 Jan 2018 per share before the ${splitOn} (₹)`}
             </span>
-            <input
+            <Input
               ref={inputRef}
               aria-describedby={hintId}
               type="text"
@@ -235,29 +237,31 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
               placeholder="e.g. 2011.90"
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+              fieldSize="sm"
+              className="w-full"
             />
           </label>
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <Button
               type="submit"
               disabled={busy}
-              className="px-2.5 py-1 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+              variant="primary"
+              size="sm"
             >
               {busy ? "Saving…" : "Save 31 Jan 2018 value"}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
               disabled={busy}
               onClick={() => {
                 setEditing(false);
                 setErr(null);
                 setValue(privacy ? "" : fmv ?? "");
               }}
-              className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)]"
+              variant="secondary"
+              size="xs"
             >
               Cancel
-            </button>
+            </Button>
           </div>
         </form>
       )}

@@ -1,6 +1,7 @@
 import type { components } from "../api/schema";
 import type { ChartTokens } from "../charts/theme";
 import { fmtCompactInr, truncLabel } from "./overview";
+import { areaGradient, categoryAxis, chartLegend, chartTooltip, valueAxis } from "../charts/options";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -10,58 +11,26 @@ export function buildHeroChartOption(
   privacy: boolean
 ) {
   return (tokens: ChartTokens) => {
-    const areaGrad = {
-      type: "linear" as const,
-      x: 0,
-      y: 0,
-      x2: 0,
-      y2: 1,
-      colorStops: [
-        { offset: 0, color: tokens.areaFrom },
-        { offset: 1, color: tokens.areaTo },
-      ],
-    };
-
     if (perfMode === "wealth") {
       return {
         tooltip: {
-          trigger: "axis" as const,
-          backgroundColor: tokens.surfaceRaised,
-          borderColor: tokens.rule,
-          textStyle: { color: tokens.ink, fontSize: 12 },
+          ...chartTooltip(tokens),
           valueFormatter: (val: unknown) =>
             typeof val === "number" ? fmtCompactInr(val, privacy) : String(val ?? "—"),
         },
-        legend: {
-          top: 0,
-          right: 0,
-          textStyle: { color: tokens.inkMuted, fontSize: 11 },
-        },
+        legend: chartLegend(tokens),
         grid: { left: 68, right: 16, top: 32, bottom: 26 },
-        xAxis: {
-          type: "category" as const,
-          data: series.map((p) => p.as_of),
-          axisLine: { lineStyle: { color: tokens.rule } },
-          axisLabel: { color: tokens.inkMuted, fontSize: 11 },
-        },
-        yAxis: {
-          type: "value" as const,
-          axisLabel: {
-            color: tokens.inkMuted,
-            fontSize: 11,
-            formatter: (v: number) => fmtCompactInr(v, privacy),
-          },
-          splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-        },
+        xAxis: categoryAxis(tokens, series.map((p) => p.as_of)),
+        yAxis: valueAxis(tokens, (v: number) => fmtCompactInr(v, privacy)),
         series: [
           {
             name: "Portfolio Value",
             type: "line" as const,
             smooth: false,
             showSymbol: false,
-            lineStyle: { color: tokens.accent, width: 2.2 },
-            itemStyle: { color: tokens.accent },
-            areaStyle: { color: areaGrad },
+            lineStyle: { color: tokens.brand, width: 2.2 },
+            itemStyle: { color: tokens.brand },
+            areaStyle: { color: areaGradient(tokens) },
             data: series.map((p) => Number(p.portfolio_value)),
           },
           {
@@ -79,41 +48,25 @@ export function buildHeroChartOption(
 
     return {
       tooltip: {
-        trigger: "axis" as const,
-        backgroundColor: tokens.surfaceRaised,
-        borderColor: tokens.rule,
-        textStyle: { color: tokens.ink, fontSize: 12 },
+        ...chartTooltip(tokens),
         valueFormatter: (val: unknown) =>
           typeof val === "number"
             ? `${val >= 0 ? "+" : "−"}${Math.abs(val).toFixed(1)}%`
             : "—",
       },
-      legend: {
-        top: 0,
-        right: 0,
-        textStyle: { color: tokens.inkMuted, fontSize: 11 },
-      },
+      legend: chartLegend(tokens),
       grid: { left: 52, right: 16, top: 32, bottom: 26 },
-      xAxis: {
-        type: "category" as const,
-        data: series.map((p) => p.as_of),
-        axisLine: { lineStyle: { color: tokens.rule } },
-        axisLabel: { color: tokens.inkMuted, fontSize: 11 },
-      },
-      yAxis: {
-        type: "value" as const,
-        axisLabel: { color: tokens.inkMuted, fontSize: 11, formatter: "{value}%" },
-        splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-      },
+      xAxis: categoryAxis(tokens, series.map((p) => p.as_of)),
+      yAxis: valueAxis(tokens, "{value}%"),
       series: [
         {
           name: "Portfolio TWR",
           type: "line" as const,
           smooth: false,
           showSymbol: false,
-          lineStyle: { color: tokens.accent, width: 2.4 },
-          itemStyle: { color: tokens.accent },
-          areaStyle: { color: areaGrad },
+          lineStyle: { color: tokens.brand, width: 2.4 },
+          itemStyle: { color: tokens.brand },
+          areaStyle: { color: areaGradient(tokens) },
           data: series.map((p) => (p.twr_pct !== null ? Number(p.twr_pct) : null)),
         },
         {
@@ -122,8 +75,8 @@ export function buildHeroChartOption(
           smooth: false,
           connectNulls: true,
           showSymbol: false,
-          lineStyle: { color: tokens.gold, width: 1.8, type: "dashed" as const },
-          itemStyle: { color: tokens.gold },
+          lineStyle: { color: tokens.palette[1], width: 1.8, type: "dashed" as const },
+          itemStyle: { color: tokens.palette[1] },
           data: series.map((p) => (p.benchmark_pct !== null ? Number(p.benchmark_pct) : null)),
         },
       ],
@@ -139,10 +92,7 @@ export function buildSectorBarOption(
     const rows = [...sectorMix].reverse();
     return {
       tooltip: {
-        trigger: "axis" as const,
-        backgroundColor: tokens.surfaceRaised,
-        borderColor: tokens.rule,
-        textStyle: { color: tokens.ink, fontSize: 12 },
+        ...chartTooltip(tokens),
         formatter: (params: unknown) => {
           const arr = params as Array<{ name: string; value: number }>;
           const p = arr[0];
@@ -152,23 +102,14 @@ export function buildSectorBarOption(
         },
       },
       grid: { left: 132, right: 38, top: 6, bottom: 20 },
-      xAxis: {
-        type: "value" as const,
-        axisLabel: { color: tokens.inkMuted, fontSize: 10, formatter: "{value}%" },
-        splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-      },
-      yAxis: {
-        type: "category" as const,
-        data: rows.map((s) => truncLabel(s.label, 20)),
-        axisLine: { lineStyle: { color: tokens.rule } },
-        axisLabel: { color: tokens.ink, fontSize: 11 },
-      },
+      xAxis: valueAxis(tokens, "{value}%"),
+      yAxis: categoryAxis(tokens, rows.map((s) => truncLabel(s.label, 20))),
       series: [
         {
           name: "Sector Weight %",
           type: "bar" as const,
           barMaxWidth: 14,
-          itemStyle: { color: tokens.accent, borderRadius: [0, 4, 4, 0] },
+          itemStyle: { color: tokens.brand, borderRadius: [0, 4, 4, 0] },
           label: {
             show: true,
             position: "right" as const,
@@ -189,34 +130,14 @@ export function buildMonthlyCashflowOption(
 ) {
   return (tokens: ChartTokens) => ({
   tooltip: {
-    trigger: "axis" as const,
-    backgroundColor: tokens.surfaceRaised,
-    borderColor: tokens.rule,
-    textStyle: { color: tokens.ink, fontSize: 12 },
+        ...chartTooltip(tokens),
     valueFormatter: (val: unknown) =>
       typeof val === "number" ? fmtCompactInr(Math.abs(val), privacy) : "—",
   },
-  legend: {
-    top: 0,
-    right: 0,
-    textStyle: { color: tokens.inkMuted, fontSize: 11 },
-  },
+  legend: chartLegend(tokens),
   grid: { left: 62, right: 12, top: 28, bottom: 24 },
-  xAxis: {
-    type: "category" as const,
-    data: monthlyCfs.map((m) => (m.unclear ? `${m.label} *` : m.label)),
-    axisLine: { lineStyle: { color: tokens.rule } },
-    axisLabel: { color: tokens.inkMuted, fontSize: 10 },
-  },
-  yAxis: {
-    type: "value" as const,
-    axisLabel: {
-      color: tokens.inkMuted,
-      fontSize: 10,
-      formatter: (v: number) => fmtCompactInr(v, privacy),
-    },
-    splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
-  },
+  xAxis: categoryAxis(tokens, monthlyCfs.map((m) => (m.unclear ? `${m.label} *` : m.label))),
+  yAxis: valueAxis(tokens, (v: number) => fmtCompactInr(v, privacy)),
   series: [
     {
       name: "Inflows",

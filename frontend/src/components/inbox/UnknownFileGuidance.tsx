@@ -1,5 +1,7 @@
 import React from "react";
 import type { UnknownFileDetail } from "../../lib/inbox";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
 
 /** Structured guidance for a file no parser fits: kind, columns and what to download instead. */
 export const UnknownFileGuidance: React.FC<{
@@ -9,9 +11,9 @@ export const UnknownFileGuidance: React.FC<{
   return (
     <div
       role="alert"
-      className="p-3 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[12px] space-y-2"
+      className="p-3 rounded-md border border-warning bg-warning-soft text-xs space-y-2"
     >
-      <div className="font-semibold text-[var(--cv-warning)]">
+      <div className="font-medium text-warning">
         {info.brand
           ? `This looks like a ${info.brand} export (${info.file_kind_label}).`
           : info.file_kind === "damaged_pdf"
@@ -23,18 +25,18 @@ export const UnknownFileGuidance: React.FC<{
       )}
       {info.columns.length > 0 ? (
         <div>
-          <div className="font-semibold">Columns found</div>
+          <div className="font-medium">Columns found</div>
           <div className="mt-1 flex flex-wrap gap-1">
             {info.columns.map((col, idx) => (
-              <span
+              <Badge
                 key={`${col}-${idx}`}
-                className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] font-mono-code text-[11px]"
+                 mono
               >
                 {col}
-              </span>
+              </Badge>
             ))}
             {(info.other_columns ?? 0) > 0 && (
-              <span className="px-1.5 py-0.5 text-[11px] text-[var(--cv-ink-muted)]">
+              <span className="px-1.5 py-0.5 text-2xs text-ink-muted">
                 and {info.other_columns} other{info.other_columns === 1 ? "" : "s"}
               </span>
             )}
@@ -42,13 +44,13 @@ export const UnknownFileGuidance: React.FC<{
         </div>
       ) : (
         info.file_kind !== "damaged_pdf" && (
-          <div className="text-[var(--cv-ink-muted)]">No column headings were found.</div>
+          <div className="text-ink-muted">No column headings were found.</div>
         )
       )}
       {info.mapping_missing && info.mapping_missing.length > 0 && (
         <div>
-          <div className="font-semibold">Saved mapping still needs answers</div>
-          <ul className="list-disc pl-5 space-y-0.5 text-[var(--cv-ink-muted)]">
+          <div className="font-medium">Saved mapping still needs answers</div>
+          <ul className="list-disc pl-5 space-y-0.5 text-ink-muted">
             {info.mapping_missing.map((m, idx) => (
               <li key={idx}>{m}</li>
             ))}
@@ -57,31 +59,31 @@ export const UnknownFileGuidance: React.FC<{
       )}
       {(info.can_match_columns ?? ["csv", "excel"].includes(info.file_kind)) &&
         onMatchColumns && (
-          <button
-            type="button"
+          <Button
             onClick={onMatchColumns}
-            className="px-3 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold"
+            variant="primary"
+            size="sm"
           >
             Match the columns yourself
-          </button>
+          </Button>
         )}
       <div>
-        <div className="font-semibold">Supported formats</div>
-        <ul className="list-disc pl-5 space-y-0.5 text-[var(--cv-ink-muted)]">
+        <div className="font-medium">Supported formats</div>
+        <ul className="list-disc pl-5 space-y-0.5 text-ink-muted">
           {info.supported_formats.map((f) => (
             <li key={f.name}>
-              <span className="font-semibold text-[var(--cv-ink)]">{f.name}</span> ({f.format}):{" "}
+              <span className="font-medium text-ink">{f.name}</span> ({f.format}):{" "}
               {f.download}
             </li>
           ))}
         </ul>
       </div>
       <div>
-        <div className="font-semibold">Download this instead</div>
-        <ul className="list-disc pl-5 space-y-0.5 text-[var(--cv-ink-muted)]">
+        <div className="font-medium">Download this instead</div>
+        <ul className="list-disc pl-5 space-y-0.5 text-ink-muted">
           {info.recommended_downloads.map((f) => (
             <li key={f.name}>
-              <span className="font-semibold text-[var(--cv-ink)]">{f.name}</span>: {f.download}
+              <span className="font-medium text-ink">{f.name}</span>: {f.download}
             </li>
           ))}
         </ul>

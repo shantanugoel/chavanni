@@ -1,7 +1,10 @@
-import { KeyRound } from "lucide-react";
 import React from "react";
 import type { components } from "../../api/schema";
 import { formatIst, formatIstDate } from "../../lib/istDate";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Field";
+import { KeyIcon } from "../ui/icons";
+import { ScrollArea } from "../ui/ScrollArea";
 
 type PasskeyDto = components["schemas"]["PasskeyDto"];
 
@@ -29,30 +32,32 @@ export const SettingsPasskeysCard: React.FC<{
   setStatusMsg,
 }) => (
           <div className="cv-card p-5 space-y-3">
-            <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
-              <KeyRound className="w-4 h-4 text-[var(--cv-accent)]" />
+            <h2 className="text-md font-medium flex items-center gap-1.5">
+              <KeyIcon className="w-4 h-4 text-accent" />
               <span>Registered Passkeys</span>
             </h2>
 
-            <div className="flex items-center gap-2">
-              <input
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
                 type="text"
                 value={passkeyLabel}
                 onChange={(e) => setPasskeyLabel(e.target.value)}
+                aria-label="Passkey label"
                 placeholder="Passkey label"
-                className="flex-1 px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px]"
+                fieldSize="md"
+                className="min-w-[12rem] flex-1"
               />
-              <button
-                type="button"
+              <Button
                 disabled={busy}
                 onClick={handleRegisterExtraPasskey}
-                className="px-3.5 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
+                variant="primary"
+                size="md"
               >
                 Register new passkey
-              </button>
+              </Button>
             </div>
 
-            <div className="border border-[var(--cv-rule)] rounded-[2px] overflow-x-auto" tabIndex={0}>
+            <ScrollArea label="Registered passkeys">
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
@@ -65,7 +70,7 @@ export const SettingsPasskeysCard: React.FC<{
                 <tbody>
                   {passkeys.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="text-center py-4 text-[var(--cv-ink-muted)]">
+                      <td colSpan={4} className="text-center py-4 text-ink-muted">
                         No passkeys registered yet. Register one above to sign in on this device.
                       </td>
                     </tr>
@@ -73,40 +78,39 @@ export const SettingsPasskeysCard: React.FC<{
                     passkeys.map((pk) => (
                       <React.Fragment key={pk.id}>
                         <tr>
-                          <td className="font-semibold">{pk.label}</td>
-                          <td className="font-mono-code text-[12px] whitespace-nowrap">
+                          <td className="font-medium">{pk.label}</td>
+                          <td className="font-mono text-xs whitespace-nowrap">
                             {formatIstDate(pk.created_at)}
                           </td>
-                          <td className="font-mono-code text-[12px] whitespace-nowrap">
+                          <td className="font-mono text-xs whitespace-nowrap">
                             {pk.last_used_at ? formatIst(pk.last_used_at) : "—"}
                           </td>
                           <td>
                             {confirmPasskeyId === pk.id ? (
-                              <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                              <span className="text-xs text-ink-muted">
                                 Confirming…
                               </span>
                             ) : (
-                              <button
-                                type="button"
+                              <Button
                                 aria-label={`Remove passkey ${pk.label}, created ${formatIst(pk.created_at, { seconds: true })}`}
                                 onClick={() => setConfirmPasskeyId(pk.id)}
-                                className="text-[12px] text-[var(--cv-loss)] hover:underline"
+                                variant="linkDanger"
+                                size="sm"
                               >
                                 Remove
-                              </button>
+                              </Button>
                             )}
                           </td>
                         </tr>
                         {confirmPasskeyId === pk.id && (
                           <tr>
-                            <td colSpan={4} className="bg-[var(--cv-surface-sunken)]">
-                              <div className="sticky left-3 flex max-w-[calc(100vw-92px)] flex-wrap items-center gap-2 text-[12px] lg:max-w-[calc(50vw-180px)]">
-                                <span className="min-w-0 break-words text-[var(--cv-ink-muted)]">
+                            <td colSpan={4} className="bg-surface-sunken">
+                              <div className="sticky left-3 flex max-w-[calc(100vw-92px)] flex-wrap items-center gap-2 text-xs lg:max-w-[calc(50vw-180px)]">
+                                <span className="min-w-0 break-words text-ink-muted">
                                   Remove passkey &ldquo;{pk.label}&rdquo;? Also signs out every
                                   other device.
                                 </span>
-                                <button
-                                  type="button"
+                                <Button
                                   aria-label={`Remove passkey ${pk.label}, created ${formatIst(pk.created_at, { seconds: true })}`}
                                   onClick={async () => {
                                     setErrMsg(null);
@@ -126,17 +130,18 @@ export const SettingsPasskeysCard: React.FC<{
                                       );
                                     }
                                   }}
-                                  className="px-2 py-0.5 rounded-[2px] bg-[var(--cv-loss)] text-white font-semibold"
+                                  variant="danger"
+                                  size="xs"
                                 >
                                   Remove
-                                </button>
-                                <button
-                                  type="button"
+                                </Button>
+                                <Button
                                   onClick={() => setConfirmPasskeyId(null)}
-                                  className="px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)]"
+                                  variant="secondary"
+                                  size="xs"
                                 >
                                   Cancel
-                                </button>
+                                </Button>
                               </div>
                             </td>
                           </tr>
@@ -146,6 +151,6 @@ export const SettingsPasskeysCard: React.FC<{
                   )}
                 </tbody>
               </table>
-            </div>
+            </ScrollArea>
           </div>
   );

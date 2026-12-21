@@ -2,8 +2,9 @@ import type { components } from "../../api/schema";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { RuleDetails } from "./RuleDetails";
-import { evidenceLabel, evidencePillClass, rowEvidence, unitsLabel } from "../../lib/tax";
+import { evidenceLabel, evidenceTone, rowEvidence, unitsLabel } from "../../lib/tax";
 import { maskInrText } from "../../lib/privacy";
+import { Badge } from "../ui/Badge";
 
 type HarvestSuggestionDto = components["schemas"]["HarvestSuggestionDto"];
 type HarvestLeftOutDto = components["schemas"]["HarvestLeftOutDto"];
@@ -20,63 +21,60 @@ export function HarvestSuggestionCard({
     <div className="cv-card p-3 sm:p-4 space-y-2">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="font-semibold break-words">{c.instrument_name}</div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)] break-words">
+          <div className="font-medium break-words">{c.instrument_name}</div>
+          <div className="text-2xs text-ink-muted break-words">
             {c.account_label} · sale {c.sale_date}
           </div>
         </div>
         <div className="text-right">
-          <div className="text-[11px] uppercase tracking-wider text-[var(--cv-ink-muted)]">
+          <div className="text-2xs text-ink-muted">
             Total result
           </div>
-          <div className="text-[15px] font-semibold">
+          <div className="text-md font-medium">
             <Money value={c.total_gain} privacy={privacy} signed showArrow />
           </div>
         </div>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[12px]">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
         <div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)]">Sell (oldest units first)</div>
+          <div className="text-2xs text-ink-muted">Sell (oldest units first)</div>
           <div className="font-medium">{unitsLabel(c.units)}</div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)]">
+          <div className="text-2xs text-ink-muted">
             at <Money value={c.price} privacy={privacy} decimals={2} />
             {c.price_date !== c.sale_date ? ` (price ${c.price_date})` : ""}
           </div>
         </div>
         <div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)]">Short term</div>
+          <div className="text-2xs text-ink-muted">Short term</div>
           <Money value={c.short_term_gain} privacy={privacy} signed showArrow />
         </div>
         <div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)]">Long term</div>
+          <div className="text-2xs text-ink-muted">Long term</div>
           <Money value={c.long_term_gain} privacy={privacy} signed showArrow />
         </div>
       </div>
       {Number(c.bonus_stripping_adjustment || 0) > 0 && (
-        <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+        <div className="text-xs text-ink-muted">
           Includes <Money value={c.bonus_stripping_adjustment} privacy={privacy} decimals={2} />{" "}
           tax cost added by the bonus-stripping rule (already in the gains above).
         </div>
       )}
       {(c.section_labels ?? []).length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="text-[var(--cv-ink-muted)]">Sections:</span>
+        <div className="flex flex-wrap items-center gap-1.5 text-2xs">
+          <span className="text-ink-muted">Sections:</span>
           {(c.section_labels ?? []).map((label) => (
-            <span
+            <Badge
               key={label}
-              className="font-mono-code px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+               mono
             >
               {label}
-            </span>
+            </Badge>
           ))}
-          <span
-            className={`px-1.5 py-0.5 rounded-[2px] border text-[10px] font-semibold whitespace-nowrap ${evidencePillClass(
-              rowEvidence(c.rule_evidence),
-              false
-            )}`}
+          <Badge
+            tone={evidenceTone(rowEvidence(c.rule_evidence), false)} className="whitespace-nowrap"
           >
             {evidenceLabel(rowEvidence(c.rule_evidence), false)}
-          </span>
+          </Badge>
         </div>
       )}
       <div>
@@ -87,11 +85,11 @@ export function HarvestSuggestionCard({
         />
       </div>
       {((c.rules ?? []).length > 0 || (c.assumptions ?? []).length > 0) && (
-        <details className="text-[12px]">
-          <summary className="cursor-pointer text-[var(--cv-accent)] font-semibold">
+        <details className="text-xs">
+          <summary className="cursor-pointer text-accent font-medium">
             Rules, sections &amp; assumptions
           </summary>
-          <div className="mt-2 p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]">
+          <div className="mt-2 p-2.5 rounded-md border border-rule bg-surface-raised">
             <RuleDetails
               rules={c.rules}
               assumptions={c.assumptions}
@@ -102,7 +100,7 @@ export function HarvestSuggestionCard({
         </details>
       )}
       {c.warnings.length > 0 && (
-        <ul className="space-y-1 text-[11.5px] leading-snug text-[var(--cv-warning)]">
+        <ul className="space-y-1 text-xs leading-snug text-warning">
           {c.warnings.map((w) => (
             <li key={w.code}>{w.message}</li>
           ))}
@@ -118,17 +116,17 @@ export function HarvestLeftOutCard({ e, privacy }: { e: HarvestLeftOutDto; priva
     <div className="cv-card p-3 sm:p-4 space-y-1.5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="font-semibold break-words">{e.instrument_name}</div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)] break-words">
+          <div className="font-medium break-words">{e.instrument_name}</div>
+          <div className="text-2xs text-ink-muted break-words">
             {e.account_label}
           </div>
         </div>
-        <div className="text-right text-[12px] whitespace-nowrap">
+        <div className="text-right text-xs whitespace-nowrap">
           {unitsLabel(e.units)}
         </div>
       </div>
       {hasLocks && (
-        <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+        <div className="text-xs text-ink-muted">
           Locked ELSS: {unitsLabel(e.locked_units || "0")}
           {e.unlocks_on && e.unlocks_last_on && e.unlocks_on !== e.unlocks_last_on
             ? ` · unlock from ${e.unlocks_on} to ${e.unlocks_last_on}`
@@ -137,7 +135,7 @@ export function HarvestLeftOutCard({ e, privacy }: { e: HarvestLeftOutDto; priva
             : ""}
         </div>
       )}
-      <ul className="space-y-1 text-[12px] leading-snug">
+      <ul className="space-y-1 text-xs leading-snug">
         {e.reasons.map((r) => (
           <li key={`${r.code}-${r.message}`}>{privacy ? maskInrText(r.message) : r.message}</li>
         ))}

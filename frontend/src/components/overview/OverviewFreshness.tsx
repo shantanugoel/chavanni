@@ -1,8 +1,9 @@
-import { AlertTriangle, ChevronDown, ChevronUp } from "lucide-react";
 import React, { useState } from "react";
 import type { components } from "../../api/schema";
 import { lastCheckedLabel, pricesAsOfLabel } from "../../lib/istDate";
 import type { OverviewNavigate } from "../../lib/overview";
+import { Button } from "../ui/Button";
+import { AlertIcon, ChevronDownIcon, ChevronUpIcon } from "../ui/icons";
 
 export const OverviewFreshness: React.FC<{
   data: components["schemas"]["OverviewResponse"];
@@ -13,11 +14,11 @@ export const OverviewFreshness: React.FC<{
   const freshCount = data.freshness_chips.length - staleChips.length;
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px]">
-        <button
-          type="button"
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+        <Button
           onClick={() => setFreshnessExpanded((v) => !v)}
-          className="inline-flex items-center gap-1.5 min-h-[24px] py-1 text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] font-mono-code text-[10px] uppercase tracking-[0.08em]"
+          aria-expanded={freshnessExpanded}
+          variant="linkMuted"
         >
           <span>
             {staleChips.length === 0
@@ -25,11 +26,11 @@ export const OverviewFreshness: React.FC<{
               : `${freshCount}/${data.freshness_chips.length} feeds fresh`}
           </span>
           {freshnessExpanded ? (
-            <ChevronUp className="w-3 h-3" />
+            <ChevronUpIcon className="w-3 h-3" />
           ) : (
-            <ChevronDown className="w-3 h-3" />
+            <ChevronDownIcon className="w-3 h-3" />
           )}
-        </button>
+        </Button>
 
         {staleChips.map((chip) => (
           <button
@@ -40,9 +41,9 @@ export const OverviewFreshness: React.FC<{
                 inboxTab: chip.source_kind.startsWith("sync-") ? "jobs" : "upload",
               })
             }
-            className="inline-flex items-center gap-1.5 min-h-[24px] py-1 text-left text-[var(--cv-warning)] text-[11.5px] font-semibold hover:underline underline-offset-2"
+            className="inline-flex items-center gap-1.5 min-h-[24px] py-1 text-left text-warning text-xs font-medium hover:underline underline-offset-2"
           >
-            <AlertTriangle className="w-3 h-3 shrink-0" />
+            <AlertIcon className="w-3 h-3 shrink-0" />
             <span>
               {chip.source_kind.startsWith("sync-")
                 ? `${chip.label} · ${pricesAsOfLabel(chip.last_date)} · ${lastCheckedLabel(chip.last_checked_at)}`
@@ -54,7 +55,7 @@ export const OverviewFreshness: React.FC<{
       </div>
 
       {freshnessExpanded && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-2 border-t border-b border-[var(--cv-rule)] text-[11px]">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-rule bg-surface-sunken px-3 py-2.5 text-xs">
           {data.freshness_chips.map((chip) => (
             <button
               key={chip.source_kind}
@@ -67,14 +68,14 @@ export const OverviewFreshness: React.FC<{
               }
               className={`inline-flex items-center gap-1.5 text-left ${
                 chip.stale
-                  ? "text-[var(--cv-warning)] font-semibold"
-                  : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
+                  ? "text-warning font-medium"
+                  : "text-ink-muted hover:text-ink"
               }`}
             >
               {chip.stale ? (
-                <AlertTriangle className="w-3 h-3" />
+                <AlertIcon className="w-3 h-3" />
               ) : (
-                <span className="w-1.5 h-1.5 bg-[var(--cv-gain)]" aria-hidden="true" />
+                <span className="size-2 rounded-full bg-gain" aria-hidden="true" />
               )}
               <span>
                 {chip.source_kind.startsWith("sync-")

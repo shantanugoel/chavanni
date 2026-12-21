@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from "react";
-import { Download, Plus, Upload } from "lucide-react";
 import type { components } from "../api/schema";
 import { HoldingsEventsTab } from "../components/holdings/HoldingsEventsTab";
 import { HoldingsLotsTab } from "../components/holdings/HoldingsLotsTab";
@@ -8,6 +7,9 @@ import { useHoldingsEvents } from "../hooks/useHoldingsEvents";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
 import type { EventEditPayload } from "../lib/eventEdit";
 import NpsPanel from "../components/nps/NpsPanel";
+import { Button, ButtonLink } from "../components/ui/Button";
+import { SegmentedControl } from "../components/ui/SegmentedControl";
+import { DownloadIcon, PlusIcon, UploadIcon } from "../components/ui/icons";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 type LotDto = components["schemas"]["LotDto"];
@@ -83,56 +85,36 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
 
   return (
     <div className="space-y-4">
-      <h1 className="sr-only">Holdings</h1>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
-          {(["positions", "lots", "events"] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => setSubTab(t)}
-              className={`px-3 py-1 rounded-[2px] text-[13px] transition-colors ${
-                subTab === t
-                  ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                  : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-              }`}
-            >
-              {t === "positions"
-                ? `Positions (${holdings.length})`
-                : t === "lots"
-                ? `Open lots (${lots.length})`
-                : `Ledger events (${events.length})`}
-            </button>
-          ))}
-        </div>
-
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <h1 className="text-2xl font-semibold text-ink">Holdings</h1>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
+          <Button
             onClick={onOpenManualPanel}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
+            variant="primary"
+            size="md"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <PlusIcon className="w-3.5 h-3.5" />
             <span>Add transaction / asset</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
             onClick={onOpenInbox}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
+            variant="secondary"
+            size="md"
           >
-            <Upload className="w-3.5 h-3.5" />
+            <UploadIcon className="w-3.5 h-3.5" />
             <span>Import CAS / Excel</span>
-          </button>
-          <a
+          </Button>
+          <ButtonLink
             href="/api/export/ledger.zip"
             download={sampleMode ? "chavanni_sample_ledger.zip" : "chavanni_ledger.zip"}
             title="Complete importable ledger archive: portfolio, history, corporate actions, tax-class choices and settings"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
+            variant="secondary"
+            size="md"
           >
-            <Download className="w-3.5 h-3.5" />
+            <DownloadIcon className="w-3.5 h-3.5" />
             <span>Full ledger archive</span>
-          </a>
-          <a
+          </ButtonLink>
+          <ButtonLink
             href={
               selectedPan
                 ? `/api/export/ledger.csv?pan_id=${encodeURIComponent(selectedPan)}`
@@ -140,30 +122,39 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             }
             download={sampleMode ? "chavanni_sample_ledger.csv" : "chavanni_ledger.csv"}
             title="Current ledger events as CSV"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
+            variant="secondary"
+            size="md"
           >
-            <Download className="w-3.5 h-3.5" />
+            <DownloadIcon className="w-3.5 h-3.5" />
             <span>Export CSV</span>
-          </a>
+          </ButtonLink>
         </div>
       </div>
+
+      <SegmentedControl
+        ariaLabel="Holdings view"
+        size="md"
+        value={subTab}
+        onChange={setSubTab}
+        options={[
+          { value: "positions", label: `Positions (${holdings.length})` },
+          { value: "lots", label: `Open lots (${lots.length})` },
+          { value: "events", label: `Ledger events (${events.length})` },
+        ]}
+      />
 
       {notice && (
         <div
           role="status"
-          className="p-2.5 rounded-[2px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold"
+          className="p-2.5 rounded-md border border-gain bg-gain-soft text-gain text-sm font-medium"
         >
           {notice}
         </div>
       )}
-      {(bucket === "all" || bucket === "nps") && (
-        <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
-      )}
-
       {actionMsg && (
         <div
           role="status"
-          className="p-2.5 rounded-[2px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold"
+          className="p-2.5 rounded-md border border-gain bg-gain-soft text-gain text-sm font-medium"
         >
           {actionMsg}
         </div>
@@ -171,7 +162,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       {actionErr && (
         <div
           role="alert"
-          className="p-2.5 rounded-[2px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[13px]"
+          className="p-2.5 rounded-md border border-error bg-error-soft text-error text-sm"
         >
           {actionErr}
         </div>
@@ -239,6 +230,11 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           onSelectInstrument={onSelectInstrument}
           onBulkDeleteEvents={onBulkDeleteEvents}
         />
+      )}
+
+      {/* Loads on its own, so it sits below the table rather than pushing it down when it arrives. */}
+      {(bucket === "all" || bucket === "nps") && (
+        <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
       )}
     </div>
   );

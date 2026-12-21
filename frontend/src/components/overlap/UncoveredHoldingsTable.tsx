@@ -16,8 +16,8 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
         header: "Holding",
         cell: ({ row }) => (
           <div>
-            <div className="font-semibold">{row.original.name}</div>
-            <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+            <div className="font-medium">{row.original.name}</div>
+            <div className="font-mono text-2xs text-ink-muted">
               {row.original.isin ?? "No ISIN"} · {row.original.kind}
             </div>
           </div>
@@ -27,7 +27,7 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
         accessorKey: "asset_class",
         header: "Class",
         cell: ({ row }) => (
-          <span className="text-[12px] text-[var(--cv-ink-muted)]">{row.original.asset_class}</span>
+          <span className="text-xs text-ink-muted">{row.original.asset_class}</span>
         ),
       },
       {
@@ -41,9 +41,9 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
         header: "Reason",
         cell: ({ row }) => (
           <div>
-            <div className="font-semibold">{row.original.reason_label}</div>
+            <div className="font-medium">{row.original.reason_label}</div>
             {row.original.reason_detail && (
-              <div className="text-[11px] text-[var(--cv-ink-muted)] leading-snug max-w-[360px]">
+              <div className="text-xs text-ink-muted leading-snug max-w-[360px]">
                 {row.original.reason_detail}
               </div>
             )}
@@ -54,7 +54,7 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
         accessorKey: "disclosure_month",
         header: "Disclosure",
         cell: ({ row }) => (
-          <span className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+          <span className="font-mono text-2xs text-ink-muted">
             {row.original.disclosure_month ?? "—"}
           </span>
         ),
@@ -65,11 +65,11 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
 
   return (
     <section className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[15px] font-semibold">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-md font-medium">
           Uncovered holdings ({data.uncovered_holdings.length})
         </h2>
-        <span className="text-[11px] text-[var(--cv-ink-muted)]">
+        <span className="text-2xs text-ink-muted">
           Left out of covered value; still in the total base
         </span>
       </div>
@@ -82,39 +82,39 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
           renderCards={(rows) => (
             <div className="space-y-2" data-testid="uncovered-holdings-cards">
               {rows.length === 0 ? (
-                <div className="cv-card p-4 text-center text-[12px] text-[var(--cv-ink-muted)]">
+                <div className="cv-card p-4 text-center text-xs text-ink-muted">
                   No matching records.
                 </div>
               ) : (
                 rows.map((u) => (
                   <article
                     key={`${u.name}-${u.kind}-${u.isin ?? ""}`}
-                    className="cv-card p-3 space-y-1.5 text-[12px]"
+                    className="cv-card p-3 space-y-1.5 text-xs"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-semibold break-words">{u.name}</div>
-                        <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)] break-all">
+                        <div className="font-medium break-words">{u.name}</div>
+                        <div className="font-mono text-2xs text-ink-muted break-all">
                           {u.isin ?? "No ISIN"} · {u.kind}
                         </div>
                       </div>
-                      <div className="shrink-0 text-right font-semibold">
+                      <div className="shrink-0 text-right font-medium">
                         <Money value={u.value} privacy={privacy} decimals={2} />
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--cv-ink-muted)]">
-                      <span>Class: <span className="text-[var(--cv-ink)]">{u.asset_class}</span></span>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-ink-muted">
+                      <span>Class: <span className="text-ink">{u.asset_class}</span></span>
                       <span>
                         Disclosure:{" "}
-                        <span className="font-mono-code text-[var(--cv-ink)]">
+                        <span className="font-mono text-ink">
                           {u.disclosure_month ?? "—"}
                         </span>
                       </span>
                     </div>
                     <div>
-                      <div className="font-semibold">{u.reason_label}</div>
+                      <div className="font-medium">{u.reason_label}</div>
                       {u.reason_detail && (
-                        <div className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug break-words">
+                        <div className="text-xs text-ink-muted leading-snug break-words">
                           {u.reason_detail}
                         </div>
                       )}
@@ -126,7 +126,7 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
           )}
         />
       ) : (
-        <div className="cv-card p-4 text-[12px] text-[var(--cv-ink-muted)]">
+        <div className="cv-card p-4 text-xs text-ink-muted">
           All priced holdings in the base are covered.
         </div>
       )}

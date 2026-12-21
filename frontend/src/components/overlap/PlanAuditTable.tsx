@@ -1,7 +1,9 @@
-import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import React from "react";
 import type { components } from "../../api/schema";
 import { Money } from "../money/Money";
+import { Badge } from "../ui/Badge";
+import { AlertIcon, CheckCircleIcon } from "../ui/icons";
+import { ScrollArea } from "../ui/ScrollArea";
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 
@@ -11,16 +13,16 @@ export const PlanAuditTable: React.FC<{ data: LookThroughResponse; privacy: bool
 
   return (
     <section className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[15px] font-semibold">Direct vs Regular Plan Audit</h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-md font-medium">Direct vs Regular Plan Audit</h2>
         {feeDragNum > 0 && (
-          <span className="text-[12px] text-[var(--cv-warning)] font-semibold">
+          <span className="text-xs text-warning font-medium">
             Estimated 10-yr compounded drag: ~
             <Money value={Math.round(feeDragNum * 14)} privacy={privacy} />
           </span>
         )}
       </div>
-      <div className="cv-card overflow-x-auto" tabIndex={0}>
+      <ScrollArea label="Plan audit" frame="card">
         <table className="cv-ledger-table">
           <thead>
             <tr>
@@ -36,25 +38,25 @@ export const PlanAuditTable: React.FC<{ data: LookThroughResponse; privacy: bool
               <tr key={p.instrument_id}>
                 <td>
                   {p.plan_type === "regular" ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[2px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[11px] font-semibold">
-                      <AlertTriangle className="w-3 h-3" />
+                    <Badge tone="warning">
+                      <AlertIcon className="w-3 h-3" />
                       Regular
-                    </span>
+                    </Badge>
                   ) : (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[2px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[11px] font-semibold">
-                      <CheckCircle2 className="w-3 h-3" />
+                    <Badge tone="positive">
+                      <CheckCircleIcon className="w-3 h-3" />
                       Direct
-                    </span>
+                    </Badge>
                   )}
                 </td>
-                <td className="font-semibold">{p.scheme_name}</td>
+                <td className="font-medium">{p.scheme_name}</td>
                 <td className="num">
                   <Money value={p.market_value} privacy={privacy} />
                 </td>
                 <td className="num">{p.ter ? `${p.ter}%` : "—"}</td>
                 <td className="num">
                   {p.estimated_annual_drag ? (
-                    <span className="text-[var(--cv-warning)] font-semibold">
+                    <span className="text-warning font-medium">
                       <Money value={p.estimated_annual_drag} privacy={privacy} />
                     </span>
                   ) : (
@@ -65,7 +67,7 @@ export const PlanAuditTable: React.FC<{ data: LookThroughResponse; privacy: bool
             ))}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
     </section>
   );
 };

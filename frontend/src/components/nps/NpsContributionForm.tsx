@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import { apiJson } from "../../lib/api";
 import { accountNameWithOwner } from "../../lib/pan";
 import { makeSaveKey } from "../../lib/saveKey";
-import { field, labelCls, todayIstDate, type NpsAccount } from "./npsShared";
+import {  labelCls, todayIstDate, type NpsAccount } from "./npsShared";
+import { Button } from "../ui/Button";
+import { Input, Select } from "../ui/Field";
 
 export interface NpsContributionFormProps {
   accounts: NpsAccount[];
@@ -93,153 +95,167 @@ export const NpsContributionForm: React.FC<NpsContributionFormProps> = ({
       className="space-y-2"
     >
       {accounts.length === 0 && (
-        <p className="text-[12px] text-[var(--cv-warning)]">Add an NPS account first.</p>
+        <p className="text-xs text-warning">Add an NPS account first.</p>
       )}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         <label className="block">
           <span className={labelCls}>NPS account</span>
-          <select
+          <Select
             required
             value={form.account_id}
             onChange={(e) => setForm({ ...form, account_id: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           >
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {accountNameWithOwner(a.label, a.owner_pan)}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label className="block">
           <span className={labelCls}>Scheme code</span>
-          <input
+          <Input
             required
             value={form.scheme_code}
             onChange={(e) => setForm({ ...form, scheme_code: e.target.value.toUpperCase() })}
             placeholder="e.g. SM001003"
-            className={`${field} font-mono-code`}
+            fieldSize="sm"
+            mono className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>Pension fund manager</span>
-          <input
+          <Input
             required
             value={form.pension_fund_manager}
             onChange={(e) => setForm({ ...form, pension_fund_manager: e.target.value })}
             placeholder="e.g. SBI Pension Funds"
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
         <label className="block">
           <span className={labelCls}>Asset class</span>
-          <select
+          <Select
             value={form.asset_class}
             onChange={(e) => setForm({ ...form, asset_class: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           >
             <option value="">Unknown</option>
             <option value="E">E · Equity</option>
             <option value="C">C · Corporate debt</option>
             <option value="G">G · Govt bonds</option>
             <option value="A">A · Alternative</option>
-          </select>
+          </Select>
         </label>
         <label className="block">
           <span className={labelCls}>Scheme name (optional)</span>
-          <input
+          <Input
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
             placeholder="Built from manager, class and tier"
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>Date</span>
-          <input
+          <Input
             required
             type="date"
             value={form.trade_date}
             onChange={(e) => setForm({ ...form, trade_date: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>Units</span>
-          <input
+          <Input
             required
             inputMode="decimal"
             value={form.quantity}
             onChange={(e) => setForm({ ...form, quantity: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
         <label className="block">
           <span className={labelCls}>NAV per unit</span>
-          <input
+          <Input
             required
             inputMode="decimal"
             value={form.price}
             onChange={(e) => setForm({ ...form, price: e.target.value })}
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>Total amount (₹, optional)</span>
-          <input
+          <Input
             inputMode="decimal"
             value={form.amount}
             onChange={(e) => setForm({ ...form, amount: e.target.value })}
             placeholder="Units × NAV"
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>Employee share (₹)</span>
-          <input
+          <Input
             inputMode="decimal"
             value={form.employee_amount}
             onChange={(e) => setForm({ ...form, employee_amount: e.target.value })}
             placeholder="Optional"
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
           <span className={labelCls}>Employer share (₹)</span>
-          <input
+          <Input
             inputMode="decimal"
             value={form.employer_amount}
             onChange={(e) => setForm({ ...form, employer_amount: e.target.value })}
             placeholder="Optional"
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
         </label>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
         <label className="block sm:col-span-2">
           <span className={labelCls}>Voluntary share (₹)</span>
-          <input
+          <Input
             inputMode="decimal"
             value={form.voluntary_amount}
             onChange={(e) => setForm({ ...form, voluntary_amount: e.target.value })}
             placeholder="Optional"
-            className={field}
+            fieldSize="sm"
+            className="mt-1 w-full"
           />
-          <span className="block mt-1 text-[10.5px] text-[var(--cv-ink-muted)] leading-snug">
+          <span className="block mt-1 text-xs text-ink-muted leading-snug">
             If any share is entered, employee, employer and voluntary must add up to the total.
           </span>
         </label>
-        <button
+        <Button
           type="submit"
           disabled={busy || accounts.length === 0}
-          className="px-3 py-2 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50 sm:col-span-2"
+          variant="primary"
+          size="sm"
+          className="sm:col-span-2"
         >
           Record NPS contribution
-        </button>
+        </Button>
       </div>
     </form>
   );

@@ -1,36 +1,27 @@
-import {
-  Activity,
-  ArrowLeftRight,
-  Eye,
-  EyeOff,
-  FileSpreadsheet,
-  Inbox,
-  Keyboard,
-  Layers,
-  LayoutDashboard,
-  LogOut,
-  Monitor,
-  Moon,
-  MoreHorizontal,
-  PieChart,
-  RefreshCw,
-  Search,
-  Settings,
-  Sun,
-} from "lucide-react";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef } from "react";
 import { panOptionLabel } from "../../lib/pan";
 import { BrandMark } from "../common/BrandMark";
+import { MobileNav } from "./MobileNav";
+import { navItem, type NavBadges, type NavTab } from "./navigation";
+import { SampleBanner } from "./SampleBanner";
+import { Sidebar } from "./Sidebar";
+import { Badge } from "../ui/Badge";
+import { Button, buttonClass } from "../ui/Button";
+import { Select } from "../ui/Field";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import {
+  EyeIcon,
+  EyeOffIcon,
+  LogOutIcon,
+  MonitorIcon,
+  MoonIcon,
+  RefreshIcon,
+  SearchIcon,
+  SunIcon,
+} from "../ui/icons";
+import { useSpinDelay } from "../../hooks/useSpinDelay";
 
-export type NavTab =
-  | "overview"
-  | "holdings"
-  | "health"
-  | "tax"
-  | "inbox"
-  | "reconcile"
-  | "overlap"
-  | "settings";
+export type { NavBadge, NavTab } from "./navigation";
 
 export type ThemeMode = "system" | "light" | "dark";
 
@@ -39,11 +30,6 @@ export interface PanOption {
   /** Opaque id: the value used for the scope and in URLs, never the PAN. */
   pan_id: string;
   label: string;
-}
-
-export interface NavBadge {
-  count: number;
-  tone: "warning" | "info";
 }
 
 export interface AppShellProps {
@@ -64,58 +50,24 @@ export interface AppShellProps {
   onLeaveSample?: () => void | Promise<void>;
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
-  badges?: Partial<Record<NavTab, NavBadge>>;
+  badges?: NavBadges;
   loading?: boolean;
   rightPanel?: React.ReactNode;
   children: React.ReactNode;
 }
 
-const NAV_GROUPS: Array<{
-  title: string;
-  items: Array<{
-    id: NavTab;
-    label: string;
-    shortLabel: string;
-    icon: React.ComponentType<{ className?: string }>;
-  }>;
-}> = [
-  {
-    title: "Portfolio",
-    items: [
-      { id: "overview", label: "Summary", shortLabel: "Summary", icon: LayoutDashboard },
-      { id: "holdings", label: "Holdings", shortLabel: "Holdings", icon: Layers },
-      { id: "health", label: "Quality", shortLabel: "Quality", icon: Activity },
-      { id: "overlap", label: "Look-through", shortLabel: "Look", icon: PieChart },
-    ],
-  },
-  {
-    title: "Operations",
-    items: [
-      { id: "inbox", label: "Imports", shortLabel: "Imports", icon: Inbox },
-      { id: "reconcile", label: "Reconcile", shortLabel: "Reconcile", icon: ArrowLeftRight },
-    ],
-  },
-  {
-    title: "Tax & System",
-    items: [
-      { id: "tax", label: "Tax", shortLabel: "Tax", icon: FileSpreadsheet },
-      { id: "settings", label: "Settings", shortLabel: "Settings", icon: Settings },
-    ],
-  },
-];
-
-const FLAT_NAV = NAV_GROUPS.flatMap((g) => g.items);
-
 const BUCKETS = [
-  { id: "all", label: "All" },
-  { id: "mutual_funds", label: "MFs" },
-  { id: "stocks", label: "Stocks" },
-  { id: "etfs", label: "ETFs" },
-  { id: "nps", label: "NPS" },
-  { id: "fixed_gold", label: "Fixed/Gold" },
+  { value: "all", label: "All" },
+  { value: "mutual_funds", label: "MFs" },
+  { value: "stocks", label: "Stocks" },
+  { value: "etfs", label: "ETFs" },
+  { value: "nps", label: "NPS" },
+  { value: "fixed_gold", label: "Fixed/Gold" },
 ];
 
 const SCOPE_TABS = new Set<NavTab>(["overview", "holdings", "health", "tax", "reconcile", "overlap"]);
+
+const THEME_ICONS = { system: MonitorIcon, light: SunIcon, dark: MoonIcon };
 
 export const AppShell: React.FC<AppShellProps> = ({
   activeTab,
@@ -140,454 +92,160 @@ export const AppShell: React.FC<AppShellProps> = ({
   rightPanel,
   children,
 }) => {
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!moreOpen) return;
-    const first = moreMenuRef.current?.querySelector<HTMLButtonElement>("button");
-    first?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setMoreOpen(false);
-        moreButtonRef.current?.focus();
-      }
-    };
-    const onPress = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (!moreMenuRef.current?.contains(target) && !moreButtonRef.current?.contains(target)) {
-        setMoreOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("pointerdown", onPress, true);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("pointerdown", onPress, true);
-    };
-  }, [moreOpen]);
-
-  const ThemeIcon =
-    themeMode === "light" ? Sun : themeMode === "dark" ? Moon : Monitor;
-
+  const ThemeIcon = THEME_ICONS[themeMode];
+  const mainRef = useRef<HTMLElement | null>(null);
+  const showLoading = useSpinDelay(loading);
   const showScopeBar = SCOPE_TABS.has(activeTab);
 
-  const mobilePrimaryTabs: NavTab[] = ["overview", "holdings", "health", "tax", "inbox"];
-  const mobileMoreTabs: NavTab[] = ["reconcile", "overlap", "settings"];
-
   return (
-    <div className="min-h-screen flex bg-[var(--cv-surface)] text-[var(--cv-ink)]">
-      {/* Desktop & Tablet Left Rail: contents spine at xl, 60px at md */}
-      <aside aria-label="Left navigation rail" className="hidden md:flex md:flex-col md:w-[60px] xl:w-[188px] shrink-0 border-r border-[var(--cv-rule)] bg-[var(--cv-rail)] sticky top-0 h-screen">
-        <div className="h-[52px] px-3.5 flex items-center gap-2.5 border-b border-[var(--cv-rule)]">
-          <BrandMark size={30} />
-          <div className="hidden xl:block min-w-0">
-            <div className="font-serif-display text-[20px] font-semibold leading-none tracking-tight text-[var(--cv-ink)]">
-              Chavanni
-            </div>
-            <div className="text-[7px] uppercase tracking-[0.18em] font-semibold text-[var(--cv-ink-muted)] mt-1.5 font-mono-code">
-              Wealth passbook
-            </div>
-          </div>
-        </div>
-
-        <nav className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto" aria-label="Primary">
-          {FLAT_NAV.map((item, index) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            const badge = badges[item.id];
-            return (
-              <button
-                key={item.id}
-                type="button"
-                title={
-                  badge && badge.count > 0
-                    ? `${item.label} — ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
-                    : item.label
-                }
-                onClick={() => onSelectTab(item.id)}
-                className={`relative w-full flex items-center justify-between gap-2 px-2 py-1.5 text-[13px] transition-colors ${
-                  active
-                    ? "text-[var(--cv-ink)] font-semibold"
-                    : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                }`}
-              >
-                {active && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute left-0 top-1.5 bottom-1.5 w-[2px] bg-[var(--cv-accent)]"
-                  />
-                )}
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <span className="hidden xl:inline font-mono-code text-[9px] text-[var(--cv-ink-muted)] w-4 shrink-0" aria-hidden="true">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
-                  <Icon className="w-4 h-4 shrink-0 xl:hidden" aria-hidden="true" />
-                  <span className="hidden xl:inline truncate font-serif-display text-[14px]">
-                    {item.label}
-                  </span>
-                  <span className="sr-only xl:hidden">{item.label}</span>
-                </span>
-                {badge && badge.count > 0 && (
-                  <>
-                    <span
-                      className={`hidden xl:inline font-mono-code text-[10px] shrink-0 ${
-                        badge.tone === "warning"
-                          ? "text-[var(--cv-warning)]"
-                          : "text-[var(--cv-accent)]"
-                      }`}
-                    >
-                      {badge.count > 99 ? "99+" : badge.count}
-                    </span>
-                    <span
-                      className={`absolute top-0.5 right-0.5 xl:hidden inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-[2px] text-[9px] font-semibold ${
-                        badge.tone === "warning"
-                          ? "bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
-                          : "bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
-                      }`}
-                    >
-                      {badge.count > 99 ? "99+" : badge.count}
-                    </span>
-                    <span className="sr-only">
-                      {" "}item{badge.count === 1 ? "" : "s"} need attention
-                    </span>
-                  </>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="p-2.5 border-t border-[var(--cv-rule)] space-y-1.5 hidden xl:block">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onOpenCommandPalette}
-              className="flex-1 flex items-center justify-between px-2 py-1 border border-[var(--cv-rule)] bg-transparent text-[11px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:border-[var(--cv-rule-strong)] transition-colors"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Search className="w-3 h-3" />
-                <span>Quick jump</span>
-              </span>
-              <kbd className="cv-kbd">⌘K</kbd>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenShortcuts}
-              title="Keyboard shortcuts (?)"
-              aria-label="Keyboard shortcuts"
-              className="p-1.5 border border-[var(--cv-rule)] bg-transparent text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-            >
-              <Keyboard className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="px-1 font-mono-code text-[9px] tracking-[0.03em] text-[var(--cv-ink-muted)]">
-            Saved here · 20 Dec
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Column + Optional Push Right Panel */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Contextual Top Bar + permanent sample strip */}
-        <header className="sticky top-0 z-30 bg-[var(--cv-surface)] border-b border-[var(--cv-rule-strong)]">
-        <div className="h-[52px] px-3 sm:px-6 relative flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="md:hidden shrink-0">
-              <BrandMark size={24} />
-            </div>
-
-            {showScopeBar ? (
-              <>
-                <span className="font-mono-code text-[9px] uppercase tracking-[0.14em] font-semibold text-[var(--cv-ink-muted)] hidden lg:inline">
-                  Scope
-                </span>
-                <select
-                  aria-label="PAN scope"
-                  value={selectedPan}
-                  onChange={(e) => onSelectPan(e.target.value)}
-                  className="text-[13px] font-medium px-0.5 py-0.5 rounded-none border-0 border-b border-[var(--cv-rule-strong)] bg-transparent text-[var(--cv-ink)] max-w-[170px] sm:max-w-none truncate"
-                >
-                  <option value="">Family (All PANs)</option>
-                  {pans.map((p) => (
-                    <option key={p.pan_id} value={p.pan_id}>
-                      {panOptionLabel(p)}
-                    </option>
-                  ))}
-                </select>
-
-                <div
-                  className="hidden sm:inline-flex items-center gap-3 shrink-0"
-                  role="group"
-                  aria-label="Asset type"
-                >
-                  {BUCKETS.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      aria-pressed={selectedBucket === b.id}
-                      onClick={() => onSelectBucket(b.id)}
-                      className={`px-0 py-0.5 text-[12px] whitespace-nowrap transition-colors border-b-2 ${
-                        selectedBucket === b.id
-                          ? "border-[var(--cv-accent)] text-[var(--cv-ink)] font-semibold"
-                          : "border-transparent text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-                      }`}
-                    >
-                      {b.label}
-                    </button>
-                  ))}
-                </div>
-              </>
-            ) : (
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--cv-ink)]">
-                <span>
-                  {FLAT_NAV.find((n) => n.id === activeTab)?.label || "Chavanni"}
-                </span>
-                <span className="hidden sm:inline text-[12px] font-normal text-[var(--cv-ink-muted)]">
-                  · Household-wide
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {loading && (
-              <span
-                role="status"
-                aria-live="polite"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] border border-[var(--cv-accent)]/40 bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[11px] font-semibold"
-              >
-                <RefreshCw className="w-3 h-3 animate-spin" />
-                <span className="hidden sm:inline">Updating…</span>
-              </span>
-            )}
-
-            <button
-              type="button"
-              onClick={onOpenCommandPalette}
-              title="Quick jump & search (Ctrl/⌘K)"
-              aria-label="Search ⌘K, open quick jump command palette"
-              className="inline-flex items-center gap-1.5 px-1.5 py-1 text-[12px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Search…</span>
-              <kbd className="cv-kbd hidden lg:inline-flex">⌘K</kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={onTogglePrivacy}
-              title="Toggle privacy masking (shortcut: P)"
-              aria-pressed={privacy}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] border text-[12px] transition-colors ${
-                privacy
-                  ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] font-semibold"
-                  : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-              }`}
-            >
-              {privacy ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{privacy ? "Masked" : "Privacy"}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onCycleTheme}
-              title={`Theme: ${themeMode} (click to switch)`}
-              aria-label={`Theme: ${themeMode}`}
-              className="inline-flex items-center gap-1 px-1.5 py-1 text-[12px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
-            >
-              <ThemeIcon className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline capitalize">{themeMode}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onLogout}
-              title="Sign out"
-              aria-label="Sign out"
-              className="inline-flex items-center gap-1 px-1.5 py-1 text-[12px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)]"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {loading && (
-            <div
-              aria-hidden="true"
-              className="absolute inset-x-0 bottom-0 h-[2px] bg-[var(--cv-accent)] animate-pulse"
-            />
-          )}
-        </div>
-        {sampleMode && (
-          <div
-            role="status"
-            aria-label="Sample data"
-            className="px-3 sm:px-6 py-1.5 border-t border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[12px] text-[var(--cv-ink)] flex items-center justify-between gap-2"
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              <span className="inline-flex shrink-0 items-center font-mono-code text-[9px] font-semibold uppercase tracking-[0.14em] text-[var(--cv-gold)]">
-                Sample data
-              </span>
-              <span className="hidden sm:inline text-[12px] text-[var(--cv-ink-muted)]">
-                Made-up numbers. Your ledger is unchanged; feeds do not run.
-              </span>
-              <span className="sm:hidden truncate text-[11.5px] text-[var(--cv-ink-muted)]">
-                Made-up numbers · your ledger is unchanged
-              </span>
-            </div>
-            <button
-              type="button"
-              title="Leave sample data and delete the sample database"
-              onClick={() => void onLeaveSample?.()}
-              className="shrink-0 px-2 py-0.5 border border-[var(--cv-rule-strong)] bg-transparent text-[12px] font-semibold hover:border-[var(--cv-accent)]"
-            >
-              Leave
-            </button>
-          </div>
+    <div className="flex min-h-dvh bg-page text-ink">
+      {/* The URL hash is the app's route, so this moves focus itself instead of following a link. */}
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          e.preventDefault();
+          mainRef.current?.focus();
+        }}
+        className={buttonClass(
+          { variant: "primary", size: "md" },
+          "sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-2 focus:z-dialog focus:px-3.5"
         )}
+      >
+        Skip to content
+      </a>
+      <Sidebar
+        activeTab={activeTab}
+        badges={badges}
+        onSelectTab={onSelectTab}
+        onOpenCommandPalette={onOpenCommandPalette}
+        onOpenShortcuts={onOpenShortcuts}
+      />
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-header bg-page pt-[env(safe-area-inset-top,0px)]">
+          <div className="relative flex h-header items-center justify-between gap-2 px-3 sm:px-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <div className="shrink-0 md:hidden">
+                <BrandMark size={26} />
+              </div>
+
+              {showScopeBar ? (
+                <>
+                  <Select
+                    aria-label="PAN scope"
+                    value={selectedPan}
+                    onChange={(e) => onSelectPan(e.target.value)}
+                    fieldSize="sm"
+                    className="w-full min-w-0 max-w-[170px] sm:w-auto sm:max-w-none"
+                  >
+                    <option value="">Family (All PANs)</option>
+                    {pans.map((p) => (
+                      <option key={p.pan_id} value={p.pan_id}>
+                        {panOptionLabel(p)}
+                      </option>
+                    ))}
+                  </Select>
+                  <div className="hidden shrink-0 sm:block">
+                    <SegmentedControl
+                      ariaLabel="Asset type"
+                      value={selectedBucket}
+                      onChange={onSelectBucket}
+                      options={BUCKETS}
+                    />
+                  </div>
+                </>
+              ) : (
+                <div className="flex items-center gap-1.5 text-sm font-medium text-ink">
+                  <span>{navItem(activeTab).label}</span>
+                  <span className="hidden font-normal text-ink-muted sm:inline">· Household-wide</span>
+                </div>
+              )}
+            </div>
+
+            {/* The badge floats beside the buttons, so its coming and going moves nothing. */}
+            <div className="relative flex shrink-0 items-center gap-1 sm:gap-2">
+              {showLoading && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="pointer-events-none absolute right-full top-1/2 mr-2 -translate-y-1/2"
+                >
+                  <Badge tone="accent">
+                    <RefreshIcon className="size-3 animate-spin" aria-hidden="true" />
+                    <span className="hidden sm:inline">Updating…</span>
+                  </Badge>
+                </span>
+              )}
+              <Button
+                variant="ghost"
+                onClick={onOpenCommandPalette}
+                title="Quick jump & search (Ctrl/⌘K)"
+                aria-label="Search ⌘K, open quick jump command palette"
+                className="xl:hidden"
+              >
+                <SearchIcon className="size-4" aria-hidden="true" />
+              </Button>
+              <Button
+                variant={privacy ? "dangerOutline" : "ghost"}
+                onClick={onTogglePrivacy}
+                title="Toggle privacy masking (shortcut: P)"
+                aria-pressed={privacy}
+              >
+                {privacy ? <EyeOffIcon className="size-4" /> : <EyeIcon className="size-4" />}
+                <span className="hidden sm:inline">{privacy ? "Masked" : "Privacy"}</span>
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={onCycleTheme}
+                title={`Theme: ${themeMode} (click to switch)`}
+                aria-label={`Theme: ${themeMode}`}
+              >
+                <ThemeIcon className="size-4" />
+                <span className="hidden capitalize sm:inline">{themeMode}</span>
+              </Button>
+              <Button variant="ghost" onClick={onLogout} title="Sign out" aria-label="Sign out">
+                <LogOutIcon className="size-4" />
+              </Button>
+            </div>
+
+            {showLoading && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-0.5 bg-brand"
+              />
+            )}
+          </div>
+          {sampleMode && <SampleBanner onLeave={onLeaveSample} />}
         </header>
 
-        {/* Mobile Asset Bucket Strip (<640px) when in portfolio scope */}
         {showScopeBar && (
           <section
             aria-label="Asset type filter"
-            className="sm:hidden px-3 py-1.5 border-b border-[var(--cv-rule)] bg-[var(--cv-surface)] overflow-x-auto"
+            className="bg-page px-3 pb-2 sm:hidden"
           >
-            <div
-              className="inline-flex items-center gap-1"
-              role="group"
-              aria-label="Asset type filter"
-            >
-              {BUCKETS.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  aria-pressed={selectedBucket === b.id}
-                  onClick={() => onSelectBucket(b.id)}
-                  className={`px-2 py-1 text-[12px] whitespace-nowrap ${
-                    selectedBucket === b.id
-                      ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
-                      : "border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink-muted)]"
-                  }`}
-                >
-                  {b.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              ariaLabel="Asset type filter"
+              value={selectedBucket}
+              onChange={onSelectBucket}
+              options={BUCKETS}
+            />
           </section>
         )}
 
-        <div className="flex-1 flex min-w-0">
-          <main className="flex-1 min-w-0 p-4 sm:p-6 pb-24 md:pb-8 max-w-[1600px]">
-            {children}
+        <div className="flex min-w-0 flex-1">
+          <main
+            id="main-content"
+            ref={mainRef}
+            tabIndex={-1}
+            className="outline-hidden min-w-0 flex-1 rounded-t-lg border-t border-rule bg-surface p-4 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] sm:p-6 md:mb-2 md:mr-2 md:rounded-xl md:border md:pb-8"
+          >
+            <div className="mx-auto max-w-[1480px]">{children}</div>
           </main>
           {rightPanel}
         </div>
       </div>
 
-      {/* Mobile Bottom Tab Bar (<768px) */}
-      <nav
-        aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-20 bg-[var(--cv-surface-raised)] border-t border-[var(--cv-rule-strong)] flex items-center justify-around h-14 px-0.5"
-      >
-        {mobilePrimaryTabs.map((tabId) => {
-          const item = FLAT_NAV.find((n) => n.id === tabId)!;
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          const badge = badges[item.id];
-          return (
-            <button
-              key={item.id}
-              type="button"
-              title={
-                badge && badge.count > 0
-                  ? `${item.label} — ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
-                  : item.label
-              }
-              onClick={() => {
-                onSelectTab(item.id);
-                setMoreOpen(false);
-              }}
-              className={`relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-1 text-[11px] ${
-                active ? "text-[var(--cv-accent)] font-semibold" : "text-[var(--cv-ink-muted)]"
-              }`}
-            >
-              <span className="inline-flex items-center justify-center" aria-hidden="true">
-                <Icon className="w-4 h-4 shrink-0" />
-              </span>
-              <span className="truncate max-w-full">{item.shortLabel}</span>
-              {badge && badge.count > 0 && (
-                <>
-                  <span
-                    className={`absolute top-0.5 right-1 inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full text-[9px] leading-none font-semibold ${
-                      badge.tone === "warning"
-                        ? "bg-[var(--cv-warning)] text-[var(--cv-warning-ink)]"
-                        : "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)]"
-                    }`}
-                  >
-                    {badge.count > 99 ? "99+" : badge.count}
-                  </span>
-                  <span className="sr-only">
-                    {" "}item{badge.count === 1 ? "" : "s"} need attention
-                  </span>
-                </>
-              )}
-            </button>
-          );
-        })}
-        <div className="relative">
-          <button
-            ref={moreButtonRef}
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={moreOpen}
-            onClick={() => setMoreOpen((v) => !v)}
-            className={`flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[11px] ${
-              mobileMoreTabs.includes(activeTab)
-                ? "text-[var(--cv-accent)] font-semibold"
-                : "text-[var(--cv-ink-muted)]"
-            }`}
-          >
-            <MoreHorizontal className="w-4 h-4" />
-            <span>More</span>
-          </button>
-          {moreOpen && (
-            <div
-              ref={moreMenuRef}
-              role="menu"
-              aria-label="More screens"
-              className="absolute bottom-14 right-0 w-48 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] shadow-[var(--cv-shadow-raised)] p-1.5"
-            >
-              {mobileMoreTabs.map((tabId) => {
-                const item = FLAT_NAV.find((n) => n.id === tabId)!;
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      onSelectTab(item.id);
-                      setMoreOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-2 px-3 py-2 text-[13px] rounded-[2px] ${
-                      active
-                        ? "bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] font-semibold"
-                        : "hover:bg-[var(--cv-surface-sunken)]"
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </nav>
+      <MobileNav activeTab={activeTab} badges={badges} onSelectTab={onSelectTab} />
     </div>
   );
 };

@@ -47,7 +47,7 @@ async function chartNumbers(scope: Locator): Promise<string[]> {
 }
 
 function metricCard(page: Page, label: string) {
-  return page.getByText(label, { exact: true }).locator("..");
+  return page.getByTestId("stat-card").filter({ has: page.getByText(label, { exact: true }) });
 }
 
 async function expectOverview(page: Page, units: number): Promise<void> {

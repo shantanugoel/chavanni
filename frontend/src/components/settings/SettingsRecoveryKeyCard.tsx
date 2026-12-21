@@ -1,8 +1,9 @@
-import { KeyRound } from "lucide-react";
 import React from "react";
 import type { components } from "../../api/schema";
 import { RecoveryKeyNotice } from "../common/RecoveryKeyNotice";
 import { formatIstDate } from "../../lib/istDate";
+import { Button } from "../ui/Button";
+import { KeyIcon } from "../ui/icons";
 
 type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
 type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
@@ -27,11 +28,11 @@ export const SettingsRecoveryKeyCard: React.FC<{
   setErrMsg,
 }) => (
           <div className="cv-card p-5 space-y-3 lg:col-span-2">
-            <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
-              <KeyRound className="w-4 h-4 text-[var(--cv-accent)]" />
+            <h2 className="text-md font-medium flex items-center gap-1.5">
+              <KeyIcon className="w-4 h-4 text-accent" />
               <span>Recovery key</span>
             </h2>
-            <p className="text-[12px] text-[var(--cv-ink-muted)]">
+            <p className="max-w-prose text-xs text-ink-muted">
               {recoveryKeyStatus?.active
                 ? `You have an unused recovery key (made ${recoveryKeyStatus.created_at ? formatIstDate(recoveryKeyStatus.created_at) : "earlier"}). It lets you sign in once if you lose every passkey.`
                 : recoveryKeyStatus?.used_at
@@ -41,14 +42,13 @@ export const SettingsRecoveryKeyCard: React.FC<{
               away from this computer.
             </p>
             {confirmRecoveryKey ? (
-              <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                <span className="text-[var(--cv-ink-muted)]">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-ink-muted">
                   {recoveryKeyStatus?.active
                     ? "Replace the current recovery key?"
                     : "Create a recovery key?"}
                 </span>
-                <button
-                  type="button"
+                <Button
                   onClick={async () => {
                     setErrMsg(null);
                     try {
@@ -61,26 +61,27 @@ export const SettingsRecoveryKeyCard: React.FC<{
                       );
                     }
                   }}
-                  className="px-3 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] font-semibold"
+                  variant="primary"
+                  size="md"
                 >
                   {recoveryKeyStatus?.active ? "Replace key" : "Create key"}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
                   onClick={() => setConfirmRecoveryKey(false)}
-                  className="px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)]"
+                  variant="secondary"
+                  size="sm"
                 >
                   Cancel
-                </button>
+                </Button>
               </div>
             ) : (
-              <button
-                type="button"
+              <Button
                 onClick={() => setConfirmRecoveryKey(true)}
-                className="px-3.5 py-1.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[13px] font-semibold hover:border-[var(--cv-accent)]"
+                variant="secondary"
+                size="md"
               >
                 {recoveryKeyStatus?.active ? "Create a new recovery key" : "Create a recovery key"}
-              </button>
+              </Button>
             )}
             {newRecoveryKey && (
               <RecoveryKeyNotice

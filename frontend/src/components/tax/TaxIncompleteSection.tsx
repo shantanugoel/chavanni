@@ -5,6 +5,8 @@ import { QualityBadge, QualityUiContext } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { RuleDetails } from "./RuleDetails";
 import type { EventEditPayload } from "../../lib/eventEdit";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
 
 type IncompleteGainRowDto = components["schemas"]["IncompleteGainRowDto"];
 
@@ -28,10 +30,10 @@ export const TaxIncompleteSection: React.FC<{
   const qualityUi = useContext(QualityUiContext);
   return (
         <section className="space-y-2" aria-labelledby="needs-cost-heading">
-          <h3 id="needs-cost-heading" className="text-[14px] font-semibold">
+          <h3 id="needs-cost-heading" className="text-base font-medium">
             Sales needing details ({incompleteRows.length})
           </h3>
-          <ul className="cv-card divide-y divide-[var(--cv-rule)]">
+          <ul className="cv-card divide-y divide-rule">
             {incompleteRows.map((r: IncompleteGainRowDto, index) => {
               const key = `${r.sell_event_id}-${r.lot_id}-${index}`;
               const open = costEntryKey === key && !!r.lot_event;
@@ -45,16 +47,16 @@ export const TaxIncompleteSection: React.FC<{
                 <li key={key} className="p-3 space-y-2">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <div className="min-w-[12rem] flex-1">
-                      <div className="font-semibold text-[13px]">{r.instrument_name}</div>
-                      <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
-                        Sold <span className="font-mono-code">{r.sell_date}</span> · {r.account_label}
+                      <div className="font-medium text-sm">{r.instrument_name}</div>
+                      <div className="text-xs text-ink-muted">
+                        Sold <span className="font-mono">{r.sell_date}</span> · {r.account_label}
                         {r.acq_date ? ` · bought ${r.acq_date}` : ""}
                       </div>
 
                     </div>
-                    <div className="text-[12.5px] tabular-nums text-right">
+                    <div className="text-sm tabular-nums text-right">
                       <div>{Number(r.units).toFixed(3)} units</div>
-                      <div className="text-[var(--cv-ink-muted)]">
+                      <div className="text-ink-muted">
                         Proceeds{" "}
                         {r.sale_consideration == null ? (
                           <span title="No sale price is known">unknown</span>
@@ -63,7 +65,7 @@ export const TaxIncompleteSection: React.FC<{
                         )}
                       </div>
                       {r.status === "work_this_out_by_hand" && (
-                        <div className="text-[var(--cv-ink-muted)]">
+                        <div className="text-ink-muted">
                           Cost{" "}
                           {r.actual_cost == null ? (
                             <span>unknown</span>
@@ -80,53 +82,53 @@ export const TaxIncompleteSection: React.FC<{
                       )}
                     </div>
                     {r.unsupported && r.status !== "work_this_out_by_hand" && (
-                      <span className="px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] whitespace-nowrap">
+                      <Badge tone="warning" className="whitespace-nowrap">
                         {r.status === "nps_tax_unsupported"
                           ? r.unsupported_note || "NPS tax isn't supported yet"
                           : `Unsupported${r.upper_limit ? " · upper limit" : ""}`}
-                      </span>
+                      </Badge>
                     )}
                     <QualityBadge
                       quality={r.quality}
                       subject={`Sale of ${r.instrument_name} on ${r.sell_date}`}
                     />
                     {r.status === "needs_earlier_purchase" ? (
-                      <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
+                      <span className="text-xs text-ink-muted max-w-[14rem]">
                         Import the earlier statement or add the purchase in Holdings
                       </span>
                     ) : r.status === "needs_sale_price" && !sgbProblem ? (
-                      <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
+                      <span className="text-xs text-ink-muted max-w-[14rem]">
                         Import your broker&apos;s tradebook for the price
                       </span>
                     ) : (
                       <div className="flex flex-wrap items-center gap-2">
                         {sgbProblem && (
-                          <button
-                            type="button"
+                          <Button
                             onClick={() => qualityUi.navigate?.(`/holdings?instrument=${r.instrument_id}`)}
-                            className="px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)] text-[12px] font-semibold whitespace-nowrap"
+                            variant="secondary"
+                            size="sm"
                           >
                             Enter SGB details
-                          </button>
+                          </Button>
                         )}
                         {needsCost && r.lot_event && (
-                          <button
-                            type="button"
+                          <Button
                             onClick={() => setCostEntryKey(open ? null : key)}
                             aria-expanded={open}
-                            className="px-2.5 py-1 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)] text-[12px] font-semibold whitespace-nowrap"
+                            variant="secondary"
+                            size="sm"
                           >
                             Enter cost &amp; date
-                          </button>
+                          </Button>
                         )}
                         {!sgbProblem && !needsCost && r.status !== "work_this_out_by_hand" && r.lot_event && (
-                          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">Check this row</span>
+                          <span className="text-xs text-ink-muted">Check this row</span>
                         )}
                         {!sgbProblem &&
                           !r.lot_event &&
                           r.status !== "needs_earlier_purchase" &&
                           r.status !== "work_this_out_by_hand" && (
-                            <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
+                            <span className="text-xs text-ink-muted">
                               Enter it in Holdings
                             </span>
                           )}
@@ -134,7 +136,7 @@ export const TaxIncompleteSection: React.FC<{
                     )}
                   </div>
                   {r.quality_note && (
-                    <p className="text-[12px] leading-snug text-[var(--cv-ink)]">{r.quality_note}</p>
+                    <p className="text-xs leading-snug text-ink">{r.quality_note}</p>
                   )}
                   {open && r.lot_event && (
                     <CostEntryForm
@@ -153,11 +155,11 @@ export const TaxIncompleteSection: React.FC<{
                       }}
                     />
                   )}
-                  <details className="text-[12px]">
-                    <summary className="cursor-pointer text-[var(--cv-accent)] font-semibold">
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-accent font-medium">
                       Rules, cost source &amp; assumptions
                     </summary>
-                    <div className="mt-2 p-2.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]">
+                    <div className="mt-2 p-2.5 rounded-md border border-rule bg-surface-raised">
                       <RuleDetails
                         rules={r.rules}
                         assumptions={r.assumptions}

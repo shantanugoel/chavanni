@@ -9,7 +9,7 @@ describe("ReconcilePage empty state", () => {
     );
     expect(screen.getAllByText("Nothing checked yet").length).toBeGreaterThan(0);
     expect(screen.queryByText("All statements match")).toBeNull();
-    expect(container.innerHTML).not.toContain("text-[var(--cv-gain)]");
+    expect(container.innerHTML).not.toContain("text-gain");
     expect(screen.getByText(/Statement closing balances will be compared here/)).toBeTruthy();
   });
 });

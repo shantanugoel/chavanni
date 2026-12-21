@@ -9,8 +9,11 @@ import { SaleExpandButton } from "./RuleDetails";
 import { RuleDetails } from "./RuleDetails";
 import { TaxSpeculativeSection } from "./TaxSpeculativeSection";
 import { TaxIncompleteSection } from "./TaxIncompleteSection";
-import { evidenceLabel, evidencePillClass } from "../../lib/tax";
+import { evidenceLabel, evidenceTone } from "../../lib/tax";
 import type { EventEditPayload } from "../../lib/eventEdit";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { ScrollArea } from "../ui/ScrollArea";
 
 type GainsResponse = components["schemas"]["GainsResponse"];
 type RealizedGainRowDto = components["schemas"]["RealizedGainRowDto"];
@@ -79,7 +82,7 @@ export const TaxRealizedTab: React.FC<{
                 instrumentName={r.instrument_name}
                 sellDate={r.sell_date}
               />
-              <span className="font-mono-code text-[12px]">{r.sell_date}</span>
+              <span className="font-mono text-xs">{r.sell_date}</span>
             </span>
           );
         },
@@ -88,7 +91,7 @@ export const TaxRealizedTab: React.FC<{
         accessorKey: "acq_date",
         header: "Acq date",
         cell: ({ row }) => (
-          <span className="font-mono-code text-[12px] whitespace-nowrap">
+          <span className="font-mono text-xs whitespace-nowrap">
             {row.original.acq_date}
           </span>
         ),
@@ -100,42 +103,43 @@ export const TaxRealizedTab: React.FC<{
           const r = row.original;
           return (
             <div>
-              <div className="font-semibold">{r.instrument_name}</div>
+              <div className="font-medium">{r.instrument_name}</div>
               {(r.kind === "mutual_fund" || r.kind === "etf" || (r.isin ?? "").startsWith("INF")) && (
-                <button
-                  type="button"
+                <Button
                   onClick={() => onOpenTaxClass(r.instrument_id)}
-                  className="mt-0.5 text-[10.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+                  variant="link"
+                  size="xs"
+                  className="mt-0.5"
                   aria-label={`Tax class for ${r.instrument_name}`}
                 >
                   Tax class…
-                </button>
+                </Button>
               )}
-              <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
+              <div className="text-2xs text-ink-muted flex flex-wrap items-center gap-1.5">
                 <span>
                   {r.holding_days}d · {r.term}
                   {r.holding_from !== r.acq_date && <> · from {r.holding_from}</>}
                 </span>
                 <QualityBadge quality={r.quality} subject={`Sale of ${r.instrument_name} on ${r.sell_date}`} compact />
                 {r.scheme_basis_source === "user" && (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] text-[10px] font-semibold">
+                  <Badge>
                     Class set by you
-                  </span>
+                  </Badge>
                 )}
                 {r.bonus_stripping_loss_ignored !== "0.00" && (
-                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                  <span className="inline-flex items-center gap-1 text-2xs">
                     Loss ignored{" "}
                     <Money value={r.bonus_stripping_loss_ignored} privacy={privacy} decimals={2} />
                   </span>
                 )}
                 {r.bonus_stripping_cost_adjustment !== "0.00" && (
-                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                  <span className="inline-flex items-center gap-1 text-2xs">
                     Bonus cost +{" "}
                     <Money value={r.bonus_stripping_cost_adjustment} privacy={privacy} decimals={2} />
                   </span>
                 )}
                 {r.bonus_stripping_unallocated_loss !== "0.00" && (
-                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                  <span className="inline-flex items-center gap-1 text-2xs">
                     Loss ignored, not added to a lot — check cost by hand (
                     <Money
                       value={r.bonus_stripping_unallocated_loss}
@@ -146,16 +150,16 @@ export const TaxRealizedTab: React.FC<{
                   </span>
                 )}
                 {r.grandfathered && (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
+                  <Badge tone="warning">
                     2018 Grandfathered
                     <InfoTip term="GRANDFATHERING" />
-                  </span>
+                  </Badge>
                 )}
                 {(r.fmv_2018_source === "user" ||
                   (r.rule_note ?? "").toLowerCase().includes("entered by you")) && (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
+                  <Badge tone="warning">
                     2018 value entered by you
-                  </span>
+                  </Badge>
                 )}
               </div>
             </div>
@@ -169,17 +173,14 @@ export const TaxRealizedTab: React.FC<{
           const r = row.original;
           return (
             <div className="flex flex-col items-start gap-1">
-              <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] whitespace-nowrap">
+              <Badge mono className="whitespace-nowrap">
                 {r.section_label ?? r.section}
-              </span>
-              <span
-                className={`px-1.5 py-0.5 rounded-[2px] text-[10px] font-semibold border whitespace-nowrap ${evidencePillClass(
-                  r.rule_evidence,
-                  r.unsupported
-                )}`}
+              </Badge>
+              <Badge
+                tone={evidenceTone(r.rule_evidence, r.unsupported)} className="whitespace-nowrap"
               >
                 {evidenceLabel(r.rule_evidence, r.unsupported)}
-              </span>
+              </Badge>
             </div>
           );
         },
@@ -212,11 +213,11 @@ export const TaxRealizedTab: React.FC<{
         header: "Gain (₹)",
         cell: ({ row }) => (
           <div className="flex flex-col items-end gap-0.5">
-            <span className="font-semibold">
+            <span className="font-medium">
               <Money value={row.original.gain} privacy={privacy} decimals={2} signed showArrow />
             </span>
             {row.original.unsupported && (
-              <span className="text-[10px] font-semibold text-[var(--cv-warning)] whitespace-nowrap">
+              <span className="text-2xs font-medium text-warning whitespace-nowrap">
                 Unsupported{row.original.upper_limit ? " · upper limit" : ""}
               </span>
             )}
@@ -300,10 +301,10 @@ export const TaxRealizedTab: React.FC<{
 
       {(gains.section_totals ?? []).length > 0 && (
         <section className="space-y-2" aria-labelledby="section-totals-heading">
-          <h3 id="section-totals-heading" className="text-[14px] font-semibold">
+          <h3 id="section-totals-heading" className="text-base font-medium">
             Totals by section and rate
           </h3>
-          <div className="cv-card overflow-x-auto" tabIndex={0}>
+          <ScrollArea label="Totals by section and rate" frame="card">
             <table className="cv-ledger-table">
               <thead>
                 <tr>
@@ -331,14 +332,14 @@ export const TaxRealizedTab: React.FC<{
                     <td className="num">
                       <Money value={t.transfer_expenses} privacy={privacy} decimals={2} />
                     </td>
-                    <td className="num font-semibold">
+                    <td className="num font-medium">
                       <Money value={t.gain} privacy={privacy} decimals={2} signed showArrow />
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </ScrollArea>
         </section>
       )}
 

@@ -1,8 +1,12 @@
-import { X } from "lucide-react";
 import React from "react";
 import type { components } from "../../api/schema";
 import type { OverviewNavigate } from "../../lib/overview";
 import { maskInrText } from "../../lib/privacy";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { cx } from "../ui/cx";
+import { IconButton } from "../ui/IconButton";
+import { CloseIcon } from "../ui/icons";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -12,84 +16,73 @@ export const OverviewMarginNotes: React.FC<{
   onDismissNote: (noteKey: string, action: "dismiss" | "snooze") => void;
   onNavigate: OverviewNavigate;
 }> = ({ data, privacy, onDismissNote, onNavigate }) => (
-  <aside aria-label="Margin notes" className="xl:sticky xl:top-[68px]">
-    <div className="flex items-baseline justify-between border-b border-[var(--cv-ink)] pb-1.5">
-      <h2 className="font-mono-code text-[10px] font-semibold uppercase tracking-[0.13em] text-[var(--cv-ink-muted)]">
-        Worth knowing
-      </h2>
-      <span className="font-mono-code text-[10px] text-[var(--cv-ink-muted)]">
-        {data.risk_notes.length}
-      </span>
+  <aside aria-label="Margin notes" className="space-y-3 xl:sticky xl:top-[calc(var(--spacing-header)+16px)]">
+    <div className="flex items-center gap-2">
+      <h2 className="text-base font-medium text-ink">Worth knowing</h2>
+      <Badge>{data.risk_notes.length}</Badge>
     </div>
 
     {data.risk_notes.length === 0 ? (
-      <p className="py-3 text-[12px] text-[var(--cv-ink-muted)] border-b border-[var(--cv-rule)]">
-        Nothing needs attention in this scope.
-      </p>
+      <p className="max-w-prose cv-card p-4 text-xs text-ink-muted">Nothing needs attention in this scope.</p>
     ) : (
-      data.risk_notes.map((note) => (
-        <div
-          key={note.note_key}
-          className="py-3 border-b border-[var(--cv-rule)] space-y-1.5"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-start gap-1.5">
-              <span
-                aria-hidden="true"
-                className={`mt-1.5 w-1.5 h-1.5 shrink-0 ${
-                  note.severity === "warning"
-                    ? "bg-[var(--cv-warning)]"
-                    : "bg-[var(--cv-accent)]"
-                }`}
-              />
-              <h3 className="font-serif-display text-[15px] font-semibold leading-tight">
-                {note.title}
-              </h3>
+      <ul className="space-y-2.5">
+        {data.risk_notes.map((note) => (
+          <li key={note.note_key} className="cv-card space-y-2 p-3.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <span
+                  aria-hidden="true"
+                  className={cx(
+                    "mt-1 size-2 shrink-0 rounded-full",
+                    note.severity === "warning" ? "bg-warning" : "bg-brand"
+                  )}
+                />
+                <h3 className="text-sm font-medium leading-snug text-ink">{note.title}</h3>
+              </div>
+              <IconButton
+                title="Dismiss note"
+                aria-label={`Dismiss ${note.title}`}
+                onClick={() => onDismissNote(note.note_key, "dismiss")}
+                className="-mr-1 -mt-1"
+              >
+                <CloseIcon className="size-3.5" />
+              </IconButton>
             </div>
-            <button
-              type="button"
-              title="Dismiss note"
-              aria-label={`Dismiss ${note.title}`}
-              onClick={() => onDismissNote(note.note_key, "dismiss")}
-              className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] p-0.5"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-          <p className="text-[12px] text-[var(--cv-ink-muted)] leading-snug">
-            {privacy ? maskInrText(note.body) : note.body}
-          </p>
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (note.link_path.startsWith("/tax")) {
-                  const m = note.link_path.match(/[?&]pan_id=([^&]+)/);
-                  onNavigate("tax", { panId: m ? decodeURIComponent(m[1]) : undefined });
-                } else if (note.link_path.startsWith("/reconcile")) {
-                  onNavigate("reconcile");
-                } else if (note.link_path.startsWith("/overlap")) {
-                  onNavigate("overlap");
-                } else if (note.link_path.startsWith("/inbox")) {
-                  onNavigate("inbox");
-                } else {
-                  onNavigate("holdings");
-                }
-              }}
-              className="text-[11px] font-semibold text-[var(--cv-accent)] hover:underline underline-offset-2"
-            >
-              {note.link_label} →
-            </button>
-            <button
-              type="button"
-              onClick={() => onDismissNote(note.note_key, "snooze")}
-              className="text-[10px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] underline underline-offset-2"
-            >
-              Snooze 14d
-            </button>
-          </div>
-        </div>
-      ))
+            <p className="max-w-prose text-xs leading-relaxed text-ink-muted">
+              {privacy ? maskInrText(note.body) : note.body}
+            </p>
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                variant="link"
+                onClick={() => {
+                  if (note.link_path.startsWith("/tax")) {
+                    const m = note.link_path.match(/[?&]pan_id=([^&]+)/);
+                    onNavigate("tax", { panId: m ? decodeURIComponent(m[1]) : undefined });
+                  } else if (note.link_path.startsWith("/reconcile")) {
+                    onNavigate("reconcile");
+                  } else if (note.link_path.startsWith("/overlap")) {
+                    onNavigate("overlap");
+                  } else if (note.link_path.startsWith("/inbox")) {
+                    onNavigate("inbox");
+                  } else {
+                    onNavigate("holdings");
+                  }
+                }}
+              >
+                {note.link_label} →
+              </Button>
+              <Button
+                variant="linkMuted"
+                size="xs"
+                aria-label={`Snooze 14d: ${note.title}`}
+                onClick={() => onDismissNote(note.note_key, "snooze")}
+              >
+                Snooze 14d
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
     )}
   </aside>
 );

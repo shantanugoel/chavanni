@@ -14,12 +14,12 @@
     "size:check": "node ../scripts/check_frontend_size.mjs"
   },
   "dependencies": {
-    "@fontsource/ibm-plex-mono": "^5.1.0",
-    "@fontsource/inter": "^5.1.0",
-    "@fontsource/source-serif-4": "^5.1.0",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@hugeicons/core-free-icons": "^4.5.0",
+    "@hugeicons/react": "^1.1.11",
     "@tanstack/react-table": "^8.21.2",
     "echarts": "^6.0.0",
-    "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

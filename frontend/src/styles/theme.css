@@ -1,141 +1,355 @@
 @import "tailwindcss";
 
 /*
- * Chavanni Wealth Passbook Design System
- * Light: Khadi Paper & Indigo Ink
- * Dark: Night Passbook
- * Two weights only (400, 600); self-hosted fonts only; no CDN.
+ * Chavanni design tokens.
+ *
+ * `--cv-*` holds the raw values, one set per theme. `@theme` turns them into Tailwind utilities
+ * (`bg-surface`, `text-ink-muted`, `rounded-lg`, `text-sm`), which is how components use them.
+ * Geist is self-hosted; nothing is loaded from a CDN.
  */
 :root {
   color-scheme: light;
-  /* Light: Khadi paper & indigo ink (Passbook / Ledger Paper) */
-  --cv-surface: #f3ead8;
-  --cv-rail: #efe4cf;
-  --cv-surface-raised: #f8f2e4;
-  --cv-surface-sunken: #eadfc8;
-  --cv-ink: #1b2748;
-  --cv-ink-muted: #6a6254;
-  --cv-rule: #d3c3a5;
-  --cv-rule-strong: #b3a07e;
-  --cv-accent: #a83424;
-  --cv-accent-hover: #8c291c;
-  --cv-accent-ink: #fff8ec;
-  --cv-accent-soft: #f0ddd3;
-  --cv-gold: #8a590a;
-  --cv-gold-soft: #f4e5c8;
-  --cv-gain: #1f5d43;
-  --cv-gain-soft: #e2ede4;
-  --cv-loss: #a83424;
-  --cv-loss-soft: #f4dfd8;
-  --cv-loss-ink: #fff8ec;
-  --cv-warning: #8a590a;
-  --cv-warning-ink: #fff8ec;
-  --cv-warning-soft: #f7eacd;
-  --cv-error: #a83424;
-  --cv-error-ink: #fff8ec;
-  --cv-error-soft: #f4dfd8;
-  --cv-shadow-card: none;
-  --cv-shadow-raised: 0 18px 36px -20px rgba(27, 39, 72, 0.45), 0 2px 8px -2px rgba(27, 39, 72, 0.18);
-  /* Chart series and area fill tokens (read by charts/theme.ts, readable on light surfaces). */
-  --cv-chart-1: #1b2748;
-  --cv-chart-2: #a83424;
-  --cv-chart-3: #9c6510;
-  --cv-chart-4: #3f6b5a;
-  --cv-chart-5: #5b6f96;
-  --cv-chart-6: #7a5a86;
-  --cv-chart-area-from: rgba(27, 39, 72, 0.16);
-  --cv-chart-area-to: rgba(27, 39, 72, 0);
+  --cv-page: #f5f5f5;
+  --cv-surface: #ffffff;
+  --cv-surface-raised: #ffffff;
+  --cv-surface-sunken: #fafafa;
+  --cv-hover: #f4f4f5;
+  --cv-track: #efeff0;
+  --cv-selected: #ececed;
+  --cv-scrim: rgba(13, 13, 18, 0.32);
+  --cv-ink: #202020;
+  --cv-ink-body: #2d2d2d;
+  --cv-ink-muted: #696969;
+  /* See-through, so a line sits well on any surface and over a shadow. */
+  --cv-rule: rgba(0, 0, 0, 0.08);
+  --cv-rule-strong: rgba(0, 0, 0, 0.14);
+  --cv-primary: #2d2d2d;
+  --cv-primary-hover: #454545;
+  --cv-primary-ink: #ffffff;
+  /* `brand` is for marks and data. `accent` is its darker tone, readable as text. */
+  --cv-brand: #fd4b23;
+  --cv-accent: #c2361a;
+  --cv-accent-hover: #a52c14;
+  --cv-accent-ink: #ffffff;
+  --cv-accent-soft: #fff1ed;
+  --cv-gold: #8a6000;
+  --cv-gold-soft: #fdf6e3;
+  --cv-gain: #0f7d4f;
+  --cv-gain-soft: #ebf8f2;
+  --cv-loss: #c4282e;
+  --cv-loss-soft: #fdeeee;
+  --cv-warning: #8a6000;
+  --cv-warning-ink: #ffffff;
+  --cv-warning-soft: #fdf6e3;
+  --cv-error: #c4282e;
+  --cv-error-ink: #ffffff;
+  --cv-error-soft: #fdeeee;
+  --cv-shadow-card: 0 1px 4px rgba(0, 0, 0, 0.05);
+  --cv-shadow-raised: 0 16px 32px -12px rgba(13, 13, 18, 0.18), 0 1px 2px rgba(13, 13, 18, 0.05);
+  --cv-shadow-button: 0 2px 4px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  /* The shared chevron. CSS backgrounds cannot use currentColor, so each theme sets its stroke. */
+  --cv-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23696969' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9'/%3E%3C/svg%3E");
+  /* Chart series: each is at least 3:1 against a card. Read by charts/theme.ts. */
+  --cv-chart-1: #fd4b23;
+  --cv-chart-2: #2f7df0;
+  --cv-chart-3: #b17f00;
+  --cv-chart-4: #12935c;
+  --cv-chart-5: #e0468a;
+  --cv-chart-6: #7d63ea;
+  --cv-chart-area-from: rgba(253, 75, 35, 0.18);
+  --cv-chart-area-to: rgba(253, 75, 35, 0);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  /* Dark: indigo-black night passbook */
-  --cv-surface: #10131c;
-  --cv-rail: #131724;
-  --cv-surface-raised: #171c2a;
-  --cv-surface-sunken: #0d1018;
-  --cv-ink: #ece6d8;
-  --cv-ink-muted: #9a9586;
-  --cv-rule: #2b3245;
-  --cv-rule-strong: #3e475c;
-  --cv-accent: #e0836c;
-  --cv-accent-hover: #eb9b87;
+  --cv-page: #101010;
+  --cv-surface: #161616;
+  --cv-surface-raised: #1c1c1c;
+  --cv-surface-sunken: #141414;
+  --cv-hover: #262626;
+  --cv-track: #262626;
+  --cv-selected: #232323;
+  --cv-scrim: rgba(0, 0, 0, 0.6);
+  --cv-ink: #ededed;
+  --cv-ink-body: #d6d6d6;
+  --cv-ink-muted: #a0a0a0;
+  --cv-rule: rgba(255, 255, 255, 0.08);
+  --cv-rule-strong: rgba(255, 255, 255, 0.15);
+  --cv-primary: #ededed;
+  --cv-primary-hover: #ffffff;
+  --cv-primary-ink: #161616;
+  --cv-brand: #fd6a48;
+  --cv-accent: #f99b86;
+  --cv-accent-hover: #fbb3a2;
   --cv-accent-ink: #1c0f0b;
-  --cv-accent-soft: #33201d;
-  --cv-gold: #dfa74b;
-  --cv-gold-soft: #2e2515;
-  --cv-gain: #64c99a;
-  --cv-gain-soft: #142b23;
-  --cv-loss: #e0836c;
-  --cv-loss-soft: #321d19;
-  --cv-loss-ink: #1c0f0b;
-  --cv-warning: #e0aa50;
-  --cv-warning-ink: #161816;
-  --cv-warning-soft: #2c2414;
-  --cv-error: #f08d7f;
-  --cv-error-ink: #161816;
-  --cv-error-soft: #331d1a;
+  --cv-accent-soft: #3d1f18;
+  --cv-gold: #f1ad41;
+  --cv-gold-soft: #362a14;
+  --cv-gain: #4ade80;
+  --cv-gain-soft: #162a22;
+  --cv-loss: #f87171;
+  --cv-loss-soft: #371a18;
+  --cv-warning: #f1ad41;
+  --cv-warning-ink: #161616;
+  --cv-warning-soft: #362a14;
+  --cv-error: #f87171;
+  --cv-error-ink: #1c0f0b;
+  --cv-error-soft: #371a18;
   --cv-shadow-card: none;
-  --cv-shadow-raised: 0 22px 44px -18px rgba(0, 0, 0, 0.7), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
-  --cv-chart-1: #ece6d8;
-  --cv-chart-2: #e0836c;
-  --cv-chart-3: #dfa74b;
-  --cv-chart-4: #64c99a;
-  --cv-chart-5: #8aa4d6;
-  --cv-chart-6: #c5a3d4;
-  --cv-chart-area-from: rgba(236, 230, 216, 0.14);
-  --cv-chart-area-to: rgba(236, 230, 216, 0);
+  --cv-shadow-raised: 0 16px 32px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px #2e2e2e;
+  --cv-shadow-button: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --cv-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a0a0a0' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9'/%3E%3C/svg%3E");
+  --cv-chart-1: #fd6a48;
+  --cv-chart-2: #69a7fb;
+  --cv-chart-3: #f1cd58;
+  --cv-chart-4: #1ec47e;
+  --cv-chart-5: #fc75ac;
+  --cv-chart-6: #a593f7;
+  --cv-chart-area-from: rgba(253, 106, 72, 0.2);
+  --cv-chart-area-to: rgba(253, 106, 72, 0);
+}
+
+/*
+ * Stand-ins shaped like Geist, so text does not re-wrap or move when the web font arrives. Measured
+ * against Geist's own metrics: 1.5% wider than Arial, ascent 1005 and descent 295 per 1000.
+ */
+@font-face {
+  font-family: "Geist Fallback";
+  src: local("Arial"), local("Helvetica"), local("Liberation Sans");
+  size-adjust: 101.47%;
+  ascent-override: 99.04%;
+  descent-override: 29.07%;
+  line-gap-override: 0%;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono Fallback";
+  src: local("Courier New"), local("Liberation Mono");
+  size-adjust: 100%;
+  ascent-override: 100.5%;
+  descent-override: 29.5%;
+  line-gap-override: 0%;
+  font-display: swap;
+}
+
+@theme inline {
+  --color-page: var(--cv-page);
+  --color-surface: var(--cv-surface);
+  --color-surface-raised: var(--cv-surface-raised);
+  --color-surface-sunken: var(--cv-surface-sunken);
+  --color-hover: var(--cv-hover);
+  --color-track: var(--cv-track);
+  --color-selected: var(--cv-selected);
+  --color-scrim: var(--cv-scrim);
+  --color-ink: var(--cv-ink);
+  --color-ink-body: var(--cv-ink-body);
+  --color-ink-muted: var(--cv-ink-muted);
+  --color-rule: var(--cv-rule);
+  --color-rule-strong: var(--cv-rule-strong);
+  --color-primary: var(--cv-primary);
+  --color-primary-hover: var(--cv-primary-hover);
+  --color-primary-ink: var(--cv-primary-ink);
+  --color-brand: var(--cv-brand);
+  --color-on-brand: #ffffff;
+  --color-accent: var(--cv-accent);
+  --color-accent-hover: var(--cv-accent-hover);
+  --color-accent-ink: var(--cv-accent-ink);
+  --color-accent-soft: var(--cv-accent-soft);
+  --color-gold: var(--cv-gold);
+  --color-gold-soft: var(--cv-gold-soft);
+  --color-gain: var(--cv-gain);
+  --color-gain-soft: var(--cv-gain-soft);
+  --color-loss: var(--cv-loss);
+  --color-loss-soft: var(--cv-loss-soft);
+  --color-warning: var(--cv-warning);
+  --color-warning-ink: var(--cv-warning-ink);
+  --color-warning-soft: var(--cv-warning-soft);
+  --color-error: var(--cv-error);
+  --color-error-ink: var(--cv-error-ink);
+  --color-error-soft: var(--cv-error-soft);
+  --shadow-card: var(--cv-shadow-card);
+  --shadow-raised: var(--cv-shadow-raised);
+  --shadow-button: var(--cv-shadow-button);
+}
+
+@theme {
+  --font-sans: "Geist Variable", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono Fallback", ui-monospace, SFMono-Regular, monospace;
+
+  /* In rem, so text grows with the size set in the browser. Small sizes reset the tracking they
+     would otherwise inherit from a large figure around them. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1.5;
+  --text-2xs--letter-spacing: 0em;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.5;
+  --text-xs--letter-spacing: 0em;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.5;
+  --text-sm--letter-spacing: 0em;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.5;
+  --text-base--letter-spacing: 0em;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.4;
+  --text-md--letter-spacing: -0.01em;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.4;
+  --text-lg--letter-spacing: -0.01em;
+  --text-xl: 1.125rem;
+  --text-xl--line-height: 1.35;
+  --text-xl--letter-spacing: -0.02em;
+  --text-2xl: 1.375rem;
+  --text-2xl--line-height: 1.25;
+  --text-2xl--letter-spacing: -0.02em;
+  --text-3xl: 1.75rem;
+  --text-3xl--line-height: 1.15;
+  --text-3xl--letter-spacing: -0.03em;
+  --text-4xl: 2.5rem;
+  --text-4xl--line-height: 1.1;
+  --text-4xl--letter-spacing: -0.035em;
+
+  --radius-2xs: 4px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 22px;
+
+  /* The top bar. Anything that sticks or opens below it uses the same height. */
+  --spacing-header: 3.25rem;
+  --leading-none: 1;
+
+  --transition-duration-fast: 150ms;
+  --transition-duration-base: 200ms;
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --default-transition-duration: var(--transition-duration-fast);
+  --default-transition-timing-function: var(--ease-out);
+
+  /* Layers, lowest first. Tables keep their own small order inside their scroll box. */
+  --z-index-nav: 20;
+  --z-index-header: 30;
+  --z-index-popover: 40;
+  --z-index-dialog: 50;
+  --z-index-tooltip: 60;
+}
+
+@property --cv-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes cv-scroll-fade {
+  from {
+    --cv-fade: 32px;
+  }
+  to {
+    --cv-fade: 0px;
+  }
+}
+
+@keyframes cv-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Hover styles only where a precise pointer can hover. On touch, a tap would leave them stuck. */
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
 }
 
 @layer base {
   html {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* Controls respond at once (no double-tap wait), and a long press does not select their label. */
+  button,
+  a,
+  summary,
+  [role="button"],
+  [role="menuitem"],
+  [role="tab"],
+  label:has(> input[type="checkbox"], > input[type="radio"]) {
+    touch-action: manipulation;
+  }
+
+  button,
+  summary,
+  [role="button"],
+  [role="menuitem"],
+  [role="tab"] {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  html {
     /* Keep keyboard focus clear of the fixed top bar and, on phones, the bottom navigation. */
-    scroll-padding-top: 96px;
-    scroll-padding-bottom: 20px;
+    scroll-padding-top: --spacing(24);
+    scroll-padding-bottom: --spacing(5);
   }
 
   @media (max-width: 767px) {
     html {
-      scroll-padding-bottom: 76px;
+      scroll-padding-bottom: --spacing(19);
     }
   }
 
-  html,
+  html {
+    background-color: var(--cv-page);
+  }
+
   body {
-    background-color: var(--cv-surface);
     color: var(--cv-ink);
-    font-family: "Inter", system-ui, -apple-system, sans-serif;
-    font-size: 14px;
-    font-weight: 400;
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
     margin: 0;
   }
 
-  .font-serif-lead,
-  .font-serif-display {
-    font-family: "Source Serif 4", Georgia, serif;
-    letter-spacing: -0.015em;
-    font-weight: 400;
-  }
-
   h1,
   h2,
-  h3,
-  h4 {
-    font-family: "Source Serif 4", Georgia, serif;
-    font-weight: 600;
-    letter-spacing: -0.015em;
+  h3 {
+    text-wrap: balance;
   }
 
-  .font-serif-lead {
-    font-size: 20px;
-    line-height: 1.42;
+  p,
+  li {
+    text-wrap: pretty;
   }
 
-  .font-mono-code {
-    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
-    font-variant-numeric: tabular-nums;
+  b,
+  strong {
+    font-weight: var(--font-weight-semibold);
+  }
+
+  button:not(:disabled),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--cv-accent);
+  }
+
+  /* iOS zooms the page in when a field's text is under 16px: phones and touch screens get 16px. */
+  @media (pointer: coarse), (max-width: 767px) {
+    input,
+    textarea,
+    select {
+      font-size: 1rem !important;
+    }
   }
 
   *:focus-visible {
@@ -148,15 +362,34 @@
   .cv-card {
     background-color: var(--cv-surface-raised);
     border: 1px solid var(--cv-rule);
-    border-radius: 2px;
-    box-shadow: none;
-    transition: border-color 140ms ease-out;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--cv-shadow-card);
   }
 
-  .cv-surface-subtle {
-    background-color: var(--cv-surface-sunken);
-    border: 1px solid var(--cv-rule);
-    border-radius: 2px;
+  /* The right edge fades until the end is in view. With nothing to scroll the timeline is idle and
+     there is no fade. */
+  @supports (animation-timeline: scroll(self inline)) {
+    .cv-scroll-x {
+      mask-image: linear-gradient(to right, #000 calc(100% - var(--cv-fade)), transparent);
+      animation: cv-scroll-fade linear;
+      animation-timeline: scroll(self inline);
+    }
+  }
+
+  /* Waits before showing, so a quick reply does not flash a spinner. */
+  .cv-appear-late {
+    animation: cv-appear 150ms 250ms both;
+  }
+
+  /* Our own clear button and shortcut hint replace the browser's. */
+  .cv-search::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  /* A scroll box inside the page keeps its own bounce and does not scroll the page behind it. */
+  .cv-scroll-y {
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .cv-kbd {
@@ -165,14 +398,48 @@
     justify-content: center;
     min-width: 20px;
     height: 20px;
-    padding: 0 5px;
-    border-radius: 2px;
-    border: 1px solid var(--cv-rule-strong);
-    background-color: var(--cv-surface);
+    padding: 0 --spacing(1.25);
+    border-radius: var(--radius-2xs);
+    border: 1px solid var(--cv-rule);
+    background-color: var(--cv-surface-sunken);
     color: var(--cv-ink-muted);
-    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
-    font-size: 11px;
-    line-height: 1;
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    line-height: var(--leading-none);
+  }
+
+  /* Native select, so the keyboard and phone pickers keep working, with our own chevron. */
+  .cv-select {
+    appearance: none;
+    background-image: var(--cv-select-arrow);
+    background-position: right 6px center;
+    background-size: 16px;
+    background-repeat: no-repeat;
+    text-overflow: ellipsis;
+  }
+
+  summary {
+    list-style: none;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  summary::before {
+    content: "";
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-right: --spacing(0.5);
+    vertical-align: -2px;
+    background-color: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.00005 6C9.00005 6 15 10.4189 15 12C15 13.5812 9 18 9 18'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: transform var(--transition-duration-fast) var(--ease-out);
+  }
+
+  details[open] > summary::before {
+    transform: rotate(90deg);
   }
 }
 
@@ -182,7 +449,7 @@
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -191,14 +458,14 @@
   top: 0;
   z-index: 3;
   text-align: left;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
-  font-weight: 400;
-  font-size: 10px;
+  font-weight: var(--font-weight-medium);
+  font-size: var(--text-2xs);
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--tracking-wide);
+  font-feature-settings: "case";
   color: var(--cv-ink-muted);
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--cv-rule-strong);
+  padding: --spacing(2.25) --spacing(2.5);
+  border-bottom: 1px solid var(--cv-rule);
   background-color: var(--cv-surface-sunken);
   white-space: nowrap;
 }
@@ -209,26 +476,26 @@
 }
 
 .cv-ledger-table td {
-  padding: 7px 10px;
-  height: 38px;
+  padding: --spacing(2) --spacing(2.5);
+  height: 44px;
   border-bottom: 1px solid var(--cv-rule);
   vertical-align: middle;
 }
 
 .cv-ledger-table-compact th {
-  padding: 6px 8px;
+  padding: --spacing(1.75) --spacing(2.5);
 }
 
 .cv-ledger-table-compact td {
-  height: 32px;
-  padding: 5px 8px;
+  height: 36px;
+  padding: --spacing(1.5) --spacing(2.5);
 }
 
 /* The details panel is about 420px wide on a laptop, and Edit and Delete must stay in view. */
 .cv-ledger-table.cv-transactions-table th,
 .cv-ledger-table.cv-transactions-table td {
-  padding-left: 4px;
-  padding-right: 4px;
+  padding-left: --spacing(1);
+  padding-right: --spacing(1);
 }
 
 .cv-transactions-table .cv-quality-badge-label {
@@ -242,8 +509,8 @@
 @media (max-width: 639px) {
   .cv-ledger-table.cv-transactions-table th,
   .cv-ledger-table.cv-transactions-table td {
-    padding-left: 2px;
-    padding-right: 2px;
+    padding-left: --spacing(0.5);
+    padding-right: --spacing(0.5);
   }
 
   .cv-transactions-table .cv-quality-badge-label {
@@ -251,12 +518,13 @@
   }
 }
 
-.cv-ledger-table tbody tr {
-  transition: background-color 110ms ease-out;
+/* The card border closes the table, so the last row does not need its own line. */
+.cv-ledger-table tbody:last-child tr:last-child td {
+  border-bottom: 0;
 }
 
-.cv-ledger-table tbody tr:hover {
-  background-color: var(--cv-surface-sunken);
+.cv-ledger-table tbody tr {
+  transition: background-color var(--transition-duration-fast) var(--ease-out);
 }
 
 .cv-ledger-table tbody tr[data-selected="true"] {
@@ -264,7 +532,7 @@
 }
 
 .cv-ledger-table tbody tr[data-selected="true"] td:first-child {
-  box-shadow: inset 3px 0 0 var(--cv-accent);
+  box-shadow: inset 2px 0 0 var(--cv-brand);
 }
 
 .cv-ledger-table tbody tr.cv-expanded-row td {
@@ -280,15 +548,15 @@
   width: min(100%, calc(100vw - 2.5rem));
   max-width: 100%;
   box-sizing: border-box;
-  padding: 12px 14px;
+  padding: --spacing(3) --spacing(3.5);
 }
 
 .cv-ledger-table tfoot td {
-  font-weight: 600;
+  font-weight: var(--font-weight-medium);
   border-top: 1px solid var(--cv-rule-strong);
-  border-bottom: 3px double var(--cv-rule-strong);
+  border-bottom: 0;
   background-color: var(--cv-surface-sunken);
-  padding: 8px 12px;
+  padding: --spacing(2.5);
 }
 
 .cv-sticky-col {
@@ -299,8 +567,12 @@
   box-shadow: inset -1px 0 0 var(--cv-rule);
 }
 
-.cv-ledger-table tbody tr:hover .cv-sticky-col {
-  background-color: var(--cv-surface-sunken);
+/* Touch screens keep a hover style stuck after a tap, so it is for real pointers only. */
+@media (hover: hover) and (pointer: fine) {
+  .cv-ledger-table tbody tr:hover,
+  .cv-ledger-table tbody tr:hover .cv-sticky-col {
+    background-color: var(--cv-surface-sunken);
+  }
 }
 
 .cv-ledger-table tbody tr[data-selected="true"] .cv-sticky-col {
@@ -316,7 +588,7 @@
 }
 
 .cv-panel-slide {
-  transition: transform 200ms ease-out;
+  transition: transform var(--transition-duration-base) var(--ease-out);
 }
 
 @media (prefers-reduced-motion: reduce) {

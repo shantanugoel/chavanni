@@ -1,7 +1,9 @@
-import { Download, Lock, ShieldCheck } from "lucide-react";
 import React, { useState } from "react";
 import type { components } from "../../api/schema";
 import { dataModeHeaders } from "../../lib/api";
+import { Button } from "../ui/Button";
+import { Input } from "../ui/Field";
+import { DownloadIcon, LockIcon, ShieldCheckIcon } from "../ui/icons";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 
@@ -70,93 +72,96 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({ summary }) => {
   };
 
   return (
-    <div className="cv-card p-5 space-y-3 text-[13px]">
+    <div className="cv-card p-5 space-y-3 text-sm">
       <div className="space-y-1">
-        <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
-          <Lock className="w-4 h-4 text-[var(--cv-accent)]" />
+        <h2 className="text-md font-medium flex items-center gap-1.5">
+          <LockIcon className="w-4 h-4 text-accent" />
           <span>Complete encrypted backup</span>
         </h2>
-        <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
+        <p className="max-w-prose text-xs text-ink-muted leading-relaxed">
           One passphrase-protected file with a consistent copy of the database made while the app
-          keeps running, the master key, <span className="font-mono-code">config.toml</span>{" "}
+          keeps running, the master key, <span className="font-mono">config.toml</span>{" "}
           and the raw statements in{" "}
-          <span className="font-mono-code break-all">
+          <span className="font-mono break-all">
             {summary?.imports_path || "imports/"}
           </span>
           . The passphrase is only used for this download, never stored or logged, and must be at
           least {MIN_PASSPHRASE} characters. Keep the file and passphrase apart.
         </p>
       </div>
-      <form onSubmit={download} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <form aria-label="Complete encrypted backup" onSubmit={download} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="block">
-          <span className="text-[12px] text-[var(--cv-ink-muted)]">Passphrase</span>
-          <input
+          <span className="text-xs text-ink-muted">Passphrase</span>
+          <Input
             type="password"
             value={passphrase}
             autoComplete="new-password"
             onChange={(e) => setPassphrase(e.target.value)}
-            className="mt-1 w-full px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+            fieldSize="md"
+            className="mt-1 w-full"
           />
         </label>
         <label className="block">
-          <span className="text-[12px] text-[var(--cv-ink-muted)]">Confirm passphrase</span>
-          <input
+          <span className="text-xs text-ink-muted">Confirm passphrase</span>
+          <Input
             type="password"
             value={confirm}
             autoComplete="new-password"
             onChange={(e) => setConfirm(e.target.value)}
-            className="mt-1 w-full px-2.5 py-1.5 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+            fieldSize="md"
+            className="mt-1 w-full"
           />
         </label>
         <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
-          <button
+          <Button
             type="submit"
             disabled={busy}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[2px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12.5px] font-semibold disabled:opacity-50"
+            variant="primary"
+            size="md"
           >
-            <Download className="w-3.5 h-3.5" />
+            <DownloadIcon className="w-3.5 h-3.5" />
             <span>{busy ? "Encrypting…" : "Download encrypted full backup"}</span>
-          </button>
-          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
+          </Button>
+          <span className="text-xs text-ink-muted">
             Same on the command line:{" "}
-            <span className="font-mono-code">uv run chavanni backup-encrypted &lt;file&gt;</span>
+            <span className="font-mono">uv run chavanni backup-encrypted &lt;file&gt;</span>
           </span>
         </div>
       </form>
       {message && (
-        <div className="rounded-[2px] border border-[var(--cv-gain)]/45 bg-[var(--cv-gain-soft)] px-2.5 py-1.5 text-[12px] text-[var(--cv-gain)]">
+        <div className="rounded-sm border border-gain/45 bg-gain-soft px-2.5 py-1.5 text-xs text-gain">
           {message}
         </div>
       )}
       {error && (
-        <div className="rounded-[2px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-2.5 py-1.5 text-[12px] text-[var(--cv-error)] break-words">
+        <div className="rounded-sm border border-error/50 bg-error-soft px-2.5 py-1.5 text-xs text-error break-words">
           {error}
         </div>
       )}
-      <div className="rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-2.5 space-y-1 text-[11.5px] text-[var(--cv-ink-muted)] leading-relaxed">
-        <div className="flex items-start gap-1.5 text-[var(--cv-ink)] font-semibold">
-          <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+      <div className="rounded-sm border border-rule bg-surface-sunken p-2.5 space-y-1 text-xs text-ink-muted leading-relaxed">
+        <div className="flex items-start gap-1.5 text-ink font-medium">
+          <ShieldCheckIcon className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>Restoring on a new machine</span>
         </div>
         <p>
           Install Chavanni, then run{" "}
-          <span className="font-mono-code text-[var(--cv-ink)]">
+          <span className="font-mono text-ink">
             uv run chavanni restore &lt;file&gt;
           </span>{" "}
           and enter the passphrase. In Docker:{" "}
-          <span className="font-mono-code text-[var(--cv-ink)]">
+          <span className="font-mono text-ink">
             docker compose run --rm -it web chavanni restore /data/&lt;file&gt;
           </span>
           . It asks for nothing else from the old machine; saved CAS passwords work again because
           the master key is restored. If data already exists there it refuses unless you add{" "}
-          <span className="font-mono-code">--yes</span>, and then saves the old database, key, config
+          <span className="font-mono">--yes</span>, and then saves the old database, key, config
           and statements as one pre-restore entry first.
         </p>
-        <p>
+        <p className="max-w-[48ch]">
           Passkeys depend on the address the app runs at (its domain name or localhost). On the same
           address they work as before. If the address changed, use the recovery key under Security
           &amp; Secrets, or from a shell on the host run{" "}
-          <span className="font-mono-code text-[var(--cv-ink)]">
+          <span className="font-mono text-ink">
             uv run chavanni auth create-session
           </span>{" "}
           and register a new passkey; old passkeys for the old address stay unusable.

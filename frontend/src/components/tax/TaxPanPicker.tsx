@@ -1,8 +1,9 @@
-import { ArrowRight, Users } from "lucide-react";
 import React from "react";
 import type { components } from "../../api/schema";
 import { InfoTip } from "../common/InfoTip";
 import { maskPan, maskPanText } from "../../lib/pan";
+import { Badge } from "../ui/Badge";
+import { ArrowRightIcon, UsersIcon } from "../ui/icons";
 
 type PanDto = components["schemas"]["PanDto"];
 type TaxLabelsResponse = components["schemas"]["TaxLabelsResponse"];
@@ -15,15 +16,15 @@ export const TaxPanPicker: React.FC<{
 }> = ({ pans, selectedFy, taxLabels, onSelectPan }) => (
     <div className="cv-card p-6 max-w-2xl space-y-4">
       <div className="flex items-start gap-3">
-        <div className="w-9 h-9 rounded-[2px] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] flex items-center justify-center shrink-0">
-          <Users className="w-4 h-4" />
+        <div className="w-9 h-9 rounded-sm bg-accent-soft text-accent flex items-center justify-center shrink-0">
+          <UsersIcon className="w-4 h-4" />
         </div>
         <div className="space-y-1">
-          <h2 className="text-[17px] font-semibold flex items-center gap-1.5">
+          <h2 className="text-lg font-medium flex items-center gap-1.5">
             <span>Select a Family Member (PAN)</span>
             <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
           </h2>
-          <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
+          <p className="max-w-prose text-sm text-ink-muted leading-relaxed">
             Exemptions (including the {taxLabels?.ltcg_112a_exemption_label ?? "LTCG"} allowance)
             apply per PAN. Choose a person for FY {selectedFy || "this year"}.
           </p>
@@ -36,27 +37,28 @@ export const TaxPanPicker: React.FC<{
             key={p.pan_id}
             type="button"
             onClick={() => onSelectPan(p.pan_id)}
-            className="p-3.5 rounded-[2px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] hover:border-[var(--cv-accent)] hover:bg-[var(--cv-accent-soft)]/30 text-left transition-colors group"
+            className="p-3.5 rounded-md border border-rule-strong bg-surface hover:border-accent hover:bg-accent-soft/30 text-left transition-colors group"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[14px] text-[var(--cv-ink)]">
+              <span className="font-medium text-base text-ink">
                 {maskPanText(p.label)}
               </span>
               {p.is_primary && (
-                <span className="px-1.5 py-0.5 rounded-[2px] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[10px] font-semibold">
+                <Badge tone="accent">
                   Primary
-                </span>
+                </Badge>
               )}
             </div>
             <div
-              className="font-mono-code text-[12px] text-[var(--cv-ink-muted)] mt-1"
+              className="font-mono text-xs text-ink-muted mt-1"
+              role="img"
               aria-label="PAN hidden"
             >
               {maskPan(p.pan)}
             </div>
-            <div className="mt-2.5 text-[11.5px] font-semibold text-[var(--cv-accent)] inline-flex items-center gap-1">
+            <div className="mt-2.5 text-xs font-medium text-accent inline-flex items-center gap-1">
               <span>View FY {selectedFy} tax worksheet</span>
-              <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
+              <ArrowRightIcon className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
             </div>
           </button>
         ))}

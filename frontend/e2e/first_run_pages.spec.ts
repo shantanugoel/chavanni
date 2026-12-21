@@ -183,7 +183,7 @@ test("one PAN: every page loads and Tax selects the only person automatically", 
 
   await goTab(page, "Settings");
   await expect(page.getByRole("button", { name: "Family & PANs" })).toBeVisible();
-  await expect(page.getByRole("cell", { name: new RegExp(ONE_PAN.account) })).toBeVisible();
+  await expect(page.getByRole("cell", { name: new RegExp(`^${ONE_PAN.account}`) })).toBeVisible();
 });
 
 test("two PANs: every page loads and Tax keeps the family picker", async ({ page }) => {

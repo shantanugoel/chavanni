@@ -221,7 +221,7 @@ test("B1/B2: preview controls are locked while a two-file answer is pending, and
   await expect(page.getByRole("heading", { name: "Batch diff preview: 2 files" })).toBeVisible();
 
   // Map the first file so it has a preview and a "Change the column matching" button.
-  const mappedCard = page.locator("div.border.rounded-\\[2px\\].overflow-hidden").filter({ hasText: "b1-mapped.csv" }).first();
+  const mappedCard = page.getByTestId("import-file-card").filter({ hasText: "b1-mapped.csv" }).first();
   await mappedCard.getByRole("button", { name: "Match the columns yourself" }).click();
   const panel = page.getByRole("region", { name: "Match the columns yourself" });
   await expect(panel).toBeVisible();

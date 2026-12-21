@@ -12,6 +12,8 @@ import {
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { editEventTypesForKind } from "../../lib/manualAccounts";
 import { makeSaveKey } from "../../lib/saveKey";
+import { Button } from "../ui/Button";
+import { Input, Select } from "../ui/Field";
 
 const EDIT_EVENT_TYPES = [
   "OPENING_LOT",
@@ -118,18 +120,19 @@ export const HoldingEventEditForm: React.FC<{
                         setMutBusy(false);
                       }
                     }}
-                    className="p-2.5 rounded-[2px] border border-[var(--cv-accent)] bg-[var(--cv-surface)] space-y-2 text-[12px]"
+                    className="p-2.5 rounded-md border border-accent bg-surface space-y-2 text-xs"
                   >
-                    <div className="font-semibold">Edit transaction #{editingEvId}</div>
+                    <div className="font-medium">Edit transaction #{editingEvId}</div>
                     <div className="grid grid-cols-2 gap-x-2 gap-y-1.5">
                       <label className="block space-y-0.5">
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                        <span className="block text-2xs text-ink-muted">
                           Event type
                         </span>
-                        <select
+                        <Select
                           value={evDraft.event_type}
                           onChange={(e) => setEvDraft({ ...evDraft, event_type: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          fieldSize="sm"
+                          className="w-full"
                         >
                           {editEventTypesForKind(
                             detail.holding.kind,
@@ -146,71 +149,76 @@ export const HoldingEventEditForm: React.FC<{
                               {t}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </label>
                       <label className="block space-y-0.5">
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                        <span className="block text-2xs text-ink-muted">
                           Trade date
                         </span>
-                        <input
+                        <Input
                           type="date"
                           required
                           value={evDraft.trade_date}
                           onChange={(e) => setEvDraft({ ...evDraft, trade_date: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          fieldSize="sm"
+                          className="w-full"
                         />
                       </label>
                       <label className="block space-y-0.5">
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Units</span>
-                        <input
+                        <span className="block text-2xs text-ink-muted">Units</span>
+                        <Input
                           type="text"
                           required
                           placeholder="Units"
                           value={evDraft.quantity}
                           onChange={(e) => setEvDraft({ ...evDraft, quantity: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          fieldSize="sm"
+                          className="w-full"
                         />
                       </label>
                       <label className="block space-y-0.5">
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Price</span>
-                        <input
+                        <span className="block text-2xs text-ink-muted">Price</span>
+                        <Input
                           type="text"
                           required
                           placeholder="Price"
                           value={evDraft.price}
                           onChange={(e) => setEvDraft({ ...evDraft, price: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          fieldSize="sm"
+                          className="w-full"
                         />
                       </label>
                       <label className="block space-y-0.5">
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Amount</span>
-                        <input
+                        <span className="block text-2xs text-ink-muted">Amount</span>
+                        <Input
                           type="text"
                           required
                           placeholder="Amount"
                           value={evDraft.amount}
                           onChange={(e) => setEvDraft({ ...evDraft, amount: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          fieldSize="sm"
+                          className="w-full"
                         />
                       </label>
                       <label className="block space-y-0.5">
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Fees</span>
-                        <input
+                        <span className="block text-2xs text-ink-muted">Fees</span>
+                        <Input
                           type="text"
                           required
                           placeholder="Fees"
                           value={evDraft.fees}
                           onChange={(e) => setEvDraft({ ...evDraft, fees: e.target.value })}
-                          className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          fieldSize="sm"
+                          className="w-full"
                         />
                       </label>
                       {detail.holding.kind === "epf" && evDraft.event_type === "CONTRIBUTION" && (
                         <>
                           <label className="block space-y-0.5">
-                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                            <span className="block text-2xs text-ink-muted">
                               Employee amount (₹)
                             </span>
-                            <input
+                            <Input
                               type="text"
                               inputMode="decimal"
                               placeholder="Optional"
@@ -218,14 +226,15 @@ export const HoldingEventEditForm: React.FC<{
                               onChange={(e) =>
                                 setEvDraft({ ...evDraft, employee_amount: e.target.value })
                               }
-                              className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                              fieldSize="sm"
+                              className="w-full"
                             />
                           </label>
                           <label className="block space-y-0.5">
-                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                            <span className="block text-2xs text-ink-muted">
                               Employer amount (₹)
                             </span>
-                            <input
+                            <Input
                               type="text"
                               inputMode="decimal"
                               placeholder="Optional"
@@ -233,10 +242,11 @@ export const HoldingEventEditForm: React.FC<{
                               onChange={(e) =>
                                 setEvDraft({ ...evDraft, employer_amount: e.target.value })
                               }
-                              className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                              fieldSize="sm"
+                              className="w-full"
                             />
                           </label>
-                          <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                          <p className="max-w-prose col-span-2 text-2xs text-ink-muted">
                             Employee + employer must add up to the total amount. Leave both empty
                             if unknown; the interest split will be marked estimated.
                           </p>
@@ -245,10 +255,10 @@ export const HoldingEventEditForm: React.FC<{
                       {detail.holding.kind === "epf" && evDraft.event_type === "OPENING_LOT" && (
                         <>
                           <label className="block space-y-0.5">
-                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                            <span className="block text-2xs text-ink-muted">
                               Part of this balance in the taxable account (₹)
                             </span>
-                            <input
+                            <Input
                               type="text"
                               inputMode="decimal"
                               placeholder="Optional; leave blank if unknown"
@@ -256,10 +266,11 @@ export const HoldingEventEditForm: React.FC<{
                               onChange={(e) =>
                                 setEvDraft({ ...evDraft, taxable_corpus: e.target.value })
                               }
-                              className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                              fieldSize="sm"
+                              className="w-full"
                             />
                           </label>
-                          <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                          <p className="max-w-prose col-span-2 text-2xs text-ink-muted">
                             {beforeEpfTaxableStart(evDraft.trade_date)
                               ? "An opening balance before 1 April 2021 is all non-taxable."
                               : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
@@ -268,7 +279,7 @@ export const HoldingEventEditForm: React.FC<{
                       )}
                     </div>
                     {hint && (
-                      <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">
+                      <p className="max-w-prose text-2xs text-ink-muted" aria-live="polite">
                         {hint}
                       </p>
                     )}
@@ -304,24 +315,25 @@ export const HoldingEventEditForm: React.FC<{
                       />
                     )}
                     <div className="flex items-center gap-2">
-                      <button
+                      <Button
                         type="submit"
                         disabled={mutBusy}
-                        className="px-2.5 py-1 rounded-[2px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+                        variant="primary"
+                        size="sm"
                       >
                         {mutBusy ? "Saving…" : "Save changes"}
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
                         onClick={() => {
                           setMutErr(null);
                           setEditShortfall(null);
                           setEditingEvId(null);
                         }}
-                        className="px-2 py-1 rounded-[2px] border border-[var(--cv-rule)]"
+                        variant="secondary"
+                        size="xs"
                       >
                         Cancel
-                      </button>
+                      </Button>
                     </div>
                   </form>
   );

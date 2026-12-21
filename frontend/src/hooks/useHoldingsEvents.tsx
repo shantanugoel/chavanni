@@ -1,14 +1,16 @@
-import { Pencil, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../api/schema";
 import type { Shortfall } from "../lib/api";
 import { eventFormValues, eventEditHint, type EventFormValues } from "../lib/eventEdit";
-import { eventTypePillClass } from "../lib/overview";
+import { eventTypeTone } from "../lib/overview";
 import { showsEventAmount } from "../lib/holdingsPanel";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
 import { accountNameWithOwner } from "../lib/pan";
+import { Badge } from "../components/ui/Badge";
+import { IconButton } from "../components/ui/IconButton";
+import { EditIcon, TrashIcon } from "../components/ui/icons";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 
@@ -119,7 +121,7 @@ export function useHoldingsEvents({
         accessorKey: "trade_date",
         header: "Date",
         cell: ({ row }) => (
-          <span className="font-mono-code text-[12px] whitespace-nowrap">
+          <span className="font-mono text-xs whitespace-nowrap">
             {row.original.trade_date}
           </span>
         ),
@@ -135,27 +137,25 @@ export function useHoldingsEvents({
             Number(ev.quantity) === 0;
           if (alreadyCounted) {
             return (
-              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-[2px] border whitespace-nowrap border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]">
+              <Badge className="whitespace-nowrap">
                 Already counted
-              </span>
+              </Badge>
             );
           }
           return (
             <span className="inline-flex flex-wrap items-center gap-1">
-              <span
-                className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[2px] border whitespace-nowrap ${eventTypePillClass(
-                  ev.event_type
-                )}`}
+              <Badge
+                tone={eventTypeTone(ev.event_type)} className="whitespace-nowrap"
               >
                 {ev.event_type}
-              </span>
+              </Badge>
               {ev.nps_scheme_change && (
-                <span
+                <Badge
                   title={`Part of NPS scheme change${ev.nps_change_id ? ` ${ev.nps_change_id}` : ""}`}
-                  className="px-1.5 py-0.5 text-[10px] font-semibold rounded-[2px] border whitespace-nowrap border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
+                   className="whitespace-nowrap"
                 >
                   NPS scheme change
-                </span>
+                </Badge>
               )}
             </span>
           );
@@ -164,13 +164,25 @@ export function useHoldingsEvents({
       {
         accessorKey: "instrument_name",
         header: "Instrument",
-        cell: ({ row }) => <span className="font-semibold">{row.original.instrument_name}</span>,
+        cell: ({ row }) => (
+          <span
+            className="line-clamp-2 min-w-[12rem] max-w-[18rem] font-medium"
+            title={row.original.instrument_name}
+          >
+            {row.original.instrument_name}
+          </span>
+        ),
       },
       {
         accessorKey: "account_label",
         header: "Account",
         cell: ({ row }) => (
-          <span>{accountNameWithOwner(row.original.account_label, row.original.owner_pan)}</span>
+          <span
+            className="line-clamp-2 min-w-[10rem] max-w-[16rem]"
+            title={accountNameWithOwner(row.original.account_label, row.original.owner_pan)}
+          >
+            {accountNameWithOwner(row.original.account_label, row.original.owner_pan)}
+          </span>
         ),
       },
       {
@@ -181,7 +193,7 @@ export function useHoldingsEvents({
           <span className="inline-flex flex-col items-end">
             <span>{Number(row.original.quantity).toFixed(4)}</span>
             {row.original.statement_note && (
-              <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
+              <span className="text-xs text-ink-muted text-right max-w-[180px] whitespace-normal leading-snug">
                 {row.original.statement_note}
               </span>
             )}
@@ -210,11 +222,11 @@ export function useHoldingsEvents({
           return (
           <span className="inline-flex flex-col items-end gap-0.5">
             {alreadyCounted ? (
-              <span className="text-[var(--cv-ink-muted)]">—</span>
+              <span className="text-ink-muted">—</span>
             ) : partlyAdded || showsEventAmount(ev) ? (
               <Money value={ev.amount} privacy={privacy} decimals={2} />
             ) : (
-              <span className="text-[var(--cv-ink-muted)]">—</span>
+              <span className="text-ink-muted">—</span>
             )}
             <QualityBadge
               quality={row.original.quality}
@@ -237,8 +249,7 @@ export function useHoldingsEvents({
               className="inline-flex items-center gap-1.5"
               onClick={(e) => e.stopPropagation()}
             >
-              <button
-                type="button"
+              <IconButton
                 aria-label={`Edit event ${ev.id}`}
                 title={
                   ev.nps_scheme_change
@@ -256,12 +267,11 @@ export function useHoldingsEvents({
                   setEditingEv(ev);
                   setEditDraft(eventFormValues(ev));
                 }}
-                className="p-1 rounded-[2px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] hover:border-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
+                appearance="outline"
               >
-                <Pencil className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
+                <EditIcon className="w-3 h-3" />
+              </IconButton>
+              <IconButton
                 aria-label={`Delete event ${ev.id}`}
                 title="Delete transaction"
                 onClick={() => {
@@ -270,10 +280,11 @@ export function useHoldingsEvents({
                   setActionMsg(null);
                   setConfirmDeleteEvId(ev.id);
                 }}
-                className="p-1 rounded-[2px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-loss)] hover:border-[var(--cv-loss)]"
+                tone="danger"
+                appearance="outline"
               >
-                <Trash2 className="w-3 h-3" />
-              </button>
+                <TrashIcon className="w-3 h-3" />
+              </IconButton>
             </span>
           );
         },
