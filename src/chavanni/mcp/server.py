@@ -86,6 +86,7 @@ from chavanni.core.secrets import mask_pan, mask_pran
 from chavanni.core.settings import (
     McpTokenCheck,
     check_mcp_token_ro,
+    effective_staleness_days,
     get_app_settings,
     touch_mcp_token,
 )
@@ -320,14 +321,7 @@ def _quality_payload_for(q, ledger: Ledger, pan: str | None = None, instrument_i
 
 def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
     """The live Settings limits, in calendar days, the way the freshness chips read them."""
-    prefs = get_app_settings(conn)
-    return {
-        "amfi_nav": int(prefs.get("staleness_nav_days", cfg.staleness_days.get("amfi_nav", 3))),
-        "nse_bhavcopy": int(
-            prefs.get("staleness_bhavcopy_days", cfg.staleness_days.get("nse_bhavcopy", 4))
-        ),
-        "mf_portfolios": int(cfg.staleness_days.get("mf_portfolios", 40)),
-    }
+    return effective_staleness_days(conn, cfg)
 
 
 def _resolve_pan(ledger: Ledger, pan: str | None) -> str | None:

@@ -75,7 +75,7 @@ See [Tax rules](tax-rules.md) and [Tax examples](tax-examples.md).
 ## Settings
 
 - **Family & PANs:** add or rename PANs, choose the primary PAN, manage account ownership, and link broker accounts to a demat or (per fund) to a folio, or mark them separate.
-- **Sync & Backups:** per-feed schedules and enable/disable controls, staleness thresholds, per-holding price lookups, backup and restore, second backup folder, encrypted full backup download, raw statement storage info, and ignored instruments.
+- **Sync & Backups:** per-feed schedules and enable/disable controls, staleness thresholds (see [Configuration](operations.md#configuration-configtoml) for `config.toml` precedence), per-holding price lookups, backup and restore, second backup folder, encrypted full backup download, raw statement storage info, and ignored instruments.
 - **Security & Secrets:** passkeys, recovery key regeneration, active sessions, encrypted secrets (saved CAS passwords), and MCP tokens with expiry and optional PAN limits.
 - **MCP & AI Agents:** create and revoke MCP tokens and copy local stdio client configuration.
 

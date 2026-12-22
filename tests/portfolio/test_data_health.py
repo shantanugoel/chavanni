@@ -1510,4 +1510,55 @@ def test_data_health_quality_honors_mf_portfolios_from_config(tmp_path: Path) ->
         assert stale_items == []
         # The 79-day-old disclosure is now within the 120-day limit, so it is partial, not stale.
         assert any(i["code"] == "partial_disclosure" and i["instrument_id"] == fund for i in d["items"])
+        summary = client.get("/api/settings/summary").json()
+        assert summary["preferences"]["staleness_mf_portfolios_days"] == "120"
+
+        # A saved Settings value overrides config.toml and takes effect without a restart.
+        set_app_settings(conn, {"staleness_mf_portfolios_days": "20"})
+        d2 = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        stale2 = [i for i in d2["items"] if i["code"] == "disclosure_stale"]
+        assert any(i["instrument_id"] == fund for i in stale2)
+        assert client.get("/api/settings/summary").json()["preferences"]["staleness_mf_portfolios_days"] == "20"
+    conn.close()
+
+
+def test_staleness_precedence_maps_config_and_saved_settings(tmp_path: Path) -> None:
+    from chavanni.core.settings import effective_staleness_days
+
+    cfg, conn = _setup(tmp_path)
+    (cfg.config_dir / "config.toml").write_text(
+        "[staleness_days]\n"
+        "cas_kfintech = 11\n"
+        "cdsl_dpc9 = 12\n"
+        "chavanni_csv = 77\n"
+        "mf_portfolios = 88\n",
+        encoding="utf-8",
+    )
+    cfg = Config.load(data_dir=cfg.data_dir, config_dir=cfg.config_dir)
+    limits = effective_staleness_days(conn, cfg)
+    assert limits["cas_kfintech"] == 11
+    assert limits["cas_cams"] == 35
+    assert limits["cdsl_dpc9"] == 12
+    assert limits["chavanni_csv"] == 77
+    assert limits["mf_portfolios"] == 88
+
+    set_app_settings(conn, {"staleness_mf_portfolios_days": "20"})
+    limits_one = effective_staleness_days(conn, cfg)
+    assert limits_one["mf_portfolios"] == 20
+    assert limits_one["cas_kfintech"] == 11  # untouched config value stays in force
+
+    set_app_settings(
+        conn,
+        {
+            "staleness_cas_days": "50",
+            "staleness_broker_days": "60",
+            "staleness_chavanni_csv_days": "7",
+            "staleness_mf_portfolios_days": "20",
+        },
+    )
+    limits2 = effective_staleness_days(conn, cfg)
+    assert limits2["cas_cams"] == limits2["cas_kfintech"] == 50
+    assert limits2["zerodha_tradebook"] == limits2["cdsl_dpc9"] == 60
+    assert limits2["chavanni_csv"] == 7
+    assert limits2["mf_portfolios"] == 20
     conn.close()
