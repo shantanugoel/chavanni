@@ -222,6 +222,7 @@ def _limits_from_settings(conn: sqlite3.Connection, cfg: Config) -> dict[str, in
         "nse_bhavcopy": int(
             prefs.get("staleness_bhavcopy_days", cfg.staleness_days.get("nse_bhavcopy", 4))
         ),
+        "mf_portfolios": int(cfg.staleness_days.get("mf_portfolios", 40)),
     }
 
 

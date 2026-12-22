@@ -1479,3 +1479,35 @@ def test_a_backup_check_that_could_not_run_is_tried_again(tmp_path: Path, monkey
     assert dh._backup_file_is_good(path) is True
     assert dh._backup_file_is_good(path) is True
     assert len(calls) == 2
+
+
+def test_data_health_quality_honors_mf_portfolios_from_config(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    (cfg.config_dir / "config.toml").write_text(
+        "[staleness_days]\nmf_portfolios = 120\n", encoding="utf-8"
+    )
+    cfg = Config.load(data_dir=cfg.data_dir, config_dir=cfg.config_dir)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A, "DEMAT-MF", kind="demat")
+    fund = _inst(
+        conn, kind="mutual_fund", isin="INF000A05009", ticker=None, name="September Fund",
+        category="Equity Scheme", sub_category="Large Cap Fund",
+    )
+    _event(conn, acc, fund, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _price(conn, fund, TODAY.isoformat(), "100")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO mf_portfolio_holdings "
+            "(scheme_id, month, holding_isin, holding_name, weight, asset_type, "
+            "sector, market_cap, is_hedged, source) "
+            "VALUES (?, '2026-09', 'INE001A01036', 'HDFC Bank Ltd', '80', 'equity', NULL, NULL, 0, 'test')",
+            (fund,),
+        )
+
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        stale_items = [i for i in d["items"] if i["code"] == "disclosure_stale"]
+        assert stale_items == []
+        # The 79-day-old disclosure is now within the 120-day limit, so it is partial, not stale.
+        assert any(i["code"] == "partial_disclosure" and i["instrument_id"] == fund for i in d["items"])
+    conn.close()
