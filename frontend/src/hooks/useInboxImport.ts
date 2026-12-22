@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import importCsvTemplate from "../assets/chavanni_import_template.csv?raw";
 import { ApiError } from "../lib/api";
 import { maskPanText } from "../lib/pan";
 import {
@@ -7,7 +8,6 @@ import {
   cardKey,
   choicesForFile,
   fileId,
-  importCsvTemplate,
   type BatchItem,
   type ContributedFormatContext,
   type DiffFilter,
