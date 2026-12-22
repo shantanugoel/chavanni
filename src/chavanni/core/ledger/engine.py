@@ -30,7 +30,7 @@ from chavanni.core.ledger.account_links import (
 )
 from chavanni.core.ledger.account_links import account_role as _account_role
 from chavanni.core.ledger.action_rows import ACTION_WORDS_RE, settle_replaced_share_rows
-from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND
+from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND, is_summary_deposit
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.models import (
@@ -5362,6 +5362,7 @@ def _replay_core(
         account_id, instrument_id = key
         raw_evs = grouped_events[key]
         inst = ledger.instruments[instrument_id]
+        summary_deposit = is_summary_deposit(inst.kind, inst.metadata)
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
         # Two or more stated balances on one day: decide once here which counts (the last entered
@@ -5546,7 +5547,11 @@ def _replay_core(
                 state.valuation_date = ev.trade_date
                 # A stated balance is known for invested only when the rows before it add up exactly
                 # to it; a difference (higher or lower) is money of unknown origin (or missing).
-                if state.valuation_offset != ZERO:
+                if summary_deposit:
+                    state.invested_known = False
+                    state.returns_unknown = True
+                    state.fd_summary_terms = dict(ev.detail.get("fd_summary_terms", {}))
+                elif state.valuation_offset != ZERO:
                     state.invested_known = False
                     state.returns_unknown = True
                     state.valuation_mismatch = True
@@ -9219,6 +9224,7 @@ def compute_holdings(
         ).reasons.get(inst_id, ())
         if inst_id in cash_by_inst:
             states = cash_by_inst[inst_id]
+            summary_deposit = is_summary_deposit(inst.kind, inst.metadata)
             total_val = sum((s.balance for s in states), ZERO)
             cost_known = all(s.invested_known for s in states)
             cost: Decimal | None = (
@@ -9235,7 +9241,7 @@ def compute_holdings(
                 if own_left
                 else xirr_for_instrument(ledger, inst_id, pan=pan, current_value=total_val)
             )
-            missing_deposit_principal = inst.kind == FIXED_DEPOSIT_KIND and any(
+            missing_deposit_principal = inst.kind == FIXED_DEPOSIT_KIND and not summary_deposit and any(
                 not s.invested_known and not s.over_withdrawn_event_ids for s in states
             )
             fd_estimate_note = None
@@ -9264,7 +9270,10 @@ def compute_holdings(
                     cost_basis=cost,
                     tax_cost_basis=cost,
                     latest_price=total_val,
-                    price_date=ledger.as_of,
+                    price_date=(
+                        max((s.valuation_date for s in states if s.valuation_date), default=None)
+                        if summary_deposit else ledger.as_of
+                    ),
                     price_source="ledger",
                     prev_close=None,
                     market_value=total_val,
@@ -9280,6 +9289,7 @@ def compute_holdings(
                     scheme_basis_source=SOURCE_KIND,
                     cost_known=cost_known,
                     acquired_known=True,
+                    balance_only=summary_deposit,
                     quality_note=_join_notes(
                         UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None,
                         (
@@ -9296,7 +9306,7 @@ def compute_holdings(
                                     else "A withdrawal is more than the balance on its date, so invested and gain are unknown. Enter the missing interest or correct the balance."
                                 )
                             )
-                            if not cost_known and not missing_deposit_principal
+                            if not cost_known and not missing_deposit_principal and not summary_deposit
                             else None
                         ),
                         (
@@ -9306,6 +9316,8 @@ def compute_holdings(
                             else None
                         ),
                         fd_estimate_note,
+                        "Bank-reported balance as of the statement date. Historical cash movements are unavailable."
+                        if summary_deposit else None,
                         *(s.valuation_note for s in states if s.valuation_note),
                     ),
                     unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),

@@ -10,11 +10,15 @@ import uuid
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND
+from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND, is_summary_deposit
+from chavanni.core.ledger.mutations import parse_event_decimal
 
-# 1 year + 30-day grace so annual-interest FDs aren't flagged on the day interest is due or on leap years.
+if TYPE_CHECKING:
+    from chavanni.core.ledger.models import Ledger, LedgerEvent
+
+# Allow one year plus a grace period between interest credits or balance snapshots.
 FD_STALE_INTEREST_DAYS = 395
 
 _ACTIVE_EVENT_EXISTS = """
@@ -103,6 +107,36 @@ def earliest_deposit_date(
     return date.fromisoformat(str(row["first_date"]))
 
 
+def summary_terms(row: Mapping[str, str], *, as_of: date) -> dict[str, str]:
+    terms = fixed_deposit_terms(
+        None, row.get("annual_rate_pct"), row.get("maturity_date")
+    )
+    terms.pop("reference")
+    if opened := row.get("opening_date"):
+        try:
+            opening_date = date.fromisoformat(opened)
+        except ValueError as exc:
+            raise ValueError("Enter the opening date in YYYY-MM-DD format.") from exc
+        if opening_date.isoformat() != opened or opening_date > as_of:
+            raise ValueError("The opening date must be YYYY-MM-DD and on or before the as-of date.")
+        if terms.get("maturity_date", opened) < opened:
+            raise ValueError("The maturity date must be on or after the opening date.")
+        terms["opening_date"] = opened
+    for key in ("principal", "projected_maturity_value"):
+        if value := row.get(key):
+            parsed = parse_event_decimal(key, value)
+            if parsed < 0:
+                raise ValueError(f"{key} must be zero or greater.")
+            terms[key] = format(parsed.normalize(), "f")
+    return terms
+
+
+def fd_event_basis(basis: str, detail: Mapping[str, Any]) -> str:
+    if "fd_summary_terms" in detail:
+        return f"{basis}:{json.dumps(detail['fd_summary_terms'], sort_keys=True)}"
+    return basis
+
+
 def deposit_terms(metadata: Mapping[str, Any] | str) -> dict[str, str]:
     if isinstance(metadata, str):
         metadata = json.loads(metadata)
@@ -121,6 +155,8 @@ def find_deposit(
     account_id: int | None,
     name: str,
     reference: str,
+    *,
+    summary: bool | None = None,
 ) -> sqlite3.Row | None:
     if account_id is None:
         return None
@@ -141,7 +177,29 @@ def find_deposit(
         raise ValueError(
             "More than one deposit matches. Select the deposit or enter its unique FD reference."
         )
-    return found[0] if found else None
+    if found:
+        if summary is not None:
+            ensure_deposit_tracking(found[0], summary=summary)
+        return found[0]
+    if summary is not None:
+        # A missing receipt reference on either side can hide a match to the other mode.
+        ambiguous = conn.execute(
+            f"""
+            SELECT 1 FROM instruments i
+            WHERE i.kind = ? AND lower(i.name) = lower(?)
+              AND (? = '' OR COALESCE(json_extract(i.metadata, '$.fixed_deposit.reference'), '') = '')
+              AND (COALESCE(json_extract(i.metadata, '$.fixed_deposit.tracking'), '') = 'summary') != ?
+               AND {_ACTIVE_EVENT_EXISTS}
+            LIMIT 1
+            """,
+            (FIXED_DEPOSIT_KIND, name, reference, summary, account_id),
+        ).fetchone()
+        if ambiguous:
+            raise ValueError(
+                "An FD with this name is already tracked in a different mode. "
+                "Use its original mode, or give the new deposit a distinct name."
+            )
+    return None
 
 
 def find_ignored_deposit_id(
@@ -198,6 +256,14 @@ def set_deposit_terms(conn: sqlite3.Connection, instrument: sqlite3.Row, terms: 
     conn.execute("UPDATE instruments SET metadata = ? WHERE id = ?", (json.dumps(metadata), instrument["id"]))
 
 
+def ensure_deposit_tracking(instrument: sqlite3.Row, *, summary: bool) -> None:
+    if (deposit_terms(instrument["metadata"]).get("tracking") == "summary") != summary:
+        raise ValueError(
+            "This FD is already tracked in a different mode. "
+            "Use its original mode or a distinct account or deposit identity."
+        )
+
+
 def deposit_for_account(conn: sqlite3.Connection, account_id: int, instrument_id: int) -> sqlite3.Row:
     row = conn.execute(
         f"""
@@ -227,6 +293,8 @@ def fd_balance_estimate_reason(
     if inst is None or inst.kind != FIXED_DEPOSIT_KIND:
         return None
     cut = as_of or ledger.as_of
+    if is_summary_deposit(inst.kind, inst.metadata):
+        return _snapshot_estimate_reason(ledger, instrument_id, pan=pan, cut=cut)
     terms = deposit_terms(inst.metadata)
     maturity_str = terms.get("maturity_date")
     if maturity_str:
@@ -301,4 +369,37 @@ def fd_balance_estimate_reason(
                 "No interest has been recorded for this fixed deposit in over a year, so the "
                 "balance may be understated. Record credited interest."
             )
+    return None
+
+
+def _snapshot_estimate_reason(
+    ledger: Ledger, instrument_id: int, *, pan: str | None, cut: date,
+) -> str | None:
+    latest: dict[int, LedgerEvent] = {}
+    for event in ledger.events:
+        if event.instrument_id != instrument_id or event.event_type != "VALUATION" or event.trade_date > cut:
+            continue
+        account = ledger.accounts.get(event.account_id)
+        if account is None or account.status == "superseded" or account.superseded_by is not None:
+            continue
+        if pan and account.owner_pan != pan:
+            continue
+        current = latest.get(event.account_id)
+        if current is None or (event.trade_date, event.id) > (current.trade_date, current.id):
+            latest[event.account_id] = event
+
+    stale_dates = []
+    for snapshot in latest.values():
+        if snapshot.amount <= 0:
+            continue
+        maturity = snapshot.detail.get("fd_summary_terms", {}).get("maturity_date")
+        if maturity and maturity < cut.isoformat():
+            return (
+                f"Maturity date ({maturity}) has passed and the last statement shows an open balance. "
+                "Upload a new bank balance."
+            )
+        if (cut - snapshot.trade_date).days >= FD_STALE_INTEREST_DAYS:
+            stale_dates.append(snapshot.trade_date)
+    if stale_dates:
+        return f"The bank balance dated {min(stale_dates).isoformat()} may be out of date. Upload a new bank balance."
     return None

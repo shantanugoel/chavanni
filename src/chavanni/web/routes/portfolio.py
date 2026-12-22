@@ -30,7 +30,11 @@ from chavanni.core.ingest.accounts import normalize_account_name
 from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ledger import corporate_actions as corp_actions
-from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND, validate_fixed_deposit_event
+from chavanni.core.ledger.cash import (
+    FIXED_DEPOSIT_KIND,
+    is_summary_deposit,
+    validate_fixed_deposit_event,
+)
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
@@ -45,6 +49,7 @@ from chavanni.core.ledger.fixed_deposits import (
     deposit_for_account,
     deposit_terms,
     earliest_deposit_date,
+    ensure_deposit_tracking,
     find_deposit,
     fixed_deposit_terms,
     masked_reference,
@@ -952,30 +957,40 @@ def _fixed_deposit_details(ledger, replay, instrument_id: int, pan: str | None) 
     instrument = ledger.instruments[instrument_id]
     if instrument.kind != FIXED_DEPOSIT_KIND:
         return []
-    terms = deposit_terms(instrument.metadata)
+    identity = deposit_terms(instrument.metadata)
+    summary = is_summary_deposit(instrument.kind, instrument.metadata)
     withdrawals: dict[int, Decimal] = {}
     for ev in ledger.listed_events:
         if ev.instrument_id != instrument_id:
             continue
         if ev.event_type == "WITHDRAWAL":
             withdrawals[ev.account_id] = withdrawals.get(ev.account_id, ZERO) + ev.amount
-    return [
-        FixedDepositDto(
+    rows: list[FixedDepositDto] = []
+    for (account_id, iid), state in replay.cash_balances.items():
+        acc = ledger.accounts.get(account_id)
+        if iid != instrument_id or acc is None or (pan and acc.owner_pan != pan):
+            continue
+        terms = state.fd_summary_terms if summary else identity
+        rows.append(FixedDepositDto(
             account_id=account_id,
             account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-            reference_masked=masked_reference(terms.get("reference", "")),
+            reference_masked=masked_reference(identity.get("reference", "")),
             rate_pct=terms.get("rate_pct"),
             maturity_date=terms.get("maturity_date"),
-            principal=format_event_decimal(state.total_contributions, 2) if state.total_contributions else None,
-            interest_credited=format_event_decimal(state.taxable_interest, 2),
-            withdrawals=format_event_decimal(withdrawals.get(account_id, ZERO), 2),
+            principal=(
+                format_event_decimal(state.total_contributions, 2)
+                if not summary and state.total_contributions else None
+            ),
+            interest_credited=None if summary else format_event_decimal(state.taxable_interest, 2),
+            withdrawals=None if summary else format_event_decimal(withdrawals.get(account_id, ZERO), 2),
             balance=format_event_decimal(state.balance, 2),
-        )
-        for (account_id, iid), state in replay.cash_balances.items()
-        if iid == instrument_id
-        and (acc := ledger.accounts.get(account_id)) is not None
-        and (not pan or acc.owner_pan == pan)
-    ]
+            tracking="summary" if summary else "detailed",
+            as_of=state.valuation_date.isoformat() if summary and state.valuation_date else None,
+            opening_date=terms.get("opening_date"),
+            reported_principal=terms.get("principal"),
+            projected_maturity_value=terms.get("projected_maturity_value"),
+        ))
+    return rows
 
 
 @router.patch(
@@ -991,6 +1006,8 @@ def update_fixed_deposit(
         with write_tx(conn):
             instrument = deposit_for_account(conn, body.account_id, instrument_id)
             previous = deposit_terms(instrument["metadata"])
+            if previous.get("tracking") == "summary":
+                raise ValueError("Upload a corrected FD snapshot to change a summary fixed deposit.")
             values = {**previous, **body.model_dump(exclude_unset=True)}
             terms = fixed_deposit_terms(
                 values.get("reference"), values.get("rate_pct"), values.get("maturity_date")
@@ -1759,10 +1776,11 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     )
                     if body.fd_instrument_id is not None:
                         inst = deposit_for_account(conn, acc_id, body.fd_instrument_id)
+                        ensure_deposit_tracking(inst, summary=False)
                         if terms["reference"] and terms["reference"] != deposit_terms(inst["metadata"]).get("reference"):
                             raise ValueError("The FD reference does not match the selected deposit.")
                     else:
-                        inst = find_deposit(conn, acc_id, inst_name, terms["reference"])
+                        inst = find_deposit(conn, acc_id, inst_name, terms["reference"], summary=False)
                     if inst is not None:
                         inst_id = int(inst["id"])
                         earliest = earliest_deposit_date(conn, acc_id, inst_id)

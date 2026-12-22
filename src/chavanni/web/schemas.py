@@ -958,9 +958,14 @@ class FixedDepositDto(BaseModel):
     rate_pct: str | None
     maturity_date: str | None
     principal: str | None
-    interest_credited: str
-    withdrawals: str
+    interest_credited: str | None
+    withdrawals: str | None
     balance: str
+    tracking: Literal["summary", "detailed"] = "detailed"
+    as_of: str | None = None
+    opening_date: str | None = None
+    reported_principal: str | None = None
+    projected_maturity_value: str | None = None
 
 
 class FixedDepositTermsRequest(BaseModel):

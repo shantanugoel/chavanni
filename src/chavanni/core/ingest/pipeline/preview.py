@@ -90,6 +90,7 @@ from chavanni.core.ledger.fixed_deposits import (
     deposit_dedup_key,
     deposit_identity,
     deposit_terms,
+    fd_event_basis,
     find_ignored_deposit_id,
     new_deposit_basis,
 )
@@ -630,7 +631,8 @@ def preview_statement(
             instruments={**parsed.instruments, **new_fd_instruments},
             events=[
                 dataclasses.replace(ev, dedup_key=compute_dedup_key(
-                    event_type=ev.event_type, instrument_key=fd_bases[ev.instrument_key],
+                    event_type=ev.event_type,
+                    instrument_key=fd_event_basis(fd_bases[ev.instrument_key], ev.detail),
                     trade_date=ev.trade_date, quantity=ev.quantity, amount=ev.amount,
                 )) if ev.instrument_key in fd_bases else ev
                 for ev in parsed.events
@@ -729,6 +731,8 @@ def preview_statement(
             row_detail = json.loads(str(row["detail"] or "{}"))
         except (TypeError, ValueError):
             row_detail = {}
+        if ev_detail.get("fd_summary_terms") != (row_detail or {}).get("fd_summary_terms"):
+            return False
         ev_tid = str(ev_detail.get("trade_id") or "").strip().upper()
         row_tid = str((row_detail or {}).get("trade_id") or "").strip().upper()
         if ev_tid and row_tid and ev_tid != row_tid:

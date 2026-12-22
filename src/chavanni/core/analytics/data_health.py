@@ -56,6 +56,7 @@ from chavanni.core.ledger.quality import (
     DISCLOSURE_INVALID,
     DISCLOSURE_STALE,
     DISPOSAL_VALUE_UNKNOWN,
+    FD_SNAPSHOT_ONLY,
     NO_DISCLOSURE,
     PARTIAL_DISCLOSURE,
     PURCHASE_DATE_UNKNOWN,
@@ -1476,7 +1477,11 @@ def build_data_health(
     held_with_unknown = {
         COST_UNKNOWN: {lot.instrument_id for lot in open_lots if not lot.cost_known}
         | {b.instrument_id for b in due_bonuses(ledger, rep, pan) if b.bonus_stripping_cost_unknown}
-        | {h.instrument_id for h in holdings if h.instrument_id not in with_lots and not h.cost_known},
+        | {
+            h.instrument_id
+            for h in holdings
+            if h.instrument_id not in with_lots and not h.cost_known and not h.balance_only
+        },
         PURCHASE_DATE_UNKNOWN: {lot.instrument_id for lot in open_lots if not lot.acquired_known}
         | {
             h.instrument_id
@@ -1538,6 +1543,8 @@ def build_data_health(
             details = breakdowns.get(inst_id, {})
             person_key = _instrument_people_key(ledger, inst_id, pan, pan_id)
             for code in codes:
+                if code == FD_SNAPSHOT_ONLY:
+                    continue
                 reason = details.get(code)
                 if reason is None:
                     reason = make_reason(code, count=1, value=None)

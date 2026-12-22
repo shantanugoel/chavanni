@@ -33,7 +33,12 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND, validate_fixed_deposit_event
-from chavanni.core.ledger.fixed_deposits import deposit_dedup_key, fixed_deposit_terms
+from chavanni.core.ledger.fixed_deposits import (
+    deposit_dedup_key,
+    fd_event_basis,
+    fixed_deposit_terms,
+    summary_terms,
+)
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
     check_event_decimal_bounds,
@@ -100,6 +105,14 @@ class FieldSpec:
 _DECIMAL_PATTERN = r"^[+-]?\d+(?:\.\d+)?$"
 _DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 
+FD_SUMMARY_FIELD_SPECS = (
+    FieldSpec("annual_rate_pct", "decimal_string", "Annual FD rate as a percentage. FD VALUATION only."),
+    FieldSpec("opening_date", "date", "Date the FD was opened. FD VALUATION only."),
+    FieldSpec("maturity_date", "date", "Date the FD matures. FD VALUATION only."),
+    FieldSpec("principal", "decimal_string", "Bank-reported FD principal in INR. FD VALUATION only."),
+    FieldSpec("projected_maturity_value", "decimal_string", "Projected FD maturity value in INR. FD VALUATION only."),
+)
+
 EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("account", "string", "Broker, demat, folio, bank, or PRAN account identifier.", max_length=MAX_FIELD_CHARS),
     FieldSpec("pan", "string", "10-character Indian PAN of the account holder (optional if inferred or confirmed in Inbox).", max_length=10),
@@ -111,6 +124,7 @@ EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("exchange", "string", "Exchange code such as NSE or BSE.", max_length=32),
     FieldSpec("name", "string", "Human-readable instrument or deposit name.", max_length=MAX_FIELD_CHARS),
     FieldSpec("fd_reference", "string", "Fixed deposit receipt/account reference (kind='fixed_deposit' only).", max_length=MAX_FIELD_CHARS),
+    *FD_SUMMARY_FIELD_SPECS,
     FieldSpec("event_type", "string", "Ledger event type (corporate actions belong in propose_corporate_action).", enum=tuple(sorted(ALLOWED_EVENT_TYPES))),
     FieldSpec("trade_date", "date", "Transaction date in YYYY-MM-DD format.", required=True),
     FieldSpec("quantity", "decimal_string", "Units/shares quantity as a decimal string (e.g. '10', '12.3456')."),
@@ -416,6 +430,8 @@ def build_parsed_statement(
     warnings: list[str] = []
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)
     nps_transfers: list[tuple[int, int, str | None]] = []
+    fd_summary_dates: set[tuple[str, str, date]] = set()
+    fd_references_by_mode: dict[tuple[str, str, bool], set[str]] = defaultdict(set)
 
     def _resolve_row_identity(
         row: Mapping[str, str],
@@ -424,6 +440,7 @@ def build_parsed_statement(
         idx: int,
         row_num: int,
         err_fn: Callable[[int, str | None, str], StatementValidationError],
+        fd_summary: bool = False,
     ) -> tuple[str, str, str, str, str | None, dict[str, str], str | None]:
         inst_kind = (row.get("kind") or "equity").lower()
         if inst_kind not in ALLOWED_KINDS:
@@ -562,6 +579,8 @@ def build_parsed_statement(
             except ValueError as exc:
                 raise err_fn(idx, "fd_reference", str(exc)) from exc
             fd_basis = deposit_dedup_key(name, fd_terms["reference"])
+            if fd_summary:
+                fd_terms["tracking"] = "summary"
 
         inst_key = (
             f"NPS:{nps_details['scheme_code']}:{nps_details['tier']}"
@@ -570,6 +589,21 @@ def build_parsed_statement(
         )
         if fd_basis is not None:
             inst_key = f"{fd_basis}@{hashlib.sha256(acc_key.encode()).hexdigest()}"
+            if row_kind == "event":
+                existing = instruments.get(inst_key)
+                other_refs = fd_references_by_mode[(acc_key, name.casefold(), not fd_summary)]
+                reference = fd_terms["reference"]
+                if (
+                    existing is not None
+                    and (existing.metadata["fixed_deposit"].get("tracking") == "summary") != fd_summary
+                ) or (other_refs and (not reference or "" in other_refs)):
+                    raise err_fn(
+                        idx,
+                        "fd_reference",
+                        "A fixed deposit cannot mix snapshots and transactions. "
+                        "Use distinct deposit names or receipt references for separate deposits.",
+                    )
+                fd_references_by_mode[(acc_key, name.casefold(), fd_summary)].add(reference)
         if inst_key not in instruments:
             instruments[inst_key] = ParsedInstrument(
                 instrument_key=inst_key,
@@ -599,8 +633,23 @@ def build_parsed_statement(
         if ev_type not in ALLOWED_EVENT_TYPES:
             raise _ev_err(idx, "event_type", f"unsupported event_type '{ev_type}'.")
 
+        fd_summary = ev_type == "VALUATION" and row.get("kind", "").lower() == FIXED_DEPOSIT_KIND
+        if fd_summary:
+            for field in ("account", "pan", "name", "trade_date", "amount"):
+                if not row.get(field):
+                    raise _ev_err(idx, field, f"Fill in {field} for the fixed-deposit snapshot.")
+        else:
+            fields = [spec.name for spec in FD_SUMMARY_FIELD_SPECS if row.get(spec.name)]
+            if fields:
+                raise _ev_err(
+                    idx,
+                    fields[0],
+                    f"{', '.join(fields)} only apply to fixed-deposit VALUATION rows. "
+                    "Clear these fields or upload the balance as an FD snapshot.",
+                )
+
         inst_kind, acc_key, inst_key, name, fd_basis, _nps_details, _pan = _resolve_row_identity(
-            row, row_kind="event", idx=idx, row_num=row_num, err_fn=_ev_err
+            row, row_kind="event", idx=idx, row_num=row_num, err_fn=_ev_err, fd_summary=fd_summary
         )
 
         if inst_kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
@@ -615,11 +664,11 @@ def build_parsed_statement(
                 "event_type",
                 "EPF and PPF accounts don't support dividends. Enter INTEREST or a CONTRIBUTION instead.",
             )
-        if ev_type == "VALUATION" and inst_kind not in ("epf", "ppf", "custom"):
+        if ev_type == "VALUATION" and not fd_summary and inst_kind not in ("epf", "ppf", "custom"):
             raise _ev_err(
                 idx,
                 "event_type",
-                "VALUATION is only for EPF, PPF and custom assets.",
+                "VALUATION is only for EPF, PPF, fixed deposits and custom assets.",
             )
         if inst_kind == "nps" and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"):
             raise _ev_err(
@@ -723,7 +772,7 @@ def build_parsed_statement(
                     price = custom_valuation_price(amount, qty)
             if fixed_deposit:
                 validate_fixed_deposit_event(
-                    ev_type, amount=amount, fees=fees, quantity=qty, price=price
+                    ev_type, amount=amount, fees=fees, quantity=qty, price=price, summary=fd_summary,
                 )
             validate_event_values(
                 ev_type,
@@ -820,12 +869,18 @@ def build_parsed_statement(
                     and "cost_known" not in detail
                 ):
                     detail["cost_known"] = True
+            if fd_summary:
+                key = (acc_key, inst_key, t_date)
+                if key in fd_summary_dates:
+                    raise ValueError("Include only one snapshot for this FD on each as-of date.")
+                fd_summary_dates.add(key)
+                detail["fd_summary_terms"] = summary_terms(row, as_of=t_date)
         except ValueError as exc:
             raise _ev_err(idx, None, str(exc)) from exc
 
         dkey = compute_dedup_key(
             event_type=ev_type,
-            instrument_key=fd_basis or inst_key,
+            instrument_key=fd_event_basis(fd_basis, detail) if fd_basis is not None else inst_key,
             trade_date=t_date,
             quantity=qty,
             amount=amount,

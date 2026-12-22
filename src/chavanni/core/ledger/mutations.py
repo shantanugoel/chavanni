@@ -1126,6 +1126,8 @@ def edit_event(
         pre_detail = json.loads(row["detail"] or "{}")
     except (json.JSONDecodeError, TypeError):
         pre_detail = {}
+    if isinstance(pre_detail, dict) and "fd_summary_terms" in pre_detail:
+        raise ValueError("Upload a corrected FD snapshot to change this as-of balance.")
     if isinstance(pre_detail, dict) and (
         pre_detail.get("nps_scheme_change") or pre_detail.get("change_id")
     ):

@@ -3889,11 +3889,25 @@ export interface components {
             /** Principal */
             principal: string | null;
             /** Interest Credited */
-            interest_credited: string;
+            interest_credited: string | null;
             /** Withdrawals */
-            withdrawals: string;
+            withdrawals: string | null;
             /** Balance */
             balance: string;
+            /**
+             * Tracking
+             * @default detailed
+             * @enum {string}
+             */
+            tracking: "summary" | "detailed";
+            /** As Of */
+            as_of?: string | null;
+            /** Opening Date */
+            opening_date?: string | null;
+            /** Reported Principal */
+            reported_principal?: string | null;
+            /** Projected Maturity Value */
+            projected_maturity_value?: string | null;
         };
         /** FixedDepositTermsRequest */
         FixedDepositTermsRequest: {

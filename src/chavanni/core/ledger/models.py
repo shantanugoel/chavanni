@@ -778,6 +778,7 @@ class CashBalanceState:
     valuation_offset: Decimal = ZERO
     valuation_date: date | None = None
     valuation_note: str | None = None
+    fd_summary_terms: dict[str, str] = field(default_factory=dict)
     # Returns (XIRR/TWR) are unknown when a stated balance left money unplaced.
     returns_unknown: bool = False
     # A stated balance differed from the rows at its date.
@@ -1013,6 +1014,7 @@ class HoldingSummary:
     scheme_basis: str
     cost_known: bool = True
     acquired_known: bool = True
+    balance_only: bool = False
     cost_unknown_units: Decimal = ZERO
     quality_note: str | None = None
     unmatched_sales: tuple[UnmatchedSale, ...] = ()
@@ -1044,7 +1046,7 @@ class HoldingSummary:
     @property
     def quality_reasons(self) -> tuple[str, ...]:
         out: list[str] = []
-        if not self.cost_known:
+        if not self.cost_known and not self.balance_only:
             out.append(
                 PROVIDENT_INVESTED_UNKNOWN if self.kind in ("epf", "ppf") else COST_UNKNOWN
             )

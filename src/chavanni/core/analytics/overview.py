@@ -43,6 +43,8 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    FD_BALANCE_ESTIMATED,
+    FD_SNAPSHOT_ONLY,
     GIFT_MATCH_AMBIGUOUS,
     PURCHASE_DATE_UNKNOWN,
     RETURN_LEFT_OUT_LABELS,
@@ -404,6 +406,8 @@ def compute_overview(
             cost_txt = f"{gain_word} {abs(total_gain_pct):.1f}% on cost"
         elif total_gain is not None:
             cost_txt = f"gain is {format_inr_lead(total_gain)}"
+        elif holdings_list and all(h.balance_only for h in holdings_list):
+            cost_txt = "gain is unavailable for FD snapshots"
         else:
             cost_txt = "gain unknown until costs are entered"
         lead = (
@@ -414,7 +418,7 @@ def compute_overview(
             lead += "."
     if totals.cost_unknown_count:
         unknown_cost = [
-            h for h in holdings_list if h.market_value is not None and h.cost_basis is None
+            h for h in holdings_list if h.market_value is not None and h.cost_basis is None and not h.balance_only
         ]
         left_out_unknown = sum(
             1 for h in unknown_cost if ov_left_out.reasons.get(h.instrument_id)
@@ -479,9 +483,13 @@ def compute_overview(
     n_gift_ambiguous = sum(
         n for code, n in totals.left_out_counts if code == GIFT_MATCH_AMBIGUOUS
     )
+    n_fd_excluded = sum(
+        FD_SNAPSHOT_ONLY in codes or FD_BALANCE_ESTIMATED in codes
+        for codes in ov_left_out.twr_reasons.values()
+    )
     n_sales = max(
         0,
-        totals.twr_excluded_count - n_price_missing - n_provident - n_gift_ambiguous,
+        totals.twr_excluded_count - n_price_missing - n_provident - n_gift_ambiguous - n_fd_excluded,
     )
     if n_sales > 0:
         lead += (
@@ -504,6 +512,8 @@ def compute_overview(
             f" XIRR and TWR also leave out {n_price_missing} instrument"
             f"{'s' if n_price_missing != 1 else ''} with no price."
         )
+    if any(h.balance_only for h in holdings_list):
+        lead += " FD snapshot balances count toward net worth. Invested, gain, XIRR and TWR omit them."
 
     # Freshness chips (honoring effective staleness limits)
     nav_thresh = int(staleness.get("amfi_nav", 3))

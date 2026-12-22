@@ -24,7 +24,7 @@ from chavanni.core.ingest.statement_schema import (
     build_parsed_statement,
 )
 
-PARSER_VERSION = "chavanni-csv-v6"
+PARSER_VERSION = "chavanni-csv-v7"
 
 
 def parse_chavanni_csv(data: bytes) -> ParsedStatement:

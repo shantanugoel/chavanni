@@ -373,3 +373,43 @@ test("adds a fixed deposit, updates its details, records interest, and imports a
   await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Holdings" }).click();
   await expect(page.getByRole("row", { name: /Example Bank FD Rolling.*0042/ })).toContainText("₹20,410");
 });
+
+test("imports an FD snapshot from the shared template and opens it in Fixed/Gold", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openApp(page, "/#inbox?tab=upload");
+  await page.getByLabel("Format override").selectOption("chavanni_csv");
+
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download CSV template" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("chavanni_import_template.csv");
+  const chunks: Buffer[] = [];
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+  const [header, ...examples] = Buffer.concat(chunks).toString("utf8").trimEnd().split("\n");
+  const columns = header.split(",");
+  const snapshot = examples.find((row) => row.includes(",VALUATION,"));
+  expect(snapshot).toBeTruthy();
+
+  const values: Record<string, string> = {
+    pan: HOLDING.pan, account: "Example Snapshot Bank", name: "Example Statement FD",
+    amount: "10108.32", fd_reference: "FD-SNAPSHOT-0128",
+  };
+  const csv = [header, snapshot!.split(",").map((value, i) => values[columns[i]] ?? value).join(",")].join("\n");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "fd-snapshot.csv", mimeType: "text/csv", buffer: Buffer.from(csv),
+  });
+  await page.getByRole("button", { name: "Preview diff" }).click();
+  await expect(page.getByRole("heading", { name: "Diff preview: fd-snapshot.csv" })).toBeVisible();
+  await page.getByRole("button", { name: "Commit 1 transaction", exact: true }).click();
+  await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();
+
+  await page.goto(`${server.url}/#holdings`);
+  await page.getByRole("banner").getByRole("button", { name: "Fixed/Gold", exact: true }).click();
+  await page.getByRole("row", { name: /Example Statement FD/ }).click();
+  const fd = page.getByRole("region", { name: /Fixed deposit details.*Example Snapshot Bank/ });
+  await expect(fd).toContainText("Bank snapshot as of 2026-04-10");
+  await expect(fd).toContainText("₹10,108.32");
+  await expect(fd.getByRole("button", { name: /Edit FD details|Record FD transaction/ })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Balance snapshots (1)" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Edit transaction/ })).toBeDisabled();
+});

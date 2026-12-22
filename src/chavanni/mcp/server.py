@@ -1483,15 +1483,31 @@ def create_mcp_server(
                 reasons = [code for code in reasons if code != CORPORATE_ACTION_SIDE]
             return reasons, left_out_note(reasons)
 
-        def _fd_fields(inst_id: int) -> dict[str, str | None]:
-            inst = ledger.instruments.get(inst_id)
+        def _fd_fields(h) -> dict[str, str | None]:
+            inst = ledger.instruments.get(h.instrument_id)
             if inst is None or inst.kind != "fixed_deposit":
                 return {}
-            terms = deposit_terms(inst.metadata)
+            identity = deposit_terms(inst.metadata)
+            summary_fields = {}
+            terms = identity
+            if h.balance_only:
+                latest = max(
+                    (rep.cash_balances[(aid, h.instrument_id)] for aid in h.account_ids),
+                    key=lambda state: state.valuation_date or date.min,
+                )
+                terms = latest.fd_summary_terms
+                summary_fields = {
+                    "fd_tracking": "summary",
+                    "fd_as_of": latest.valuation_date.isoformat() if latest.valuation_date else None,
+                    "fd_opening_date": terms.get("opening_date"),
+                    "fd_reported_principal": terms.get("principal"),
+                    "fd_projected_maturity_value": terms.get("projected_maturity_value"),
+                }
             return {
-                "fd_reference_masked": masked_reference(terms.get("reference", "")),
+                "fd_reference_masked": masked_reference(identity.get("reference", "")),
                 "fd_rate_pct": terms.get("rate_pct"),
                 "fd_maturity_date": terms.get("maturity_date"),
+                **summary_fields,
             }
 
         return [
@@ -1501,7 +1517,7 @@ def create_mcp_server(
                 "isin": h.isin,
                 "kind": h.kind,
                 "bucket": h.bucket,
-                **_fd_fields(h.instrument_id),
+                **_fd_fields(h),
                 "amc": h.amc,
                 "category": h.category,
                 "sub_category": h.sub_category,
