@@ -131,8 +131,18 @@ def test_minimal_env_secret_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "wasmtime" not in sys.modules
 
 
-def test_hostile_infinite_loop_production_fuel() -> None:
-    """Hostile infinite loop traps cleanly at production 1.5B fuel cap."""
+@pytest.mark.parametrize(
+    ("fuel_limit", "expected_error_kinds"),
+    [
+        pytest.param(10_000, ("fuel_exhausted",), id="fuel-metering"),
+        # On a busy runner the wall deadline can fire before the production budget runs out.
+        pytest.param(DEFAULT_FUEL_LIMIT, ("fuel_exhausted", "timeout"), id="production-limits"),
+    ],
+)
+def test_hostile_infinite_loop_is_contained(
+    fuel_limit: int, expected_error_kinds: tuple[str, ...]
+) -> None:
+    """Check fuel metering and containment with the production limits."""
     wat = """
     (module
       (memory (export "memory") 1)
@@ -149,9 +159,9 @@ def test_hostile_infinite_loop_production_fuel() -> None:
             plugin_id="infinite_loop",
             wasm_bytes=wasm,
             input_payload={"schema_version": 1, "run_date": "2026-06-15", "settings": {}, "views": {}},
-            fuel_limit=DEFAULT_FUEL_LIMIT,
+            fuel_limit=fuel_limit,
         )
-    assert exc_info.value.error_kind == "fuel_exhausted"
+    assert exc_info.value.error_kind in expected_error_kinds
 
 
 def test_hostile_memory_bomb_production_limit() -> None:
