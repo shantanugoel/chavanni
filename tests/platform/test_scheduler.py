@@ -325,6 +325,7 @@ def test_scheduled_minute_runs_once_and_suspend_gap_runs_once(tmp_path: Path) ->
         "evaluate-alerts",
         "sync-benchmark",
         "sync-bhavcopy",
+        "sync-fx",
         "sync-mf-portfolios",
         "sync-nav",
     ]

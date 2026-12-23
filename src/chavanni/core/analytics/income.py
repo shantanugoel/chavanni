@@ -11,10 +11,12 @@ from decimal import Decimal, localcontext
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.ledger.engine import fy_bounds, indian_fy, replay_lots
+from chavanni.core.ledger.fx_rates import event_inr, foreign_currency, income_rate
 from chavanni.core.ledger.models import ZERO, Instrument, Ledger, LedgerEvent, ReplayResult
 from chavanni.core.ledger.quality import (
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
+    FX_RATE_MISSING,
     Quality,
     QualityReason,
     build_quality,
@@ -92,6 +94,14 @@ class IncomeEventRow:
     rule_evidence: str | None = None
     assumptions: tuple[str, ...] = ()
     rule_version: str = RULE_VERSION
+    # Foreign-currency deposits only: `amount` is rupees (0 while `fx_rate` is unknown).
+    native_currency: str | None = None
+    native_amount: Decimal | None = None
+    fx_rate: Decimal | None = None
+
+    @property
+    def amount_known(self) -> bool:
+        return self.native_currency is None or self.fx_rate is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,7 +295,7 @@ def _compute_income(
         inst = ledger.instruments[ev.instrument_id]
         if _dividend_payer(inst, ev) != "indian_company":
             continue
-        amt = _q2(ev.amount)
+        amt = _q2(event_inr(ledger, ev) or ZERO)
         if amt <= ZERO:
             continue
         company_dividend_events.append((ev.trade_date, ev.id, amt, acc.owner_pan))
@@ -339,6 +349,8 @@ def _compute_income(
     tot_sgb = ZERO
     tot_ppf = ZERO
     tot_other = ZERO
+    # Foreign credits with no rate: listed with unknown amounts, and the totals say unknown.
+    unrated_months: set[tuple[int, int]] = set()
     saw_pre_2020_company = False
     saw_pre_2020_mf = False
     saw_115bbda = False
@@ -361,9 +373,15 @@ def _compute_income(
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
             continue
-        amt = _q2(ev.amount)
-        if amt <= ZERO:
+        if _q2(ev.amount) <= ZERO:
             continue
+        currency = foreign_currency(inst)
+        rate = income_rate(ledger, ev, currency) if currency else None
+        unrated = currency is not None and rate is None
+        if currency is None:
+            amt = _q2(ev.amount)
+        else:
+            amt = ZERO if rate is None else _q2(ev.amount * rate)
         rule_section: str | None = None
         rule_status: str | None = None
         rule_ids: tuple[str, ...] = ()
@@ -548,6 +566,16 @@ def _compute_income(
             tot_gross_int += amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["int_gross"] += amt
+            if unrated:
+                tax_amt = ex_amt = None
+                tax_bucket = "unknown"
+                unrated_months.add((ev.trade_date.year, ev.trade_date.month))
+                rate_reason = make_reason(
+                    FX_RATE_MISSING,
+                    detail=f"No {currency} exchange rate on or before {ev.trade_date.isoformat()}.",
+                )
+                event_reasons.append(rate_reason)
+                report_reasons.append(rate_reason)
 
         event_quality = (
             exact_quality(note="This income entry has all its inputs.")
@@ -566,6 +594,9 @@ def _compute_income(
                 account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 owner_pan=acc.owner_pan,
                 amount=amt,
+                native_currency=currency,
+                native_amount=ev.amount if currency else None,
+                fx_rate=rate,
                 taxable_amount=tax_amt,
                 exempt_amount=ex_amt,
                 tax_bucket=tax_bucket,
@@ -604,6 +635,8 @@ def _compute_income(
         unknown_amt = Decimal(d["unknown_amt"])
         taxable_amount = _known_or_none(Decimal(d["tax"]), unknown_amt)
         exempt_amount = _known_or_none(Decimal(d["ex"]), unknown_amt)
+        if any(r.code == FX_RATE_MISSING for r in inst_reasons):
+            taxable_amount = exempt_amount = None
         some_known = taxable_amount is not None or exempt_amount is not None
         inst_q = (
             exact_quality(note="All inputs are known.")
@@ -642,6 +675,8 @@ def _compute_income(
         unknown_int = Decimal(b["unknown_int_amt"])
         ti_val = _known_or_none(Decimal(b["tax_int"]), unknown_int)
         ei_val = _known_or_none(Decimal(b["ex_int"]), unknown_int)
+        if (yr, m) in unrated_months:
+            ti_val = ei_val = None
         gross_int = _q2(Decimal(b["int_gross"]))
         monthly.append(
             MonthlyIncomePoint(
@@ -822,8 +857,8 @@ def _compute_income(
         total_income=_q2(tot_div + tot_ex_div + tot_gross_int),
         taxable_dividend=_q2(tot_div),
         exempt_dividend=_q2(tot_ex_div),
-        taxable_interest=_known_or_none(tot_tax_int, tot_unknown_int),
-        exempt_interest=_known_or_none(tot_ex_int, tot_unknown_int),
+        taxable_interest=None if unrated_months else _known_or_none(tot_tax_int, tot_unknown_int),
+        exempt_interest=None if unrated_months else _known_or_none(tot_ex_int, tot_unknown_int),
         not_verified=(
             saw_115bbda
             or saw_unknown_payer
@@ -900,7 +935,7 @@ def export_income_csv(report: IncomeReport) -> str:
                 _csv_safe(e.isin or ""),
                 _csv_safe(e.kind),
                 _csv_safe(e.event_type),
-                f"{e.amount:.2f}",
+                f"{e.amount:.2f}" if e.amount_known else "unknown",
                 "unknown" if e.taxable_amount is None else f"{e.taxable_amount:.2f}",
                 "unknown" if e.exempt_amount is None else f"{e.exempt_amount:.2f}",
                 _csv_safe(e.tax_bucket),

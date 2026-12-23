@@ -42,6 +42,7 @@ from chavanni.core.export_format import (
     scalar_text,
     unescape_csv_cell,
 )
+from chavanni.core.fx import FX_RATE_KIND
 from chavanni.core.ingest.models import (
     DiffEvent,
     ImportPreview,
@@ -74,7 +75,7 @@ MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, 5, 6, SCHEMA_VERSION})
 EXPORT_MARKER_PREFIX = "imported_ledger_export:"
 _ARCHIVE_EVENT_TYPES = ALLOWED_EVENT_TYPES | {"REVERSAL"}
-_ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
+_ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark", FX_RATE_KIND}
 
 _TABLE_ORDER: dict[str, str] = {
     "pans": "pan",

@@ -26,6 +26,7 @@ from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.feeds.benchmark import sync_nifty_benchmark
 from chavanni.core.feeds.equity_metadata import sync_equity_metadata
+from chavanni.core.feeds.fx import has_foreign_deposit, held_rates_date, sync_fx_rates
 from chavanni.core.feeds.historical_equity import sync_historical_equity_prices
 from chavanni.core.feeds.historical_mf import sync_historical_mf_navs
 from chavanni.core.feeds.mf_portfolios import (
@@ -204,6 +205,7 @@ PART_JOB_NAMES: dict[str, str] = {
     "sync_nav": "sync-nav",
     "sync_bhavcopy": "sync-bhavcopy",
     "sync_benchmark": "sync-benchmark",
+    "sync_fx": "sync-fx",
     "sync_mf_portfolios": "sync-mf-portfolios",
     "sync_equity_metadata": "sync-equity-metadata",
     "sync_historical_nav": "sync-historical-nav",
@@ -283,6 +285,11 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
     except Exception as exc:
         bench = _error_summary(exc)
     out: dict[str, object] = {"sync_nav": nav, "sync_bhavcopy": bhav, "sync_benchmark": bench}
+    if has_foreign_deposit(conn):
+        try:
+            out["sync_fx"] = _call_part(conn, "sync_fx", lambda: sync_fx_rates(conn))
+        except Exception as exc:
+            out["sync_fx"] = _error_summary(exc)
 
     try:
         from chavanni.core.settings import effective_staleness_days
@@ -440,6 +447,7 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-equity-metadata": lambda conn, _cfg: sync_equity_metadata(conn),
     "sync-mf-portfolios": lambda conn, _cfg: sync_mf_portfolios(conn),
     "sync-benchmark": lambda conn, _cfg: sync_nifty_benchmark(conn),
+    "sync-fx": lambda conn, _cfg: sync_fx_rates(conn),
     "sync-all": _sync_all,
     "backup": backup_database,
 }
@@ -451,6 +459,7 @@ FEED_JOBS: dict[str, str] = {
     "sync-bhavcopy": "sync_bhavcopy",
     "sync-corporate-actions": "sync_corporate_actions",
     "sync-benchmark": "sync_benchmark",
+    "sync-fx": "sync_fx",
 }
 
 
@@ -571,8 +580,11 @@ def latest_feed_data_date(conn: sqlite3.Connection, job_name: str) -> date | Non
     """One data-date definition shared by Overview freshness chips and Settings schedules.
 
     For the benchmark feed, a database with seeded prices but no benchmark job run falls back to
-    the newest stored benchmark price date.
+    the newest stored benchmark price date. Exchange rates report the stored rates of the held
+    currencies, whichever run fetched them.
     """
+    if job_name == "sync-fx":
+        return held_rates_date(conn)
     check = latest_feed_check(conn, job_name)
     if check.data_date is not None:
         return check.data_date

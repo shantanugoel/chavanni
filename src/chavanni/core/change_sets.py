@@ -37,6 +37,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
+from chavanni.core.ledger.fx_rates import fx_rate_on
 from chavanni.core.ledger.isin_history import (
     canonical_instrument_id,
     clean_isin,
@@ -1347,12 +1348,13 @@ def _summarize_holdings_by_account(
 
     # Include cash-balance holdings (FD, EPF, PPF).
     for (acc_id, inst_id), state in replay.cash_balances.items():
-        totals[(acc_id, inst_id)] = {
-            "units": state.balance,
-            "cost": state.invested,
-            "value": state.balance,
-            "kind": "cash",
-        }
+        cost, value = state.invested, state.balance
+        if state.currency != "INR":
+            # Units stay in the deposit currency; cost and value are rupees.
+            rate = fx_rate_on(ledger, state.currency, ledger.as_of)
+            cost = state.invested_inr if state.invested_inr_known else ZERO
+            value = None if rate is None else value * rate.rate
+        totals[(acc_id, inst_id)] = {"units": state.balance, "cost": cost, "value": value, "kind": "cash"}
     return totals
 
 

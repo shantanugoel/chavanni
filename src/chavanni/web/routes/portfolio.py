@@ -262,7 +262,7 @@ def _find_instrument_by_ticker(
     if direct is not None:
         return direct
     candidates = conn.execute(
-        "SELECT * FROM instruments WHERE ticker = ? AND kind != 'benchmark' ORDER BY id",
+        "SELECT * FROM instruments WHERE ticker = ? AND kind NOT IN ('benchmark', 'fx_rate') ORDER BY id",
         (ticker,),
     ).fetchall()
     return next((row for row in candidates if _effective_kind_for_row(row) == kind), None)
@@ -1543,7 +1543,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 ).fetchone()
                 if existing_inst_row is None:
                     candidates = conn.execute(
-                        "SELECT * FROM instruments WHERE kind != 'benchmark' "
+                        "SELECT * FROM instruments WHERE kind NOT IN ('benchmark', 'fx_rate') "
                         "AND lower(name) = lower(?) AND isin IS NULL AND ticker IS NULL ORDER BY id",
                         (raw_name,),
                     ).fetchall()
@@ -2306,7 +2306,7 @@ def search_instruments(
             WHERE q.instrument_id = i.id
             ORDER BY q.as_of DESC LIMIT 1
         )
-        WHERE i.kind != 'benchmark'
+        WHERE i.kind NOT IN ('benchmark', 'fx_rate')
           AND NOT EXISTS (
               SELECT 1 FROM instrument_links l
               WHERE l.old_instrument_id = i.id AND l.undone_at IS NULL

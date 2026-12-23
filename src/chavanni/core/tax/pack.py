@@ -155,7 +155,7 @@ _STATUS_LABELS = {
 class TaxPackMissing:
     """One thing that keeps a pack Incomplete, in words a person can act on."""
 
-    kind: str  # sale | epf_interest
+    kind: str  # sale | epf_interest | fx_rate
     instrument_name: str
     sell_date: date | None
     units: Decimal | None
@@ -280,6 +280,23 @@ def missing_items(
                     detail=mask_pans_in_text(ev.quality.note) if ev.quality is not None else None,
                 )
             )
+    for ev in income.events:
+        if ev.amount_known:
+            continue
+        out.append(
+            TaxPackMissing(
+                kind="fx_rate",
+                instrument_name=mask_pans_in_text(ev.instrument_name),
+                sell_date=ev.trade_date,
+                units=None,
+                amount=None,
+                what_to_enter=(
+                    f"Run the price sync so a {ev.native_currency} exchange rate is stored for this date."
+                ),
+                status="fx_rate_missing",
+                detail=None,
+            )
+        )
     if income.unknown_interest > ZERO and not any(m.kind == "epf_interest" for m in out):
         out.append(
             TaxPackMissing(
@@ -990,7 +1007,7 @@ def _income_event_rows(
                 _name_text(e.instrument_name),
                 _text(e.isin or ""),
                 _text(e.kind),
-                _money(e.amount),
+                _money(e.amount if e.amount_known else None),
                 _money(e.taxable_amount),
                 _money(e.exempt_amount),
                 _text(e.tax_bucket),
@@ -2090,7 +2107,7 @@ def _summary_html(
             e.instrument_name,
             e.kind,
             e.event_type,
-            _money(e.amount),
+            _money(e.amount if e.amount_known else None),
             _money(e.taxable_amount),
             _money(e.exempt_amount),
             e.tax_bucket,
@@ -2121,7 +2138,7 @@ def _summary_html(
             e.trade_date.isoformat(),
             e.instrument_name,
             e.kind,
-            _money(e.amount),
+            _money(e.amount if e.amount_known else None),
             _money(e.taxable_amount),
             _money(e.exempt_amount),
             e.rule_status or "",
@@ -2159,7 +2176,7 @@ def _summary_html(
             e.trade_date.isoformat(),
             e.instrument_name,
             e.isin or "",
-            _money(e.amount),
+            _money(e.amount if e.amount_known else None),
             _money(e.taxable_amount),
             e.rule_status or "",
         ]
@@ -2192,7 +2209,7 @@ def _summary_html(
         [
             e.trade_date.isoformat(),
             e.instrument_name,
-            _money(e.amount),
+            _money(e.amount if e.amount_known else None),
             _money(e.taxable_amount),
             _money(e.exempt_amount),
             e.tax_bucket,

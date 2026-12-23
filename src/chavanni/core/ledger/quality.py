@@ -570,6 +570,8 @@ STATE_SEVERITY = {
 #   - `fmv_2018_missing`: a pre-1-Feb-2018 lot has no 31-Jan-2018 value (issue #24).
 #   - `units_mismatch`: a statement balance differs from the ledger (issue #14/#15).
 PRICE_STALE = "price_stale"
+# A foreign-currency income credit with no exchange rate on or before its date.
+FX_RATE_MISSING = "fx_rate_missing"
 CLASSIFICATION_GUESSED = "classification_guessed"
 FMV_2018_MISSING = "fmv_2018_missing"
 UNITS_MISMATCH = "units_mismatch"
@@ -853,6 +855,15 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/holdings",
         "Open EPF holding",
     ),
+    FX_RATE_MISSING: ReasonSpec(
+        FX_RATE_MISSING,
+        "Exchange rate missing",
+        "No exchange rate is stored on or before the date of this foreign-currency credit, so its "
+        "rupee amount is unknown. Run the price sync.",
+        UNKNOWN,
+        "/inbox?tab=jobs",
+        "Open Auto-sync & backups",
+    ),
     PROVIDENT_INVESTED_UNKNOWN: ReasonSpec(
         PROVIDENT_INVESTED_UNKNOWN,
         "Invested unknown",
@@ -928,6 +939,7 @@ REASON_ORDER: tuple[str, ...] = (
     TAX_RULE_UNSUPPORTED,
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
+    FX_RATE_MISSING,
     PROVIDENT_INVESTED_UNKNOWN,
     GIFT_MATCH_AMBIGUOUS,
     BONUS_STRIPPING,
@@ -1045,7 +1057,7 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
             PARTIAL_DISCLOSURE,
         }
     ),
-    "income": frozenset({EPF_EMPLOYEE_AMOUNT_MISSING, EPF_SPLIT_UNKNOWN}),
+    "income": frozenset({EPF_EMPLOYEE_AMOUNT_MISSING, EPF_SPLIT_UNKNOWN, FX_RATE_MISSING}),
     "row": frozenset(REASON_ORDER),
 }
 
@@ -2565,7 +2577,17 @@ def holding_quality(
             reasons.append(make_reason(CUSTOM_PRICE_OLD, value=market_value))
         elif kind == FIXED_DEPOSIT_KIND:
             from chavanni.core.ledger.fixed_deposits import fd_balance_estimate_reason
+            from chavanni.core.ledger.fx_rates import FX_STALE_DAYS
 
+            fx_date = getattr(h, "fx_rate_date", None)
+            if fx_date is not None and (ledger.as_of - fx_date).days > FX_STALE_DAYS:
+                reasons.append(
+                    make_reason(
+                        PRICE_STALE,
+                        value=market_value,
+                        detail=f"The latest {h.native_currency} exchange rate is dated {fx_date.isoformat()}.",
+                    )
+                )
             fd_detail = fd_balance_estimate_reason(ledger, h.instrument_id, pan=pan)
             if fd_detail is not None:
                 reasons.append(

@@ -22,6 +22,7 @@ from typing import Any, cast
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import to_ist_date, today_ist
+from chavanni.core.fx import FX_RATE_KIND
 from chavanni.core.ledger.account_links import (
     AccountLinks,
     LinkReplayPlan,
@@ -32,6 +33,7 @@ from chavanni.core.ledger.account_links import account_role as _account_role
 from chavanni.core.ledger.action_rows import ACTION_WORDS_RE, settle_replaced_share_rows
 from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND, is_summary_deposit
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
+from chavanni.core.ledger.fx_rates import foreign_currency, fx_rate_on
 from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.models import (
     HUNDRED,
@@ -529,6 +531,17 @@ def load_ledger(
     if instrument_ids is not None:
         requested = {int(i) for i in instrument_ids}
         expanded_ids = _expand(requested)
+        if expanded_ids:
+            # A foreign-currency deposit is valued with its currency's stored rates.
+            marks = ",".join("?" for _ in expanded_ids)
+            expanded_ids.update(
+                int(r[0])
+                for r in conn.execute(
+                    f"SELECT f.id FROM instruments f JOIN instruments d ON f.ticker = d.currency || 'INR' "
+                    f"WHERE f.kind = ? AND d.kind = ? AND d.id IN ({marks})",
+                    (FX_RATE_KIND, FIXED_DEPOSIT_KIND, *sorted(expanded_ids)),
+                )
+            )
         loaded_ids = sorted(expanded_ids)
         price_ids = loaded_ids
     else:
@@ -3200,6 +3213,21 @@ def _lots_checkpoint(lots: deque[OpenLot], pending_units: Decimal = ZERO) -> Che
     return (units, cost, None, known_cost, pending_units)
 
 
+def _cash_checkpoint(
+    ledger: Ledger, state: CashBalanceState, foreign: str | None, day: date
+) -> Checkpoint:
+    """A balance holding on `day`: units stay native; money is rupees (0 while unvalued)."""
+    bal = state.balance
+    if foreign is None:
+        net_in = state.net_invested
+        return (bal, net_in, bal, net_in, ZERO)
+    found = fx_rate_on(ledger, foreign, day)
+    if found is None:
+        return (bal, ZERO, ZERO, ZERO, ZERO)
+    net_in = state.net_invested_inr
+    return (bal, net_in, bal * found.rate, net_in, ZERO)
+
+
 def pending_bonus_units(effects: Iterable[BonusEffect]) -> Decimal:
     """The one place that adds up shares due but not yet credited (issue #25)."""
     return sum((e.credited_units for e in effects if e.credited_units > ZERO), ZERO)
@@ -5363,6 +5391,7 @@ def _replay_core(
         raw_evs = grouped_events[key]
         inst = ledger.instruments[instrument_id]
         summary_deposit = is_summary_deposit(inst.kind, inst.metadata)
+        foreign = foreign_currency(inst)
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
         # Two or more stated balances on one day: decide once here which counts (the last entered
@@ -5386,6 +5415,7 @@ def _replay_core(
             account_id=account_id,
             instrument_id=instrument_id,
             owner_pan=owner_pan,
+            currency=foreign or "INR",
         )
         exempt_corpus = ZERO
         taxable_corpus = ZERO
@@ -5410,13 +5440,17 @@ def _replay_core(
         cash_cps: list[Checkpoint] = []
         for ev in evs:
             while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
-                bal = state.balance
-                net_in = state.net_invested
-                cash_cps.append((bal, net_in, bal, net_in, ZERO))
+                cash_cps.append(_cash_checkpoint(ledger, state, foreign, cps[len(cash_cps)]))
+            rate = fx_rate_on(ledger, foreign, ev.trade_date) if foreign else None
             if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
                 state.total_contributions += ev.amount
                 if state.invested_known:
                     state.invested += ev.amount
+                if rate is not None:
+                    state.contributions_inr += ev.amount * rate.rate
+                    state.invested_inr += ev.amount * rate.rate
+                elif foreign and ev.amount:
+                    state.invested_inr_known = False
                 if ev.amount > ZERO:
                     has_base = True
                 if inst.kind == "epf":
@@ -5468,6 +5502,17 @@ def _replay_core(
                 if state.invested_known and balance_before > ZERO and ev.amount > ZERO:
                     taken = state.invested * ev.amount / balance_before
                     state.invested = max(ZERO, state.invested - taken)
+                if foreign:
+                    if rate is not None:
+                        state.withdrawals_inr += effective_withdrawal * rate.rate
+                    if balance_before > ZERO and ev.amount > ZERO:
+                        for name in ("invested_inr", "interest_inr"):
+                            held = getattr(state, name)
+                            setattr(state, name, max(ZERO, held - held * ev.amount / balance_before))
+                    if state.balance <= ZERO:
+                        # Nothing is left of the old money: a renewal starts a clean cycle.
+                        state.invested_inr = state.interest_inr = ZERO
+                        state.invested_inr_known = state.interest_inr_known = True
                 if inst.kind == FIXED_DEPOSIT_KIND and state.balance <= ZERO:
                     has_base = False
                 if inst.kind == "epf":
@@ -5530,6 +5575,10 @@ def _replay_core(
                         )
                 elif inst.kind == FIXED_DEPOSIT_KIND:
                     state.taxable_interest += ev.amount
+                    if rate is not None:
+                        state.interest_inr += ev.amount * rate.rate
+                    elif foreign and ev.amount:
+                        state.interest_inr_known = False
                     if not has_base:
                         state.invested_known = False
                         state.returns_unknown = True
@@ -5597,9 +5646,7 @@ def _replay_core(
                         elif exempt_corpus + taxable_corpus + unknown_corpus <= ZERO:
                             has_base = False
         while len(cash_cps) < n_cps:
-            bal = state.balance
-            net_in = state.net_invested
-            cash_cps.append((bal, net_in, bal, net_in, ZERO))
+            cash_cps.append(_cash_checkpoint(ledger, state, foreign, cps[len(cash_cps)]))
         if n_cps:
             cp_out[key] = cash_cps
         cash_balances[key] = state
@@ -9225,12 +9272,21 @@ def compute_holdings(
         if inst_id in cash_by_inst:
             states = cash_by_inst[inst_id]
             summary_deposit = is_summary_deposit(inst.kind, inst.metadata)
-            total_val = sum((s.balance for s in states), ZERO)
-            cost_known = all(s.invested_known for s in states)
-            cost: Decimal | None = (
-                sum((s.invested for s in states), ZERO) if cost_known else None
-            )
-            gain = (total_val - cost) if cost is not None else None
+            foreign = foreign_currency(inst)
+            native_val = sum((s.balance for s in states), ZERO)
+            fx = fx_rate_on(ledger, foreign, ledger.as_of) if foreign else None
+            total_val: Decimal | None = native_val
+            if foreign:
+                total_val = native_val * fx.rate if fx is not None else None
+            native_cost_known = all(s.invested_known for s in states)
+            cost_known = native_cost_known and all(s.invested_inr_known for s in states)
+            cost: Decimal | None = None
+            if cost_known:
+                cost = sum((s.invested_inr if foreign else s.invested for s in states), ZERO)
+            gain = (total_val - cost) if cost is not None and total_val is not None else None
+            interest_gain: Decimal | None = None
+            if foreign and gain is not None and all(s.interest_inr_known for s in states):
+                interest_gain = sum((s.interest_inr for s in states), ZERO)
             gain_pct = (
                 (gain / cost * HUNDRED)
                 if gain is not None and cost is not None and cost > ZERO
@@ -9238,7 +9294,7 @@ def compute_holdings(
             )
             xirr_res = (
                 XirrResult(rate_pct=None, annualised=True)
-                if own_left
+                if own_left or total_val is None
                 else xirr_for_instrument(ledger, inst_id, pan=pan, current_value=total_val)
             )
             missing_deposit_principal = inst.kind == FIXED_DEPOSIT_KIND and not summary_deposit and any(
@@ -9306,7 +9362,13 @@ def compute_holdings(
                                     else "A withdrawal is more than the balance on its date, so invested and gain are unknown. Enter the missing interest or correct the balance."
                                 )
                             )
-                            if not cost_known and not missing_deposit_principal and not summary_deposit
+                            if not native_cost_known and not missing_deposit_principal and not summary_deposit
+                            else None
+                        ),
+                        (
+                            f"A contribution has no {foreign} exchange rate on or before its date, "
+                            "so the rupee cost and gain are unknown."
+                            if any(not s.invested_inr_known for s in states)
                             else None
                         ),
                         (
@@ -9325,6 +9387,13 @@ def compute_holdings(
                     pending_bonus_due_on=pending_due_on,
                     pending_bonus_note=pending_note,
                     xirr_left_out_reasons=own_left,
+                    native_currency=foreign,
+                    native_balance=native_val if foreign else None,
+                    fx_rate=fx.rate if fx else None,
+                    fx_rate_date=fx.as_of if fx else None,
+                    fx_rate_source=fx.source if fx else None,
+                    fx_interest_gain=interest_gain,
+                    fx_currency_gain=None if interest_gain is None else gain - interest_gain,
                 )
             )
             continue

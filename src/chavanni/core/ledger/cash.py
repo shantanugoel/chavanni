@@ -18,7 +18,7 @@ def validate_fixed_deposit_event(
     event_type: str, *, amount: Decimal, fees: Decimal, quantity: Decimal, price: Decimal,
     summary: bool = False,
 ) -> None:
-    """Validate explicit INR movements or as-of balances, with one placeholder unit."""
+    """Validate explicit movements or as-of balances (in the deposit currency), one placeholder unit."""
     if summary:
         if event_type != "VALUATION":
             raise ValueError("A summary fixed deposit only accepts an as-of balance.")

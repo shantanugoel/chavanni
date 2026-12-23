@@ -2,7 +2,7 @@
 
 ### Is Chavanni fully offline?
 
-Your ledger, statements, and PANs stay local, and there are no paid APIs. Chavanni downloads public market data from AMFI, NSE, mfapi.in, Yahoo Finance, and GitHub. Two history backfills can request your individual fund codes or stock tickers unless per-holding lookups are turned off. The NPS bulk NAV download is off by default. Sample mode makes no network requests. See [What leaves your machine](operations.md#what-leaves-your-machine).
+Your ledger, statements, and PANs stay local, and there are no paid APIs. Chavanni downloads public market data from AMFI, NSE, mfapi.in, Yahoo Finance, Frankfurter, and GitHub. Two history backfills can request your individual fund codes or stock tickers unless per-holding lookups are turned off. Exchange rates are downloaded from Frankfurter (with Yahoo Finance as a fallback) only while you have a foreign-currency fixed deposit. The NPS bulk NAV download is off by default. Sample mode makes no network requests. See [What leaves your machine](operations.md#what-leaves-your-machine).
 
 ### Why can't I create a passkey on `127.0.0.1` or `http://192.168.x.x`?
 
