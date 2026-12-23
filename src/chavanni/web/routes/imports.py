@@ -357,8 +357,14 @@ def _cache_preview_response(
 ) -> ImportPreviewResponse:
     known = known_pans or []
     public_by_internal, _internal_by_public = _public_depository_group_keys(prev.depository_groups)
+    from chavanni.core.ledger.loans import extract_loan_terms, masked_loan_reference
+
     fd_previews = {
-        key: (f"fixed_deposit:{index}", masked_reference(deposit_terms(inst.metadata).get("reference", "")))
+        key: (
+            (f"loan:{index}", masked_loan_reference(str(extract_loan_terms(inst.metadata).get("reference") or "")))
+            if inst.kind == "loan"
+            else (f"fixed_deposit:{index}", masked_reference(deposit_terms(inst.metadata).get("reference", "")))
+        )
         for index, (key, inst) in enumerate(prev.instruments.items())
         if inst.fd_account_key is not None
     }

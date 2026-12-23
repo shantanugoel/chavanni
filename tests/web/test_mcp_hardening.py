@@ -43,6 +43,7 @@ TOOL_ARGS: dict[str, dict] = {
     "get_look_through": {},
     "get_income_summary": {},
     "get_corporate_action_feed": {},
+    "get_loans": {},
 }
 PAN_TOOLS = [t for t in TOOL_ARGS if t not in ("list_pans", "get_job_status", "get_corporate_action_feed")]
 
@@ -241,6 +242,7 @@ def test_limited_token_family_totals_equal_the_allowed_pans_own_totals(env, tool
     assert _strip(limited) != _strip(everyone) or tool in (
         "get_look_through",
         "get_unmatched_sales",
+        "get_loans",
     )
 
 

@@ -450,6 +450,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/loans/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Loans Summary */
+        get: operations["get_loans_summary_api_loans_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/loans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Loan Endpoint */
+        post: operations["create_loan_endpoint_api_loans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/loans/{instrument_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Loan Endpoint */
+        patch: operations["update_loan_endpoint_api_loans__instrument_id__patch"];
+        trace?: never;
+    };
+    "/api/loans/{instrument_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Loan Event Endpoint */
+        post: operations["add_loan_event_endpoint_api_loans__instrument_id__events_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/loans/detect-bank-statement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Detect Bank Statement Emis */
+        post: operations["detect_bank_statement_emis_api_loans_detect_bank_statement_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/loans/confirm-detected": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Detected Loans */
+        post: operations["confirm_detected_loans_api_loans_confirm_detected_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nps/summary": {
         parameters: {
             query?: never;
@@ -2923,6 +3025,70 @@ export interface components {
              */
             is_bundle: boolean;
         };
+        /** BankEmiCandidateDto */
+        BankEmiCandidateDto: {
+            /** Candidate Id */
+            candidate_id: string;
+            /** Suggested Name */
+            suggested_name: string;
+            /** Lender */
+            lender: string;
+            /** Loan Type */
+            loan_type: string;
+            /** Loan Type Label */
+            loan_type_label: string;
+            /** Typical Amount */
+            typical_amount: string;
+            /** Min Amount */
+            min_amount: string;
+            /** Max Amount */
+            max_amount: string;
+            /** Typical Day */
+            typical_day: number;
+            /** Occurrences Count */
+            occurrences_count: number;
+            /** Distinct Months */
+            distinct_months: number;
+            /** Confidence */
+            confidence: string;
+            /** Reasons */
+            reasons: string[];
+            /** Sample Narration */
+            sample_narration: string;
+            /** Matched Loan Id */
+            matched_loan_id?: number | null;
+            /** Matched Loan Name */
+            matched_loan_name?: string | null;
+            /** Payments */
+            payments: components["schemas"]["BankEmiPaymentDto"][];
+        };
+        /** BankEmiPaymentDto */
+        BankEmiPaymentDto: {
+            /** Trade Date */
+            trade_date: string;
+            /** Amount */
+            amount: string;
+            /** Narration */
+            narration: string;
+            /**
+             * Already Recorded
+             * @default false
+             */
+            already_recorded: boolean;
+        };
+        /** BankStatementDetectResponse */
+        BankStatementDetectResponse: {
+            /** Rows Scanned */
+            rows_scanned: number;
+            /** Debit Rows Scanned */
+            debit_rows_scanned: number;
+            /** Suppressed Non Loan Rows */
+            suppressed_non_loan_rows: number;
+            /** Candidates */
+            candidates: components["schemas"]["BankEmiCandidateDto"][];
+            /** Warnings */
+            warnings?: string[];
+        };
         /** Body_api_import_preview_api_imports_preview_post */
         Body_api_import_preview_api_imports_preview_post: {
             /**
@@ -2979,6 +3145,16 @@ export interface components {
              * @default true
              */
             use_saved_choices: boolean;
+        };
+        /** Body_detect_bank_statement_emis_api_loans_detect_bank_statement_post */
+        Body_detect_bank_statement_emis_api_loans_detect_bank_statement_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+            /** Pan Id */
+            pan_id?: string | null;
         };
         /** Body_restore_uploaded_full_backup_api_api_backup_restore_upload_post */
         Body_restore_uploaded_full_backup_api_api_backup_restore_upload_post: {
@@ -3528,6 +3704,65 @@ export interface components {
              * @default false
              */
             confirm_lost_edits: boolean;
+        };
+        /** ConfirmDetectedLoanItem */
+        ConfirmDetectedLoanItem: {
+            /** Existing Loan Id */
+            existing_loan_id?: number | null;
+            /** Account Id */
+            account_id?: number | null;
+            /** Name */
+            name?: string | null;
+            /** Lender */
+            lender?: string | null;
+            /**
+             * Loan Type
+             * @default other
+             */
+            loan_type: string;
+            /** Reference */
+            reference?: string | null;
+            /** Rate Pct */
+            rate_pct?: string | null;
+            /** Rate Type */
+            rate_type?: string | null;
+            /** Emi Amount */
+            emi_amount?: string | null;
+            /** Emi Day */
+            emi_day?: number | null;
+            /** Opening Principal */
+            opening_principal?: string | null;
+            /** Opening Date */
+            opening_date?: string | null;
+            /** Payments */
+            payments?: components["schemas"]["ConfirmDetectedPaymentItem"][];
+        };
+        /** ConfirmDetectedLoansRequest */
+        ConfirmDetectedLoansRequest: {
+            /** Pan */
+            pan: string;
+            /** Items */
+            items: components["schemas"]["ConfirmDetectedLoanItem"][];
+        };
+        /** ConfirmDetectedLoansResponse */
+        ConfirmDetectedLoansResponse: {
+            /** Loans Created */
+            loans_created: number;
+            /** Payments Added */
+            payments_added: number;
+            /** Payments Skipped */
+            payments_skipped: number;
+            /** Loan Ids */
+            loan_ids: number[];
+        };
+        /** ConfirmDetectedPaymentItem */
+        ConfirmDetectedPaymentItem: {
+            /** Trade Date */
+            trade_date: string;
+            /** Amount */
+            amount: string;
+            /** Narration */
+            narration?: string | null;
         };
         /** ConnectedAppRunDto */
         ConnectedAppRunDto: {
@@ -6142,6 +6377,239 @@ export interface components {
             /** Error */
             error: string | null;
         };
+        /** LoanChangeResponse */
+        LoanChangeResponse: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Reference Masked */
+            reference_masked?: string | null;
+        };
+        /** LoanCreateRequest */
+        LoanCreateRequest: {
+            /** Save Key */
+            save_key?: string | null;
+            /** Pan */
+            pan: string;
+            /** Name */
+            name: string;
+            /** Lender */
+            lender?: string | null;
+            /**
+             * Loan Type
+             * @default other
+             */
+            loan_type: string;
+            /** Reference */
+            reference?: string | null;
+            /** Rate Pct */
+            rate_pct?: string | null;
+            /** Rate Type */
+            rate_type?: string | null;
+            /** Emi Amount */
+            emi_amount?: string | null;
+            /** Emi Day */
+            emi_day?: number | null;
+            /** Tenure Months */
+            tenure_months?: number | null;
+            /** Start Date */
+            start_date?: string | null;
+            /** End Date */
+            end_date?: string | null;
+            /** Sanctioned Amount */
+            sanctioned_amount?: string | null;
+            /** Opening Principal */
+            opening_principal: string;
+            /** Opening Date */
+            opening_date?: string | null;
+            /**
+             * Opening Event Type
+             * @default LOAN_DISBURSAL
+             */
+            opening_event_type: string;
+            /** Account Id */
+            account_id?: number | null;
+            /** Account External Id */
+            account_external_id?: string | null;
+        };
+        /** LoanCreateResponse */
+        LoanCreateResponse: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Account Id */
+            account_id: number;
+            /** Event Id */
+            event_id: number;
+            /** Name */
+            name: string;
+            /** Reference Masked */
+            reference_masked?: string | null;
+        };
+        /** LoanDto */
+        LoanDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Owner Pan */
+            owner_pan?: string | null;
+            /** Name */
+            name: string;
+            /** Lender */
+            lender?: string | null;
+            /** Loan Type */
+            loan_type: string;
+            /** Loan Type Label */
+            loan_type_label: string;
+            /** Reference Masked */
+            reference_masked?: string | null;
+            /** Rate Pct */
+            rate_pct?: string | null;
+            /** Rate Type */
+            rate_type?: string | null;
+            /** Emi Amount */
+            emi_amount?: string | null;
+            /** Emi Day */
+            emi_day?: number | null;
+            /** Tenure Months */
+            tenure_months?: number | null;
+            /** Start Date */
+            start_date?: string | null;
+            /** End Date */
+            end_date?: string | null;
+            /** Sanctioned Amount */
+            sanctioned_amount?: string | null;
+            /** Total Disbursed */
+            total_disbursed: string;
+            /** Total Principal Paid */
+            total_principal_paid: string;
+            /** Total Interest Paid */
+            total_interest_paid: string;
+            /** Total Interest Charged */
+            total_interest_charged: string;
+            /** Total Fees Paid */
+            total_fees_paid: string;
+            /** Total Payments */
+            total_payments: string;
+            /** Outstanding Principal */
+            outstanding_principal?: string | null;
+            /** Is Open */
+            is_open: boolean;
+            /**
+             * Unsplit Payment Count
+             * @default 0
+             */
+            unsplit_payment_count: number;
+            /** Last Payment Date */
+            last_payment_date?: string | null;
+            /** Last Valuation Date */
+            last_valuation_date?: string | null;
+            /** Fy Interest Paid */
+            fy_interest_paid?: {
+                [key: string]: string;
+            };
+            /** Suggested Next Principal */
+            suggested_next_principal?: string | null;
+            /** Suggested Next Interest */
+            suggested_next_interest?: string | null;
+            /** Quality Code */
+            quality_code?: string | null;
+            /** Quality Note */
+            quality_note?: string | null;
+        };
+        /** LoanEventRequest */
+        LoanEventRequest: {
+            /** Save Key */
+            save_key?: string | null;
+            /** Account Id */
+            account_id: number;
+            /** Event Type */
+            event_type: string;
+            /** Trade Date */
+            trade_date: string;
+            /** Amount */
+            amount: string;
+            /**
+             * Fees
+             * @default 0
+             */
+            fees: string | null;
+            /** Principal Part */
+            principal_part?: string | null;
+            /** Interest Part */
+            interest_part?: string | null;
+            /** Note */
+            note?: string | null;
+        };
+        /** LoanEventResponse */
+        LoanEventResponse: {
+            /** Event Id */
+            event_id: number;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Account Id */
+            account_id: number;
+        };
+        /** LoanSummaryResponse */
+        LoanSummaryResponse: {
+            /** Loans */
+            loans: components["schemas"]["LoanDto"][];
+            /** Events */
+            events: components["schemas"]["RecentEventDto"][];
+            /** Open Loans Count */
+            open_loans_count: number;
+            /** Total Outstanding */
+            total_outstanding: string;
+            /** Total Disbursed */
+            total_disbursed: string;
+            /** Total Principal Paid */
+            total_principal_paid: string;
+            /** Total Interest Paid */
+            total_interest_paid: string;
+            /** Total Monthly Emi */
+            total_monthly_emi: string;
+            /**
+             * Unknown Principal Count
+             * @default 0
+             */
+            unknown_principal_count: number;
+            /** Fy Interest Paid */
+            fy_interest_paid?: {
+                [key: string]: string;
+            };
+            /** Pledge Hints */
+            pledge_hints?: components["schemas"]["PledgeLoanHintDto"][];
+        };
+        /** LoanUpdateRequest */
+        LoanUpdateRequest: {
+            /** Account Id */
+            account_id: number;
+            /** Name */
+            name?: string | null;
+            /** Lender */
+            lender?: string | null;
+            /** Loan Type */
+            loan_type?: string | null;
+            /** Reference */
+            reference?: string | null;
+            /** Rate Pct */
+            rate_pct?: string | null;
+            /** Rate Type */
+            rate_type?: string | null;
+            /** Emi Amount */
+            emi_amount?: string | null;
+            /** Emi Day */
+            emi_day?: number | null;
+            /** Tenure Months */
+            tenure_months?: number | null;
+            /** Start Date */
+            start_date?: string | null;
+            /** End Date */
+            end_date?: string | null;
+            /** Sanctioned Amount */
+            sanctioned_amount?: string | null;
+        };
         /** LoginVerifyRequest */
         LoginVerifyRequest: {
             /** Challenge Id */
@@ -7182,6 +7650,35 @@ export interface components {
              * @description Cached Overview cards emitted by enabled, unpaused sandboxed WASM plugins (household scope only).
              */
             plugin_cards?: components["schemas"]["OverviewPluginCardDto"][];
+            /**
+             * Total Assets
+             * @description Total market value of priced assets before subtracting open loans.
+             */
+            total_assets?: string | null;
+            /**
+             * Total Liabilities
+             * @description Total outstanding principal across open loans with known balance.
+             * @default 0.00
+             */
+            total_liabilities: string;
+            /**
+             * Loans Count
+             * @description Number of open loans in this scope.
+             * @default 0
+             */
+            loans_count: number;
+            /**
+             * Monthly Emi Total
+             * @description Sum of recorded monthly EMI amounts across open loans.
+             * @default 0.00
+             */
+            monthly_emi_total: string;
+            /**
+             * Loans Unknown Principal Count
+             * @description Open loans with EMI payments recorded but no principal balance entered yet.
+             * @default 0
+             */
+            loans_unknown_principal_count: number;
         };
         /**
          * OwnerConflictDto
@@ -7291,6 +7788,19 @@ export interface components {
             ter: string | null;
             /** Estimated Annual Drag */
             estimated_annual_drag: string | null;
+        };
+        /** PledgeLoanHintDto */
+        PledgeLoanHintDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Account Label */
+            account_label: string;
+            /** Trade Date */
+            trade_date: string;
+            /** Snippet */
+            snippet: string;
         };
         /** PluginActionResponse */
         PluginActionResponse: {
@@ -10739,6 +11249,207 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemoveInstrumentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_loans_summary_api_loans_summary_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                include_closed?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoanSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_loan_endpoint_api_loans_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoanCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoanCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_loan_endpoint_api_loans__instrument_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoanUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoanChangeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_loan_event_endpoint_api_loans__instrument_id__events_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoanEventRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoanEventResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    detect_bank_statement_emis_api_loans_detect_bank_statement_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_detect_bank_statement_emis_api_loans_detect_bank_statement_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BankStatementDetectResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_detected_loans_api_loans_confirm_detected_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmDetectedLoansRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmDetectedLoansResponse"];
                 };
             };
             /** @description Validation Error */

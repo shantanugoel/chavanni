@@ -195,6 +195,10 @@ def _upsert_instrument(
         inst = replace(inst, kind=wanted_kind)
     row = _find_existing_instrument(conn, inst, fd_account_id)
     if inst.fd_account_key is not None and row is None:
+        if inst.kind == "loan":
+            from chavanni.core.ledger.loans import create_loan, extract_loan_terms
+
+            return create_loan(conn, inst.name, extract_loan_terms(inst.metadata))
         return create_deposit(conn, inst.name, deposit_terms(inst.metadata))
     if row is not None:
         stored_kind = str(row["kind"] or "")

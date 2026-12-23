@@ -61,6 +61,7 @@ from chavanni.core.ledger.corporate_actions import (
     instruments_same_stored_kind,
 )
 from chavanni.core.ledger.corporate_actions import SUPPORTED_KINDS as SUPPORTED_ACTION_KINDS
+from chavanni.core.ledger.loans import LOAN_KIND, validate_loan_event
 from chavanni.core.ledger.user_actions import (
     ACTION_KINDS,
     action_checksum,
@@ -1282,6 +1283,33 @@ def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
                     quantity=Decimal(str(row["quantity"])),
                     price=Decimal(str(row["price"])),
                     summary=summary,
+                )
+            except (ValueError, ArithmeticError) as exc:
+                raise IngestionError(
+                    f"ledger_events.csv: row #{row['id']} ({event_type}): {exc}"
+                ) from exc
+            continue
+        if kind == LOAN_KIND:
+            try:
+                detail_map = detail_obj if isinstance(detail_obj, dict) else {}
+                p_part = (
+                    Decimal(str(detail_map["principal_part"]))
+                    if detail_map.get("principal_part") not in (None, "")
+                    else None
+                )
+                i_part = (
+                    Decimal(str(detail_map["interest_part"]))
+                    if detail_map.get("interest_part") not in (None, "")
+                    else None
+                )
+                validate_loan_event(
+                    event_type,
+                    amount=Decimal(str(row["amount"])),
+                    fees=Decimal(str(row["fees"])),
+                    quantity=Decimal(str(row["quantity"])),
+                    price=Decimal(str(row["price"])),
+                    principal_part=p_part,
+                    interest_part=i_part,
                 )
             except (ValueError, ArithmeticError) as exc:
                 raise IngestionError(

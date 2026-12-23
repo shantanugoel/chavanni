@@ -202,6 +202,23 @@ def _find_existing_instrument(
             )
         except ValueError as exc:
             raise IngestionError(str(exc)) from exc
+    if inst.kind == "loan":
+        if inst.fd_instrument_id is not None:
+            return conn.execute(
+                "SELECT * FROM instruments WHERE id = ? AND kind = 'loan'",
+                (inst.fd_instrument_id,),
+            ).fetchone()
+        from chavanni.core.ledger.loans import extract_loan_terms, find_loan
+
+        try:
+            return find_loan(
+                conn,
+                fd_account_id,
+                inst.name,
+                str(extract_loan_terms(inst.metadata).get("reference") or ""),
+            )
+        except ValueError as exc:
+            raise IngestionError(str(exc)) from exc
     if inst.kind == "nps":
         from chavanni.core.nps import nps_details_from_metadata
 

@@ -39,7 +39,9 @@ EXT_APP_RUN_LIMIT = 64 * 1024
 _STREAMING_UPLOAD_PATHS = frozenset({"/api/backup/restore/upload", "/api/ext/submit/file"})
 _REREAD_RE = re.compile(r"^/api/imports/[^/]+/reread$")
 _SMALL_BODY_METHODS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
-_IMPORT_PATHS = frozenset({"/api/imports/preview", "/api/imports/mapping/plan"})
+_IMPORT_PATHS = frozenset(
+    {"/api/imports/preview", "/api/imports/mapping/plan", "/api/loans/detect-bank-statement"}
+)
 
 
 class BodyTooLargeError(Exception):

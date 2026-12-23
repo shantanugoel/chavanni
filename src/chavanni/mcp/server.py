@@ -1094,6 +1094,7 @@ class ExtReadService:
     get_tax_harvesting: Callable[..., dict[str, Any]]
     get_look_through: Callable[..., dict[str, Any]]
     get_income_summary: Callable[..., dict[str, Any]]
+    get_loans: Callable[..., dict[str, Any]]
 
 
 def create_ext_read_service(
@@ -1370,6 +1371,27 @@ def create_ext_read_service(
             has_events=has_events,
         )
         prov = provenance_dates(ledger, hs, pan=eff_pan)
+        from chavanni.core.ledger.loans import compute_loans
+
+        open_loans = (
+            compute_loans(ledger, rep, pan=eff_pan, include_closed=False)
+            if bucket in ("all", "loans")
+            else []
+        )
+        total_liabilities = sum(
+            (ln.outstanding_principal for ln in open_loans if ln.outstanding_principal is not None),
+            ZERO,
+        )
+        monthly_emi = sum(
+            (ln.emi_amount for ln in open_loans if ln.emi_amount is not None),
+            ZERO,
+        )
+        total_assets = net_worth
+        eff_net_worth = (
+            (total_assets or ZERO) - total_liabilities
+            if bucket == "all" and total_liabilities > ZERO
+            else total_assets
+        )
         return {
             "as_of": eff_date.isoformat(),
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
@@ -1377,7 +1399,11 @@ def create_ext_read_service(
             "holdings_count": len(hs),
             "priced_holdings_count": len(valued),
             "total_invested": f"{to_paisa(invested):.2f}" if invested is not None else None,
-            "net_worth": f"{to_paisa(net_worth):.2f}" if net_worth is not None else None,
+            "total_assets": f"{to_paisa(total_assets):.2f}" if total_assets is not None else None,
+            "total_liabilities": f"{to_paisa(total_liabilities):.2f}",
+            "loans_count": len(open_loans),
+            "monthly_emi_total": f"{to_paisa(monthly_emi):.2f}",
+            "net_worth": f"{to_paisa(eff_net_worth):.2f}" if eff_net_worth is not None else None,
             "unrealized_gain": f"{to_paisa(gain):.2f}" if gain is not None else None,
             "unrealized_gain_pct": (
                 f"{totals.gain_pct:.1f}" if totals.gain_pct is not None else None
@@ -2631,6 +2657,82 @@ def create_ext_read_service(
             "rules_disclaimer": RULES_DISCLAIMER,
         }
 
+    def get_loans(
+        pan: str | None = None,
+        include_closed: bool = True,
+        as_of: str | None = None,
+    ) -> dict[str, Any]:
+        """List loans (liabilities), balances, EMI terms, FY interest paid, and quality notes."""
+        from chavanni.core.ledger.loans import compute_loans, detect_pledge_loan_hints
+
+        eff_date = _parse_as_of(as_of)
+        conn = _open_ro()
+        try:
+            ledger = _ledger(conn, as_of=eff_date)
+        finally:
+            conn.close()
+        eff_pan = _resolve_pan(ledger, pan)
+        scope = mask_pan(eff_pan) if eff_pan else _family_scope(ledger)
+        rep = replay_lots(ledger)
+        loans_list = compute_loans(ledger, rep, pan=eff_pan, include_closed=include_closed)
+        open_loans = [ln for ln in loans_list if ln.is_open]
+        total_outstanding = sum(
+            (ln.outstanding_principal for ln in open_loans if ln.outstanding_principal is not None),
+            ZERO,
+        )
+        total_emi = sum(
+            (ln.emi_amount for ln in open_loans if ln.emi_amount is not None),
+            ZERO,
+        )
+        has_las = any(ln.loan_type == "las" for ln in open_loans)
+        hints = [] if has_las else detect_pledge_loan_hints(ledger, pan=eff_pan)
+        return {
+            "as_of": ledger.as_of.isoformat(),
+            "scope": scope,
+            "open_loans_count": len(open_loans),
+            "total_outstanding": f"{to_paisa(total_outstanding):.2f}",
+            "total_monthly_emi": f"{to_paisa(total_emi):.2f}",
+            "loans": [
+                {
+                    "instrument_id": ln.instrument_id,
+                    "name": ln.name,
+                    "lender": ln.lender,
+                    "loan_type": ln.loan_type,
+                    "reference_masked": ln.reference_masked,
+                    "rate_pct": ln.rate_pct,
+                    "rate_type": ln.rate_type,
+                    "emi_amount": (
+                        f"{to_paisa(ln.emi_amount):.2f}" if ln.emi_amount is not None else None
+                    ),
+                    "emi_day": ln.emi_day,
+                    "end_date": ln.end_date,
+                    "outstanding_principal": (
+                        f"{to_paisa(ln.outstanding_principal):.2f}"
+                        if ln.outstanding_principal is not None
+                        else None
+                    ),
+                    "total_disbursed": f"{to_paisa(ln.total_disbursed):.2f}",
+                    "total_principal_paid": f"{to_paisa(ln.total_principal_paid):.2f}",
+                    "total_interest_paid": f"{to_paisa(ln.total_interest_paid):.2f}",
+                    "is_open": ln.is_open,
+                    "fy_interest_paid": {
+                        fy: f"{to_paisa(v):.2f}" for fy, v in ln.fy_interest_paid.items()
+                    },
+                    "quality_code": ln.quality_code,
+                    "quality_note": ln.quality_note,
+                }
+                for ln in loans_list
+            ],
+            "pledge_hints": [
+                {
+                    "instrument_name": h.instrument_name,
+                    "account_label": h.account_label,
+                    "trade_date": h.trade_date,
+                }
+                for h in hints[:10]
+            ],
+        }
+
     return ExtReadService(
         list_pans=list_pans,
         get_overview=get_overview,
@@ -2646,6 +2748,7 @@ def create_ext_read_service(
         get_tax_harvesting=get_tax_harvesting,
         get_look_through=get_look_through,
         get_income_summary=get_income_summary,
+        get_loans=get_loans,
     )
 
 
@@ -2760,6 +2863,7 @@ def create_mcp_server(
         reads.get_tax_harvesting,
         reads.get_look_through,
         reads.get_income_summary,
+        reads.get_loans,
     ):
         _tool(read_fn)
 

@@ -63,6 +63,30 @@ export const OverviewHero: React.FC<{
             </div>
           )}
 
+          {(data.loans_count ?? 0) > 0 && (
+            <div className="text-[12px] text-[var(--cv-ink-muted)] mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span>
+                Assets <Money value={data.total_assets} privacy={privacy} />
+              </span>
+              <span>−</span>
+              <span>
+                Loans ({data.loans_count}) <Money value={data.total_liabilities} privacy={privacy} />
+              </span>
+              {Number(data.monthly_emi_total ?? "0") > 0 && (
+                <span>
+                  · EMIs <Money value={data.monthly_emi_total} privacy={privacy} />/mo
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate("holdings")}
+                className="font-semibold text-[var(--cv-accent)] underline underline-offset-2 hover:text-[var(--cv-accent-hover)]"
+              >
+                View loans →
+              </button>
+            </div>
+          )}
+
           {hasException && (
             <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px] text-[var(--cv-accent)]">
               {data.cost_unknown_count > 0 && (

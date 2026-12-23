@@ -63,6 +63,8 @@ If an entry, edit, or delete would leave a sale larger than the recorded holding
 
 **Corporate actions** are recorded on a holding: bonus, split/consolidation, demerger, merger (shares only), and ISIN change. **NPS** has a dedicated panel on Holdings; see [NPS](nps.md).
 
+**Loans & EMI detection:** Open **Holdings → Loans** to track home, car, education, personal, gold, or loan-against-securities liabilities. Each loan keeps an append-only history (`LOAN_DISBURSAL` or `OPENING_LOT`, `LOAN_PAYMENT` with optional `principal_part`/`interest_part`, `LOAN_PREPAYMENT`, `LOAN_INTEREST`, `LOAN_CHARGE`, and `VALUATION` for an authoritative statement balance). Open loans reduce **Net Worth** (`Assets − Loans`) on Overview without affecting investment TWR, XIRR, look-through, or capital gains. You can add loans manually, import them via Chavanni CSV (`kind=loan`, optional `loan_reference`), or upload a bank statement CSV/XLSX under **Detect EMIs from bank statement** to review and confirm recurring EMI/NACH loan debits (SIPs, insurance, utilities, and card bills are skipped).
+
 ## Quality and Reconcile
 
 - **Quality** collects everything that makes a figure estimated, unknown, or incomplete: missing or stale prices, unknown cost or purchase date, statement mismatches, unverified demat/folio links, damaged or stale statements, feed problems, and backup issues. Each item states how many items and how much value are affected and links to the fix.

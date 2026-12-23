@@ -978,4 +978,9 @@ def overview_response(data, ledger: Ledger) -> OverviewResponse:
         statement_dates=dict(data.statement_dates),
         import_dates=dict(data.import_dates),
         look_through_dates=list(data.look_through_dates),
+        total_assets=data.total_assets,
+        total_liabilities=data.total_liabilities,
+        loans_count=data.loans_count,
+        monthly_emi_total=data.monthly_emi_total,
+        loans_unknown_principal_count=data.loans_unknown_principal_count,
     )

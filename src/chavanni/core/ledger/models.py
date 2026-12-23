@@ -11,6 +11,7 @@ from functools import lru_cache
 from typing import Any, NamedTuple
 
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND
+from chavanni.core.ledger.loans import LOAN_KIND, LoanBalanceState
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     DEMAT_LINK_UNVERIFIED,
@@ -189,6 +190,8 @@ def classify_asset_label(
     the fund holds, so it is never used to call a fund debt.
     """
     text = f"{category or ''} {sub_category or ''} {name} {ticker or ''}".lower()
+    if kind == LOAN_KIND:
+        return "Loans"
     if kind == FIXED_DEPOSIT_KIND:
         return "Fixed Deposits"
     if kind in ("epf", "ppf"):
@@ -337,6 +340,8 @@ class Instrument:
     @property
     def bucket(self) -> str:
         ek = self.effective_kind
+        if ek == LOAN_KIND:
+            return "loans"
         if ek == "mutual_fund":
             return "mutual_funds"
         if ek in ("equity", "etf"):
@@ -347,9 +352,11 @@ class Instrument:
 
     def matches_bucket(self, bucket: str | None) -> bool:
         """Match either fine-grained asset filters (stocks/etfs/mutual_funds/nps) or broad buckets."""
+        ek = self.effective_kind
+        if ek == LOAN_KIND:
+            return bucket == "loans"
         if not bucket or bucket == "all":
             return True
-        ek = self.effective_kind
         if bucket == "mutual_funds":
             return ek == "mutual_fund"
         if bucket == "stocks":
@@ -945,6 +952,7 @@ class ReplayResult:
     closed_matches: list[ClosedLotMatch]
     cash_balances: dict[tuple[int, int], CashBalanceState]
     units_by_acc_inst: dict[tuple[int, int], Decimal]
+    loan_balances: dict[tuple[int, int], LoanBalanceState] = field(default_factory=dict)
     unmatched_disposals: list[UnmatchedDisposal] = field(default_factory=list)
     # Same-day buy/sell slices matched as speculative/intraday (issue #16), outside FIFO lots.
     speculative_matches: list[SpeculativeMatch] = field(default_factory=list)

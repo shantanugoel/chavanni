@@ -609,21 +609,50 @@ def preview_statement(
         found = _find_existing_instrument(conn, inst, account_id)
         fd_matches[inst.instrument_key] = int(found["id"]) if found is not None else None
         if found is not None:
-            basis = deposit_terms(found["metadata"]).get("dedup_basis") or deposit_dedup_key(found["name"], "")
+            if inst.kind == "loan":
+                from chavanni.core.ledger.loans import extract_loan_terms, loan_dedup_key
+
+                basis = str(extract_loan_terms(found["metadata"]).get("dedup_basis") or "") or loan_dedup_key(
+                    found["name"], ""
+                )
+            else:
+                basis = deposit_terms(found["metadata"]).get("dedup_basis") or deposit_dedup_key(
+                    found["name"], ""
+                )
             if inst.fd_instrument_id is not None:
                 new_fd_instruments[inst.instrument_key] = dataclasses.replace(
                     inst, metadata=json.loads(found["metadata"]),
                 )
         else:
-            terms = deposit_terms(inst.metadata)
-            scope = account_id or (account_identities.get(account_key), effective_pan_by_key.get(account_key))
-            key = (scope, *deposit_identity(inst.name, terms.get("reference", "")))
-            if key not in pending_fd_bases:
-                pending_fd_bases[key] = new_deposit_basis()
-            basis = pending_fd_bases[key]
-            new_fd_instruments[inst.instrument_key] = dataclasses.replace(
-                inst, metadata={"fixed_deposit": {**terms, "dedup_basis": basis}},
-            )
+            if inst.kind == "loan":
+                from chavanni.core.ledger.loans import extract_loan_terms, new_loan_basis
+
+                terms = extract_loan_terms(inst.metadata)
+                ref = str(terms.get("reference") or "")
+                scope = account_id or (
+                    account_identities.get(account_key),
+                    effective_pan_by_key.get(account_key),
+                )
+                key = ("loan", scope, *deposit_identity(inst.name, ref))
+                if key not in pending_fd_bases:
+                    pending_fd_bases[key] = new_loan_basis()
+                basis = pending_fd_bases[key]
+                new_fd_instruments[inst.instrument_key] = dataclasses.replace(
+                    inst, metadata={"loan": {**terms, "dedup_basis": basis}},
+                )
+            else:
+                terms = deposit_terms(inst.metadata)
+                scope = account_id or (
+                    account_identities.get(account_key),
+                    effective_pan_by_key.get(account_key),
+                )
+                key = (scope, *deposit_identity(inst.name, terms.get("reference", "")))
+                if key not in pending_fd_bases:
+                    pending_fd_bases[key] = new_deposit_basis()
+                basis = pending_fd_bases[key]
+                new_fd_instruments[inst.instrument_key] = dataclasses.replace(
+                    inst, metadata={"fixed_deposit": {**terms, "dedup_basis": basis}},
+                )
         fd_bases[inst.instrument_key] = basis
     if fd_bases:
         parsed = dataclasses.replace(

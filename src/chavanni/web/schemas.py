@@ -820,6 +820,26 @@ class OverviewResponse(BaseModel):
         default_factory=list,
         description="Cached Overview cards emitted by enabled, unpaused sandboxed WASM plugins (household scope only).",
     )
+    total_assets: str | None = Field(
+        default=None,
+        description="Total market value of priced assets before subtracting open loans.",
+    )
+    total_liabilities: str = Field(
+        default="0.00",
+        description="Total outstanding principal across open loans with known balance.",
+    )
+    loans_count: int = Field(
+        default=0,
+        description="Number of open loans in this scope.",
+    )
+    monthly_emi_total: str = Field(
+        default="0.00",
+        description="Sum of recorded monthly EMI amounts across open loans.",
+    )
+    loans_unknown_principal_count: int = Field(
+        default=0,
+        description="Open loans with EMI payments recorded but no principal balance entered yet.",
+    )
 
 
 class UnmatchedSaleDto(BaseModel):
@@ -4173,3 +4193,199 @@ class WebhookTestResponse(BaseModel):
     status_code: int | None = None
     error: str | None = None
     tested_at: str
+
+
+class LoanDto(BaseModel):
+    instrument_id: int
+    account_id: int
+    account_label: str
+    owner_pan: str | None = None
+    name: str
+    lender: str | None = None
+    loan_type: str
+    loan_type_label: str
+    reference_masked: str | None = None
+    rate_pct: str | None = None
+    rate_type: str | None = None
+    emi_amount: str | None = None
+    emi_day: int | None = None
+    tenure_months: int | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    sanctioned_amount: str | None = None
+    total_disbursed: str
+    total_principal_paid: str
+    total_interest_paid: str
+    total_interest_charged: str
+    total_fees_paid: str
+    total_payments: str
+    outstanding_principal: str | None = None
+    is_open: bool
+    unsplit_payment_count: int = 0
+    last_payment_date: str | None = None
+    last_valuation_date: str | None = None
+    fy_interest_paid: dict[str, str] = Field(default_factory=dict)
+    suggested_next_principal: str | None = None
+    suggested_next_interest: str | None = None
+    quality_code: str | None = None
+    quality_note: str | None = None
+
+
+class PledgeLoanHintDto(BaseModel):
+    instrument_id: int
+    instrument_name: str
+    account_label: str
+    trade_date: str
+    snippet: str
+
+
+class LoanSummaryResponse(BaseModel):
+    loans: list[LoanDto]
+    events: list[RecentEventDto]
+    open_loans_count: int
+    total_outstanding: str
+    total_disbursed: str
+    total_principal_paid: str
+    total_interest_paid: str
+    total_monthly_emi: str
+    unknown_principal_count: int = 0
+    fy_interest_paid: dict[str, str] = Field(default_factory=dict)
+    pledge_hints: list[PledgeLoanHintDto] = Field(default_factory=list)
+
+
+class LoanCreateRequest(BaseModel):
+    save_key: str | None = None
+    pan: str
+    name: str
+    lender: str | None = None
+    loan_type: str = "other"
+    reference: str | None = None
+    rate_pct: str | None = None
+    rate_type: str | None = None
+    emi_amount: str | None = None
+    emi_day: int | None = None
+    tenure_months: int | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    sanctioned_amount: str | None = None
+    opening_principal: str
+    opening_date: str | None = None
+    opening_event_type: str = "LOAN_DISBURSAL"
+    account_id: SqliteId | None = None
+    account_external_id: str | None = None
+
+
+class LoanCreateResponse(BaseModel):
+    instrument_id: int
+    account_id: int
+    event_id: int
+    name: str
+    reference_masked: str | None = None
+
+
+class LoanUpdateRequest(BaseModel):
+    account_id: SqliteId
+    name: str | None = None
+    lender: str | None = None
+    loan_type: str | None = None
+    reference: str | None = None
+    rate_pct: str | None = None
+    rate_type: str | None = None
+    emi_amount: str | None = None
+    emi_day: int | None = None
+    tenure_months: int | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    sanctioned_amount: str | None = None
+
+
+class LoanChangeResponse(BaseModel):
+    instrument_id: int
+    reference_masked: str | None = None
+
+
+class LoanEventRequest(BaseModel):
+    save_key: str | None = None
+    account_id: SqliteId
+    event_type: str
+    trade_date: str
+    amount: str
+    fees: str | None = "0"
+    principal_part: str | None = None
+    interest_part: str | None = None
+    note: str | None = None
+
+
+class LoanEventResponse(BaseModel):
+    event_id: int
+    instrument_id: int
+    account_id: int
+
+
+class BankEmiPaymentDto(BaseModel):
+    trade_date: str
+    amount: str
+    narration: str
+    already_recorded: bool = False
+
+
+class BankEmiCandidateDto(BaseModel):
+    candidate_id: str
+    suggested_name: str
+    lender: str
+    loan_type: str
+    loan_type_label: str
+    typical_amount: str
+    min_amount: str
+    max_amount: str
+    typical_day: int
+    occurrences_count: int
+    distinct_months: int
+    confidence: str
+    reasons: list[str]
+    sample_narration: str
+    matched_loan_id: int | None = None
+    matched_loan_name: str | None = None
+    payments: list[BankEmiPaymentDto]
+
+
+class BankStatementDetectResponse(BaseModel):
+    rows_scanned: int
+    debit_rows_scanned: int
+    suppressed_non_loan_rows: int
+    candidates: list[BankEmiCandidateDto]
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ConfirmDetectedPaymentItem(BaseModel):
+    trade_date: str
+    amount: str
+    narration: str | None = None
+
+
+class ConfirmDetectedLoanItem(BaseModel):
+    existing_loan_id: SqliteId | None = None
+    account_id: SqliteId | None = None
+    name: str | None = None
+    lender: str | None = None
+    loan_type: str = "other"
+    reference: str | None = None
+    rate_pct: str | None = None
+    rate_type: str | None = None
+    emi_amount: str | None = None
+    emi_day: int | None = None
+    opening_principal: str | None = None
+    opening_date: str | None = None
+    payments: list[ConfirmDetectedPaymentItem] = Field(default_factory=list)
+
+
+class ConfirmDetectedLoansRequest(BaseModel):
+    pan: str
+    items: list[ConfirmDetectedLoanItem]
+
+
+class ConfirmDetectedLoansResponse(BaseModel):
+    loans_created: int
+    payments_added: int
+    payments_skipped: int
+    loan_ids: list[int]

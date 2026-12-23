@@ -33,6 +33,11 @@ from chavanni.core.ledger.action_rows import ACTION_WORDS_RE, settle_replaced_sh
 from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND, is_summary_deposit
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
+from chavanni.core.ledger.loans import (
+    LIABILITY_KINDS,
+    LoanBalanceState,
+    replay_loan_events,
+)
 from chavanni.core.ledger.models import (
     HUNDRED,
     ONE,
@@ -4520,7 +4525,7 @@ def _build_statement_cut_plan(
     for (aid, iid) in grouped:
         acc = ledger.accounts.get(aid)
         inst = ledger.instruments.get(iid)
-        if acc is None or inst is None or inst.kind in CASH_LEDGER_KINDS:
+        if acc is None or inst is None or inst.kind in CASH_LEDGER_KINDS or inst.kind in LIABILITY_KINDS:
             continue
         owner = acc.owner_pan if acc.owner_pan else f"account:{aid}"
         gkey = (iid, owner)
@@ -5282,6 +5287,7 @@ def _replay_core(
     produced_lots: dict[tuple[int, int], list[tuple[date, OpenLot, int, int]]] = defaultdict(list)
     next_corporate_lot_id = [-10_000_000_000]
     cash_balances: dict[tuple[int, int], CashBalanceState] = {}
+    loan_balances: dict[tuple[int, int], LoanBalanceState] = {}
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[UnmatchedDisposal] = []
     events_by_id = {ev.id: ev for ev in ledger.events}
@@ -5293,6 +5299,7 @@ def _replay_core(
     # a disposal only draws on another demat/broker account when the PAN has more than one live
     # depository account for the instrument (issue #14).
     cash_keys: list[tuple[int, int]] = []
+    loan_keys: list[tuple[int, int]] = []
     pools: dict[tuple[str, object, int], list[tuple[int, int]]] = defaultdict(list)
     pan_candidates: dict[tuple[str, int], list[tuple[int, int]]] = defaultdict(list)
     for key in grouped_events:
@@ -5300,6 +5307,9 @@ def _replay_core(
         inst = ledger.instruments[instrument_id]
         if inst.kind in CASH_LEDGER_KINDS:
             cash_keys.append(key)
+            continue
+        if inst.kind in LIABILITY_KINDS:
+            loan_keys.append(key)
             continue
         acc = ledger.accounts[account_id]
         if (
@@ -5604,6 +5614,16 @@ def _replay_core(
             cp_out[key] = cash_cps
         cash_balances[key] = state
         units_by_acc_inst[key] = state.balance
+
+    for key in loan_keys:
+        account_id, instrument_id = key
+        acc = ledger.accounts[account_id]
+        loan_balances[key] = replay_loan_events(
+            grouped_events[key],
+            account_id=account_id,
+            instrument_id=instrument_id,
+            owner_pan=acc.owner_pan,
+        )
 
     # Group pools by (instrument, owner PAN or account) so bonus stripping sees all of a
     # person's accounts for one instrument at the end of each day, while FIFO pool boundaries
@@ -7330,6 +7350,7 @@ def _replay_core(
             open_lots=open_lots,
             closed_matches=closed_matches,
             cash_balances=cash_balances,
+            loan_balances=loan_balances,
             units_by_acc_inst=units_by_acc_inst,
             unmatched_disposals=unmatched_disposals,
             speculative_matches=speculative_matches,

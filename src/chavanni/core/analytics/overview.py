@@ -36,6 +36,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     scheme_class_on,
 )
+from chavanni.core.ledger.loans import compute_loans
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -189,6 +190,11 @@ class OverviewData:
     statement_dates: dict[str, Any]
     import_dates: dict[str, Any]
     look_through_dates: list[str]
+    total_assets: str | None = None
+    total_liabilities: str = "0.00"
+    loans_count: int = 0
+    monthly_emi_total: str = "0.00"
+    loans_unknown_principal_count: int = 0
 
 
 def _s(v: Decimal | None, places: int = 2) -> str | None:
@@ -289,7 +295,25 @@ def compute_overview(
     # Invested, gain and XIRR leave out holdings whose cost or purchase date is unknown
     # (core/ledger/quality.py); net worth still includes their market value.
     totals = portfolio_totals(ledger, holdings_list, pan=pan or None, bucket=bucket, replay=rep)
-    net_worth_opt = totals.net_worth
+    open_loans = (
+        compute_loans(ledger, rep, pan=pan or None, include_closed=False)
+        if bucket in ("all", "loans")
+        else []
+    )
+    total_liabilities_val = sum(
+        (ln.outstanding_principal for ln in open_loans if ln.outstanding_principal is not None),
+        ZERO,
+    )
+    monthly_emi_val = sum(
+        (ln.emi_amount for ln in open_loans if ln.emi_amount is not None),
+        ZERO,
+    )
+    loans_unknown_principal = sum(1 for ln in open_loans if ln.outstanding_principal is None)
+    total_assets_opt = totals.net_worth
+    if bucket == "all" and total_liabilities_val > ZERO:
+        net_worth_opt = (total_assets_opt or ZERO) - total_liabilities_val
+    else:
+        net_worth_opt = total_assets_opt
     total_gain = totals.gain
     total_gain_pct = totals.gain_pct
     day_summary = day_change_summary(holdings_list)
@@ -326,7 +350,7 @@ def compute_overview(
     ov_pid = _pan_id_for(ledger, pan)
     has_events_ov = has_scope_events(ledger, pan=pan or None, bucket=bucket)
     scope_mismatches = mismatch_reasons(ledger, reconcile_rows_ov, pan=pan or None)
-    is_empty_ov = not holdings_list and not has_events_ov and not scope_mismatches
+    is_empty_ov = not holdings_list and not open_loans and not has_events_ov and not scope_mismatches
     total_parts = reasons_except(hq_by_inst.values(), {UNITS_MISMATCH}) + scope_mismatches
     net_quality = figure_quality(
         "net_worth",
@@ -421,6 +445,12 @@ def compute_overview(
         )
         if not lead.endswith("."):
             lead += "."
+        if bucket == "all" and total_liabilities_val > ZERO:
+            lead += (
+                f" Assets are {format_inr_lead(total_assets_opt or ZERO)} minus "
+                f"{format_inr_lead(total_liabilities_val)} across {len(open_loans)} "
+                f"open loan{'s' if len(open_loans) != 1 else ''}."
+            )
     if totals.cost_unknown_count:
         unknown_cost = [
             h for h in holdings_list if h.market_value is not None and h.cost_basis is None and not h.balance_only
@@ -960,4 +990,9 @@ def compute_overview(
         statement_dates=dict(provenance["statement_dates"]),
         import_dates=dict(provenance["import_dates"]),
         look_through_dates=list(provenance["look_through_dates"]),
+        total_assets=_s(total_assets_opt),
+        total_liabilities=_s(total_liabilities_val) or "0.00",
+        loans_count=len(open_loans),
+        monthly_emi_total=_s(monthly_emi_val) or "0.00",
+        loans_unknown_principal_count=loans_unknown_principal,
     )

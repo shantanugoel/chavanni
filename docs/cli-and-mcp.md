@@ -53,6 +53,7 @@ Chavanni exposes 14 strictly read-only tools backed by `connect_ro` (`?mode=ro` 
 | `get_look_through` | Look-through company exposure and coverage |
 | `get_income_summary` | Dividends and interest for a PAN and financial year |
 | `get_corporate_action_feed` | Stored NSE PR and conditional BSE bhavcopy corporate-action observations, coverage summary, and feed status (PAN-scoped) |
+| `get_loans` | Loans (liabilities), balances, EMI terms, FY interest paid, and pledge hints |
 
 ### Schema & proposal tools (wait in Inbox → To review)
 

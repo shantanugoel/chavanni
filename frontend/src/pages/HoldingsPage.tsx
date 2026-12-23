@@ -7,6 +7,7 @@ import { HoldingsPositionsTab, type PosFilter } from "../components/holdings/Hol
 import { useHoldingsEvents } from "../hooks/useHoldingsEvents";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
 import type { EventEditPayload } from "../lib/eventEdit";
+import LoansPanel from "../components/loans/LoansPanel";
 import NpsPanel from "../components/nps/NpsPanel";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
@@ -64,12 +65,21 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
     [accounts]
   );
-  const [subTab, setSubTab] = useState<"positions" | "lots" | "events">("positions");
+  const initialSubTab = (): "positions" | "lots" | "events" | "loans" => {
+    if (typeof window !== "undefined") {
+      const hash = window.location.hash || "";
+      const qIdx = hash.indexOf("?");
+      const qs = qIdx >= 0 ? hash.slice(qIdx + 1) : window.location.search.slice(1);
+      if (new URLSearchParams(qs).get("tab") === "loans") return "loans";
+    }
+    return "positions";
+  };
+  const [subTab, setSubTab] = useState<"positions" | "lots" | "events" | "loans">(initialSubTab);
   // Kept here so the chosen filter is still set after a visit to another tab.
   const [posFilter, setPosFilter] = useState<PosFilter>("all");
   const ev = useHoldingsEvents({
     events,
-    subTab,
+    subTab: subTab === "loans" ? "positions" : subTab,
     privacy,
     scopeKey: `${selectedPan ?? ""}|${bucket}`,
     onDeleteEvent,
@@ -91,8 +101,8 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     <div className="space-y-4">
       <h1 className="sr-only">Holdings</h1>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
-          {(["positions", "lots", "events"] as const).map((t) => (
+        <div className="flex flex-wrap items-center gap-1 border border-[var(--cv-rule)] rounded-[2px] bg-[var(--cv-surface-raised)] p-1 shadow-[var(--cv-shadow-card)]">
+          {(["positions", "lots", "events", "loans"] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -108,7 +118,9 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 ? `Positions (${holdings.length})`
                 : t === "lots"
                 ? `Open lots (${lots.length})`
-                : `Ledger events (${events.length})`}
+                : t === "events"
+                ? `Ledger events (${events.length})`
+                : "Loans"}
             </button>
           ))}
         </div>
@@ -163,7 +175,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           {notice}
         </div>
       )}
-      {(bucket === "all" || bucket === "nps") && (
+      {subTab !== "loans" && (bucket === "all" || bucket === "nps") && (
         <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
       )}
 
@@ -246,6 +258,10 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           onSelectInstrument={onSelectInstrument}
           onBulkDeleteEvents={onBulkDeleteEvents}
         />
+      )}
+
+      {subTab === "loans" && (
+        <LoansPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
       )}
     </div>
   );

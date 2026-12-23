@@ -39,6 +39,14 @@ from chavanni.core.ledger.fixed_deposits import (
     fixed_deposit_terms,
     summary_terms,
 )
+from chavanni.core.ledger.loans import (
+    LOAN_KIND,
+    LOAN_RATE_TYPES,
+    LOAN_TYPES,
+    loan_dedup_key,
+    loan_terms,
+    validate_loan_event,
+)
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
     check_event_decimal_bounds,
@@ -58,7 +66,18 @@ STATEMENT_V1_SOURCE = "statement_v1"
 STATEMENT_V1_PARSER_VERSION = "statement-v1"
 
 ALLOWED_KINDS: frozenset[str] = frozenset(
-    {"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom", "nps", FIXED_DEPOSIT_KIND}
+    {
+        "equity",
+        "etf",
+        "mutual_fund",
+        "sgb",
+        "epf",
+        "ppf",
+        "custom",
+        "nps",
+        FIXED_DEPOSIT_KIND,
+        LOAN_KIND,
+    }
 )
 
 ALLOWED_EVENT_TYPES: frozenset[str] = frozenset(
@@ -82,6 +101,11 @@ ALLOWED_EVENT_TYPES: frozenset[str] = frozenset(
         "TRANSFER_IN",
         "TRANSFER_OUT",
         "RSU_VEST",
+        "LOAN_DISBURSAL",
+        "LOAN_PAYMENT",
+        "LOAN_PREPAYMENT",
+        "LOAN_INTEREST",
+        "LOAN_CHARGE",
     }
 )
 
@@ -125,6 +149,19 @@ EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("name", "string", "Human-readable instrument or deposit name.", max_length=MAX_FIELD_CHARS),
     FieldSpec("fd_reference", "string", "Fixed deposit receipt/account reference (kind='fixed_deposit' only).", max_length=MAX_FIELD_CHARS),
     *FD_SUMMARY_FIELD_SPECS,
+    FieldSpec("loan_reference", "string", "Loan account/reference identifier (kind='loan' only).", max_length=MAX_FIELD_CHARS),
+    FieldSpec("loan_type", "string", "Loan category for kind='loan'.", enum=LOAN_TYPES),
+    FieldSpec("lender", "string", "Lender or bank name for kind='loan'.", max_length=MAX_FIELD_CHARS),
+    FieldSpec("loan_rate_pct", "decimal_string", "Annual loan interest rate as a percentage."),
+    FieldSpec("loan_rate_type", "string", "Loan interest rate type ('floating' or 'fixed').", enum=LOAN_RATE_TYPES),
+    FieldSpec("loan_emi_amount", "decimal_string", "Scheduled monthly EMI amount in INR as a decimal string."),
+    FieldSpec("loan_emi_day", "string", "Day of month (1-31) when EMI is debited.", max_length=4),
+    FieldSpec("loan_tenure_months", "string", "Loan tenure in months.", max_length=6),
+    FieldSpec("loan_start_date", "date", "Loan start date in YYYY-MM-DD format."),
+    FieldSpec("loan_end_date", "date", "Loan scheduled end date in YYYY-MM-DD format."),
+    FieldSpec("loan_sanctioned_amount", "decimal_string", "Sanctioned principal amount in INR as a decimal string."),
+    FieldSpec("principal_part", "decimal_string", "Principal portion of a LOAN_PAYMENT in INR as a decimal string."),
+    FieldSpec("interest_part", "decimal_string", "Interest portion of a LOAN_PAYMENT in INR as a decimal string."),
     FieldSpec("event_type", "string", "Ledger event type (corporate actions belong in propose_corporate_action).", enum=tuple(sorted(ALLOWED_EVENT_TYPES))),
     FieldSpec("trade_date", "date", "Transaction date in YYYY-MM-DD format.", required=True),
     FieldSpec("quantity", "decimal_string", "Units/shares quantity as a decimal string (e.g. '10', '12.3456')."),
@@ -161,6 +198,7 @@ SNAPSHOT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("exchange", "string", "Exchange code such as NSE or BSE.", max_length=32),
     FieldSpec("name", "string", "Human-readable instrument or deposit name.", max_length=MAX_FIELD_CHARS),
     FieldSpec("fd_reference", "string", "Fixed deposit receipt/account reference.", max_length=MAX_FIELD_CHARS),
+    FieldSpec("loan_reference", "string", "Loan account/reference identifier.", max_length=MAX_FIELD_CHARS),
     FieldSpec("pran", "string", "12-digit NPS PRAN.", max_length=MAX_FIELD_CHARS),
     FieldSpec("nps_tier", "string", "NPS tier ('I' or 'II').", enum=("I", "II")),
     FieldSpec("tier", "string", "Alias for nps_tier ('I' or 'II').", enum=("I", "II")),
@@ -273,7 +311,7 @@ def _normalize_row(
             is_decimal=key in decimal_fields,
             is_boolean=key in boolean_fields,
         )
-    for field_name in ("name", "ticker", "account", "institution", "pran", "fd_reference"):
+    for field_name in ("name", "ticker", "account", "institution", "pran", "fd_reference", "loan_reference", "lender"):
         if len(out.get(field_name) or "") > MAX_FIELD_CHARS:
             raise StatementValidationError(
                 f"{field_name} has more than {MAX_FIELD_CHARS} characters. Correct it and try again.",
@@ -441,7 +479,7 @@ def build_parsed_statement(
         row_num: int,
         err_fn: Callable[[int, str | None, str], StatementValidationError],
         fd_summary: bool = False,
-    ) -> tuple[str, str, str, str, str | None, dict[str, str], str | None]:
+    ) -> tuple[str, str, str, str, str | None, str | None, dict[str, str], str | None]:
         inst_kind = (row.get("kind") or "equity").lower()
         if inst_kind not in ALLOWED_KINDS:
             raise err_fn(idx, "kind", f"unsupported asset kind '{inst_kind}'.")
@@ -454,6 +492,12 @@ def build_parsed_statement(
                 idx,
                 "isin" if isin else "ticker",
                 "use a name for the fixed deposit and leave ISIN and ticker blank.",
+            )
+        if inst_kind == LOAN_KIND and (isin or ticker):
+            raise err_fn(
+                idx,
+                "isin" if isin else "ticker",
+                "use a name for the loan and leave ISIN and ticker blank.",
             )
         name = row.get("name") or ticker or isin or row.get("scheme_code", "").upper() or ""
         if not name:
@@ -571,8 +615,12 @@ def build_parsed_statement(
 
         fd_basis: str | None = None
         fd_terms: dict[str, str] = {}
+        loan_basis: str | None = None
+        parsed_loan_terms: dict[str, object] = {}
         if row.get("fd_reference") and inst_kind != FIXED_DEPOSIT_KIND:
             raise err_fn(idx, "fd_reference", "fd_reference applies only to fixed deposits.")
+        if row.get("loan_reference") and inst_kind != LOAN_KIND:
+            raise err_fn(idx, "loan_reference", "loan_reference applies only to loans.")
         if inst_kind == FIXED_DEPOSIT_KIND:
             try:
                 fd_terms = fixed_deposit_terms(row.get("fd_reference"))
@@ -581,6 +629,24 @@ def build_parsed_statement(
             fd_basis = deposit_dedup_key(name, fd_terms["reference"])
             if fd_summary:
                 fd_terms["tracking"] = "summary"
+        if inst_kind == LOAN_KIND:
+            try:
+                parsed_loan_terms = loan_terms(
+                    reference=row.get("loan_reference"),
+                    loan_type=row.get("loan_type"),
+                    lender=row.get("lender") or row.get("institution"),
+                    rate_pct=row.get("loan_rate_pct"),
+                    rate_type=row.get("loan_rate_type"),
+                    emi_amount=row.get("loan_emi_amount"),
+                    emi_day=row.get("loan_emi_day"),
+                    tenure_months=row.get("loan_tenure_months"),
+                    start_date=row.get("loan_start_date"),
+                    end_date=row.get("loan_end_date"),
+                    sanctioned_amount=row.get("loan_sanctioned_amount"),
+                )
+            except ValueError as exc:
+                raise err_fn(idx, "loan_reference", str(exc)) from exc
+            loan_basis = loan_dedup_key(name, str(parsed_loan_terms.get("reference") or ""))
 
         inst_key = (
             f"NPS:{nps_details['scheme_code']}:{nps_details['tier']}"
@@ -604,7 +670,14 @@ def build_parsed_statement(
                         "Use distinct deposit names or receipt references for separate deposits.",
                     )
                 fd_references_by_mode[(acc_key, name.casefold(), fd_summary)].add(reference)
+        elif loan_basis is not None:
+            inst_key = f"{loan_basis}@{hashlib.sha256(acc_key.encode()).hexdigest()}"
         if inst_key not in instruments:
+            meta_payload: dict[str, object] = (
+                {"fixed_deposit": fd_terms}
+                if fd_basis is not None
+                else ({"loan": parsed_loan_terms} if loan_basis is not None else dict(nps_details))
+            )
             instruments[inst_key] = ParsedInstrument(
                 instrument_key=inst_key,
                 kind=inst_kind,
@@ -616,11 +689,11 @@ def build_parsed_statement(
                 amc=nps_details.get("pension_fund_manager") if nps_details else None,
                 category="NPS" if inst_kind == "nps" else None,
                 sub_category=f"Tier {nps_details['tier']}" if nps_details else None,
-                metadata={"fixed_deposit": fd_terms} if fd_basis is not None else dict(nps_details),
-                fd_account_key=acc_key if fd_basis is not None else None,
+                metadata=meta_payload,
+                fd_account_key=acc_key if (fd_basis is not None or loan_basis is not None) else None,
             )
 
-        return inst_kind, acc_key, inst_key, name, fd_basis, nps_details, pan
+        return inst_kind, acc_key, inst_key, name, fd_basis, loan_basis, nps_details, pan
 
     for idx, row_num, row in normalized_events:
         ev_type = (row.get("event_type") or "BUY").upper()
@@ -648,8 +721,10 @@ def build_parsed_statement(
                     "Clear these fields or upload the balance as an FD snapshot.",
                 )
 
-        inst_kind, acc_key, inst_key, name, fd_basis, _nps_details, _pan = _resolve_row_identity(
-            row, row_kind="event", idx=idx, row_num=row_num, err_fn=_ev_err, fd_summary=fd_summary
+        inst_kind, acc_key, inst_key, name, fd_basis, loan_basis, _nps_details, _pan = (
+            _resolve_row_identity(
+                row, row_kind="event", idx=idx, row_num=row_num, err_fn=_ev_err, fd_summary=fd_summary
+            )
         )
 
         if inst_kind in ("epf", "ppf") and ev_type in ("TRANSFER_IN", "TRANSFER_OUT"):
@@ -664,11 +739,11 @@ def build_parsed_statement(
                 "event_type",
                 "EPF and PPF accounts don't support dividends. Enter INTEREST or a CONTRIBUTION instead.",
             )
-        if ev_type == "VALUATION" and not fd_summary and inst_kind not in ("epf", "ppf", "custom"):
+        if ev_type == "VALUATION" and not fd_summary and inst_kind not in ("epf", "ppf", "custom", LOAN_KIND):
             raise _ev_err(
                 idx,
                 "event_type",
-                "VALUATION is only for EPF, PPF, fixed deposits and custom assets.",
+                "VALUATION is only for EPF, PPF, fixed deposits, custom assets, and loans.",
             )
         if inst_kind == "nps" and ev_type in ("DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"):
             raise _ev_err(
@@ -685,7 +760,8 @@ def build_parsed_statement(
         try:
             qty_raw = row.get("quantity", "").strip()
             fixed_deposit = inst_kind == FIXED_DEPOSIT_KIND
-            if fixed_deposit:
+            is_loan = inst_kind == LOAN_KIND
+            if fixed_deposit or is_loan:
                 qty_raw = qty_raw or "1"
             if inst_kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
                 validate_custom_event(
@@ -728,7 +804,9 @@ def build_parsed_statement(
                 fees = Decimal("0")
                 amount_derived = True
             else:
-                price_raw = row.get("price", "").strip() or ("1" if fixed_deposit else "0")
+                price_raw = row.get("price", "").strip() or (
+                    "1" if (fixed_deposit or is_loan) else "0"
+                )
                 try:
                     if inst_kind == "nps" and ev_type == "BUY":
                         from chavanni.core.nps import parse_nps_nav
@@ -741,6 +819,8 @@ def build_parsed_statement(
                 amount_raw = row.get("amount", "").strip()
                 if fixed_deposit and not amount_raw:
                     raise _ev_err(idx, "amount", "Enter the recorded amount for the fixed deposit.")
+                if is_loan and not amount_raw:
+                    raise _ev_err(idx, "amount", "Enter the recorded amount for the loan event.")
                 amount_derived = not amount_raw
                 if amount_raw:
                     try:
@@ -773,6 +853,28 @@ def build_parsed_statement(
             if fixed_deposit:
                 validate_fixed_deposit_event(
                     ev_type, amount=amount, fees=fees, quantity=qty, price=price, summary=fd_summary,
+                )
+            loan_p_part = None
+            loan_i_part = None
+            if is_loan:
+                p_raw = (row.get("principal_part") or "").strip()
+                i_raw = (row.get("interest_part") or "").strip()
+                try:
+                    loan_p_part = parse_event_decimal("principal_part", p_raw) if p_raw else None
+                except ValueError as exc:
+                    raise _ev_err(idx, "principal_part", str(exc)) from exc
+                try:
+                    loan_i_part = parse_event_decimal("interest_part", i_raw) if i_raw else None
+                except ValueError as exc:
+                    raise _ev_err(idx, "interest_part", str(exc)) from exc
+                loan_p_part, loan_i_part = validate_loan_event(
+                    ev_type,
+                    amount=amount,
+                    fees=fees,
+                    quantity=qty,
+                    price=price,
+                    principal_part=loan_p_part,
+                    interest_part=loan_i_part,
                 )
             validate_event_values(
                 ev_type,
@@ -829,6 +931,11 @@ def build_parsed_statement(
                     employee_amount=row.get("employee_amount") or None,
                     employer_amount=row.get("employer_amount") or None,
                 )
+                if is_loan:
+                    if loan_p_part is not None:
+                        detail["principal_part"] = format(loan_p_part, "f")
+                    if loan_i_part is not None:
+                        detail["interest_part"] = format(loan_i_part, "f")
                 detail.update(
                     validate_epf_opening_balance(
                         event_type=ev_type,
@@ -880,7 +987,11 @@ def build_parsed_statement(
 
         dkey = compute_dedup_key(
             event_type=ev_type,
-            instrument_key=fd_event_basis(fd_basis, detail) if fd_basis is not None else inst_key,
+            instrument_key=(
+                fd_event_basis(fd_basis, detail)
+                if fd_basis is not None
+                else (loan_basis or inst_key)
+            ),
             trade_date=t_date,
             quantity=qty,
             amount=amount,
@@ -926,8 +1037,10 @@ def build_parsed_statement(
         )
 
     for idx, sn_row in normalized_snapshots:
-        _inst_kind, acc_key, inst_key, _name, _fd_basis, _nps_details, _pan = _resolve_row_identity(
-            sn_row, row_kind="snapshot", idx=idx, row_num=idx, err_fn=_sn_err
+        _inst_kind, acc_key, inst_key, _name, _fd_basis, _loan_basis, _nps_details, _pan = (
+            _resolve_row_identity(
+                sn_row, row_kind="snapshot", idx=idx, row_num=idx, err_fn=_sn_err
+            )
         )
         try:
             as_of_date = parse_event_date(sn_row.get("as_of", ""))

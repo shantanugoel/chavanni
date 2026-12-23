@@ -48,7 +48,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onSyncAll,
   syncing,
 }) => {
-  if (data.holdings_count === 0 && data.recent_events.length === 0) {
+  if (data.holdings_count === 0 && data.recent_events.length === 0 && (data.loans_count ?? 0) === 0) {
     return (
       <div className="space-y-5">
         <OverviewOnboarding

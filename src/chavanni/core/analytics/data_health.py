@@ -1495,6 +1495,13 @@ def build_data_health(
 
     rep = replay if replay is not None else replay_lots(ledger)
     holdings = compute_holdings(ledger, rep, pan=pan, bucket=bucket)
+    from chavanni.core.ledger.loans import compute_loans
+
+    open_loans = (
+        compute_loans(ledger, rep, pan=pan, include_closed=False)
+        if bucket in ("all", "loans")
+        else []
+    )
     reconcile_rows = compute_reconcile(ledger, pan=pan, bucket=bucket)
     left = returns_left_out(ledger, rep, pan=pan, bucket=bucket)
     breakdowns = event_reason_breakdowns(
@@ -1533,6 +1540,7 @@ def build_data_health(
     mismatch_rows = [r for r in reconcile_rows if r.status == "mismatch"]
     empty = (
         not holdings
+        and not open_loans
         and not has_scope_events(ledger, pan=pan, bucket=bucket)
         and not mismatch_rows
     )
@@ -2172,6 +2180,35 @@ def build_data_health(
         items.extend(source_items)
         items.extend(feed_items)
         items.extend(backup_items)
+
+        for ln in open_loans:
+            if not ln.quality_code or not ln.quality_note:
+                continue
+            loan_label_map = {
+                "LOAN_PRINCIPAL_UNKNOWN": "Loan principal not entered",
+                "LOAN_PAST_END_DATE": "Loan past end date",
+                "LOAN_UNSPLIT_PAYMENTS": "EMI payments missing split",
+                "LOAN_STALE_PAYMENT": "Loan balance may be stale",
+            }
+            items.append(
+                _item(
+                    key=f"loan:{ln.quality_code.lower()}:{ln.instrument_id}",
+                    category="holding",
+                    code=ln.quality_code.lower(),
+                    label=loan_label_map.get(ln.quality_code, "Loan needs review"),
+                    state="estimated" if ln.outstanding_principal is not None else "unknown",
+                    subject=ln.name,
+                    subject_kind="instrument",
+                    instrument_id=ln.instrument_id,
+                    count=max(1, ln.unsplit_payment_count or 1),
+                    value=ln.outstanding_principal,
+                    explanation=ln.quality_note,
+                    detail=ln.lender or ln.loan_type_label,
+                    account_label=ln.account_label,
+                    link_path=_link("/holdings", pan_id=pan_id, tab="loans"),
+                    link_label="Review loan",
+                )
+            )
 
     token_items: list[dict[str, Any]] = []
     if (
