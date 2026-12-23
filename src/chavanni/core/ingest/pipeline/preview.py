@@ -19,6 +19,7 @@ from chavanni.core.export_format import (
     LEDGER_CSV_SPREADSHEET_MESSAGE,
     looks_like_exported_ledger_csv,
 )
+from chavanni.core.fx import BASE_CURRENCY, native_text
 from chavanni.core.ingest import parsers as parser_registry
 from chavanni.core.ingest.accounts import clean_account_overrides, clean_confirmations
 from chavanni.core.ingest.conflicts import (
@@ -95,6 +96,7 @@ from chavanni.core.ledger.fixed_deposits import (
     new_deposit_basis,
 )
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
+from chavanni.core.ledger.fx_rates import foreign_currency
 from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.mutations import (
@@ -600,6 +602,7 @@ def preview_statement(
     fd_matches: dict[str, int | None] = {}
     fd_bases: dict[str, str] = {}
     pending_fd_bases: dict[tuple[object, ...], str] = {}
+    pending_fd_currencies: dict[tuple[object, ...], str] = {}
     new_fd_instruments: dict[str, ParsedInstrument] = {}
     for inst in parsed.instruments.values():
         account_key = inst.fd_account_key
@@ -609,7 +612,9 @@ def preview_statement(
         found = _find_existing_instrument(conn, inst, account_id)
         fd_matches[inst.instrument_key] = int(found["id"]) if found is not None else None
         if found is not None:
-            basis = deposit_terms(found["metadata"]).get("dedup_basis") or deposit_dedup_key(found["name"], "")
+            basis = deposit_terms(found["metadata"]).get("dedup_basis") or deposit_dedup_key(
+                found["name"], "", found["currency"] or BASE_CURRENCY
+            )
             if inst.fd_instrument_id is not None:
                 new_fd_instruments[inst.instrument_key] = dataclasses.replace(
                     inst, metadata=json.loads(found["metadata"]),
@@ -618,6 +623,11 @@ def preview_statement(
             terms = deposit_terms(inst.metadata)
             scope = account_id or (account_identities.get(account_key), effective_pan_by_key.get(account_key))
             key = (scope, *deposit_identity(inst.name, terms.get("reference", "")))
+            if pending_fd_currencies.setdefault(key, inst.currency) != inst.currency:
+                raise IngestionError(
+                    f"One fixed deposit cannot mix {pending_fd_currencies[key]} and {inst.currency}. "
+                    "Give a different deposit its own name or FD reference."
+                )
             if key not in pending_fd_bases:
                 pending_fd_bases[key] = new_deposit_basis()
             basis = pending_fd_bases[key]
@@ -815,6 +825,7 @@ def preview_statement(
                 inst.name,
                 deposit_terms(inst.metadata).get("reference", ""),
                 ignored_fd_ids,
+                inst.currency,
             )
         return match_ignored_instrument(
             ignored_list,
@@ -1171,17 +1182,20 @@ def preview_statement(
                 )
             )
             if from_own_account and inst.kind == FIXED_DEPOSIT_KIND:
-                reason = f"Same-day {ev.event_type} exists for this deposit (#{named['id']}: ₹{named['amount']})."
+                reason = (
+                    f"Same-day {ev.event_type} exists for this deposit "
+                    f"(#{named['id']}: {_amount_text(named['amount'], inst)})."
+                )
             elif from_own_account:
                 reason = (
                     f"Same-day {ev.event_type} exists (#{named['id']}: "
-                    f"{named['quantity']} units, ₹{named['amount']})"
+                    f"{named['quantity']} units, {_amount_text(named['amount'], inst)})"
                 )
             else:
                 other_lbl = redact_text(f"{named['institution']} · {named['external_id']}")
                 reason = (
                     f"Cross-source match in {other_lbl} (#{named['id']} on {named['trade_date']}: "
-                    f"{named['quantity']} units, ₹{named['amount']})"
+                    f"{named['quantity']} units, {_amount_text(named['amount'], inst)})"
                 )
 
         if status == "conflict" and clashing:
@@ -1403,9 +1417,18 @@ def _dry_run_import(
         return outcome
 
 
-def _delta_words(change: Decimal, kind: str | None = None) -> str:
+def _amount_text(stored: object, inst: ParsedInstrument) -> str:
+    """A stored amount for a sentence, in the deposit's currency."""
+    if inst.currency == BASE_CURRENCY:
+        return f"₹{stored}"
+    return native_text(Decimal(str(stored)), inst.currency)
+
+
+def _delta_words(change: Decimal, kind: str | None = None, currency: str = BASE_CURRENCY) -> str:
     if kind in CASH_LEDGER_KINDS:
         def money(v: Decimal) -> str:
+            if currency != BASE_CURRENCY:
+                return native_text(v, currency)
             places = 0 if v == v.to_integral_value() else 2
             return format_inr_text(v, places)
 
@@ -1967,26 +1990,28 @@ def _preview_depository_groups(
                     continue
                 name = "holding"
                 kind = None
+                currency = BASE_CURRENCY
                 any_ledger = add_ledger or skip_ledger
                 if any_ledger is not None and k[1] in any_ledger.instruments:
                     inst_obj = any_ledger.instruments[k[1]]
                     name = inst_obj.name
                     kind = inst_obj.kind
-                affected.append((name, d_add, d_skip, kind))
+                    currency = foreign_currency(inst_obj) or BASE_CURRENCY
+                affected.append((name, d_add, d_skip, kind, currency))
             if len(affected) <= 5:
-                for name, d_add, d_skip, kind in affected:
+                for name, d_add, d_skip, kind, currency in affected:
                     if d_add == d_skip:
                         if d_add == ZERO_DEC:
                             note = f"Holdings unchanged for {name}."
                         else:
-                            note = f"Holdings for {name}: {_delta_words(d_add, kind)}."
+                            note = f"Holdings for {name}: {_delta_words(d_add, kind, currency)}."
                         warnings.append(note)
                         if info_notes is not None:
                             info_notes.append(note)
                     else:
                         warnings.append(
-                            f"Holdings for {name}: if added, {_delta_words(d_add, kind)}; "
-                            f"if skipped, {_delta_words(d_skip, kind)}."
+                            f"Holdings for {name}: if added, {_delta_words(d_add, kind, currency)}; "
+                            f"if skipped, {_delta_words(d_skip, kind, currency)}."
                         )
             else:
                 def _counts(ds: list[Decimal]) -> str:
@@ -2002,16 +2027,16 @@ def _preview_depository_groups(
                         bits.append(f"{zero} unchanged")
                     return ", ".join(bits)
 
-                if all(a == s for _, a, s, _k in affected):
-                    note = f"Holdings change: {_counts([a for _, a, _s, _k in affected])}."
+                if all(a == s for _, a, s, _k, _c in affected):
+                    note = f"Holdings change: {_counts([a for _, a, _s, _k, _c in affected])}."
                     warnings.append(note)
                     if info_notes is not None:
                         info_notes.append(note)
                 else:
                     warnings.append(
                         "Holdings change: if added, "
-                        f"{_counts([a for _, a, _s, _k in affected])}; if skipped, "
-                        f"{_counts([s for _, _a, s, _k in affected])}."
+                        f"{_counts([a for _, a, _s, _k, _c in affected])}; if skipped, "
+                        f"{_counts([s for _, _a, s, _k, _c in affected])}."
                     )
             before_messages = (
                 set(statement_bonus_preview_messages(before_ledger))

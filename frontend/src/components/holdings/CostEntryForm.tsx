@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import type { components } from "../../api/schema";
 import { derivedPriceHint, rupeesInput, type EventEditPayload } from "../../lib/eventEdit";
+import { currencyLabel } from "../../lib/manualEntry";
 import { makeSaveKey } from "../../lib/saveKey";
 import { ACQUIRED_ON_EVENT_TYPES } from "../../lib/holdingsPanel";
 
@@ -80,7 +81,7 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
           </label>
         )}
         <label className="space-y-0.5">
-          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Total cost (₹)</span>
+          <span className="block text-[11px] text-[var(--cv-ink-muted)]">{currencyLabel("Total cost (₹)", event.currency)}</span>
           <input
             type="text"
             inputMode="decimal"
@@ -91,7 +92,7 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
           />
         </label>
         <label className="space-y-0.5">
-          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Charges (₹)</span>
+          <span className="block text-[11px] text-[var(--cv-ink-muted)]">{currencyLabel("Charges (₹)", event.currency)}</span>
           <input
             type="text"
             inputMode="decimal"

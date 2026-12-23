@@ -194,7 +194,7 @@ def _upsert_instrument(
         inst = replace(inst, kind=wanted_kind)
     row = _find_existing_instrument(conn, inst, fd_account_id)
     if inst.fd_account_key is not None and row is None:
-        return create_deposit(conn, inst.name, deposit_terms(inst.metadata))
+        return create_deposit(conn, inst.name, deposit_terms(inst.metadata), currency=inst.currency)
     if row is not None:
         stored_kind = str(row["kind"] or "")
         corrected = kind_for_isin(stored_kind, inst.isin or row["isin"])

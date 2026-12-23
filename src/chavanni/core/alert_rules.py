@@ -36,6 +36,7 @@ from chavanni.core.analytics.data_health import (
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, write_tx
+from chavanni.core.feeds.fx import has_foreign_deposit
 from chavanni.core.feeds.nps import NPS_NAV_SOURCE
 from chavanni.core.jobs import latest_feed_data_date, latest_feed_run
 from chavanni.core.ledger.engine import (
@@ -68,12 +69,16 @@ SUPPORTED_PRICE_FEEDS: tuple[str, ...] = (
     "sync-nav",
     "sync-bhavcopy",
     "sync-benchmark",
+    "sync-fx",
 )
+# The feeds of the seeded rule (migration 006); a list that still has them all also checks `sync-fx`.
+_SEEDED_PRICE_FEEDS = {"sync-nav", "sync-bhavcopy", "sync-benchmark"}
 
 _FEED_LABELS: dict[str, str] = {
     "sync-nav": "AMFI / NPS daily NAVs",
     "sync-bhavcopy": "NSE equity prices (bhavcopy)",
     "sync-benchmark": "Nifty 50 benchmark",
+    "sync-fx": "Exchange rates",
 }
 
 _RULE_METADATA: dict[str, dict[str, str]] = {
@@ -501,6 +506,7 @@ class _FeedSnapshot:
     nps_data_date: date | None
     failed_jobs: set[str]
     nps_feed_enabled: bool
+    has_foreign_deposit: bool
 
 
 def _capture_feed_snapshot(conn: sqlite3.Connection, settings: Mapping[str, str]) -> _FeedSnapshot:
@@ -566,6 +572,7 @@ def _capture_feed_snapshot(conn: sqlite3.Connection, settings: Mapping[str, str]
         nps_data_date=nps_effective_d,
         failed_jobs=failed_jobs,
         nps_feed_enabled=settings.get("nps_nav_feed_enabled", "false") == "true",
+        has_foreign_deposit=has_foreign_deposit(conn),
     )
 
 
@@ -583,6 +590,8 @@ def _eval_price_feed_stale(
     held_kinds = {h.kind for h in holdings}
     override_days = cfg.get("max_age_days")
     selected_feeds = [str(f) for f in cfg.get("feeds", list(SUPPORTED_PRICE_FEEDS))]
+    if _SEEDED_PRICE_FEEDS <= set(selected_feeds) and "sync-fx" not in selected_feeds:
+        selected_feeds.append("sync-fx")
 
     out: list[AlertInput] = []
 
@@ -686,6 +695,13 @@ def _eval_price_feed_stale(
                 sub_key="sync-benchmark",
                 label=_FEED_LABELS["sync-benchmark"],
                 data_date=feed_snap.data_dates.get("sync-benchmark"),
+            )
+        elif job_name == "sync-fx" and feed_snap.has_foreign_deposit:
+            _check_one(
+                job_name="sync-fx",
+                sub_key="sync-fx",
+                label=_FEED_LABELS["sync-fx"],
+                data_date=feed_snap.data_dates.get("sync-fx"),
             )
     return out
 

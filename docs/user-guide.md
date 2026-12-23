@@ -46,7 +46,7 @@ Removing a holding from Holdings does not make a later file re-add it. Tick **Ig
 
 Open the holding to see recorded principal, credited interest, withdrawals, and the current balance. **Edit FD details** updates the reference, annual rate, or maturity date. Recorded movements determine the balance; if a deposit's maturity date has passed or no interest has been recorded for a year, the holding is marked estimated and excluded from XIRR until updated. FD interest appears in Income only when an `INTEREST` credit is recorded (accrued-only interest and TDS are not modeled).
 
-For **Chavanni CSV** (column-mapped CSV/XLSX is not supported for FDs), add the optional `fd_reference` column and use the same reference and bank account on each row. Keep leading zeros in the reference. Use `kind=fixed_deposit`, an explicit INR `amount`, and blank ISIN and ticker fields. Quantity and price can be blank or set to `1`. An updated file can include previous entries. The preview skips exact matches and flags changed same-day amounts for review.
+For **Chavanni CSV** (column-mapped CSV/XLSX is not supported for FDs), add the optional `fd_reference` column and use the same reference and bank account on each row. Keep leading zeros in the reference. Use `kind=fixed_deposit`, an explicit `amount` in the deposit currency, and blank ISIN and ticker fields. Quantity and price can be blank or set to `1`. An updated file can include previous entries. The preview skips exact matches and flags changed same-day amounts for review.
 
 ```csv
 account,pan,kind,name,event_type,trade_date,amount,fd_reference
@@ -58,6 +58,20 @@ Example Bank,ABCDE1234F,fixed_deposit,Example Bank FD 2,VALUATION,2026-07-10,520
 To track an FD by bank-reported balances, use `event_type=VALUATION` in the same CSV. Enter the statement date in `trade_date` and the balance in `amount`. The shared template includes optional columns for the reported principal, rate, opening date, maturity date, and projected maturity value. Each snapshot states its own terms. Import a corrected row to revise a snapshot on the same date.
 
 Open a summary FD from **Holdings → Fixed/Gold** to see the reported balance, date, and snapshot history. The balance counts toward net worth. Invested capital, gain, and returns use holdings with transaction histories. An open summary FD is flagged when its reported maturity passes or its latest balance is at least 395 days old. Use distinct deposit names or receipt references when tracking separate summary and detailed FDs in the same account.
+
+**Foreign-currency (RFC) deposits:** a Resident Foreign Currency deposit is a deposit a resident holds with an Indian bank in foreign currency. Choose its currency when you add it: USD, EUR, GBP, JPY, AUD, CAD, SGD, CHF, AED, SAR, QAR, KWD, OMR, or BHD. A deposit keeps one currency; amounts you enter are in that currency, and a different deposit needs its own name or reference.
+
+In a CSV, add a `currency` column (blank means INR). An optional `tt_buy_rate` column, or field on an interest entry, holds the bank's telegraphic transfer (TT) buying rate in rupees per unit.
+
+```csv
+account,pan,kind,name,event_type,trade_date,amount,currency,tt_buy_rate,fd_reference
+Example Bank,ABCDE1234F,fixed_deposit,Example RFC FD,CONTRIBUTION,2026-04-10,10000.00,USD,,RFC-0001
+Example Bank,ABCDE1234F,fixed_deposit,Example RFC FD,INTEREST,2026-07-10,110.00,USD,84.20,RFC-0001
+```
+
+The holding shows the balance in its currency and in rupees, with the rate, its date and its source: European Central Bank reference rates for the first eight currencies, Frankfurter's central-bank blend for the Gulf ones, and Yahoo as a fallback. These are market reference rates, not your bank's. A balance snapshot (`VALUATION`) takes the currency the same way. Without a stored rate, rupee figures are unknown.
+
+Tax: interest is treated as taxable at slab rates, assuming you are resident and ordinarily resident, and is marked not verified. It is converted at the credit date's market rate, or at your bank rate if entered; the bank rate affects only tax income. Exchange gain on withdrawn principal is not calculated. See [tax rules](tax-rules.md#rfc-deposit-interest).
 
 If an entry, edit, or delete would leave a sale larger than the recorded holdings on that date, the app shows the shortfall and asks for confirmation. You can store it anyway and import the missing purchase later. Each open form uses an idempotency key, so retrying a save after a lost connection is safe.
 

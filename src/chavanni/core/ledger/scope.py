@@ -14,6 +14,7 @@ What needs prices or instrument rows:
 - **Reconcile:** instruments referenced by statement snapshots (they may have no live event yet;
   their latest price values a units mismatch, issue #17).
 - **Benchmark / TWR comparison:** every benchmark instrument (`kind='benchmark'`).
+- **Foreign-currency deposits:** the exchange rate (`kind='fx_rate'`) of each deposit's currency.
 - **Look-through:** metadata (sector/market cap) of an instrument whose ISIN appears in the
   portfolio disclosure of a held mutual fund. Its prices are not needed, only its instrument row.
 """
@@ -23,6 +24,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
+from chavanni.core.fx import FX_RATE_KIND
 from chavanni.core.ledger.isin_history import link_resolution
 
 
@@ -30,7 +32,7 @@ from chavanni.core.ledger.isin_history import link_resolution
 class MatteringInstruments:
     """Instrument ids that matter, split by whether a calculation reads their daily prices."""
 
-    # Store/load prices for these: event instruments (held, sold out, bought again) and benchmarks.
+    # Store/load prices for these: event instruments (held, sold out, bought again), benchmarks, used FX rates.
     priced: frozenset[int]
     # Load the instrument row too (look-through metadata, reconcile snapshots) but not prices.
     metadata_only: frozenset[int]
@@ -64,7 +66,15 @@ def instruments_that_matter(conn: sqlite3.Connection) -> MatteringInstruments:
     }
     priced.update(
         int(r[0])
-        for r in conn.execute("SELECT id FROM instruments WHERE kind = 'benchmark'")
+        for r in conn.execute(
+            """
+            SELECT id FROM instruments
+            WHERE kind = 'benchmark' OR (kind = ? AND ticker IN (
+                SELECT currency || 'INR' FROM instruments WHERE kind = 'fixed_deposit'
+            ))
+            """,
+            (FX_RATE_KIND,),
+        )
     )
     # A merger or demerger names its resulting company; it must be loaded even before any row
     # of that company exists. A source instrument of such an action is loaded with its result.

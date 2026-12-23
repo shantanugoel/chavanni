@@ -16,6 +16,7 @@ from decimal import Decimal, DecimalException, localcontext
 from typing import Any
 
 from chavanni.core.account_labels import account_label
+from chavanni.core.fx import BASE_CURRENCY, FOREIGN_CURRENCIES, TT_BUY_RATE_KEY, normalize_currency
 from chavanni.core.ingest.accounts import (
     PAN_RE,
     account_key,
@@ -35,6 +36,7 @@ from chavanni.core.ingest.models import (
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND, validate_fixed_deposit_event
 from chavanni.core.ledger.fixed_deposits import (
     deposit_dedup_key,
+    deposit_identity,
     fd_event_basis,
     fixed_deposit_terms,
     summary_terms,
@@ -45,6 +47,7 @@ from chavanni.core.ledger.mutations import (
     custom_valuation_price,
     parse_event_date,
     parse_event_decimal,
+    parse_tt_buy_rate,
     validate_custom_amount_present,
     validate_custom_event,
     validate_epf_amounts,
@@ -109,8 +112,8 @@ FD_SUMMARY_FIELD_SPECS = (
     FieldSpec("annual_rate_pct", "decimal_string", "Annual FD rate as a percentage. FD VALUATION only."),
     FieldSpec("opening_date", "date", "Date the FD was opened. FD VALUATION only."),
     FieldSpec("maturity_date", "date", "Date the FD matures. FD VALUATION only."),
-    FieldSpec("principal", "decimal_string", "Bank-reported FD principal in INR. FD VALUATION only."),
-    FieldSpec("projected_maturity_value", "decimal_string", "Projected FD maturity value in INR. FD VALUATION only."),
+    FieldSpec("principal", "decimal_string", "Bank-reported FD principal in the deposit currency. FD VALUATION only."),
+    FieldSpec("projected_maturity_value", "decimal_string", "Projected FD maturity value in the deposit currency. FD VALUATION only."),
 )
 
 EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
@@ -125,11 +128,13 @@ EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("name", "string", "Human-readable instrument or deposit name.", max_length=MAX_FIELD_CHARS),
     FieldSpec("fd_reference", "string", "Fixed deposit receipt/account reference (kind='fixed_deposit' only).", max_length=MAX_FIELD_CHARS),
     *FD_SUMMARY_FIELD_SPECS,
+    FieldSpec("currency", "string", f"Deposit currency; blank means INR. Only a fixed deposit may use another: {', '.join(FOREIGN_CURRENCIES)}.", max_length=8),
+    FieldSpec("tt_buy_rate", "decimal_string", "Bank's TT buying rate (INR per unit) for a foreign-currency FD INTEREST row; used for tax only."),
     FieldSpec("event_type", "string", "Ledger event type (corporate actions belong in propose_corporate_action).", enum=tuple(sorted(ALLOWED_EVENT_TYPES))),
     FieldSpec("trade_date", "date", "Transaction date in YYYY-MM-DD format.", required=True),
     FieldSpec("quantity", "decimal_string", "Units/shares quantity as a decimal string (e.g. '10', '12.3456')."),
     FieldSpec("price", "decimal_string", "Per-unit price or NAV as a decimal string."),
-    FieldSpec("amount", "decimal_string", "Total transaction amount in INR as a decimal string."),
+    FieldSpec("amount", "decimal_string", "Total transaction amount as a decimal string, in INR unless the row's currency says otherwise."),
     FieldSpec("fees", "decimal_string", "Brokerage/charges/taxes as a decimal string."),
     FieldSpec("employee_amount", "decimal_string", "Employee contribution share for EPF or NPS as a decimal string."),
     FieldSpec("employer_amount", "decimal_string", "Employer contribution share for EPF or NPS as a decimal string."),
@@ -161,6 +166,7 @@ SNAPSHOT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("exchange", "string", "Exchange code such as NSE or BSE.", max_length=32),
     FieldSpec("name", "string", "Human-readable instrument or deposit name.", max_length=MAX_FIELD_CHARS),
     FieldSpec("fd_reference", "string", "Fixed deposit receipt/account reference.", max_length=MAX_FIELD_CHARS),
+    FieldSpec("currency", "string", "Deposit currency; blank means INR. Only a fixed deposit may use another.", max_length=8),
     FieldSpec("pran", "string", "12-digit NPS PRAN.", max_length=MAX_FIELD_CHARS),
     FieldSpec("nps_tier", "string", "NPS tier ('I' or 'II').", enum=("I", "II")),
     FieldSpec("tier", "string", "Alias for nps_tier ('I' or 'II').", enum=("I", "II")),
@@ -432,6 +438,7 @@ def build_parsed_statement(
     nps_transfers: list[tuple[int, int, str | None]] = []
     fd_summary_dates: set[tuple[str, str, date]] = set()
     fd_references_by_mode: dict[tuple[str, str, bool], set[str]] = defaultdict(set)
+    fd_currencies: dict[tuple[str, str, str], str] = {}
 
     def _resolve_row_identity(
         row: Mapping[str, str],
@@ -569,6 +576,12 @@ def build_parsed_statement(
                 detected_pan=pan,
             )
 
+        try:
+            currency = normalize_currency(row.get("currency"))
+        except ValueError as exc:
+            raise err_fn(idx, "currency", str(exc)) from exc
+        if currency != BASE_CURRENCY and inst_kind != FIXED_DEPOSIT_KIND:
+            raise err_fn(idx, "currency", "Only a fixed deposit can use a currency other than INR.")
         fd_basis: str | None = None
         fd_terms: dict[str, str] = {}
         if row.get("fd_reference") and inst_kind != FIXED_DEPOSIT_KIND:
@@ -578,7 +591,15 @@ def build_parsed_statement(
                 fd_terms = fixed_deposit_terms(row.get("fd_reference"))
             except ValueError as exc:
                 raise err_fn(idx, "fd_reference", str(exc)) from exc
-            fd_basis = deposit_dedup_key(name, fd_terms["reference"])
+            identity = (acc_key, *deposit_identity(name, fd_terms["reference"]))
+            if fd_currencies.setdefault(identity, currency) != currency:
+                raise err_fn(
+                    idx,
+                    "currency",
+                    f"One fixed deposit cannot mix {fd_currencies[identity]} and {currency} (blank means INR). "
+                    "Give a different deposit its own name or FD reference.",
+                )
+            fd_basis = deposit_dedup_key(name, fd_terms["reference"], currency)
             if fd_summary:
                 fd_terms["tracking"] = "summary"
 
@@ -616,6 +637,7 @@ def build_parsed_statement(
                 amc=nps_details.get("pension_fund_manager") if nps_details else None,
                 category="NPS" if inst_kind == "nps" else None,
                 sub_category=f"Tier {nps_details['tier']}" if nps_details else None,
+                currency=currency,
                 metadata={"fixed_deposit": fd_terms} if fd_basis is not None else dict(nps_details),
                 fd_account_key=acc_key if fd_basis is not None else None,
             )
@@ -875,6 +897,13 @@ def build_parsed_statement(
                     raise ValueError("Include only one snapshot for this FD on each as-of date.")
                 fd_summary_dates.add(key)
                 detail["fd_summary_terms"] = summary_terms(row, as_of=t_date)
+            if row.get("tt_buy_rate"):
+                if ev_type != "INTEREST" or instruments[inst_key].currency == BASE_CURRENCY:
+                    raise _ev_err(
+                        idx, "tt_buy_rate",
+                        "A bank rate applies only to interest on a foreign-currency fixed deposit.",
+                    )
+                detail[TT_BUY_RATE_KEY] = parse_tt_buy_rate(row["tt_buy_rate"])
         except ValueError as exc:
             raise _ev_err(idx, None, str(exc)) from exc
 
@@ -898,6 +927,7 @@ def build_parsed_statement(
                 price=price,
                 amount=amount,
                 fees=fees,
+                currency=instruments[inst_key].currency,
                 dedup_key=dkey,
                 occurrence_index=occ,
                 detail=detail,

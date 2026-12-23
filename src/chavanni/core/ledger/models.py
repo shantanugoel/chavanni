@@ -779,6 +779,15 @@ class CashBalanceState:
     valuation_date: date | None = None
     valuation_note: str | None = None
     fd_summary_terms: dict[str, str] = field(default_factory=dict)
+    # The amounts above are in `currency`. For a foreign-currency deposit these follow them in
+    # rupees, each row at its own date's rate; a row with no rate makes its figure unknown.
+    currency: str = "INR"
+    invested_inr: Decimal = ZERO
+    invested_inr_known: bool = True
+    interest_inr: Decimal = ZERO  # still-held interest
+    interest_inr_known: bool = True
+    contributions_inr: Decimal = ZERO
+    withdrawals_inr: Decimal = ZERO
     # Returns (XIRR/TWR) are unknown when a stated balance left money unplaced.
     returns_unknown: bool = False
     # A stated balance differed from the rows at its date.
@@ -803,6 +812,15 @@ class CashBalanceState:
         if self.invested_known:
             return self.invested
         return max(ZERO, self.total_contributions - self.total_withdrawals)
+
+    @property
+    def net_invested_inr(self) -> Decimal:
+        """`net_invested` for a foreign deposit; an unknown rupee cost counts as nothing."""
+        if not self.invested_inr_known:
+            return ZERO
+        if self.invested_known:
+            return self.invested_inr
+        return max(ZERO, self.contributions_inr - self.withdrawals_inr)
 
     @property
     def row_balance(self) -> Decimal:
@@ -1038,6 +1056,15 @@ class HoldingSummary:
     # A held lot whose cost may depend on an unknown broker demat link (issue #154).
     demat_link_note: str | None = None
     demat_link_account_id: int | None = None
+    # Foreign-currency deposits only. The money figures above are in rupees at `fx_rate`;
+    # the gain splits into interest (at each credit's rate) and movement of the currency.
+    native_currency: str | None = None
+    native_balance: Decimal | None = None
+    fx_rate: Decimal | None = None
+    fx_rate_date: date | None = None
+    fx_rate_source: str | None = None
+    fx_interest_gain: Decimal | None = None
+    fx_currency_gain: Decimal | None = None
 
     @property
     def xirr_note(self) -> str | None:

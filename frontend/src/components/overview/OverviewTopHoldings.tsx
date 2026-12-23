@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import type { components } from "../../api/schema";
 import { LedgerChart } from "../../charts/LedgerChart";
+import { FxValueNote } from "../holdings/FxValueNote";
 import { Money } from "../money/Money";
 import type { OverviewNavigate } from "../../lib/overview";
 import { fmtCompactInr } from "../../lib/overview";
@@ -92,6 +93,7 @@ export const OverviewTopHoldings: React.FC<{
                           <td className="num">{h.weight_pct}%</td>
                           <td className="num">
                             <Money value={h.market_value} privacy={privacy} />
+                            <FxValueNote holding={h} privacy={privacy} nowrap />
                           </td>
                           <td className="num">
                             {h.unrealized_gain_pct !== null ? `${h.unrealized_gain_pct}%` : "—"}
@@ -133,6 +135,7 @@ export const OverviewTopHoldings: React.FC<{
                             {h.pending_bonus_note}
                           </div>
                         )}
+                        <FxValueNote holding={h} privacy={privacy} />
                         <div className="flex items-center gap-2">
                           <div className="flex-1 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
                             <div

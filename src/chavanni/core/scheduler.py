@@ -59,6 +59,14 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
         default_cron="45 23 * * 1-5",
     ),
     ScheduledJobSpec(
+        job_name="sync-fx",
+        slug="sync_fx",
+        label="Exchange Rates",
+        description="Daily INR rates, fetched only while you have a foreign-currency deposit",
+        default_enabled="true",
+        default_cron="30 21 * * 1-5",
+    ),
+    ScheduledJobSpec(
         job_name="sync-mf-portfolios",
         slug="sync_mf_portfolios",
         label="MF Monthly Holdings",

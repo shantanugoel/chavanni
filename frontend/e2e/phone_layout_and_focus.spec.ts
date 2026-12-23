@@ -1,7 +1,9 @@
+import path from "node:path";
 import type { Page } from "@playwright/test";
 import {
   disposeServer,
   expect,
+  REPO_ROOT,
   signInWithCreateSession,
   startServer,
   test,
@@ -67,6 +69,60 @@ test("adds a fixed deposit from Holdings using a recorded principal amount", asy
   await expect(panel).toHaveCount(0);
   const holding = page.getByRole("row", { name: /Example Bank FD Browser Test/ });
   await expect(holding).toContainText("₹75,000");
+});
+
+test("adds a USD RFC deposit and shows its rate at desktop and phone widths", async ({ page }) => {
+  server.runPython([
+    path.join(REPO_ROOT, "frontend", "e2e", "seed_prices.py"),
+    path.join(server.temp.env.CHAVANNI_DATA_DIR ?? "", "chavanni.db"),
+    "fx:USD@2026-04-10=85.00",
+    "fx:USD=92.80",
+  ]);
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await openApp(page, "/holdings");
+  const name = "Example USD RFC Browser Test";
+  await page.getByRole("button", { name: "Add transaction / asset" }).click();
+  const panel = page.getByRole("complementary", { name: "Add manual transaction or asset" });
+  await panel.getByLabel("Asset kind").selectOption("fixed_deposit");
+  await panel.getByLabel("Currency").selectOption("USD");
+  await panel.getByLabel("Instrument name").fill(name);
+  await panel.getByLabel("Account name (optional)").fill("Example RFC Bank");
+  await panel.getByLabel("Trade date").fill("2026-04-10");
+  await panel.getByLabel("Principal deposited (USD)").fill("10000");
+  await panel.getByRole("button", { name: "Save transaction" }).click();
+  await expect(panel).toHaveCount(0);
+
+  const row = page.getByRole("row", { name: new RegExp(name) });
+  await expect(row).toContainText("RFC deposit · USD");
+  await expect(row).toContainText("₹9,28,000");
+  await expect(row).toContainText("$10,000.00 × ₹92.80");
+  await expect(row).toContainText("ECB");
+  await row.click();
+  const fd = page.getByRole("region", { name: /Fixed deposit details.*Example RFC Bank/ });
+  await expect(fd).toContainText("$10,000.00");
+  await expect(fd).toContainText("1 USD = ₹92.80");
+  await expect(fd).toContainText("Currency movement");
+  await page.keyboard.press("Escape");
+
+  await page.setViewportSize({ width: 360, height: 800 });
+  const card = page.getByTestId("holdings-cards").getByRole("article").filter({ hasText: name });
+  await expect(card).toContainText("$10,000.00 × ₹92.80");
+  const overflow = () =>
+    page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(await overflow()).toBeLessThanOrEqual(0);
+  await card.getByRole("button", { name: `View details for ${name}` }).click();
+  await expect(fd).toContainText("1 USD = ₹92.80");
+  expect(await overflow()).toBeLessThanOrEqual(0);
+
+  // The Summary's top holdings list only the largest, so narrow it to fixed assets first.
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await openApp(page, "/");
+  await page.getByRole("button", { name: "Fixed/Gold" }).click();
+  const top = page.getByRole("button", { name: new RegExp(name) }).filter({ hasText: "ECB" });
+  await expect(top).toContainText("$10,000.00 × ₹92.80");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(top).toBeVisible();
+  expect(await overflow()).toBeLessThanOrEqual(0);
 });
 
 test("NPS charge form asks which account when two hold the scheme", async ({ page }) => {

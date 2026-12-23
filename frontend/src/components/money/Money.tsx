@@ -1,4 +1,5 @@
 import React from "react";
+import { currencyInfo, formatForeignNumber } from "../../lib/fx";
 
 export function formatIndianNumber(
   num: number,
@@ -32,7 +33,8 @@ export interface MoneyProps {
   pct?: string | number | null;
   /** Let the percentage move to its own line when the amount is too wide for one line. */
   wrapPct?: boolean;
-  currency?: "INR" | "USD";
+  /** ISO code. Foreign amounts use the currency's own decimals and international grouping. */
+  currency?: string;
   neutralZero?: boolean;
   className?: string;
 }
@@ -66,7 +68,8 @@ export const Money: React.FC<MoneyProps> = ({
     return <span className={`text-[var(--cv-ink-muted)] whitespace-nowrap ${className}`}>—</span>;
   }
 
-  const symbol = currency === "USD" ? "$" : "₹";
+  const info = currencyInfo(currency);
+  const symbol = info.prefix;
   const isPos = num > 0.0001;
   const isNeg = num < -0.0001;
   const isZero = !isPos && !isNeg;
@@ -108,13 +111,16 @@ export const Money: React.FC<MoneyProps> = ({
         className={`${privacyClass} ${lineClass} ${toneClass} ${className}`}
         aria-label="amount hidden"
       >
-        {join(`${arrow}${symbol} •••••`)}
+        {join(`${arrow}${symbol.trim()} •••••`)}
       </span>
     );
   }
 
   const signPrefix = signed ? (isPos ? "+" : isNeg ? "−" : "") : isNeg ? "−" : "";
-  const formatted = formatIndianNumber(num, { decimals, compact });
+  const formatted =
+    info.code === "INR"
+      ? formatIndianNumber(num, { decimals, compact })
+      : formatForeignNumber(num, info.code, { compact });
 
   return (
     <span className={`${lineClass} ${toneClass} ${className}`}>

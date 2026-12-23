@@ -58,6 +58,8 @@ Your ledger, statements, and PANs stay local. Chavanni downloads public market d
 | GitHub Releases (`api.github.com`) | Desktop app update check (once every 24 hours, or when clicking **Check for updates**); disabled in sample mode or via `CHAVANNI_NO_UPDATE_CHECK=1` | `GET /repos/shantanugoel/chavanni/releases/latest` | No |
 | mfapi.in | `sync-benchmark` | Fixed Nifty 50 proxy scheme `120716` | No |
 | Yahoo Finance | `sync-benchmark` fallback; per-holding history if enabled | `^NSEI`, or held tickers | Only with per-holding lookups |
+| Frankfurter (`api.frankfurter.dev`) | Only while you have a foreign-currency fixed deposit: `sync-fx`/`sync-all`, and immediate refresh after adding one with no stored rate | INR rates for the same fixed list of 14 currencies, whichever you hold | Only that you hold some foreign-currency deposit, not which currency or how much |
+| Yahoo Finance | `sync-fx` fallback when Frankfurter fails or is more than 5 days old | Every currency pair of the affected group (for example `USDINR=X`) | Only that you hold some foreign-currency deposit, not which currency or how much |
 | **mfapi.in** | `sync-historical-nav` (also `sync-all` and post-import refresh) | **AMFI scheme code of each held fund/ETF** | **Yes**, unless per-holding lookups are off |
 | **Yahoo Finance** | `sync-historical-equity` (also `sync-all` and post-import refresh) | **Ticker of each held stock/ETF/SGB** | **Yes**, unless per-holding lookups are off |
 
@@ -79,7 +81,7 @@ Job times and enablement live in **Settings → Sync & Backups** as IST cron exp
 - **Missed runs catch up once.** On startup each enabled job whose scheduled time passed since its last success runs once, one after another. Changing a time to one already passed today does not trigger immediately. A queued or running job is not duplicated.
 - **NSE gaps are filled.** `sync-bhavcopy` fetches the latest bhavcopy, then missing weekdays in the last 14 days (never before your first trade) for held stocks, ETFs, and SGBs. Market holidays are recorded as no-data; temporary errors retry next run.
 - **Staleness uses the data date**, not run time: chips read `Prices as of 16 Dec · Last checked 23:30` (IST). A run that returns only old prices is shown as old.
-- **Only holdings and benchmarks keep daily prices.** Prices are stored for instruments with ledger events (including sold-out and rebought holdings), benchmarks, and calculation inputs. After a web import, manual add, edit, or undo leaves a holding unpriced, one background refresh fetches current price and history; network failure does not fail the action. `chavanni import --commit` runs the refresh in the foreground and reports failures without changing the exit code.
+- **Only holdings and benchmarks keep daily prices.** Prices are stored for instruments with ledger events (including sold-out and rebought holdings), benchmarks, and calculation inputs. Exchange rates for foreign-currency deposits come from `sync-fx` (ECB reference rates, and Frankfurter's central-bank blend for Gulf currencies). After a web import, manual add, edit, or undo leaves a holding unpriced, one background refresh fetches current price and history; network failure does not fail the action. `chavanni import --commit` runs the refresh in the foreground and reports failures without changing the exit code.
 - **NPS NAV feed** is off by default; see [NPS](nps.md).
 
 ## Backups and restore

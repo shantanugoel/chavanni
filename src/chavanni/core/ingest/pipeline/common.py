@@ -182,6 +182,7 @@ def _find_existing_instrument(
     if inst.kind == "fixed_deposit":
         from chavanni.core.ledger.fixed_deposits import (
             deposit_terms,
+            ensure_deposit_currency,
             ensure_deposit_tracking,
             find_deposit,
         )
@@ -196,9 +197,11 @@ def _find_existing_instrument(
                 ).fetchone()
                 if instrument is not None:
                     ensure_deposit_tracking(instrument, summary=summary)
+                    ensure_deposit_currency(instrument, inst.currency)
                 return instrument
             return find_deposit(
                 conn, fd_account_id, inst.name, terms.get("reference", ""), summary=summary,
+                currency=inst.currency,
             )
         except ValueError as exc:
             raise IngestionError(str(exc)) from exc

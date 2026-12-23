@@ -2,17 +2,23 @@ import React, { useState } from "react";
 import type { components } from "../../api/schema";
 import { apiJson } from "../../lib/api";
 import { Money } from "../money/Money";
+import { formatFxRate, formatRateDate, isForeignCurrency } from "../../lib/fx";
 
 type Deposit = components["schemas"]["FixedDepositDto"];
+type Holding = components["schemas"]["HoldingDto"];
 type Change = components["schemas"]["FixedDepositChangeResponse"];
 
 const input = "mt-1 w-full rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] px-2 py-1.5";
 const button = "rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] px-2.5 py-1.5 font-semibold";
 
 export function FixedDepositDetails({
-  deposit, instrumentId, privacy, canAdd, onAdd, onChanged,
+  deposit, holding, sharedSplit = false, instrumentId, privacy, canAdd, onAdd, onChanged,
 }: {
   deposit: Deposit;
+  /** The holding this deposit belongs to: the latest rate and the INR gain split. */
+  holding?: Holding;
+  /** The holding's gain split covers several deposit accounts. */
+  sharedSplit?: boolean;
   instrumentId: number;
   privacy: boolean;
   canAdd: boolean;
@@ -27,6 +33,7 @@ export function FixedDepositDetails({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const summary = deposit.tracking === "summary";
+  const foreign = isForeignCurrency(deposit.currency);
 
   function startEditing() {
     setEditing(true);
@@ -91,7 +98,7 @@ export function FixedDepositDetails({
         ]).map(([label, value]) => (
           <div key={label}>
             <dt className="text-[var(--cv-ink-muted)]">{label}</dt>
-            <dd><Money value={value} privacy={privacy} decimals={2} /></dd>
+            <dd><Money value={value} currency={deposit.currency} privacy={privacy} decimals={2} /></dd>
           </div>
         ))}
         <div><dt className="text-[var(--cv-ink-muted)]">Annual interest rate</dt>
@@ -101,6 +108,48 @@ export function FixedDepositDetails({
         <div><dt className="text-[var(--cv-ink-muted)]">Maturity date</dt>
           <dd>{deposit.maturity_date ?? "—"}</dd></div>
       </dl>
+
+      {foreign && (
+        <dl className="grid grid-cols-2 gap-x-2 gap-y-2 border-t border-[var(--cv-rule)] pt-2">
+          <div>
+            <dt className="text-[var(--cv-ink-muted)]">Value in INR</dt>
+            <dd><Money value={deposit.balance_inr} privacy={privacy} decimals={2} /></dd>
+          </div>
+          <div>
+            <dt className="text-[var(--cv-ink-muted)]">Latest exchange rate</dt>
+            <dd>
+              {holding?.fx_rate ? (
+                <>
+                  1 {deposit.currency} = {formatFxRate(holding.fx_rate)}
+                  <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                    {[holding.fx_rate_source, holding.fx_rate_date && formatRateDate(holding.fx_rate_date)]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </span>
+                </>
+              ) : (
+                `No ${deposit.currency} rate yet`
+              )}
+            </dd>
+          </div>
+          {holding && (holding.fx_interest_gain != null || holding.fx_currency_gain != null) && (
+            <>
+              <div>
+                <dt className="text-[var(--cv-ink-muted)]">
+                  Interest{sharedSplit && " (all accounts)"}
+                </dt>
+                <dd><Money value={holding.fx_interest_gain} privacy={privacy} decimals={2} signed showArrow /></dd>
+              </div>
+              <div>
+                <dt className="text-[var(--cv-ink-muted)]">
+                  Currency movement{sharedSplit && " (all accounts)"}
+                </dt>
+                <dd><Money value={holding.fx_currency_gain} privacy={privacy} decimals={2} signed showArrow /></dd>
+              </div>
+            </>
+          )}
+        </dl>
+      )}
 
       {!editing && !summary && (
         <div className="flex flex-wrap gap-2">

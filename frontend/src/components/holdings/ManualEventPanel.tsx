@@ -9,6 +9,7 @@ import { RightPanel } from "../shell/RightPanel";
 import { chosenAccountId, eventTypeForKind } from "../../lib/manualAccounts";
 import {
   catalogSearchPlaceholder,
+  fixedDepositCurrencyFields,
   manualFieldPlan,
   showsInstrumentIdentifiers,
   submittedPrice,
@@ -27,7 +28,7 @@ export interface ManualPrefill {
   isin: string;
   ticker: string;
   price: string;
-  fixedDeposit?: { instrumentId: number; accountId: number; pan: string };
+  fixedDeposit?: { instrumentId: number; accountId: number; pan: string; currency?: string };
 }
 
 export interface ManualEntryResult {
@@ -96,6 +97,8 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     fd_reference: "",
     fd_rate_pct: "",
     fd_maturity_date: "",
+    fd_currency: "INR",
+    tt_buy_rate: "",
   });
 
   useEffect(() => {
@@ -125,6 +128,8 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           fd_reference: "",
           fd_rate_pct: "",
           fd_maturity_date: "",
+          fd_currency: prefill.fixedDeposit?.currency ?? "INR",
+          tt_buy_rate: "",
           ...(prefill.fixedDeposit ? {
             account_id: String(prefill.fixedDeposit.accountId),
             pan: prefill.fixedDeposit.pan,
@@ -245,6 +250,10 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         if (mForm.fd_maturity_date.trim()) payload.fd_maturity_date = mForm.fd_maturity_date;
       }
     }
+    Object.assign(
+      payload,
+      fixedDepositCurrencyFields(mForm.kind, mForm.event_type, mForm.fd_currency, mForm.tt_buy_rate)
+    );
     if (accountId) payload.account_id = accountId;
     else if (mForm.account_external_id.trim()) {
       payload.account_external_id = mForm.account_external_id;
@@ -286,6 +295,8 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         fd_reference: "",
         fd_rate_pct: "",
         fd_maturity_date: "",
+        fd_currency: "INR",
+        tt_buy_rate: "",
         taxable_corpus:
           nextKind === "epf" && nextEvent === "OPENING_LOT" ? prev.taxable_corpus : "",
       };
@@ -317,6 +328,8 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         fd_reference: "",
         fd_rate_pct: "",
         fd_maturity_date: "",
+        fd_currency: "INR",
+        tt_buy_rate: "",
       }));
       onClose();
     } catch (err) {

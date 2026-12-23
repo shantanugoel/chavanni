@@ -25,6 +25,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     statement_balance_adds_nothing,
 )
+from chavanni.core.ledger.fx_rates import event_inr, foreign_currency
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -661,6 +662,13 @@ def _scope_return_reasons(
             base[inst_id].add(
                 PROVIDENT_INVESTED_UNKNOWN if inst.kind in ("epf", "ppf") else COST_UNKNOWN
             )
+        # A flow with no exchange rate has no rupee amount, so no return can be worked out.
+        if foreign_currency(inst) and any(
+            ev.account_id == acc_id and ev.trade_date <= cutoff and ev.event_type != "VALUATION"
+            and event_inr(ledger, ev) is None
+            for ev in _events_for_instrument(ledger, inst_id)
+        ):
+            base[inst_id].add(COST_UNKNOWN)
         if inst.kind == "fixed_deposit" and state.balance > ZERO:
             from chavanni.core.ledger.fixed_deposits import fd_balance_estimate_reason
 
@@ -1036,14 +1044,18 @@ def portfolio_cashflows(
         # Dividend reinvestments and mergers are internal, not external cashflows
         if ev.event_type in INFLOW_TYPES:
             # Money went in on the purchase date, which a user may have entered for an opening balance.
-            gross = ev.amount + ev.fees
+            gross = event_inr(ledger, ev, ev.amount + ev.fees)
+            if gross is None:
+                continue  # no exchange rate: the instrument is left out of returns
             outside = (
                 gift_cashflow_outside(gross, ev, inside) if inside > ZERO else gross
             )
             if outside > ZERO:
                 cfs.append((acquisition_date(ev), -outside))
         elif ev.event_type in OUTFLOW_TYPES:
-            gross = max(ZERO, ev.amount - ev.fees)
+            gross = event_inr(ledger, ev, max(ZERO, ev.amount - ev.fees))
+            if gross is None:
+                continue
             outside = (
                 gift_cashflow_outside(gross, ev, inside) if inside > ZERO else gross
             )
@@ -1107,7 +1119,8 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
             return abs(ev.quantity) * pt.price
         if no_money_arrival:
             return ZERO
-    return ev.amount + ev.fees
+    # No exchange rate: the instrument is left out of TWR, so this is never counted.
+    return event_inr(ledger, ev, ev.amount + ev.fees) or ZERO
 
 
 def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) -> Decimal:
@@ -1349,7 +1362,7 @@ def twr_and_series(
                 inside_fallback[key_day] += inside_part
             flows_by_date[ev.trade_date] += outside
         elif ev.event_type in OUTFLOW_TYPES:
-            base_value = max(ZERO, ev.amount - ev.fees)
+            base_value = event_inr(ledger, ev, max(ZERO, ev.amount - ev.fees)) or ZERO
             outside = (
                 gift_cashflow_outside(base_value, ev, inside) if inside > ZERO else base_value
             )

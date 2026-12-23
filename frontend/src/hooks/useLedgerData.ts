@@ -1102,15 +1102,16 @@ export function useLedgerData({
     setSyncing(true);
     setBannerError(null);
     try {
-      const res = await apiJson<{ summary?: { sync_benchmark?: { error?: string } } }>(
-        "/api/jobs/sync-all/run",
-        { method: "POST" }
-      );
+      const res = await apiJson<{
+        summary?: { sync_benchmark?: { error?: string }; sync_fx?: { error?: string } };
+      }>("/api/jobs/sync-all/run", { method: "POST" });
       await refreshData();
-      if (res?.summary?.sync_benchmark?.error) {
-        setBannerError(
-          `AMFI & NSE synced, but Nifty 50 benchmark failed: ${res.summary.sync_benchmark.error}`
-        );
+      const failed = [
+        ["Nifty 50 benchmark", res?.summary?.sync_benchmark?.error],
+        ["exchange rates", res?.summary?.sync_fx?.error],
+      ].flatMap(([feed, error]) => (error ? [`${feed} failed: ${error}`] : []));
+      if (failed.length > 0) {
+        setBannerError(`AMFI & NSE synced, but ${failed.join("; ")}`);
       }
     } catch (e) {
       setBannerError(e instanceof Error ? e.message : "Sync failed");

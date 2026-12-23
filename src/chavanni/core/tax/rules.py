@@ -465,6 +465,15 @@ _RULES: tuple[TaxRule, ...] = (
         (),
     ),
     TaxRule(
+        "rfc_interest_taxable_ror", None, None, date(2017, 4, 1), None, "slab rate",
+        "unverified", "rfc-deposit-interest",
+        "Interest on a foreign-currency (RFC) fixed deposit is treated as taxable at slab rates, assuming the account holder is resident and ordinarily resident (ROR), so it is marked not verified.",
+        (
+            "The PAN holder is resident and ordinarily resident (ROR). The 1961 Act's s.10(15)(iv)(fa) exempts this interest only for non-residents and residents not ordinarily resident (RNOR); the 2025 Act counterpart is in Schedule IV and was not verified.",
+            "Converted at the credit date's market reference rate, or at the bank's telegraphic transfer (TT) buying rate if you entered it. The law prescribes SBI's TT buying rate on a specified date (Rule 115, Rule 206 of the 2026 Rules); which date applies was not verified.",
+        ),
+    ),
+    TaxRule(
         "loss_set_off_order", "70, 71(3), 74", "108, 109(2), 111", date(2017, 4, 1), None, "losses before the exemption; lowest-taxed gains first",
         "unverified", "loss-set-off",
         "Losses are netted within the same term and rate first, then set against the lowest-taxed eligible gains first, as an assumption because the Act does not prescribe an order.",

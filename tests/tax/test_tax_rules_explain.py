@@ -272,6 +272,7 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "unverified",
             "work this out by hand",
         ),
+        "rfc_interest_taxable_ror": ("unverified", "the ROR assumption and the conversion date"),
     }
     assert set(expected) == set(TAX_RULES), (
         sorted(set(TAX_RULES) - set(expected)),

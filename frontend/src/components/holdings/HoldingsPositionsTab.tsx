@@ -2,6 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { EmptyState } from "../common/EmptyState";
 import { InfoTip } from "../common/InfoTip";
 import { LedgerTable } from "../common/LedgerTable";
+import { depositKindLabel, FxValueNote } from "./FxValueNote";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import React, { useMemo } from "react";
@@ -108,7 +109,7 @@ export const HoldingsPositionsTab: React.FC<{
                 <QualityBadge quality={h.quality} subject={h.name} compact />
               </div>
               <div className="text-[11px] text-[var(--cv-ink-muted)] font-mono-code">
-                {h.isin || h.ticker || (h.kind === "fixed_deposit" ? ["Fixed Deposit", !privacy && h.fd_reference_masked].filter(Boolean).join(" · ") : h.kind.toUpperCase())}
+                {h.isin || h.ticker || (h.kind === "fixed_deposit" ? [depositKindLabel(h), !privacy && h.fd_reference_masked].filter(Boolean).join(" · ") : h.kind.toUpperCase())}
                 {h.sub_category ? ` · ${h.sub_category}` : ""}
               </div>
               {h.pending_bonus_note && (
@@ -130,7 +131,7 @@ export const HoldingsPositionsTab: React.FC<{
         cell: ({ row }) => {
           if (totalValue === null || totalValue <= 0 || row.original.market_value === null) {
             return (
-              <span className="text-[var(--cv-ink-muted)]" title={row.original.market_value === null ? "Needs a price: share unavailable" : "The total value is ₹0"}>
+              <span className="text-[var(--cv-ink-muted)]" title={row.original.market_value === null ? (row.original.native_currency ? "Needs an exchange rate: share unavailable" : "Needs a price: share unavailable") : "The total value is ₹0"}>
                 —
               </span>
             );
@@ -217,8 +218,11 @@ export const HoldingsPositionsTab: React.FC<{
         accessorFn: (r) => (r.market_value !== null ? Number(r.market_value) : -1),
         header: "Market value",
         cell: ({ row }) => (
-          <span className="font-semibold">
-            <Money value={row.original.market_value} privacy={privacy} />
+          <span className="inline-flex flex-col items-end">
+            <span className="font-semibold">
+              <Money value={row.original.market_value} privacy={privacy} />
+            </span>
+            <FxValueNote holding={row.original} privacy={privacy} nowrap />
           </span>
         ),
       },
@@ -559,7 +563,7 @@ export const HoldingsPositionsTab: React.FC<{
                               {h.name}
                             </div>
                             <div className="text-[11px] text-[var(--cv-ink-muted)] font-mono-code break-all">
-                              {h.isin || h.ticker || (h.kind === "fixed_deposit" ? ["Fixed Deposit", !privacy && h.fd_reference_masked].filter(Boolean).join(" · ") : h.kind.toUpperCase())}
+                              {h.isin || h.ticker || (h.kind === "fixed_deposit" ? [depositKindLabel(h), !privacy && h.fd_reference_masked].filter(Boolean).join(" · ") : h.kind.toUpperCase())}
                               {h.sub_category ? ` · ${h.sub_category}` : ""}
                             </div>
                           </div>
@@ -601,6 +605,7 @@ export const HoldingsPositionsTab: React.FC<{
                             <div className="font-semibold text-[14px] text-[var(--cv-ink)] break-words">
                               <Money value={h.market_value} privacy={privacy} className="!whitespace-normal break-words" />
                             </div>
+                            <FxValueNote holding={h} privacy={privacy} />
                           </div>
                           <div className="min-w-0 text-right">
                             <div className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">

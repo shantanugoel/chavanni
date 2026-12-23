@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -33,6 +33,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     scheme_class_on,
 )
+from chavanni.core.ledger.fx_rates import event_inr, holding_fx_text
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -131,6 +132,7 @@ class OverviewHoldingData:
     day_change: str | None
     day_change_pct: str | None
     pending_bonus_note: str | None
+    fx: dict[str, str | None] = field(default_factory=dict)  # foreign deposits: balance and rate
 
 
 @dataclass(slots=True)
@@ -263,6 +265,7 @@ def _map_overview_holding(h: HoldingSummary, total_market_value: Decimal) -> Ove
         day_change=_s(h.day_change),
         day_change_pct=_s(h.day_change_pct, 1),
         pending_bonus_note=h.pending_bonus_note,
+        fx=holding_fx_text(h),
     )
 
 
@@ -794,6 +797,7 @@ def compute_overview(
     gift_inside = gift_match.inside_units if gift_match is not None else {}
     gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
     unclear_months: set[str] = set()
+    unrated_months: set[str] = set()
     for ev in ledger.events:
         if ev.id in internal_ids:
             continue
@@ -827,12 +831,18 @@ def compute_overview(
         if inside > ZERO and inside >= abs(ev.quantity):
             continue
         if ev.event_type in INFLOW_TYPES:
-            amount = ev.amount + ev.fees
+            amount = event_inr(ledger, ev, ev.amount + ev.fees)
+            if amount is None:
+                unrated_months.add(mk)
+                continue
             cf_map[mk]["in"] += (
                 gift_cashflow_outside(amount, ev, inside) if inside > ZERO else amount
             )
         elif ev.event_type in OUTFLOW_TYPES:
-            amount = max(ZERO, ev.amount - ev.fees)
+            amount = event_inr(ledger, ev, max(ZERO, ev.amount - ev.fees))
+            if amount is None:
+                unrated_months.add(mk)
+                continue
             cf_map[mk]["out"] += (
                 gift_cashflow_outside(amount, ev, inside) if inside > ZERO else amount
             )
@@ -846,10 +856,12 @@ def compute_overview(
             inflow=_s(cf_map[mk]["in"]) or "0.00",
             outflow=_s(cf_map[mk]["out"]) or "0.00",
             net=_s(cf_map[mk]["in"] - cf_map[mk]["out"]) or "0.00",
-            unclear=mk in unclear_months,
+            unclear=mk in unclear_months or mk in unrated_months,
             note=(
                 "Transfers between family members in this month could not be matched; their amounts are left out."
                 if mk in unclear_months
+                else "A foreign-currency amount in this month has no exchange rate, so it is left out."
+                if mk in unrated_months
                 else None
             ),
         )

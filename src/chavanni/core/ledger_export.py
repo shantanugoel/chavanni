@@ -42,6 +42,7 @@ from chavanni.core.export_format import (
     scalar_text,
     unescape_csv_cell,
 )
+from chavanni.core.fx import BASE_CURRENCY, FX_RATE_KIND, TT_BUY_RATE_KEY, normalize_currency
 from chavanni.core.ingest.models import (
     DiffEvent,
     ImportPreview,
@@ -74,7 +75,7 @@ MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 COMPATIBLE_ARCHIVE_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION})
 EXPORT_MARKER_PREFIX = "imported_ledger_export:"
 _ARCHIVE_EVENT_TYPES = ALLOWED_EVENT_TYPES | {"REVERSAL"}
-_ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
+_ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark", FX_RATE_KIND}
 
 _TABLE_ORDER: dict[str, str] = {
     "pans": "pan",
@@ -1217,6 +1218,7 @@ def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
     from chavanni.core.ledger.fixed_deposits import deposit_terms, summary_terms
     from chavanni.core.ledger.mutations import (
         custom_valuation_price,
+        parse_tt_buy_rate,
         validate_custom_amount_present,
         validate_custom_event,
     )
@@ -1269,6 +1271,13 @@ def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
         if kind == FIXED_DEPOSIT_KIND:
             try:
                 summary = deposit_terms(instrument["metadata"]).get("tracking") == "summary"
+                currency = normalize_currency(instrument.get("currency"))
+                if normalize_currency(row.get("currency")) != currency:
+                    raise ValueError(f"A fixed-deposit row must be in the deposit's currency, {currency}.")
+                if isinstance(detail_obj, dict) and TT_BUY_RATE_KEY in detail_obj:
+                    if currency == BASE_CURRENCY or event_type != "INTEREST":
+                        raise ValueError("A bank rate applies only to foreign-currency FD interest.")
+                    parse_tt_buy_rate(detail_obj[TT_BUY_RATE_KEY])
                 if summary:
                     terms = detail_obj.get("fd_summary_terms") if isinstance(detail_obj, dict) else None
                     if not isinstance(terms, dict) or not all(isinstance(v, str) for v in terms.values()):

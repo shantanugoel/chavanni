@@ -352,6 +352,20 @@ If a person (1) buys securities or units within **3 months before** the record d
 - **Unverified:** interest on an asset other than PPF, EPF or a Sovereign Gold Bond has no checked rule; treat as taxable and show "not verified".
 - App: domestic-company dividends and MF IDCW before 1 Apr 2020 are exempt under s.10(34)/(35). s.115BBDA allowance is per owner PAN/FY: first ₹10 L exempt, excess taxable at 10% and labelled "not verified"; accounts without a PAN share the allowance of the PAN that used most. Indian payer is an `INE`/`IN9` ISIN or, for funds/ETFs, `INF` ISIN or AMFI code; foreign ISIN or non-INR currency stays taxable; unknown payer is taxable "not verified". Mutual fund IDCW is not under s.115BBDA. Every income event points to rule ids and prints rule sentences in API/MCP/CSV.
 
+<a id="rfc-deposit-interest"></a>
+## Interest on a foreign-currency (RFC) fixed deposit
+
+- Treated as taxable at slab rates, **assuming the PAN holder is resident and ordinarily resident (ROR)**. Residential status is not asked for or checked.
+- 1961 s.10(15)(iv)(fa) exempts such interest only for non-residents and residents not ordinarily resident (RNOR). The 2025 Act counterpart is in Schedule IV; its entry was not checked.
+- The law converts foreign income at SBI's telegraphic transfer (TT) buying rate on a specified date (Rule 115; Rule 206 of the 2026 Rules). Which date applies to this interest was not checked.
+- Exchange gain or loss on withdrawn principal is not calculated.
+
+**Sections:** 1961 s.10(15)(iv)(fa), Rule 115; 2025 Schedule IV, Rule 206. **Checked:** not checked against official text (written 2026-12-23).
+
+**Evidence:** Unverified: the ROR assumption and the conversion date were not checked against official text.
+
+App: each INTEREST credit is converted at the bank rate the user entered on it (labelled "Bank rate"), else at the newest stored market reference rate on or before the credit date; with neither, the rupee amount is unknown. Rule `rfc_interest_taxable_ror`, status "not verified". The amount is included in other interest. A year with a withdrawal from such a deposit carries a note that the exchange gain is left to the user.
+
 <a id="dividend-periods"></a>
 ## Dividend periods in Form ITR-2 (Schedule OS item 10)
 

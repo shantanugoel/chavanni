@@ -24,6 +24,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
+from chavanni.core.feeds.fx import sync_fx_rates
 from chavanni.core.feeds.historical_equity import sync_historical_equity_prices
 from chavanni.core.feeds.historical_mf import sync_historical_mf_navs
 from chavanni.core.feeds.nps import sync_nps_nav
@@ -115,10 +116,16 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
                 OR trim(coalesce(i.ticker, '')) != ''
                 OR trim(coalesce(i.amfi_code, '')) != ''
             ))
+            OR (i.kind = 'fixed_deposit' AND i.currency != 'INR')
             {nps_clause}
         )
           AND NOT EXISTS (
               SELECT 1 FROM prices p WHERE p.instrument_id = le.instrument_id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM instruments f JOIN prices p ON p.instrument_id = f.id
+              WHERE i.kind = 'fixed_deposit' AND f.kind = 'fx_rate'
+                AND f.ticker = i.currency || 'INR'
           )
         ORDER BY le.instrument_id
         """
@@ -136,7 +143,7 @@ def _read_rows(conn: sqlite3.Connection, ids: list[int]) -> list[sqlite3.Row]:
         return []
     return conn.execute(
         f"""
-        SELECT id, kind, ticker, amfi_code, isin FROM instruments
+        SELECT id, kind, ticker, amfi_code, isin, currency FROM instruments
         WHERE id IN ({','.join('?' for _ in ids)})
         """,
         tuple(ids),
@@ -184,7 +191,10 @@ def refresh_instruments(
         for r in rows
         if feed_on and r["kind"] == "nps" and _has_text(r["ticker"])
     )
-    asked_ids = set(fund_candidates) | set(eq_candidates) | set(nps_candidates)
+    fx_candidates = sorted(
+        int(r["id"]) for r in rows if r["kind"] == "fixed_deposit" and r["currency"] != "INR"
+    )
+    asked_ids = set(fund_candidates) | set(eq_candidates) | set(nps_candidates) | set(fx_candidates)
     results: dict[str, Any] = {}
     errors: dict[str, str] = {}
     errored_ids: set[int] = set()
@@ -279,6 +289,13 @@ def refresh_instruments(
         ok_nps, _ = _run("sync_nps_nav", lambda: sync_nps_nav(conn, http=http))
         if not ok_nps:
             errored_ids.update(nps_candidates)
+
+    if fx_candidates:
+        fx_started = datetime.now(UTC).isoformat()
+        ok_fx, fx_val = _run("sync_fx", lambda: sync_fx_rates(conn, http=http))
+        _record_feed_run("sync-fx", fx_started, ok_fx, fx_val, errors.get("sync_fx"))
+        if not ok_fx:
+            errored_ids.update(fx_candidates)
 
     _record_attempted(conn, asked_ids - errored_ids)
     return {"instruments": ids, "results": results, "errors": errors}

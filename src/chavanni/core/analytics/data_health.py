@@ -37,6 +37,7 @@ from chavanni.core.backup_folders import (
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db import restore as restore_mod
+from chavanni.core.feeds.fx import has_foreign_deposit
 from chavanni.core.installation import installation_id
 from chavanni.core.jobs import latest_feed_check, latest_feed_data_date, latest_feed_run
 from chavanni.core.ledger.engine import (
@@ -110,6 +111,7 @@ FEED_LABELS: dict[str, str] = {
     "sync-bhavcopy": "NSE Bhavcopy",
     "sync-corporate-actions": "Corporate actions (NSE & BSE)",
     "sync-benchmark": "Nifty 50 TRI",
+    "sync-fx": "Exchange rates",
 }
 
 # Look-through coverage reasons shown on Data Health. `not_equity` is deliberately omitted: a
@@ -464,6 +466,8 @@ def _feed_facts(
     feeds: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
     for job_name, label in FEED_LABELS.items():
+        if job_name == "sync-fx" and not has_foreign_deposit(conn):
+            continue
         data_date = latest_feed_data_date(conn, job_name)
         age = (today - data_date).days if data_date else None
         limit = _feed_stale_limit(job_name, limits)

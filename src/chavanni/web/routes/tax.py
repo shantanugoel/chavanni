@@ -16,6 +16,7 @@ from fastapi.responses import PlainTextResponse, Response
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.clock import current_fy_label
+from chavanni.core.fx import FX_SOURCE_LABELS, format_fx_rate, format_native
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
@@ -931,7 +932,14 @@ def get_income(
                     kind=e.kind,
                     account_label=e.account_label,
                     owner_pan=e.owner_pan,
-                    amount=_s(e.amount) or "0.00",
+                    amount=(_s(e.amount) or "0.00") if e.amount_known else None,
+                    native_currency=e.native_currency,
+                    native_amount=(
+                        None if e.native_currency is None
+                        else format_native(e.native_amount, e.native_currency)
+                    ),
+                    fx_rate=None if e.fx_rate is None else format_fx_rate(e.fx_rate, e.native_currency),
+                    fx_rate_source=FX_SOURCE_LABELS.get(e.fx_rate_source or "", e.fx_rate_source),
                     taxable_amount=_s(e.taxable_amount),
                     exempt_amount=_s(e.exempt_amount),
                     tax_bucket=e.tax_bucket,
