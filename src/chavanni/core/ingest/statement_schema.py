@@ -644,7 +644,7 @@ def build_parsed_statement(
                 raise _ev_err(
                     idx,
                     fields[0],
-                    f"{', '.join(fields)} only apply to fixed-deposit VALUATION rows. "
+                    f"Use {', '.join(fields)} only on fixed-deposit VALUATION rows. "
                     "Clear these fields or upload the balance as an FD snapshot.",
                 )
 

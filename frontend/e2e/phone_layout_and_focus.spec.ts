@@ -372,6 +372,7 @@ test("adds a fixed deposit, updates its details, records interest, and imports a
   await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();
   await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Holdings" }).click();
   await expect(page.getByRole("row", { name: /Example Bank FD Rolling.*0042/ })).toContainText("₹20,410");
+  await expect(page.getByText(/Current Value includes fixed-deposit snapshot balances/)).toHaveCount(0);
 });
 
 test("imports an FD snapshot from the shared template and opens it in Fixed/Gold", async ({ page }) => {
@@ -405,6 +406,9 @@ test("imports an FD snapshot from the shared template and opens it in Fixed/Gold
 
   await page.goto(`${server.url}/#holdings`);
   await page.getByRole("banner").getByRole("button", { name: "Fixed/Gold", exact: true }).click();
+  await expect(page.getByText(/Current Value includes fixed-deposit snapshot balances/)).toContainText(
+    "Invested and Unrealized P&L exclude them"
+  );
   await page.getByRole("row", { name: /Example Statement FD/ }).click();
   const fd = page.getByRole("region", { name: /Fixed deposit details.*Example Snapshot Bank/ });
   await expect(fd).toContainText("Bank snapshot as of 2026-04-10");

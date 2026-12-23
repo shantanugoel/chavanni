@@ -9,6 +9,7 @@ import pytest
 from chavanni.core.clock import today_ist
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
+from chavanni.core.ingest.parsers.standard_statement import parse_standard_statement_dict
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.fixed_deposits import FD_STALE_INTEREST_DAYS, fd_balance_estimate_reason
@@ -34,6 +35,34 @@ def snapshot(day: date, amount: str, *terms: str) -> tuple[str, ...]:
 def get_deposit(client, instrument_id: int) -> dict:
     (deposit,) = client.get(f"/api/holdings/{instrument_id}").json()["fixed_deposits"]
     return deposit
+
+
+@pytest.mark.parametrize(("kind", "event_type"), [("fixed_deposit", "CONTRIBUTION"), ("custom", "VALUATION")])
+@pytest.mark.parametrize(
+    "field", ["annual_rate_pct", "opening_date", "maturity_date", "principal", "projected_maturity_value"],
+)
+def test_fd_summary_columns_require_a_fixed_deposit_valuation(kind, event_type, field):
+    columns = HEADER.strip().split(",")
+    data = dict.fromkeys(columns, "")
+    data.update(account="Test Bank", pan=PAN, kind=kind, name="Sample Asset",
+                event_type=event_type, trade_date="2026-04-10", amount="10000")
+    data[field] = "2026-04-10" if field.endswith("_date") else "0"
+    with pytest.raises(IngestionError, match=rf"Chavanni CSV line 2: Use {field} only on fixed-deposit VALUATION"):
+        parse_chavanni_csv(chavanni(tuple(data.values()), header=HEADER))
+
+
+def test_fd_snapshot_terms_match_across_csv_and_statement_v1():
+    day = date(2026, 4, 10)
+    row = snapshot(day, "10150.50", "7", day.isoformat(), "2027-04-10", "10000", "10700")
+    fields = {key: value for key, value in zip(HEADER.strip().split(","), row, strict=True) if value}
+    parsed_json = parse_standard_statement_dict({"format": "statement-v1", "events": [fields]})
+    parsed_csv = parse_chavanni_csv(chavanni(row, header=HEADER))
+
+    assert parsed_json.instruments == parsed_csv.instruments
+    (json_event,) = parsed_json.events
+    (csv_event,) = parsed_csv.events
+    assert json_event.detail == csv_event.detail
+    assert json_event.dedup_key == csv_event.dedup_key
 
 
 def test_latest_snapshot_terms_replace_previous_ones_and_survive_archive(tmp_path):
