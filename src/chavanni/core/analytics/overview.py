@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -33,7 +33,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     scheme_class_on,
 )
-from chavanni.core.ledger.fx_rates import event_inr
+from chavanni.core.ledger.fx_rates import event_inr, holding_fx_text
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -132,6 +132,7 @@ class OverviewHoldingData:
     day_change: str | None
     day_change_pct: str | None
     pending_bonus_note: str | None
+    fx: dict[str, str | None] = field(default_factory=dict)  # foreign deposits: balance and rate
 
 
 @dataclass(slots=True)
@@ -264,6 +265,7 @@ def _map_overview_holding(h: HoldingSummary, total_market_value: Decimal) -> Ove
         day_change=_s(h.day_change),
         day_change_pct=_s(h.day_change_pct, 1),
         pending_bonus_note=h.pending_bonus_note,
+        fx=holding_fx_text(h),
     )
 
 

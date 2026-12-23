@@ -26,6 +26,7 @@ from chavanni.core.analytics.returns import (
 )
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.fx import BASE_CURRENCY, TT_BUY_RATE_KEY, currency_decimals, normalize_currency
 from chavanni.core.ingest.accounts import normalize_account_name
 from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import IngestionError
@@ -49,6 +50,7 @@ from chavanni.core.ledger.fixed_deposits import (
     deposit_for_account,
     deposit_terms,
     earliest_deposit_date,
+    ensure_deposit_currency,
     ensure_deposit_tracking,
     find_deposit,
     fixed_deposit_terms,
@@ -61,6 +63,7 @@ from chavanni.core.ledger.fmv_2018 import (
     fmv_2018_source_label,
     format_fmv_value,
 )
+from chavanni.core.ledger.fx_rates import foreign_currency, fx_rate_on
 from chavanni.core.ledger.isin_history import (
     clean_isin,
     instrument_group_ids,
@@ -84,6 +87,7 @@ from chavanni.core.ledger.mutations import (
     insert_manual_event,
     parse_event_date,
     parse_event_decimal,
+    parse_tt_buy_rate,
     remove_instrument_events,
     unmatched_units_by_key,
     validate_custom_amount_present,
@@ -117,6 +121,7 @@ from chavanni.core.ledger.save_keys import (
     with_save_meta,
 )
 from chavanni.core.log_redaction import redact_text
+from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pran
 from chavanni.core.sgb import (
     clean_sgb_exchange_prices,
@@ -131,8 +136,8 @@ from chavanni.web.auth import (
 )
 from chavanni.web.presenters import (
     _corporate_action_dtos,
-    _display_event_amount,
     _event_dto,
+    _event_money,
     _event_quality,
     _holding_dto,
     _lot_figures,
@@ -856,8 +861,7 @@ def get_holding_detail(
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(_display_event_amount(ev), 2),
-                    fees=format_event_decimal(ev.fees, 2),
+                    **_event_money(ev),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
                     **_statement_fields(ev),
@@ -977,6 +981,9 @@ def _fixed_deposit_details(ledger, replay, instrument_id: int, pan: str | None) 
             continue
         if ev.event_type == "WITHDRAWAL":
             withdrawals[ev.account_id] = withdrawals.get(ev.account_id, ZERO) + ev.amount
+    currency = foreign_currency(instrument) or BASE_CURRENCY
+    places = currency_decimals(currency)
+    fx = fx_rate_on(ledger, currency, ledger.as_of) if currency != BASE_CURRENCY else None
     rows: list[FixedDepositDto] = []
     for (account_id, iid), state in replay.cash_balances.items():
         acc = ledger.accounts.get(account_id)
@@ -990,12 +997,16 @@ def _fixed_deposit_details(ledger, replay, instrument_id: int, pan: str | None) 
             rate_pct=terms.get("rate_pct"),
             maturity_date=terms.get("maturity_date"),
             principal=(
-                format_event_decimal(state.total_contributions, 2)
+                format_event_decimal(state.total_contributions, places)
                 if not summary and state.total_contributions else None
             ),
-            interest_credited=None if summary else format_event_decimal(state.taxable_interest, 2),
-            withdrawals=None if summary else format_event_decimal(withdrawals.get(account_id, ZERO), 2),
-            balance=format_event_decimal(state.balance, 2),
+            interest_credited=None if summary else format_event_decimal(state.taxable_interest, places),
+            withdrawals=(
+                None if summary else format_event_decimal(withdrawals.get(account_id, ZERO), places)
+            ),
+            balance=format_event_decimal(state.balance, places),
+            currency=currency,
+            balance_inr=None if fx is None else f"{to_paisa(state.balance * fx.rate):.2f}",
             tracking="summary" if summary else "detailed",
             as_of=state.valuation_date.isoformat() if summary and state.valuation_date else None,
             opening_date=terms.get("opening_date"),
@@ -1233,8 +1244,7 @@ def get_events(
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(_display_event_amount(ev), 2),
-                    fees=format_event_decimal(ev.fees, 2),
+                    **_event_money(ev),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
                     **_statement_fields(ev),
@@ -1267,7 +1277,9 @@ def patch_event(
         save_key = clean_save_key(body.save_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_fp = fingerprint_request_body(body) if save_key else None
+    # An older retry of an edit keeps its fingerprint: an absent bank rate is left out of it.
+    omit = () if body.tt_buy_rate is not None else (TT_BUY_RATE_KEY,)
+    save_fp = fingerprint_request_body(body, omit=omit) if save_key else None
     ledger = load_ledger(conn)
     if save_key:
         try:
@@ -1341,6 +1353,7 @@ def patch_event(
             employer_amount=body.employer_amount,
             voluntary_amount=body.voluntary_amount,
             taxable_corpus=body.taxable_corpus,
+            tt_buy_rate=body.tt_buy_rate,
             confirm_shortfall=body.confirm_shortfall,
             save_key=save_key,
             save_fingerprint=save_fp,
@@ -1496,7 +1509,10 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     # A legacy retry without FD fields keeps its original request fingerprint.
     empty_fd_fields = {
         name
-        for name in ("fd_reference", "fd_rate_pct", "fd_maturity_date", "fd_instrument_id")
+        for name in (
+            "fd_reference", "fd_rate_pct", "fd_maturity_date", "fd_instrument_id",
+            "fd_currency", "tt_buy_rate",
+        )
         if not getattr(body, name)
     }
     save_fp = fingerprint_request_body(body, omit=empty_fd_fields) if save_key else None
@@ -1519,10 +1535,22 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     raw_name = str(body.name or "").strip()
     raw_isin = clean_isin(body.isin) if body.isin else None
     raw_ticker = str(body.ticker or "").strip().upper() or None
+    fd_currency_text = (body.fd_currency or "").strip()
+    tt_buy_rate_text = (body.tt_buy_rate or "").strip()
     if kind != FIXED_DEPOSIT_KIND and (
         body.fd_reference or body.fd_rate_pct or body.fd_maturity_date or body.fd_instrument_id
+        or fd_currency_text
     ):
         raise HTTPException(status_code=400, detail="FD details apply only to fixed deposits.")
+    if tt_buy_rate_text and (kind != FIXED_DEPOSIT_KIND or ev_type != "INTEREST"):
+        raise HTTPException(
+            status_code=400, detail="A bank rate applies only to interest on a foreign-currency fixed deposit."
+        )
+    try:
+        fd_currency = normalize_currency(fd_currency_text) if fd_currency_text else None
+        tt_buy_rate = parse_tt_buy_rate(tt_buy_rate_text) if tt_buy_rate_text else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if kind == FIXED_DEPOSIT_KIND and (raw_isin or raw_ticker):
         raise HTTPException(
             status_code=400, detail="Use a name for the fixed deposit and leave ISIN and ticker blank."
@@ -1789,10 +1817,13 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     if body.fd_instrument_id is not None:
                         inst = deposit_for_account(conn, acc_id, body.fd_instrument_id)
                         ensure_deposit_tracking(inst, summary=False)
+                        ensure_deposit_currency(inst, fd_currency)
                         if terms["reference"] and terms["reference"] != deposit_terms(inst["metadata"]).get("reference"):
                             raise ValueError("The FD reference does not match the selected deposit.")
                     else:
-                        inst = find_deposit(conn, acc_id, inst_name, terms["reference"], summary=False)
+                        inst = find_deposit(
+                            conn, acc_id, inst_name, terms["reference"], summary=False, currency=fd_currency,
+                        )
                     if inst is not None:
                         inst_id = int(inst["id"])
                         earliest = earliest_deposit_date(conn, acc_id, inst_id)
@@ -1808,7 +1839,14 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                             set_deposit_terms(conn, inst, merged)
                     else:
                         validate_maturity_date(terms.get("maturity_date"), trade_d)
-                        inst_id = create_deposit(conn, inst_name, terms)
+                        inst_id = create_deposit(
+                            conn, inst_name, terms, currency=fd_currency or BASE_CURRENCY,
+                        )
+                    if tt_buy_rate is not None:
+                        held = inst["currency"] if inst is not None else fd_currency
+                        if (held or BASE_CURRENCY) == BASE_CURRENCY:
+                            raise ValueError("A bank rate applies only to interest on a foreign-currency fixed deposit.")
+                        epf_detail[TT_BUY_RATE_KEY] = tt_buy_rate
                 else:
                     inst = None
                     if existing_inst_id is not None:

@@ -29,8 +29,10 @@ from typing import Any
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.analytics.income import (
+    FX_WITHDRAWAL_NOTE,
     IncomeEventRow,
     IncomeReport,
+    income_fx_cells,
 )
 from chavanni.core.clock import IST, now_ist
 from chavanni.core.ledger.models import ZERO, Ledger
@@ -983,6 +985,8 @@ def _build_same_day_trades_csv(gains: GainsReport, complete: bool, missing_count
 def _income_event_rows(
     income: IncomeReport,
     events: list[IncomeEventRow],
+    *,
+    fx: bool = False,
 ) -> tuple[list[list[object]], list[str]]:
     rows: list[list[object]] = []
     rule_ids: list[str] = []
@@ -1020,9 +1024,17 @@ def _income_event_rows(
                 _text(" | ".join(e.assumptions)),
                 _text(_rule_explanation(e.rule_ids, income.fy)),
                 _text("; ".join(status_parts)),
+                *([_text(cell) for cell in income_fx_cells(e)] if fx else []),
             ]
         )
     return rows, _unique_ids(rule_ids)
+
+
+_FX_HEADER = ["Currency", "Native Amount", "Exchange Rate (INR)", "Rate Source"]
+
+
+def _fx_comments(income: IncomeReport) -> list[str]:
+    return [n.note for n in income.rule_notes if n.note == FX_WITHDRAWAL_NOTE]
 
 
 def _build_dividends_by_quarter_csv(income: IncomeReport, complete: bool, missing_count: int) -> str:
@@ -1132,8 +1144,9 @@ def _build_other_income_csv(income: IncomeReport, complete: bool, missing_count:
         "Assumptions",
         "Rule Explanation",
         "Status",
+        *_FX_HEADER,
     ]
-    base_rows, ids = _income_event_rows(income, income.events)
+    base_rows, ids = _income_event_rows(income, income.events, fx=True)
     totals = [
         ("Total income", income.total_income),
         ("Total taxable dividend", income.taxable_dividend),
@@ -1176,6 +1189,7 @@ def _build_other_income_csv(income: IncomeReport, complete: bool, missing_count:
                 _text("Sum of the events above, from the same income report."),
                 _text(""),
                 _text(""),
+                *[_text("")] * len(_FX_HEADER),
             ]
         )
     return _csv_text(
@@ -1184,6 +1198,7 @@ def _build_other_income_csv(income: IncomeReport, complete: bool, missing_count:
         fy=income.fy,
         complete=complete,
         missing_count=missing_count,
+        extra_comments=_fx_comments(income),
         rule_ids=_unique_ids([*ids, *_rule_ids_income(income, include_notes=True)]),
     )
 
@@ -1214,8 +1229,9 @@ def _build_interest_csv(income: IncomeReport, complete: bool, missing_count: int
         "Assumptions",
         "Rule Explanation",
         "Status",
+        *_FX_HEADER,
     ]
-    rows, ids = _income_event_rows(income, events)
+    rows, ids = _income_event_rows(income, events, fx=True)
     totals = [
         ("Total gross interest", income.gross_interest),
         ("Total taxable interest", income.taxable_interest),
@@ -1248,6 +1264,7 @@ def _build_interest_csv(income: IncomeReport, complete: bool, missing_count: int
                 _text("Sum of the interest events above with known amounts."),
                 _text(""),
                 _text(""),
+                *[_text("")] * len(_FX_HEADER),
             ]
         )
     return _csv_text(
@@ -1256,6 +1273,7 @@ def _build_interest_csv(income: IncomeReport, complete: bool, missing_count: int
         fy=income.fy,
         complete=complete,
         missing_count=missing_count,
+        extra_comments=_fx_comments(income),
         rule_ids=_unique_ids([*ids, *_rule_ids_income(income, include_notes=True)]),
     )
 
@@ -2161,6 +2179,7 @@ def _summary_html(
             f"taxable {esc(_money(income.taxable_interest))}; "
             f"exempt {esc(_money(income.exempt_interest))}; "
             f"unknown {esc(_money(income.unknown_interest))}.</p>"
+            + "".join(f'<p class="note">{esc(note)}</p>' for note in _fx_comments(income))
             + _html_table(
                 ["Date", "Instrument", "Kind", "Amount", "Taxable", "Exempt", "Rule status"],
                 interest_rows,

@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from chavanni.core.change_sets import ChangeSetValidationError
+from chavanni.core.fx import BASE_CURRENCY, format_native
 from chavanni.core.ingest.models import (
     ColumnMappingSuggestedError,
     IngestionError,
@@ -329,7 +330,11 @@ def api_preview_review_item(
                     trade_date=d.trade_date.isoformat(),
                     quantity=f"{d.quantity:.4f}",
                     price=_s(d.price) or "0.00",
-                    amount=_s(d.amount) or "0.00",
+                    amount=(
+                        _s(d.amount) or "0.00" if d.event.currency == BASE_CURRENCY
+                        else format_native(d.amount, d.event.currency)
+                    ),
+                    currency=d.event.currency,
                     fees=_s(d.fees) or "0.00",
                 )
                 for d in prev.diff_events

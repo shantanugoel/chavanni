@@ -11,6 +11,7 @@ import {
 } from "../../lib/eventEdit";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { editEventTypesForKind } from "../../lib/manualAccounts";
+import { isForeignCurrency } from "../../lib/fx";
 import { makeSaveKey } from "../../lib/saveKey";
 
 const EDIT_EVENT_TYPES = [
@@ -87,6 +88,7 @@ export const HoldingEventEditForm: React.FC<{
   if (editingEvId === null) return null;
   const original = detail.events.find((e) => e.id === editingEvId);
   const baseValues = baseline ?? (original ? eventFormValues(original) : null);
+  const currency = original?.currency;
   const hint = baseValues ? eventEditHint(baseValues, evDraft, detail.holding.kind) : null;
   return (
                   <form
@@ -184,7 +186,7 @@ export const HoldingEventEditForm: React.FC<{
                         />
                       </label>
                       <label className="block space-y-0.5">
-                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Amount</span>
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">{isForeignCurrency(currency) ? `Amount (${currency})` : "Amount"}</span>
                         <input
                           type="text"
                           required
@@ -205,6 +207,21 @@ export const HoldingEventEditForm: React.FC<{
                           className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
                         />
                       </label>
+                      {isForeignCurrency(currency) && evDraft.event_type === "INTEREST" && (
+                        <label className="block space-y-0.5 col-span-2">
+                          <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                            Bank&apos;s INR rate for tax (optional)
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="SBI TT buying rate; leave blank to clear"
+                            value={evDraft.tt_buy_rate ?? ""}
+                            onChange={(e) => setEvDraft({ ...evDraft, tt_buy_rate: e.target.value })}
+                            className="w-full px-2 py-1 rounded-[2px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                          />
+                        </label>
+                      )}
                       {detail.holding.kind === "epf" && evDraft.event_type === "CONTRIBUTION" && (
                         <>
                           <label className="block space-y-0.5">

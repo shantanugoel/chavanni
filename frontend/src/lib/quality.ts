@@ -1,5 +1,7 @@
 /** Pure wording/privacy helpers for the one shared data-quality badge (issue #17). */
 
+import { maskForeignText } from "./privacy.ts";
+
 export interface QualityReasonLike {
   code?: string;
   label: string;
@@ -23,7 +25,7 @@ export interface QualityLike {
 /** Hide every rupee amount in a quality sentence, including from screen readers. */
 export function maskQualityText(text: string, privacy: boolean): string {
   if (!privacy) return text;
-  return text.replace(/₹\s*[\d,]+(?:\.\d+)?/g, "₹••••");
+  return maskForeignText(text).replace(/₹\s*[\d,]+(?:\.\d+)?/g, "₹••••");
 }
 
 /** The model's explanation (not the frontend's wording), masked in privacy mode. */

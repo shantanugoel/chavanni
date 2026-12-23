@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal, localcontext
 
 from chavanni.core.account_labels import account_label as format_account_label
+from chavanni.core.fx import FX_SOURCE_LABELS, format_fx_rate, format_native
 from chavanni.core.ledger.engine import fy_bounds, indian_fy, replay_lots
 from chavanni.core.ledger.fx_rates import event_inr, foreign_currency, income_rate
 from chavanni.core.ledger.models import ZERO, Instrument, Ledger, LedgerEvent, ReplayResult
@@ -98,6 +99,7 @@ class IncomeEventRow:
     native_currency: str | None = None
     native_amount: Decimal | None = None
     fx_rate: Decimal | None = None
+    fx_rate_source: str | None = None  # source key; "bank_rate" when the user entered it
 
     @property
     def amount_known(self) -> bool:
@@ -247,6 +249,25 @@ def _income_rule_section(section: str, fy: str, fy_start: date) -> str:
     return section
 
 
+FX_WITHDRAWAL_NOTE = (
+    "Money was withdrawn from a foreign-currency fixed deposit this year. Any exchange gain or loss "
+    "on the withdrawn principal is not calculated; check it yourself."
+)
+
+
+def _foreign_withdrawal(ledger: Ledger, start: date, end: date, pan: str | None, bucket: str | None) -> bool:
+    for ev in ledger.events:
+        if ev.event_type != "WITHDRAWAL" or not start <= ev.trade_date <= end:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or (pan and acc.owner_pan != pan):
+            continue
+        inst = ledger.instruments[ev.instrument_id]
+        if foreign_currency(inst) and inst.matches_bucket(bucket):
+            return True
+    return False
+
+
 def compute_income(
     ledger: Ledger,
     fy: str,
@@ -359,6 +380,7 @@ def _compute_income(
     saw_epf_post_2021 = False
     saw_epf_missing = False
     saw_epf_unknown_split = False
+    saw_foreign_interest = False
 
     for ev in ledger.events:
         if ev.event_type not in INCOME_EVENT_TYPES:
@@ -376,7 +398,8 @@ def _compute_income(
         if _q2(ev.amount) <= ZERO:
             continue
         currency = foreign_currency(inst)
-        rate = income_rate(ledger, ev, currency) if currency else None
+        found_rate = income_rate(ledger, ev, currency) if currency else None
+        rate = found_rate.rate if found_rate else None
         unrated = currency is not None and rate is None
         if currency is None:
             amt = _q2(ev.amount)
@@ -559,9 +582,10 @@ def _compute_income(
                 rule_status = "verified"
                 tot_sgb += amt
             else:
-                rule_ids = ("other_interest_unverified",)
+                rule_ids = ("rfc_interest_taxable_ror",) if currency else ("other_interest_unverified",)
                 rule_status = "not_verified"
                 tot_other += amt
+                saw_foreign_interest = saw_foreign_interest or currency is not None
             tot_tax_int += tax_amt
             tot_gross_int += amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
@@ -597,6 +621,7 @@ def _compute_income(
                 native_currency=currency,
                 native_amount=ev.amount if currency else None,
                 fx_rate=rate,
+                fx_rate_source=found_rate.source if found_rate else None,
                 taxable_amount=tax_amt,
                 exempt_amount=ex_amt,
                 tax_bucket=tax_bucket,
@@ -841,6 +866,16 @@ def _compute_income(
             )
         )
 
+    if _foreign_withdrawal(ledger, fy_start, fy_end, pan, bucket):
+        rule_notes.append(
+            IncomeRuleNote(
+                section="Exchange gain",
+                status="not_verified",
+                note=FX_WITHDRAWAL_NOTE,
+                rule_ids=(),
+            )
+        )
+
     report_quality = (
         exact_quality(note="No dividend or interest payouts in this FY.")
         if not events_out and not report_reasons
@@ -864,6 +899,7 @@ def _compute_income(
             or saw_unknown_payer
             or saw_epf_post_2021
             or saw_epf_unknown_split
+            or saw_foreign_interest
         ),
         dividend_115bbda_taxable=_q2(tot_115bbda),
         rule_notes=rule_notes,
@@ -885,6 +921,18 @@ def _compute_income(
         dividend_quarter_basis=dividend_period_basis(fy),
         dividend_period_rule_ids=dividend_period_rule_ids(fy),
     )
+
+
+def income_fx_cells(e: IncomeEventRow) -> list[str]:
+    """Currency, native amount, rate and rate source; blank for rupee income."""
+    if e.native_currency is None:
+        return ["", "", "", ""]
+    return [
+        e.native_currency,
+        format_native(e.native_amount, e.native_currency),
+        "unknown" if e.fx_rate is None else format_fx_rate(e.fx_rate, e.native_currency),
+        FX_SOURCE_LABELS.get(e.fx_rate_source or "", e.fx_rate_source or ""),
+    ]
 
 
 def export_income_csv(report: IncomeReport) -> str:
@@ -912,6 +960,10 @@ def export_income_csv(report: IncomeReport) -> str:
             "Rule Explanation",
             "Assumptions",
             "Status",
+            "Currency",
+            "Native Amount",
+            "Exchange Rate (INR)",
+            "Rate Source",
         ]
     )
 
@@ -946,6 +998,7 @@ def export_income_csv(report: IncomeReport) -> str:
                 _csv_safe(" ".join(item["sentence"] for item in rules_payload(e.rule_ids, report.fy))),
                 _csv_safe(" | ".join(e.assumptions)),
                 _status(e),
+                *income_fx_cells(e),
             ]
         )
     return buf.getvalue()

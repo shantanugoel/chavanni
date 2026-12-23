@@ -15,6 +15,11 @@ from fastapi import (
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.config import Config
+from chavanni.core.fx import (
+    BASE_CURRENCY,
+    TT_BUY_RATE_KEY,
+    currency_decimals,
+)
 from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
     fy_bounds,
@@ -24,6 +29,7 @@ from chavanni.core.ledger.engine import (
     scheme_class_on,
 )
 from chavanni.core.ledger.fixed_deposits import deposit_terms, masked_reference
+from chavanni.core.ledger.fx_rates import holding_fx_text
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -447,6 +453,18 @@ def _display_event_amount(ev: LedgerEvent) -> Decimal:
     return ev.amount
 
 
+def _event_money(ev: LedgerEvent) -> dict[str, str | None]:
+    """An event's money fields, with the currency they are in."""
+    currency = ev.currency or BASE_CURRENCY
+    places = currency_decimals(currency)
+    return {
+        "amount": format_event_decimal(_display_event_amount(ev), places),
+        "fees": format_event_decimal(ev.fees, places),
+        "currency": currency,
+        "tt_buy_rate": ev.detail.get(TT_BUY_RATE_KEY),
+    }
+
+
 def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     acc = ledger.accounts[ev.account_id]
     inst = ledger.instruments[ev.instrument_id]
@@ -460,8 +478,7 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         owner_pan=acc.owner_pan,
         quantity=format_event_decimal(ev.quantity, 4),
         price=format_event_decimal(ev.price, 2),
-        amount=format_event_decimal(_display_event_amount(ev), 2),
-        fees=format_event_decimal(ev.fees, 2),
+        **_event_money(ev),
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
         **_statement_fields(ev),
@@ -643,6 +660,17 @@ def nps_details_dto(inst) -> NpsDetailsDto | None:
     )
 
 
+def _holding_fx(h: HoldingSummary) -> dict[str, str | None]:
+    """Native balance, rate and gain split of a foreign-currency deposit; nothing for the rest."""
+    if h.native_currency is None:
+        return {}
+    return {
+        **holding_fx_text(h),
+        "fx_interest_gain": _s(h.fx_interest_gain),
+        "fx_currency_gain": _s(h.fx_currency_gain),
+    }
+
+
 def _holding_dto(
     ledger: Ledger,
     h: HoldingSummary,
@@ -690,6 +718,7 @@ def _holding_dto(
         sector=h.sector,
         market_cap=h.market_cap,
         ter=_s(h.ter),
+        **_holding_fx(h),
         units=f"{h.units:.4f}",
         avg_cost=_s(h.avg_cost),
         cost_basis=_s(h.cost_basis),
@@ -909,6 +938,7 @@ def overview_response(data, ledger: Ledger) -> OverviewResponse:
                 day_change=h.day_change,
                 day_change_pct=h.day_change_pct,
                 pending_bonus_note=h.pending_bonus_note,
+                **h.fx,
             )
             for h in data.top_holdings
         ],
@@ -925,6 +955,7 @@ def overview_response(data, ledger: Ledger) -> OverviewResponse:
                 day_change=h.day_change,
                 day_change_pct=h.day_change_pct,
                 pending_bonus_note=h.pending_bonus_note,
+                **h.fx,
             )
             for h in data.top_gainers
         ],
@@ -941,6 +972,7 @@ def overview_response(data, ledger: Ledger) -> OverviewResponse:
                 day_change=h.day_change,
                 day_change_pct=h.day_change_pct,
                 pending_bonus_note=h.pending_bonus_note,
+                **h.fx,
             )
             for h in data.top_losers
         ],

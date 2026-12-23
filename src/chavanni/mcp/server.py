@@ -36,6 +36,13 @@ from chavanni.core.analytics.returns import (
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
+from chavanni.core.fx import (
+    BASE_CURRENCY,
+    FX_SOURCE_LABELS,
+    TT_BUY_RATE_KEY,
+    format_fx_rate,
+    format_native,
+)
 from chavanni.core.ingest.statement_schema import (
     ALLOWED_EVENT_TYPES,
     statement_v1_json_schema,
@@ -1514,7 +1521,20 @@ def create_ext_read_service(
                     "fd_reported_principal": terms.get("principal"),
                     "fd_projected_maturity_value": terms.get("projected_maturity_value"),
                 }
+            currency = h.native_currency
+            fx_fields: dict[str, str | None] = {"fd_currency": currency or BASE_CURRENCY}
+            if currency:
+                fx_fields.update(
+                    fd_native_balance=format_native(h.native_balance, currency),
+                    fd_balance_inr=(
+                        None if h.market_value is None else f"{to_paisa(h.market_value):.2f}"
+                    ),
+                    fd_fx_rate=None if h.fx_rate is None else format_fx_rate(h.fx_rate, currency),
+                    fd_fx_rate_date=h.fx_rate_date.isoformat() if h.fx_rate_date else None,
+                    fd_fx_rate_source=FX_SOURCE_LABELS.get(h.fx_rate_source or "", h.fx_rate_source),
+                )
             return {
+                **fx_fields,
                 "fd_reference_masked": masked_reference(identity.get("reference", "")),
                 "fd_rate_pct": terms.get("rate_pct"),
                 "fd_maturity_date": terms.get("maturity_date"),
@@ -1874,6 +1894,13 @@ def create_ext_read_service(
                 raw_detail = ev.detail if isinstance(ev.detail, dict) else {}
                 raw_ev_type = ev.event_type
 
+            currency = ev.currency or BASE_CURRENCY
+
+            def _money(value: Decimal, currency: str = currency) -> str:
+                if currency == BASE_CURRENCY:
+                    return f"{to_paisa(value):.2f}"
+                return format_native(value, currency)
+
             stored_facts = (
                 acquisition_facts(raw_ev_type, raw_detail, raw_amt, raw_fees)
                 if raw_ev_type in ACQUISITION_EVENTS
@@ -1897,22 +1924,17 @@ def create_ext_read_service(
                     "owner_pan": mask_pan(acc.owner_pan) if acc.owner_pan else None,
                     "quantity": f"{ev.quantity:.4f}",
                     "price": f"{to_paisa(ev.price):.2f}",
-                    "amount": (
-                        f"{to_paisa(
-                            ev.amount
-                            if (
-                                isinstance(ev.detail, dict)
-                                and ev.detail.get('entered_for_units') is not None
-                            )
-                            or ev.source_kind == 'manual_edit'
-                            else statement_display_amount(
-                                ev.statement_units, abs(ev.quantity), ev.amount
-                            )
-                        ):.2f}"
-                        if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
-                        else f"{to_paisa(ev.amount):.2f}"
+                    "currency": currency,
+                    "tt_buy_rate": raw_detail.get(TT_BUY_RATE_KEY),
+                    "amount": _money(
+                        statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount)
+                        if ev.event_type == "OPENING_LOT"
+                        and ev.statement_units is not None
+                        and not (isinstance(ev.detail, dict) and ev.detail.get("entered_for_units") is not None)
+                        and ev.source_kind != "manual_edit"
+                        else ev.amount
                     ),
-                    "fees": f"{to_paisa(ev.fees):.2f}",
+                    "fees": _money(ev.fees),
                     "exact_quantity": plain_units(raw_qty),
                     "exact_price": plain_units(raw_px),
                     "exact_amount": plain_units(raw_amt),
@@ -2608,7 +2630,21 @@ def create_ext_read_service(
                     "trade_date": e.trade_date.isoformat(),
                     "event_type": e.event_type,
                     "instrument_name": e.instrument_name,
-                    "amount": f"{to_paisa(e.amount):.2f}",
+                    "amount": f"{to_paisa(e.amount):.2f}" if e.amount_known else None,
+                    **(
+                        {}
+                        if e.native_currency is None
+                        else {
+                            "native_currency": e.native_currency,
+                            "native_amount": format_native(e.native_amount, e.native_currency),
+                            "fx_rate": (
+                                None if e.fx_rate is None else format_fx_rate(e.fx_rate, e.native_currency)
+                            ),
+                            "fx_rate_source": FX_SOURCE_LABELS.get(
+                                e.fx_rate_source or "", e.fx_rate_source
+                            ),
+                        }
+                    ),
                     "taxable_amount": (
                         None if e.taxable_amount is None else f"{to_paisa(e.taxable_amount):.2f}"
                     ),

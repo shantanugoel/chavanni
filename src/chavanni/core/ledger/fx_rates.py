@@ -10,13 +10,18 @@ from decimal import Decimal
 from chavanni.core.fx import (
     BASE_CURRENCY,
     FX_RATE_KIND,
+    FX_SOURCE_BANK,
     FX_SOURCE_BLENDED,
     FX_SOURCE_ECB,
+    FX_SOURCE_LABELS,
     FX_SOURCE_YAHOO,
+    TT_BUY_RATE_KEY,
+    format_fx_rate,
+    format_native,
     fx_ticker,
 )
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND
-from chavanni.core.ledger.models import Instrument, Ledger, LedgerEvent
+from chavanni.core.ledger.models import HoldingSummary, Instrument, Ledger, LedgerEvent
 
 # A latest rate older than this marks an open foreign deposit's value as estimated.
 FX_STALE_DAYS = 7
@@ -76,7 +81,23 @@ def event_inr(ledger: Ledger, ev: LedgerEvent, value: Decimal | None = None) -> 
     return None if found is None else amount * found.rate
 
 
-def income_rate(ledger: Ledger, ev: LedgerEvent, currency: str) -> Decimal | None:
-    """The rate an income entry is converted at: the credit date's."""
-    found = fx_rate_on(ledger, currency, ev.trade_date)
-    return None if found is None else found.rate
+def income_rate(ledger: Ledger, ev: LedgerEvent, currency: str) -> FxRate | None:
+    """The rate an income entry is taxed at: the bank rate the user entered, else the credit date's."""
+    entered = ev.detail.get(TT_BUY_RATE_KEY) if ev.event_type == "INTEREST" else None
+    if entered:
+        return FxRate(Decimal(str(entered)), ev.trade_date, FX_SOURCE_BANK)
+    return fx_rate_on(ledger, currency, ev.trade_date)
+
+
+def holding_fx_text(h: HoldingSummary) -> dict[str, str | None]:
+    """A foreign-currency deposit's balance and latest rate for display; nothing for the rest."""
+    currency = h.native_currency
+    if currency is None:
+        return {}
+    return {
+        "native_currency": currency,
+        "native_balance": format_native(h.native_balance, currency),
+        "fx_rate": None if h.fx_rate is None else format_fx_rate(h.fx_rate, currency),
+        "fx_rate_date": h.fx_rate_date.isoformat() if h.fx_rate_date else None,
+        "fx_rate_source": FX_SOURCE_LABELS.get(h.fx_rate_source or "", h.fx_rate_source),
+    }

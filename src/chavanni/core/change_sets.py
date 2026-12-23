@@ -37,7 +37,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
-from chavanni.core.ledger.fx_rates import fx_rate_on
+from chavanni.core.ledger.fx_rates import foreign_currency, fx_rate_on
 from chavanni.core.ledger.isin_history import (
     canonical_instrument_id,
     clean_isin,
@@ -1358,6 +1358,13 @@ def _summarize_holdings_by_account(
     return totals
 
 
+def _amounts_note(ledger: Any, row: sqlite3.Row | None) -> str:
+    """Says which currency a transaction change's amounts are in, when it is not rupees."""
+    inst = None if row is None else ledger.instruments.get(int(row["instrument_id"]))
+    currency = foreign_currency(inst)
+    return f" (amounts in {currency})" if currency else ""
+
+
 def _build_account_impacts(
     before_ledger: Any,
     before_replay: Any,
@@ -1412,6 +1419,7 @@ def _build_account_impacts(
                 "instrument_name": inst.name if inst is not None else f"Instrument #{inst_id}",
                 "isin": inst.isin if inst is not None else None,
                 "impact_kind": kind,
+                "units_currency": foreign_currency(inst),
                 "before_units": b_u_txt,
                 "after_units": a_u_txt,
                 "delta_units": d_u_txt,
@@ -1666,7 +1674,7 @@ def _preview_transaction_change_set(
                 "op": op_kind,
                 "action_kind": op_kind.upper(),
                 "event_id": eid,
-                "description": describe_operation(op),
+                "description": describe_operation(op) + _amounts_note(before_ledger, row),
                 "trade_date": str(row["trade_date"]) if row is not None else str(op["expected"]["trade_date"]),
                 "event_type": str(row["event_type"]) if row is not None else str(op["expected"]["event_type"]),
                 "instrument_id": int(row["instrument_id"]) if row is not None else None,

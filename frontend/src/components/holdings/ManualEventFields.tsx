@@ -6,6 +6,7 @@ import {
   eventTypesForKind,
   manualAccountChoices,
 } from "../../lib/manualAccounts";
+import { CURRENCIES, isForeignCurrency } from "../../lib/fx";
 import {
   instrumentNamePlaceholder,
   manualFieldPlan,
@@ -36,6 +37,8 @@ export interface ManualFormState {
   fd_reference: string;
   fd_rate_pct: string;
   fd_maturity_date: string;
+  fd_currency: string;
+  tt_buy_rate: string;
 }
 
 const sectionLegend =
@@ -72,13 +75,15 @@ export const ManualEventFields: React.FC<{
   kindInputRef,
 }) => {
   const choices = manualAccountChoices(accounts, mForm.pan, mForm.kind, mForm.isin);
-  const plan = manualFieldPlan(mForm.kind, mForm.event_type);
+  const plan = manualFieldPlan(mForm.kind, mForm.event_type, mForm.fd_currency);
+  const foreignDeposit = mForm.kind === "fixed_deposit" && isForeignCurrency(mForm.fd_currency);
 
   const handleEventTypeChange = (nextEvent: string) => {
     setMForm((prev) => ({
       ...prev,
       event_type: nextEvent,
       amount: "",
+      tt_buy_rate: "",
       employee_amount:
         prev.kind === "epf" && nextEvent === "CONTRIBUTION" ? prev.employee_amount : "",
       employer_amount:
@@ -143,6 +148,36 @@ export const ManualEventFields: React.FC<{
             className={fieldInput}
           />
         </label>
+
+        {mForm.kind === "fixed_deposit" && (
+          <div>
+            <label className="block">
+              <span className={fieldLabel}>Currency</span>
+              {lockedDeposit ? (
+                <input readOnly value={mForm.fd_currency} className={fieldInput} />
+              ) : (
+                <select
+                  value={mForm.fd_currency}
+                  onChange={(e) =>
+                    setMForm({ ...mForm, fd_currency: e.target.value, amount: "", tt_buy_rate: "" })
+                  }
+                  className={fieldInput}
+                >
+                  {CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} · {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </label>
+            {foreignDeposit && (
+              <p className="mt-1 text-[11px] text-[var(--cv-ink-muted)] leading-snug">
+                Recorded as an RFC deposit and valued in rupees at the latest published rate.
+              </p>
+            )}
+          </div>
+        )}
 
         {mForm.kind === "fixed_deposit" && !lockedDeposit && (
           <>
@@ -408,6 +443,27 @@ export const ManualEventFields: React.FC<{
                 className={fieldInput}
               />
             </label>
+          </div>
+        )}
+
+        {foreignDeposit && mForm.event_type === "INTEREST" && (
+          <div className="space-y-1">
+            <label className="block">
+              <span className={fieldLabel}>Bank&apos;s INR rate for tax (optional)</span>
+              <input
+                inputMode="decimal"
+                aria-describedby="manual-tt-buy-rate-hint"
+                value={mForm.tt_buy_rate}
+                onChange={(e) => setMForm({ ...mForm, tt_buy_rate: e.target.value })}
+                className={fieldInput}
+              />
+            </label>
+            <p
+              id="manual-tt-buy-rate-hint"
+              className="text-[11px] text-[var(--cv-ink-muted)] leading-snug"
+            >
+              SBI TT buying rate, in ₹ per 1 {mForm.fd_currency}. Used only for tax estimates.
+            </p>
           </div>
         )}
 

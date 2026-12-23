@@ -12,6 +12,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
+from chavanni.core.fx import BASE_CURRENCY
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND, is_summary_deposit
 from chavanni.core.ledger.mutations import parse_event_decimal
 
@@ -144,10 +145,22 @@ def deposit_terms(metadata: Mapping[str, Any] | str) -> dict[str, str]:
     return value if isinstance(value, dict) else {}
 
 
-def deposit_dedup_key(name: str, reference: str) -> str:
+def deposit_dedup_key(name: str, reference: str, currency: str = BASE_CURRENCY) -> str:
+    # Rupee keys keep their original form; only a foreign currency is added.
+    suffix = "" if currency == BASE_CURRENCY else f":{currency}"
     if reference:
-        return "FIXED_DEPOSIT:REF:" + hashlib.sha256(reference.encode()).hexdigest()
-    return f"FIXED_DEPOSIT:{name.strip().upper()}"
+        return "FIXED_DEPOSIT:REF:" + hashlib.sha256(reference.encode()).hexdigest() + suffix
+    return f"FIXED_DEPOSIT:{name.strip().upper()}{suffix}"
+
+
+def ensure_deposit_currency(instrument: sqlite3.Row, currency: str | None) -> None:
+    """Refuse to treat a deposit as one in another currency; None means "whatever it is"."""
+    held = str(instrument["currency"] or BASE_CURRENCY).upper()
+    if currency is not None and currency != held:
+        raise ValueError(
+            f"The fixed deposit '{instrument['name']}' is held in {held}, not {currency}. "
+            f"Use {held}, or give a different deposit its own name or FD reference."
+        )
 
 
 def find_deposit(
@@ -157,6 +170,7 @@ def find_deposit(
     reference: str,
     *,
     summary: bool | None = None,
+    currency: str | None = None,
 ) -> sqlite3.Row | None:
     if account_id is None:
         return None
@@ -180,6 +194,7 @@ def find_deposit(
     if found:
         if summary is not None:
             ensure_deposit_tracking(found[0], summary=summary)
+        ensure_deposit_currency(found[0], currency)
         return found[0]
     if summary is not None:
         # A missing receipt reference on either side can hide a match to the other mode.
@@ -208,6 +223,7 @@ def find_ignored_deposit_id(
     name: str,
     reference: str,
     ignored_ids: set[int],
+    currency: str = BASE_CURRENCY,
 ) -> int | None:
     """Return the newest ignored FD instrument id matching this account and reference/name."""
     if account_id is None or not ignored_ids:
@@ -216,7 +232,7 @@ def find_ignored_deposit_id(
     row = conn.execute(
         f"""
         SELECT i.id FROM instruments i
-        WHERE i.kind = ? AND i.id IN ({marks}) AND (
+        WHERE i.kind = ? AND i.currency = ? AND i.id IN ({marks}) AND (
           (? != '' AND json_extract(i.metadata, '$.fixed_deposit.reference') = ?)
           OR (? = '' AND lower(i.name) = lower(?)
               AND COALESCE(json_extract(i.metadata, '$.fixed_deposit.reference'), '') = '')
@@ -224,7 +240,7 @@ def find_ignored_deposit_id(
           AND EXISTS (SELECT 1 FROM ledger_events le WHERE le.instrument_id = i.id AND le.account_id = ?)
         ORDER BY i.id DESC LIMIT 1
         """,
-        (FIXED_DEPOSIT_KIND, *sorted(ignored_ids), reference, reference, reference, name, account_id),
+        (FIXED_DEPOSIT_KIND, currency, *sorted(ignored_ids), reference, reference, reference, name, account_id),
     ).fetchone()
     return int(row["id"]) if row is not None else None
 
@@ -239,11 +255,12 @@ def deposit_identity(name: str, reference: str) -> tuple[str, str]:
 
 def create_deposit(
     conn: sqlite3.Connection, name: str, terms: Mapping[str, str], *, dedup_basis: str | None = None,
+    currency: str = BASE_CURRENCY,
 ) -> int:
     details = {**terms, "dedup_basis": dedup_basis or terms.get("dedup_basis") or new_deposit_basis()}
     return int(conn.execute(
-        "INSERT INTO instruments (kind, name, metadata) VALUES (?, ?, ?)",
-        (FIXED_DEPOSIT_KIND, name, json.dumps({"fixed_deposit": details})),
+        "INSERT INTO instruments (kind, name, currency, metadata) VALUES (?, ?, ?, ?)",
+        (FIXED_DEPOSIT_KIND, name, currency, json.dumps({"fixed_deposit": details})),
     ).lastrowid)
 
 
@@ -251,7 +268,9 @@ def set_deposit_terms(conn: sqlite3.Connection, instrument: sqlite3.Row, terms: 
     metadata = json.loads(instrument["metadata"])
     previous = deposit_terms(metadata)
     metadata["fixed_deposit"] = {
-        **terms, "dedup_basis": previous.get("dedup_basis") or deposit_dedup_key(instrument["name"], ""),
+        **terms,
+        "dedup_basis": previous.get("dedup_basis")
+        or deposit_dedup_key(instrument["name"], "", instrument["currency"] or BASE_CURRENCY),
     }
     conn.execute("UPDATE instruments SET metadata = ? WHERE id = ?", (json.dumps(metadata), instrument["id"]))
 

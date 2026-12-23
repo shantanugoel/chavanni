@@ -21,6 +21,7 @@ from fastapi import (
 )
 
 from chavanni.core.db.connect import write_tx
+from chavanni.core.fx import BASE_CURRENCY, format_native
 from chavanni.core.ingest.file_guidance import UnknownFileError, build_unknown_file_info
 from chavanni.core.ingest.models import (
     ColumnMappingSuggestedError,
@@ -447,7 +448,11 @@ def _cache_preview_response(
                 trade_date=d.trade_date.isoformat(),
                 quantity=f"{d.quantity:.4f}",
                 price=_s(d.price) or "0.00",
-                amount=_s(d.amount) or "0.00",
+                amount=(
+                    _s(d.amount) or "0.00" if d.event.currency == BASE_CURRENCY
+                    else format_native(d.amount, d.event.currency)
+                ),
+                currency=d.event.currency,
                 fees=_s(d.fees) or "0.00",
                 settled_quantity=f"{d.settled_quantity:.4f}",
                 question_kind=d.question_kind,

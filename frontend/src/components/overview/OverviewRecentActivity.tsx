@@ -69,7 +69,7 @@ export const OverviewRecentActivity: React.FC<{
                       </td>
                       <td className="num">
                         {showsEventAmount(ev) ? (
-                          <Money value={ev.amount} privacy={privacy} />
+                          <Money value={ev.amount} currency={ev.currency} privacy={privacy} />
                         ) : (
                           <span className="text-[var(--cv-ink-muted)]">—</span>
                         )}

@@ -1032,7 +1032,12 @@ export const App: React.FC = () => {
             ticker: holding.ticker || "",
             price: holding.latest_price || "",
             ...(fdAccountId !== undefined && fdPan ? {
-              fixedDeposit: { instrumentId: holding.instrument_id, accountId: fdAccountId, pan: fdPan },
+              fixedDeposit: {
+                instrumentId: holding.instrument_id,
+                accountId: fdAccountId,
+                pan: fdPan,
+                currency: holding.native_currency ?? "INR",
+              },
             } : {}),
           });
           setManualPanelOpen(true);

@@ -565,7 +565,7 @@ export const InboxPreviewItem: React.FC<{
                                             {alreadyCounted ? (
                                               <span className="text-[var(--cv-ink-muted)]">—</span>
                                             ) : (
-                                              <Money value={d.amount} privacy={privacy} decimals={2} />
+                                              <Money value={d.amount} currency={d.currency} privacy={privacy} decimals={2} />
                                             )}
                                           </td>
                                           <td className="text-[12px] text-[var(--cv-ink-muted)]">

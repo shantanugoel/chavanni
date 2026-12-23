@@ -317,6 +317,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             <FixedDepositDetails
               key={`${detail.holding.instrument_id}:${deposit.account_id}`}
               deposit={deposit}
+              holding={detail.holding}
+              sharedSplit={(detail.fixed_deposits?.length ?? 0) > 1}
               instrumentId={detail.holding.instrument_id}
               privacy={privacy}
               canAdd={!!ownerByAccount.get(deposit.account_id)}

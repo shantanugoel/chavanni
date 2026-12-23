@@ -27,6 +27,8 @@ export interface EventEditPayload {
   employer_amount?: string;
   /** Part of an EPF OPENING_LOT balance in the taxable account; "" clears it (unknown). */
   taxable_corpus?: string;
+  /** Bank's INR rate for tax on foreign-currency INTEREST; "" clears it. */
+  tt_buy_rate?: string;
   /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
   confirm_shortfall?: boolean;
   /** Random key of this edit attempt; a retry returns the same answer and adds nothing. */
@@ -44,6 +46,7 @@ export interface EventFormValues {
   employee_amount: string;
   employer_amount: string;
   taxable_corpus: string;
+  tt_buy_rate?: string;
 }
 
 /** An event DTO as loaded by the forms; EPF fields may be absent on non-EPF events. */
@@ -57,6 +60,7 @@ export interface EventFormSource {
   employee_amount?: string | null;
   employer_amount?: string | null;
   taxable_corpus?: string | null;
+  tt_buy_rate?: string | null;
 }
 
 
@@ -82,6 +86,7 @@ export function eventFormValues(ev: EventFormSource): EventFormValues {
     employee_amount: ev.employee_amount ?? "",
     employer_amount: ev.employer_amount ?? "",
     taxable_corpus: ev.taxable_corpus ?? "",
+    tt_buy_rate: ev.tt_buy_rate ?? "",
   };
 }
 
@@ -199,13 +204,17 @@ export function changedEventFields(
 ): Partial<EventFormValues> {
   const out: Partial<EventFormValues> = {};
   for (const key of Object.keys(original) as (keyof EventFormValues)[]) {
-    if (draft[key] === original[key]) continue;
+    const before = original[key] ?? "";
+    const after = draft[key] ?? "";
+    if (after === before) continue;
+    // The bank rate belongs to interest only; it is not sent for another event type.
+    if (key === "tt_buy_rate" && draft.event_type !== "INTEREST") continue;
     if (key !== "event_type" && key !== "trade_date") {
-      const a = comparableDecimal(original[key]);
-      const b = comparableDecimal(draft[key]);
+      const a = comparableDecimal(before);
+      const b = comparableDecimal(after);
       if (a !== null && b !== null && a === b) continue;
     }
-    out[key] = draft[key];
+    out[key] = after;
   }
   return out;
 }

@@ -4431,6 +4431,12 @@ export interface components {
             /** Fees */
             fees: string;
             /**
+             * Currency
+             * @description Currency of `amount` and `fees`.
+             * @default INR
+             */
+            currency: string;
+            /**
              * Settled Quantity
              * @description Units of a depository row that existing broker trades settle (they add no units).
              * @default 0.0000
@@ -4535,6 +4541,11 @@ export interface components {
             save_key?: string | null;
             /** Event Type */
             event_type?: string | null;
+            /**
+             * Tt Buy Rate
+             * @description Foreign-currency INTEREST only: bank's INR rate used for tax; blank clears it.
+             */
+            tt_buy_rate?: string | null;
             /**
              * Trade Date
              * @description Strict YYYY-MM-DD, not after today in IST.
@@ -4733,6 +4744,17 @@ export interface components {
             reported_principal?: string | null;
             /** Projected Maturity Value */
             projected_maturity_value?: string | null;
+            /**
+             * Currency
+             * @description Currency of every amount here except `balance_inr`.
+             * @default INR
+             */
+            currency: string;
+            /**
+             * Balance Inr
+             * @description Foreign deposits: balance in INR at the latest rate; None without a rate.
+             */
+            balance_inr?: string | null;
         };
         /** FixedDepositTermsRequest */
         FixedDepositTermsRequest: {
@@ -5304,6 +5326,35 @@ export interface components {
             bucket: string;
             /** Fd Reference Masked */
             fd_reference_masked?: string | null;
+            /**
+             * Native Currency
+             * @description Currency of a foreign-currency deposit; every other money figure here is in INR.
+             */
+            native_currency?: string | null;
+            /** Native Balance */
+            native_balance?: string | null;
+            /**
+             * Fx Rate
+             * @description Latest stored INR rate for one unit.
+             */
+            fx_rate?: string | null;
+            /** Fx Rate Date */
+            fx_rate_date?: string | null;
+            /**
+             * Fx Rate Source
+             * @description Rate source label, for example ECB.
+             */
+            fx_rate_source?: string | null;
+            /**
+             * Fx Interest Gain
+             * @description Interest part of the INR gain.
+             */
+            fx_interest_gain?: string | null;
+            /**
+             * Fx Currency Gain
+             * @description Exchange-rate part of the INR gain.
+             */
+            fx_currency_gain?: string | null;
             /** Amc */
             amc: string | null;
             /** Category */
@@ -5390,7 +5441,7 @@ export interface components {
             cost_unknown_units: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified`, `fx_rate_missing` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -5638,8 +5689,25 @@ export interface components {
             account_label: string;
             /** Owner Pan */
             owner_pan: string | null;
-            /** Amount */
-            amount: string;
+            /**
+             * Amount
+             * @description INR; None when a foreign amount has no exchange rate.
+             */
+            amount: string | null;
+            /** Native Currency */
+            native_currency?: string | null;
+            /** Native Amount */
+            native_amount?: string | null;
+            /**
+             * Fx Rate
+             * @description INR rate this foreign amount was converted at.
+             */
+            fx_rate?: string | null;
+            /**
+             * Fx Rate Source
+             * @description Rate source label, or 'Bank rate' when the user entered one.
+             */
+            fx_rate_source?: string | null;
             /**
              * Taxable Amount
              * @description None when the EPF tax-year split is not recorded.
@@ -5857,7 +5925,7 @@ export interface components {
             status: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified`, `fx_rate_missing` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -6158,7 +6226,7 @@ export interface components {
             acquired_known: boolean;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified`, `fx_rate_missing` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -6223,6 +6291,16 @@ export interface components {
             fd_maturity_date?: string | null;
             /** Fd Instrument Id */
             fd_instrument_id?: number | null;
+            /**
+             * Fd Currency
+             * @description Deposit currency; omitted means INR for a new deposit. An existing deposit keeps its own.
+             */
+            fd_currency?: string | null;
+            /**
+             * Tt Buy Rate
+             * @description Bank's rate (INR per unit) for a foreign-currency INTEREST credit; used for tax only.
+             */
+            tt_buy_rate?: string | null;
             /**
              * Quantity
              * @default 1
@@ -6815,6 +6893,22 @@ export interface components {
              * @description For example 'Includes 100 bonus shares due on 15 Dec 2026.'
              */
             pending_bonus_note?: string | null;
+            /**
+             * Native Currency
+             * @description Currency of a foreign-currency deposit.
+             */
+            native_currency?: string | null;
+            /** Native Balance */
+            native_balance?: string | null;
+            /**
+             * Fx Rate
+             * @description Latest stored INR rate for one unit.
+             */
+            fx_rate?: string | null;
+            /** Fx Rate Date */
+            fx_rate_date?: string | null;
+            /** Fx Rate Source */
+            fx_rate_source?: string | null;
         };
         /** OverviewResponse */
         OverviewResponse: {
@@ -7425,6 +7519,17 @@ export interface components {
             /** Fees */
             fees: string;
             /**
+             * Currency
+             * @description Currency of `amount` and `fees`.
+             * @default INR
+             */
+            currency: string;
+            /**
+             * Tt Buy Rate
+             * @description Bank's rate (INR per unit) entered for a foreign-currency interest credit; used for tax only.
+             */
+            tt_buy_rate?: string | null;
+            /**
              * Employee Amount
              * @description Employee share of an EPF contribution, when recorded.
              */
@@ -7480,7 +7585,7 @@ export interface components {
             acquired_on?: string | null;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified`, `fx_rate_missing` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -7815,6 +7920,11 @@ export interface components {
              * @default units
              */
             impact_kind: string;
+            /**
+             * Units Currency
+             * @description Currency of the unit figures of a foreign deposit.
+             */
+            units_currency?: string | null;
             /** Before Units */
             before_units: string;
             /** After Units */
@@ -8354,6 +8464,12 @@ export interface components {
             price: string;
             /** Amount */
             amount: string;
+            /**
+             * Currency
+             * @description Currency of `amount` and `fees`.
+             * @default INR
+             */
+            currency: string;
             /** Fees */
             fees: string;
         };

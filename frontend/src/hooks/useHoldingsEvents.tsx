@@ -229,7 +229,7 @@ export function useHoldingsEvents({
             {alreadyCounted ? (
               <span className="text-[var(--cv-ink-muted)]">—</span>
             ) : partlyAdded || showsEventAmount(ev) ? (
-              <Money value={ev.amount} privacy={privacy} decimals={2} />
+              <Money value={ev.amount} currency={ev.currency} privacy={privacy} decimals={2} />
             ) : (
               <span className="text-[var(--cv-ink-muted)]">—</span>
             )}

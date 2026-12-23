@@ -1169,7 +1169,11 @@ export const InboxReviewTab: React.FC<{
                                       <div className="pl-6 flex flex-wrap gap-3 text-[11.5px] font-mono-code text-[var(--cv-ink-muted)]">
                                         <span>Qty: {String(cur.quantity ?? "0")}</span>
                                         <span>Price: {String(cur.price ?? "0")}</span>
-                                        <span>Amount: {String(cur.amount ?? "0")}</span>
+                                        <span>
+                                          Amount:{" "}
+                                          {cur.currency && cur.currency !== "INR" ? `${String(cur.currency)} ` : ""}
+                                          {String(cur.amount ?? "0")}
+                                        </span>
                                         <span>Fees: {String(cur.fees ?? "0")}</span>
                                       </div>
                                     )}
@@ -1337,21 +1341,21 @@ export const InboxReviewTab: React.FC<{
                                   </td>
                                   <td className="num font-mono-code">
                                     {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.before_units} privacy={privacy} />
+                                      <Money value={imp.before_units} currency={imp.units_currency ?? "INR"} privacy={privacy} />
                                     ) : (
                                       imp.before_units
                                     )}
                                   </td>
                                   <td className="num font-mono-code font-semibold">
                                     {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.after_units} privacy={privacy} />
+                                      <Money value={imp.after_units} currency={imp.units_currency ?? "INR"} privacy={privacy} />
                                     ) : (
                                       imp.after_units
                                     )}
                                   </td>
                                   <td className="num font-mono-code">
                                     {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.delta_units} privacy={privacy} />
+                                      <Money value={imp.delta_units} currency={imp.units_currency ?? "INR"} privacy={privacy} />
                                     ) : (
                                       imp.delta_units
                                     )}
@@ -1608,7 +1612,7 @@ export const InboxReviewTab: React.FC<{
                               <td>{ev.account_label}</td>
                               <td className="num font-mono-code">{ev.quantity}</td>
                               <td className="num">
-                                <Money value={ev.amount} privacy={privacy} />
+                                <Money value={ev.amount} currency={ev.currency} privacy={privacy} />
                               </td>
                             </tr>
                           ))}

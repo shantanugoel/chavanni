@@ -1,5 +1,6 @@
 /** Pure field rules for the manual transaction form. */
 
+import { currencyInfo, isForeignCurrency } from "./fx";
 import { isBalanceAsset } from "./manualAccounts";
 
 export const CATALOG_SEARCH_KINDS = ["equity", "etf", "mutual_fund", "sgb"] as const;
@@ -68,8 +69,32 @@ const FIXED_DEPOSIT_AMOUNT_LABELS: Record<string, string> = {
   INTEREST: "Interest credited to the deposit (₹)",
 };
 
+/** A foreign deposit's amounts are in its own currency: name it instead of the rupee sign. */
+export function currencyLabel(label: string, currency: string | null | undefined): string {
+  return isForeignCurrency(currency)
+    ? label.replace("(₹)", `(${currencyInfo(currency).code})`)
+    : label;
+}
+
+/** The currency fields the API takes; only fixed deposits ever send them. */
+export function fixedDepositCurrencyFields(
+  kind: string,
+  eventType: string,
+  currency: string,
+  ttBuyRate: string
+): { fd_currency?: string; tt_buy_rate?: string } {
+  if (kind !== "fixed_deposit") return {};
+  const bankRate =
+    eventType.toUpperCase() === "INTEREST" && isForeignCurrency(currency) ? ttBuyRate.trim() : "";
+  return { fd_currency: currency, ...(bankRate ? { tt_buy_rate: bankRate } : {}) };
+}
+
 /** The fields and labels that fit one asset kind and event type. */
-export function manualFieldPlan(kind: string, eventType: string): ManualFieldPlan {
+export function manualFieldPlan(
+  kind: string,
+  eventType: string,
+  currency = "INR"
+): ManualFieldPlan {
   const ev = eventType.toUpperCase();
 
   if (isBalanceAsset(kind)) {
@@ -78,10 +103,12 @@ export function manualFieldPlan(kind: string, eventType: string): ManualFieldPla
       showQuantity: false,
       showPrice: false,
       quantityLabel: "Quantity",
-      amountLabel:
+      amountLabel: currencyLabel(
         (kind === "fixed_deposit" ? FIXED_DEPOSIT_AMOUNT_LABELS[ev] : undefined) ??
-        CASH_AMOUNT_LABELS[ev] ??
-        "Amount (₹)",
+          CASH_AMOUNT_LABELS[ev] ??
+          "Amount (₹)",
+        kind === "fixed_deposit" ? currency : "INR"
+      ),
       amountRequired: true,
       amountPlaceholder: "0.00",
       showComputedTotal: false,

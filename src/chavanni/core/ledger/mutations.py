@@ -16,6 +16,7 @@ from typing import Any
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.fx import BASE_CURRENCY, TT_BUY_RATE_KEY, currency_decimals
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND, validate_fixed_deposit_event
 from chavanni.core.ledger.engine import ACQUISITION_EVENTS as ACQUISITION_EVENT_TYPES
 from chavanni.core.ledger.engine import DISPOSAL_EVENTS as DISPOSAL_EVENT_TYPES
@@ -143,12 +144,17 @@ def insert_manual_event(
     dkey = hashlib.sha256(
         f"MANUAL|{account_id}|{instrument_id}|{event_type}|{trade_date.isoformat()}|{quantity}|{amount}|{now}{extra}".encode()
     ).hexdigest()[:32]
+    # A fixed deposit's rows are in the deposit's own currency.
+    held = conn.execute(
+        "SELECT currency FROM instruments WHERE id = ? AND kind = ?", (instrument_id, FIXED_DEPOSIT_KIND)
+    ).fetchone()
+    currency = str(held["currency"] or BASE_CURRENCY) if held is not None else BASE_CURRENCY
     cur = conn.execute(
         """
         INSERT INTO ledger_events (
             event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
             currency, source_kind, dedup_key, occurrence_index, detail, created_at, origin
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, 0, ?, ?, ?)
         """,
         (
             event_type,
@@ -159,6 +165,7 @@ def insert_manual_event(
             _plain_decimal(price),
             _plain_decimal(amount),
             _plain_decimal(fees),
+            currency,
             dkey,
             json.dumps(detail or {}),
             now,
@@ -623,6 +630,13 @@ def check_event_decimal_bounds(fld_name: str, value: Decimal) -> Decimal:
     return _check_decimal_bounds(fld_name, value)
 
 
+def parse_tt_buy_rate(value: object) -> str:
+    parsed = parse_event_decimal(TT_BUY_RATE_KEY, value)
+    if parsed <= ZERO:
+        raise ValueError("Enter the bank's TT buying rate as rupees per unit, greater than zero.")
+    return _plain_decimal(parsed)
+
+
 def parse_event_date(value: object, *, field_name: str = "trade_date") -> date:
     """Parse a strict YYYY-MM-DD trade date and refuse dates after today in IST."""
     trade_d = _parse_strict_date(value, field_name)
@@ -1001,8 +1015,13 @@ def _event_result(
         except (InvalidOperation, ValueError):
             return str(raw)
 
+    currency = str(row["currency"] or BASE_CURRENCY)
+    money_places = currency_decimals(currency)
+
     return {
         "id": event_id,
+        "currency": currency,
+        "tt_buy_rate": detail.get(TT_BUY_RATE_KEY),
         "trade_date": trade_d.isoformat(),
         "event_type": ev_type,
         "instrument_id": int(row["instrument_id"]),
@@ -1012,8 +1031,8 @@ def _event_result(
         "owner_pan": str(row["owner_pan"]) if row["owner_pan"] else None,
         "quantity": format_event_decimal(qty_d, 4),
         "price": format_event_decimal(px_d, 2),
-        "amount": format_event_decimal(amt_d, 2),
-        "fees": format_event_decimal(fees_d, 2),
+        "amount": format_event_decimal(amt_d, money_places),
+        "fees": format_event_decimal(fees_d, money_places),
         "source_kind": source_kind,
         "employee_amount": _amount_field(EPF_EMPLOYEE_KEY),
         "employer_amount": _amount_field(EPF_EMPLOYER_KEY),
@@ -1063,6 +1082,7 @@ def edit_event(
     save_key: str | None = None,
     save_fingerprint: str | None = None,
     action_metadata: Mapping[str, Any] | None = None,
+    tt_buy_rate: str | None = None,
 ) -> dict[str, object]:
     """Reverse an active event and append a corrected replacement row atomically.
 
@@ -1106,7 +1126,8 @@ def edit_event(
     row = conn.execute(
         """
         SELECT le.*, a.institution, a.external_id, a.kind, a.owner_pan,
-               i.name AS instrument_name, i.kind AS instrument_kind
+               i.name AS instrument_name, i.kind AS instrument_kind,
+               i.currency AS instrument_currency
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
         JOIN instruments i ON i.id = le.instrument_id
@@ -1156,6 +1177,7 @@ def edit_event(
             and cost_known is None
             and acquired_on is None
             and display_units is None
+            and not (tt_buy_rate or "").strip()
         )
         if not no_op:
             raise ValueError(
@@ -1536,6 +1558,22 @@ def edit_event(
     ):
         raise ValueError("The voluntary amount applies only to NPS contributions.")
 
+    old_tt = old_detail.get(TT_BUY_RATE_KEY)
+    new_tt = old_tt if ev_type == "INTEREST" else None
+    if tt_buy_rate is not None:
+        new_tt = None
+        if str(tt_buy_rate).strip():
+            if (
+                instrument_kind != FIXED_DEPOSIT_KIND
+                or str(row["instrument_currency"] or BASE_CURRENCY) == BASE_CURRENCY
+                or ev_type != "INTEREST"
+            ):
+                raise ValueError("A bank rate applies only to interest on a foreign-currency fixed deposit.")
+            new_tt = parse_tt_buy_rate(tt_buy_rate)
+    tt_changed = (old_tt is None) != (new_tt is None) or (
+        new_tt is not None and Decimal(str(new_tt)) != Decimal(str(old_tt))
+    )
+
     acq_on_provided = acquired_on is not None
     acq_on: str | None = None
     acq_d: date | None = None
@@ -1616,6 +1654,7 @@ def edit_event(
         or detail_changed
         or epf_detail_changed
         or nps_detail_changed
+        or tt_changed
     ):
         facts = (
             _stored_facts(row, old_detail)
@@ -1642,6 +1681,10 @@ def edit_event(
     new_detail.pop("save_fingerprint", None)
     new_detail.pop("review_item_id", None)
     new_detail.pop("proposed_by", None)
+    if tt_changed:
+        new_detail.pop(TT_BUY_RATE_KEY, None)
+        if new_tt is not None:
+            new_detail[TT_BUY_RATE_KEY] = new_tt
     if save_key and save_fingerprint:
         new_detail["save_key"] = save_key
         new_detail["save_fingerprint"] = save_fingerprint
@@ -1789,6 +1832,7 @@ def edit_event(
                 "employer_amount": employer_amount,
                 "voluntary_amount": voluntary_amount,
                 "taxable_corpus": taxable_corpus,
+                "tt_buy_rate": tt_buy_rate,
             }
             origin = f"e{record_row_action(conn, 'edit', still_active, meta=action_metadata, **{k: v for k, v in sent.items() if v is not None})}"
         cur = conn.execute(

@@ -6,6 +6,7 @@ import { InfoTip } from "../common/InfoTip";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { RuleDetails } from "./RuleDetails";
+import { formatFxRate } from "../../lib/fx";
 import { qualityBrief } from "../../lib/quality";
 import {
   evidenceLabel,
@@ -462,7 +463,25 @@ export const TaxIncomeView: React.FC<{
                             <td className="font-semibold">{e.instrument_name}</td>
                             <td className="text-[12px]">{e.event_type}</td>
                             <td className="num">
-                              <Money value={e.amount} privacy={privacy} decimals={2} />
+                              {e.amount === null ? (
+                                <span className="text-[var(--cv-ink-muted)]">Unknown</span>
+                              ) : (
+                                <Money value={e.amount} privacy={privacy} decimals={2} />
+                              )}
+                              {e.native_currency && (
+                                <span className="block text-[10.5px] text-[var(--cv-ink-muted)]">
+                                  <Money
+                                    value={e.native_amount}
+                                    currency={e.native_currency}
+                                    privacy={privacy}
+                                  />
+                                  <span className="block whitespace-nowrap">
+                                    {e.fx_rate
+                                      ? `at ${formatFxRate(e.fx_rate)}${e.fx_rate_source ? ` (${e.fx_rate_source})` : ""}`
+                                      : `No ${e.native_currency} rate`}
+                                  </span>
+                                </span>
+                              )}
                             </td>
                             <td className="num">
                               <Money value={e.taxable_amount} privacy={privacy} decimals={2} />

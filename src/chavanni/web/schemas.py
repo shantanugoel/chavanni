@@ -41,7 +41,7 @@ QUALITY_REASONS_DESC = (
     "`sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, "
     "`fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, "
     "`holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, "
-    "`provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified` and `sgb_price_estimated`. The `quality` object carries the state, counts "
+    "`provident_invested_unknown`, `bonus_stripping`, `segregation_cost_unverified`, `fx_rate_missing` and `sgb_price_estimated`. The `quality` object carries the state, counts "
     "and affected value; see core/ledger/quality.py (issue #17)."
 )
 
@@ -426,6 +426,11 @@ class RecentEventDto(BaseModel):
     price: str
     amount: str
     fees: str
+    currency: str = Field(default="INR", description="Currency of `amount` and `fees`.")
+    tt_buy_rate: str | None = Field(
+        default=None,
+        description="Bank's rate (INR per unit) entered for a foreign-currency interest credit; used for tax only.",
+    )
     employee_amount: str | None = Field(
         default=None, description="Employee share of an EPF contribution, when recorded."
     )
@@ -486,6 +491,11 @@ class OverviewHoldingDto(BaseModel):
     pending_bonus_note: str | None = Field(
         default=None, description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'"
     )
+    native_currency: str | None = Field(default=None, description="Currency of a foreign-currency deposit.")
+    native_balance: str | None = None
+    fx_rate: str | None = Field(default=None, description="Latest stored INR rate for one unit.")
+    fx_rate_date: str | None = None
+    fx_rate_source: str | None = None
 
 
 class MonthlyCashflowDto(BaseModel):
@@ -713,6 +723,16 @@ class HoldingDto(BaseModel):
     kind: str
     bucket: str
     fd_reference_masked: str | None = None
+    native_currency: str | None = Field(
+        default=None,
+        description="Currency of a foreign-currency deposit; every other money figure here is in INR.",
+    )
+    native_balance: str | None = None
+    fx_rate: str | None = Field(default=None, description="Latest stored INR rate for one unit.")
+    fx_rate_date: str | None = None
+    fx_rate_source: str | None = Field(default=None, description="Rate source label, for example ECB.")
+    fx_interest_gain: str | None = Field(default=None, description="Interest part of the INR gain.")
+    fx_currency_gain: str | None = Field(default=None, description="Exchange-rate part of the INR gain.")
     amc: str | None
     category: str | None
     sub_category: str | None
@@ -982,6 +1002,10 @@ class FixedDepositDto(BaseModel):
     opening_date: str | None = None
     reported_principal: str | None = None
     projected_maturity_value: str | None = None
+    currency: str = Field(default="INR", description="Currency of every amount here except `balance_inr`.")
+    balance_inr: str | None = Field(
+        default=None, description="Foreign deposits: balance in INR at the latest rate; None without a rate."
+    )
 
 
 class FixedDepositTermsRequest(BaseModel):
@@ -1997,6 +2021,7 @@ class DiffEventDto(BaseModel):
     price: str
     amount: str
     fees: str
+    currency: str = Field(default="INR", description="Currency of `amount` and `fees`.")
     settled_quantity: str = Field(
         default="0.0000",
         description="Units of a depository row that existing broker trades settle (they add no units).",
@@ -2543,6 +2568,14 @@ class ManualEventRequest(BaseModel):
     fd_rate_pct: str | None = Field(default=None, max_length=16)
     fd_maturity_date: str | None = Field(default=None, max_length=10)
     fd_instrument_id: SqliteId | None = None
+    fd_currency: str | None = Field(
+        default=None, max_length=8,
+        description="Deposit currency; omitted means INR for a new deposit. An existing deposit keeps its own.",
+    )
+    tt_buy_rate: str | None = Field(
+        default=None, max_length=32,
+        description="Bank's rate (INR per unit) for a foreign-currency INTEREST credit; used for tax only.",
+    )
     quantity: str = "1"
     price: str = "1"
     amount: str | None = Field(
@@ -2770,7 +2803,13 @@ class IncomeEventDto(BaseModel):
     kind: str
     account_label: str
     owner_pan: str | None
-    amount: str
+    amount: str | None = Field(description="INR; None when a foreign amount has no exchange rate.")
+    native_currency: str | None = None
+    native_amount: str | None = None
+    fx_rate: str | None = Field(default=None, description="INR rate this foreign amount was converted at.")
+    fx_rate_source: str | None = Field(
+        default=None, description="Rate source label, or 'Bank rate' when the user entered one."
+    )
     taxable_amount: str | None = Field(description="None when the EPF tax-year split is not recorded.")
     exempt_amount: str | None = Field(description="None when the EPF tax-year split is not recorded.")
     tax_bucket: str
@@ -3136,6 +3175,7 @@ class ReviewAccountImpactDto(BaseModel):
     instrument_name: str
     isin: str | None = None
     impact_kind: str = "units"
+    units_currency: str | None = Field(default=None, description="Currency of the unit figures of a foreign deposit.")
     before_units: str
     after_units: str
     delta_units: str
@@ -3197,6 +3237,7 @@ class ReviewStatementDiffEventDto(BaseModel):
     quantity: str
     price: str
     amount: str
+    currency: str = Field(default="INR", description="Currency of `amount` and `fees`.")
     fees: str
 
 
@@ -3429,6 +3470,10 @@ class EventUpdateRequest(BaseModel):
         description="Random key for one form attempt; repeating the same key and content returns the same answer and adds nothing.",
     )
     event_type: str | None = None
+    tt_buy_rate: str | None = Field(
+        default=None, max_length=32,
+        description="Foreign-currency INTEREST only: bank's INR rate used for tax; blank clears it.",
+    )
     trade_date: str | None = Field(
         default=None, description="Strict YYYY-MM-DD, not after today in IST."
     )
