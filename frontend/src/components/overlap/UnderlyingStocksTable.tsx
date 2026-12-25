@@ -3,6 +3,7 @@ import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
 import { Money } from "../money/Money";
+import { Card } from "../ui";
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 type UnderlyingStockDto = components["schemas"]["UnderlyingStockDto"];
@@ -110,10 +111,10 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
           True Underlying Company Exposure ({data.underlying_stocks.length} companies)
         </h2>
         <div className="flex items-center gap-3 text-xs text-ink-muted">
-          <span className="inline-flex items-center gap-1">
+          <span className="hidden md:inline-flex items-center gap-1">
             <span className="w-2.5 h-2 rounded-swatch bg-chart-main" /> Direct
           </span>
-          <span className="inline-flex items-center gap-1">
+          <span className="hidden md:inline-flex items-center gap-1">
             <span className="w-2.5 h-2 rounded-swatch bg-chart-compare" /> Via funds &amp; ETFs
           </span>
           <span>% of {data.stock_pct_base}</span>
@@ -125,6 +126,48 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
         columns={stockColumns}
         searchPlaceholder="Search company, ISIN, sector, or fund…"
         numericColumnIds={["direct_pct", "fund_pct", "total_pct", "total_value"]}
+        renderCards={(rows) => (
+          <Card className="divide-y divide-rule" data-testid="underlying-companies-cards">
+            {rows.length === 0 ? (
+              <div className="p-4 text-center text-sm text-ink-muted">No matching records.</div>
+            ) : (
+              rows.map((r) => (
+                <article key={r.isin ?? r.name} className="p-3 space-y-1 text-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-semibold break-words">{r.name}</div>
+                      <div className="text-xs text-ink-muted">
+                        {r.sector} · {r.market_cap}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="font-semibold">{r.total_pct}%</div>
+                      <div className="text-xs text-ink-muted">
+                        <Money value={r.total_value} privacy={privacy} />
+                      </div>
+                    </div>
+                  </div>
+                  {r.via_names.length > 0 ? (
+                    <details className="text-xs text-ink-muted">
+                      <summary className="cursor-pointer">
+                        Direct {r.direct_pct}% · Via {r.via_names.length}{" "}
+                        {r.via_names.length === 1 ? "fund or ETF" : "funds & ETFs"} {r.fund_pct}%
+                      </summary>
+                      <ul className="mt-1 space-y-0.5 pl-3.5">
+                        {r.via_names.map((name) => (
+                          <li key={name}>{name}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : (
+                    <div className="text-xs text-ink-muted">Direct only</div>
+                  )}
+                  {r.note && <div className="text-xs text-warning leading-snug">{r.note}</div>}
+                </article>
+              ))
+            )}
+          </Card>
+        )}
       />
     </section>
   );
