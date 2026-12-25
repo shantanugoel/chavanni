@@ -267,7 +267,7 @@ test("resizing across 1440px keeps focus, even in a form field, and Esc returns 
   await expect(page.getByRole("tab", { name: /Positions \(/ })).toBeVisible();
   const table = page
     .locator("table.cv-ledger-table")
-    .filter({ has: page.getByRole("columnheader", { name: "Unrealized P&L" }) })
+    .filter({ has: page.getByRole("columnheader", { name: "Market value" }) })
     .first();
   const row = table.locator("tbody tr").first();
   await row.focus();
@@ -299,14 +299,14 @@ test("opening a second row with the keyboard and pressing Esc returns focus to t
   await expect(page.getByRole("tab", { name: /Positions \(/ })).toBeVisible();
   const table = page
     .locator("table.cv-ledger-table")
-    .filter({ has: page.getByRole("columnheader", { name: "Unrealized P&L" }) })
+    .filter({ has: page.getByRole("columnheader", { name: "Market value" }) })
     .first();
   const rows = table.locator("tbody tr");
   expect(await rows.count()).toBeGreaterThan(1);
   const first = rows.nth(0);
   const second = rows.nth(1);
   const secondName =
-    (await second.locator("td").first().locator("span").first().textContent())?.trim() || "";
+    (await second.locator(".font-semibold").first().textContent())?.trim() || "";
   await first.focus();
   await page.keyboard.press("Enter");
   const panel = page.getByRole("complementary", { name: secondName });
@@ -363,7 +363,7 @@ test("phone holdings card keeps long names whole beside Locked and shows one sea
   await expect(card).toBeVisible();
   await expect(card.getByText("Locked")).toBeVisible();
   await expect(card.getByText("Holding period not verified")).toBeVisible();
-  const title = card.locator("div.font-semibold").filter({ hasText: longName }).first();
+  const title = card.locator(".font-semibold").filter({ hasText: longName }).first();
   const brokenWords = await title.evaluate((el, name) => {
     const nodes: Text[] = [];
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);

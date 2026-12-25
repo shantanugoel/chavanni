@@ -1,14 +1,125 @@
-import { AlertTriangle, CheckCircle2, Upload } from "../components/ui/icons";
-import React, { useMemo, useState } from "react";
+import { Upload } from "../components/ui/icons";
+import React, { useMemo } from "react";
 import type { components } from "../api/schema";
 import { EmptyState } from "../components/common/EmptyState";
+import { InstrumentName, OpensUp, TwoLineRow } from "../components/common/TwoLineRow";
 import { Money } from "../components/money/Money";
-import { Badge, Button, buttonClass, Callout, Card, SegmentedControl } from "../components/ui";
+import { Badge, Button, buttonClass, Callout, Card } from "../components/ui";
+import { formatDayMonth } from "../lib/istDate";
 import { sourceKindLabel } from "../lib/sourceLabels";
 import { formatUnits } from "../lib/units";
 
 type ReconcileRowDto = components["schemas"]["ReconcileRowDto"];
 type PossibleDoubleCountDto = components["schemas"]["PossibleDoubleCountDto"];
+
+/** Rows that need a look come first. The rest keep the server's order. */
+const ROW_ORDER: Record<string, number> = { mismatch: 0, "can't compare": 1 };
+
+/** A row that matches and carries no note says nothing a person has to act on. */
+const needsLook = (r: ReconcileRowDto) =>
+  r.status !== "match" ||
+  Boolean(r.corporate_action_hint || r.outside_broker_hint || r.transcribed_by_agent);
+
+const rowKey = (r: ReconcileRowDto) => `${r.account_id}-${r.instrument_id}-${r.as_of}-${r.status}`;
+
+const Hint: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <div
+    role="note"
+    className="mt-1.5 p-1.5 rounded-box border border-accent/40 bg-accent/5 text-xs text-ink leading-snug break-words"
+  >
+    {children}
+  </div>
+);
+
+const ReconcileRow: React.FC<{
+  row: ReconcileRowDto;
+  privacy: boolean;
+  onFix: (row: ReconcileRowDto) => void;
+}> = ({ row: r, privacy, onFix }) => {
+  const mismatch = r.status === "mismatch";
+  const unclear = r.status === "can't compare";
+  const diff = Number(r.diff_units);
+  const breakdown = r.breakdown ?? [];
+  return (
+    <li className={`px-3 py-2.5 ${mismatch ? "bg-warning-soft/35" : ""}`}>
+      <OpensUp
+        summary={
+          <TwoLineRow
+            title={<InstrumentName name={r.instrument_name} />}
+            value={
+              mismatch ? (
+                <span className="text-loss">
+                  {diff > 0 ? "▲ +" : "▼ −"}
+                  {formatUnits(Math.abs(diff))}
+                </span>
+              ) : unclear ? (
+                <span className="text-ink-muted">—</span>
+              ) : (
+                formatUnits(r.reported_units)
+              )
+            }
+            note={`${r.account_label} · ${formatDayMonth(r.as_of)}`}
+            subvalue={
+              mismatch ? (
+                <span className="font-semibold text-warning">Mismatch</span>
+              ) : unclear ? (
+                <span className="font-semibold">Can&apos;t compare</span>
+              ) : needsLook(r) ? (
+                // Folded rows sit under a heading that says they match. This one is listed for its note.
+                "Matches"
+              ) : null
+            }
+          />
+        }
+      >
+        <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs text-ink-muted">
+          {r.reported_value != null && (
+            <>
+              <dt>Statement value</dt>
+              <dd className="text-ink tabular-nums">
+                <Money value={r.reported_value} privacy={privacy} />
+              </dd>
+            </>
+          )}
+          <dt>{r.isin ? "ISIN" : "Source"}</dt>
+          <dd className={r.isin ? "font-mono-code" : ""}>{r.isin || sourceKindLabel(r.source_kind)}</dd>
+          {/* One account on its own only repeats the row. */}
+          {breakdown.length > 1 && breakdown.map((b) => (
+            <React.Fragment key={`${b.account_label}-${b.as_of ?? ""}`}>
+              <dt className="break-words">
+                {b.account_label}
+                {b.as_of ? ` (${formatDayMonth(b.as_of)})` : ""}
+              </dt>
+              <dd className="tabular-nums">
+                {b.reported_units != null ? `${formatUnits(b.reported_units)} statement, ` : ""}
+                {formatUnits(b.computed_units)} ledger
+              </dd>
+            </React.Fragment>
+          ))}
+        </dl>
+        {r.note && !unclear && <p className="mt-1.5 text-xs text-ink-muted">{r.note}</p>}
+      </OpensUp>
+      {unclear && r.note && <p className="mt-1 text-xs text-ink-muted leading-snug">{r.note}</p>}
+      {(mismatch || unclear) && (
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 text-xs text-ink-muted">
+          <span className="tabular-nums">
+            {formatUnits(r.reported_units)} on the statement, {formatUnits(r.computed_units)} in your ledger
+          </span>
+          {mismatch && (
+            <Button variant="link" size="sm" onClick={() => onFix(r)}>
+              Inspect / fix →
+            </Button>
+          )}
+        </div>
+      )}
+      {r.transcribed_by_agent && (
+        <div className="mt-1 text-xs font-semibold text-warning">Transcribed by an agent</div>
+      )}
+      {r.corporate_action_hint && <Hint>{r.corporate_action_hint}</Hint>}
+      {r.outside_broker_hint && <Hint>{r.outside_broker_hint}</Hint>}
+    </li>
+  );
+};
 
 export interface ReconcilePageProps {
   rows: ReconcileRowDto[];
@@ -23,18 +134,19 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
   privacy,
   onFixOpeningLot,
 }) => {
-  const [filter, setFilter] = useState<"all" | "mismatch" | "ok" | "compare">("all");
   const mismatchCount = rows.filter((r) => r.status === "mismatch").length;
   const compareCount = rows.filter((r) => r.status === "can't compare").length;
-  const matchedCount = rows.filter((r) => r.status === "match").length;
   const nothingChecked = rows.length === 0;
 
-  const filteredRows = useMemo(() => {
-    if (filter === "mismatch") return rows.filter((r) => r.status === "mismatch");
-    if (filter === "ok") return rows.filter((r) => r.status === "match");
-    if (filter === "compare") return rows.filter((r) => r.status === "can't compare");
-    return rows;
-  }, [rows, filter]);
+  const { shown, quiet } = useMemo(
+    () => ({
+      shown: rows
+        .filter(needsLook)
+        .sort((a, b) => (ROW_ORDER[a.status] ?? 2) - (ROW_ORDER[b.status] ?? 2)),
+      quiet: rows.filter((r) => !needsLook(r)),
+    }),
+    [rows]
+  );
 
   const badgeTone = nothingChecked
     ? "neutral"
@@ -51,16 +163,14 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
           <h1 className="text-xl font-semibold tracking-tight">
             Reconcile statements vs computed ledger
           </h1>
-          <p className="text-base text-ink-muted">
-            Closing units on CAMS/KFintech/MFCentral and CDSL statements, against the units your transactions
-            add up to on that date.
-          </p>
         </div>
         <Badge tone={badgeTone}>
           {nothingChecked
             ? "Nothing checked yet"
             : mismatchCount > 0
-            ? `${mismatchCount} mismatch${mismatchCount > 1 ? "es" : ""} found`
+            ? `${mismatchCount} mismatch${mismatchCount > 1 ? "es" : ""} found${
+                compareCount > 0 ? `, ${compareCount} can't compare` : ""
+              }`
             : compareCount > 0
             ? `${compareCount} can't compare`
             : "All statements match"}
@@ -92,66 +202,6 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
         </EmptyState>
       ) : (
         <>
-          {/* Summary Strip + Filter */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="cv-stats grid grid-cols-2 sm:grid-cols-4 gap-3 w-full sm:w-auto">
-              <Card className="px-3.5 py-2.5">
-                <div className="text-2xs label-case tracking-wider font-semibold text-ink-muted">
-                  Checked
-                </div>
-                <div className="text-lg font-semibold">{rows.length}</div>
-              </Card>
-              <Card className="px-3.5 py-2.5">
-                <div className="text-2xs label-case tracking-wider font-semibold text-ink-muted">
-                  Matched ✓
-                </div>
-                <div
-                  className={`text-lg font-semibold ${
-                    matchedCount > 0 ? "text-gain" : "text-ink-muted"
-                  }`}
-                >
-                  {matchedCount}
-                </div>
-              </Card>
-              <Card className="px-3.5 py-2.5">
-                <div className="text-2xs label-case tracking-wider font-semibold text-ink-muted">
-                  Mismatches
-                </div>
-                <div
-                  className={`text-lg font-semibold ${
-                    mismatchCount > 0 ? "text-warning" : "text-ink-muted"
-                  }`}
-                >
-                  {mismatchCount}
-                </div>
-              </Card>
-              <Card className="px-3.5 py-2.5">
-                <div className="text-2xs label-case tracking-wider font-semibold text-ink-muted">
-                  Can&apos;t compare
-                </div>
-                <div
-                  className={`text-lg font-semibold ${
-                    compareCount > 0 ? "text-warning" : "text-ink-muted"
-                  }`}
-                >
-                  {compareCount}
-                </div>
-              </Card>
-            </div>
-
-            <SegmentedControl
-              label="Show rows"
-              value={filter}
-              onValueChange={setFilter}
-              items={[
-                { value: "all", label: `All (${rows.length})` },
-                { value: "mismatch", label: `Mismatches (${mismatchCount})` },
-                { value: "ok", label: `Matched (${matchedCount})` },
-                { value: "compare", label: `Can't compare (${compareCount})` },
-              ]}
-            />
-          </div>
-
           {doubleCounts.length > 0 && (
             <div role="alert">
               <Callout tone="warning">
@@ -190,140 +240,30 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
             </Callout>
           )}
 
-          <Card className="overflow-x-auto" tabIndex={0} aria-label="Reconcile statement balances">
-            <table className="cv-ledger-table cv-ledger-table-compact text-sm">
-              <thead>
-                <tr>
-                  <th>Status</th>
-                  <th>Instrument</th>
-                  <th>Account</th>
-                  <th>As of</th>
-                  <th className="num">Statement units</th>
-                  <th className="num">Computed units</th>
-                  <th className="num">Difference</th>
-                  <th className="num">Statement value</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="text-center py-8 text-ink-muted">
-                      {rows.length === 0
-                        ? "No statements checked yet. Import a CAMS/KFintech/MFCentral mutual fund statement or a CDSL depository statement in Inbox."
-                        : "No rows match this filter."}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredRows.map((r) => {
-                    const diff = Number(r.diff_units);
-                    const isMismatch = r.status === "mismatch";
-                    const isCompare = r.status === "can't compare";
-                    return (
-                      <tr
-                        key={`${r.account_id}-${r.instrument_id}-${r.as_of}-${r.status}`}
-                        className={isMismatch ? "bg-warning-soft/35" : ""}
-                      >
-                        <td>
-                          {isMismatch ? (
-                            <Badge tone="warning">
-                              <AlertTriangle />
-                              Mismatch
-                            </Badge>
-                          ) : isCompare ? (
-                            <Badge tone="neutral">
-                              <AlertTriangle />
-                              Can&apos;t compare
-                            </Badge>
-                          ) : (
-                            <Badge tone="gain">
-                              <CheckCircle2 />
-                              Matches
-                            </Badge>
-                          )}
-                        </td>
-                        <td className="max-w-[170px]">
-                          <div className="font-semibold break-words">{r.instrument_name}</div>
-                          <div className="font-mono-code text-xs text-ink-muted">
-                            {r.isin || sourceKindLabel(r.source_kind)}
-                          </div>
-                          {r.transcribed_by_agent && (
-                            <span className="inline-block mt-1 px-1.5 py-0.5 text-2xs rounded-box border border-warning/60 bg-warning-soft text-warning font-semibold">
-                              Transcribed by an agent
-                            </span>
-                          )}
-                          {r.corporate_action_hint && (
-                            <div
-                              role="note"
-                              className="mt-1.5 p-1.5 rounded-box border border-accent/40 bg-accent/5 text-xs text-ink leading-snug"
-                            >
-                              {r.corporate_action_hint}
-                            </div>
-                          )}
-                          {r.outside_broker_hint && (
-                            <div
-                              role="note"
-                              className="mt-1.5 p-1.5 rounded-box border border-accent/40 bg-accent/5 text-xs text-ink leading-snug break-words"
-                            >
-                              {r.outside_broker_hint}
-                            </div>
-                          )}
-                        </td>
-                        <td className="text-sm max-w-[220px] break-words">
-                          <div>{r.account_label}</div>
-                          {((r.breakdown ?? []).length > 0 || r.note) && (
-                            <details className="text-xs text-ink-muted mt-0.5">
-                              <summary className="cursor-pointer text-accent font-semibold whitespace-nowrap">
-                                Details
-                              </summary>
-                              {(r.breakdown ?? []).length > 0 && (
-                                <div className="mt-0.5">
-                                  {(r.breakdown ?? [])
-                                    .map(
-                                      (b) =>
-                                        `${b.account_label}${b.as_of ? ` (${b.as_of})` : ""}: ${
-                                          b.reported_units != null
-                                            ? `${formatUnits(b.reported_units, 4)} statement, `
-                                            : ""
-                                        }${formatUnits(b.computed_units, 4)} ledger`
-                                    )
-                                    .join(" · ")}
-                                </div>
-                              )}
-                              {r.note && <div className="mt-0.5">{r.note}</div>}
-                            </details>
-                          )}
-                        </td>
-                        <td className="font-mono-figure text-sm whitespace-nowrap">{r.as_of}</td>
-                        <td className="num">{formatUnits(r.reported_units, 4)}</td>
-                        <td className="num">{formatUnits(r.computed_units, 4)}</td>
-                        <td
-                          className={`num font-semibold whitespace-nowrap ${
-                            isMismatch ? "text-loss" : "text-ink-muted"
-                          }`}
-                        >
-                          {isCompare
-                            ? "—"
-                            : isMismatch
-                            ? `${diff > 0 ? "▲ +" : "▼ −"}${formatUnits(Math.abs(diff), 4)}`
-                            : "0.0000"}
-                        </td>
-                        <td className="num">
-                          <Money value={r.reported_value} privacy={privacy} />
-                        </td>
-                        <td className="whitespace-nowrap pr-2">
-                          {isMismatch && (
-                            <Button variant="link" size="sm" onClick={() => onFixOpeningLot(r)}>
-                              Inspect / fix →
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+          <Card className="text-sm">
+            <ul className="divide-y divide-rule" aria-label="Reconcile statement balances">
+              {shown.map((r) => (
+                <ReconcileRow key={rowKey(r)} row={r} privacy={privacy} onFix={onFixOpeningLot} />
+              ))}
+              {quiet.length > 0 && (
+                <li className="px-3 py-2.5">
+                  <OpensUp
+                    summary={
+                      <span className="text-ink-muted">
+                        {quiet.length} {shown.length > 0 ? "other " : ""}
+                        {quiet.length === 1 ? "holding matches its statement" : "holdings match their statements"}
+                      </span>
+                    }
+                  >
+                    <ul className="-mx-3 -mb-2.5 mt-2.5 divide-y divide-rule border-t border-rule">
+                      {quiet.map((r) => (
+                        <ReconcileRow key={rowKey(r)} row={r} privacy={privacy} onFix={onFixOpeningLot} />
+                      ))}
+                    </ul>
+                  </OpensUp>
+                </li>
+              )}
+            </ul>
           </Card>
         </>
       )}

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Download, Plus, Upload } from "../components/ui/icons";
+import { ChevronDown, Download, FileText, Layers, Plus, Upload } from "../components/ui/icons";
 import type { components } from "../api/schema";
 import { HoldingsEventsTab } from "../components/holdings/HoldingsEventsTab";
 import { HoldingsLotsTab } from "../components/holdings/HoldingsLotsTab";
@@ -7,9 +7,10 @@ import { HoldingsPositionsTab, type PosFilter } from "../components/holdings/Hol
 import { useAllEvents } from "../hooks/useAllEvents";
 import { useHoldingsEvents } from "../hooks/useHoldingsEvents";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
+import { downloadUrl } from "../lib/download";
 import type { EventEditPayload } from "../lib/eventEdit";
 import NpsPanel from "../components/nps/NpsPanel";
-import { Button, Callout, Tabs, buttonClass } from "../components/ui";
+import { Button, Callout, Menu, Tabs } from "../components/ui";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 type LotDto = components["schemas"]["LotDto"];
@@ -100,13 +101,9 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     setConfirmBulkDelete,
   } = ev;
 
-  // Most people have no NPS, so the block comes first only for those who do. It keeps its place
-  // while they add their first contribution in it.
-  const npsScope = `${selectedPan ?? ""}|${bucket}`;
-  const hasNps = bucket === "nps" || holdings.some((h) => h.kind === "nps");
-  const [npsPlace, setNpsPlace] = useState({ scope: npsScope, first: hasNps });
-  if (npsPlace.scope !== npsScope) setNpsPlace({ scope: npsScope, first: hasNps });
-  const npsFirst = npsPlace.first;
+  // NPS schemes are rows in the holdings list too, so under All the list comes first and this
+  // block follows it. The NPS filter is where a person goes to manage NPS, so there it leads.
+  const npsFirst = bucket === "nps";
   const npsPanel = (bucket === "all" || bucket === "nps") && (
     <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
   );
@@ -133,28 +130,38 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           <Button icon={<Upload />} onClick={onOpenInbox}>
             Import CAS / Excel
           </Button>
-          <a
-            href="/api/export/ledger.zip"
-            download={sampleMode ? "chavanni_sample_ledger.zip" : "chavanni_ledger.zip"}
-            title="Complete importable ledger archive: portfolio, history, corporate actions, tax-class choices and settings"
-            className={buttonClass("secondary", "md")}
-          >
-            <Download />
-            <span>Full ledger archive</span>
-          </a>
-          <a
-            href={
-              selectedPan
-                ? `/api/export/ledger.csv?pan_id=${encodeURIComponent(selectedPan)}`
-                : "/api/export/ledger.csv"
+          <Menu
+            trigger={
+              <Button icon={<Download />}>
+                <span className="inline-flex items-center gap-1.5">
+                  Export
+                  <ChevronDown className="size-3.5" />
+                </span>
+              </Button>
             }
-            download={sampleMode ? "chavanni_sample_ledger.csv" : "chavanni_ledger.csv"}
-            title="Current ledger events as CSV"
-            className={buttonClass("secondary", "md")}
-          >
-            <Download />
-            <span>Export CSV</span>
-          </a>
+            items={[
+              {
+                label: "Ledger events (CSV)",
+                icon: <FileText />,
+                onSelect: () =>
+                  downloadUrl(
+                    selectedPan
+                      ? `/api/export/ledger.csv?pan_id=${encodeURIComponent(selectedPan)}`
+                      : "/api/export/ledger.csv",
+                    sampleMode ? "chavanni_sample_ledger.csv" : "chavanni_ledger.csv"
+                  ),
+              },
+              {
+                label: "Everything, to import again (ZIP)",
+                icon: <Layers />,
+                onSelect: () =>
+                  downloadUrl(
+                    "/api/export/ledger.zip",
+                    sampleMode ? "chavanni_sample_ledger.zip" : "chavanni_ledger.zip"
+                  ),
+              },
+            ]}
+          />
         </div>
       </div>
 

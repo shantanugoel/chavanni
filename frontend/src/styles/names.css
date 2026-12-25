@@ -9,6 +9,7 @@
   --spacing-header: calc(var(--spacing) * 13);
 
   --font-weight-normal: 400;
+  --font-weight-medium: 500;
 
   /* Letter spacing for running text. The spacing of labels is named below. */
   --tracking-tight: -0.025em;
@@ -236,9 +237,9 @@
   transition-duration: var(--cv-duration-base);
   transition-timing-function: var(--ease-out);
 }
-/* Things that travel or fill: a switch thumb, an arrow nudge, a progress bar (scale-x). */
+/* Things that travel, turn or fill: a switch thumb, an arrow, a progress bar (scale-x). */
 @utility motion-slide {
-  transition-property: translate, scale;
+  transition-property: translate, rotate, scale;
   transition-duration: var(--cv-duration-base);
   transition-timing-function: var(--ease-out);
 }

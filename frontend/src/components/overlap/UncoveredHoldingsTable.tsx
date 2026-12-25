@@ -2,6 +2,9 @@ import type { ColumnDef } from "@tanstack/react-table";
 import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
+import { assetKind } from "../common/marks/kinds";
+import { Mark } from "../common/marks/Mark";
+import { InstrumentName, OpensUp, TwoLineRow } from "../common/TwoLineRow";
 import { Money } from "../money/Money";
 import { Card } from "../ui";
 import { instrumentKindLabel } from "../../lib/labels";
@@ -17,11 +20,13 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
         accessorKey: "name",
         header: "Holding",
         cell: ({ row }) => (
-          <div>
+          <div className="flex items-center gap-3" title={row.original.isin ?? "No ISIN"}>
+            <Mark
+              name={assetKind(row.original.kind, row.original.asset_class)}
+              label={`${instrumentKindLabel(row.original.kind)}, ${row.original.asset_class}`}
+              row
+            />
             <div className="font-semibold">{row.original.name}</div>
-            <div className="font-mono-figure text-xs text-ink-muted">
-              <span className="font-mono-code">{row.original.isin ?? "No ISIN"}</span> · {instrumentKindLabel(row.original.kind)}
-            </div>
           </div>
         ),
       },
@@ -36,7 +41,7 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
         id: "value",
         accessorFn: (r) => (r.value === null ? -1 : Number(r.value)),
         header: "Value",
-        cell: ({ row }) => <Money value={row.original.value} privacy={privacy} decimals={2} />,
+        cell: ({ row }) => <Money value={row.original.value} privacy={privacy} short />,
       },
       {
         accessorKey: "reason_label",
@@ -71,14 +76,12 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
         <h2 className="text-lg font-semibold">
           Uncovered holdings ({data.uncovered_holdings.length})
         </h2>
-        <span className="text-xs text-ink-muted">
-          Left out of covered value; still in the total base
-        </span>
       </div>
       {data.uncovered_holdings.length > 0 ? (
         <LedgerTable
           data={data.uncovered_holdings}
           columns={uncoveredColumns}
+          hiddenColumnIds={["asset_class"]}
           searchPlaceholder="Search uncovered holdings, reasons, or disclosure month…"
           numericColumnIds={["value"]}
           renderCards={(rows) => (
@@ -89,38 +92,33 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
                 </Card>
               ) : (
                 rows.map((u) => (
-                  <Card as="article"
-                    key={`${u.name}-${u.kind}-${u.isin ?? ""}`}
-                    className="p-3 space-y-1.5 text-sm"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="font-semibold break-words">{u.name}</div>
-                        <div className="font-mono-figure text-xs text-ink-muted break-all">
-                          <span className="font-mono-code">{u.isin ?? "No ISIN"}</span> · {instrumentKindLabel(u.kind)}
-                        </div>
+                  <Card as="article" key={`${u.name}-${u.kind}-${u.isin ?? ""}`} className="mk-play px-3 py-2.5 text-sm">
+                    <OpensUp
+                      summary={
+                          <TwoLineRow
+                            mark={
+                              <Mark
+                                name={assetKind(u.kind, u.asset_class)}
+                                label={`${instrumentKindLabel(u.kind)}, ${u.asset_class}`}
+                                row
+                              />
+                            }
+                            title={<InstrumentName name={u.name} />}
+                            value={<Money value={u.value} privacy={privacy} short />}
+                            note={u.reason_label}
+                            subvalue={u.disclosure_month}
+                          />
+                      }
+                    >
+                      <div className="mt-2 text-xs text-ink-muted leading-snug">
+                        {u.value !== null && (
+                          <div>
+                            <Money value={u.value} privacy={privacy} decimals={2} />
+                          </div>
+                        )}
+                        {u.reason_detail} {u.isin && <span className="font-mono-code">{u.isin}</span>}
                       </div>
-                      <div className="shrink-0 text-right font-semibold">
-                        <Money value={u.value} privacy={privacy} decimals={2} />
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-muted">
-                      <span>Class: <span className="text-ink">{u.asset_class}</span></span>
-                      <span>
-                        Disclosure:{" "}
-                        <span className="font-mono-figure text-ink">
-                          {u.disclosure_month ?? "—"}
-                        </span>
-                      </span>
-                    </div>
-                    <div>
-                      <div className="font-semibold">{u.reason_label}</div>
-                      {u.reason_detail && (
-                        <div className="text-sm text-ink-muted leading-snug break-words">
-                          {u.reason_detail}
-                        </div>
-                      )}
-                    </div>
+                    </OpensUp>
                   </Card>
                 ))
               )}

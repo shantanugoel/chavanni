@@ -14,3 +14,13 @@ export function downloadBlob(blob: Blob, filename: string): void {
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
+
+/** Download a file from the server, for a control that can't be a link itself, such as a menu item. */
+export function downloadUrl(href: string, filename: string): void {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}

@@ -13,7 +13,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { ApiError, apiBlob, apiJson } from "../../lib/api";
 import { downloadBlob } from "../../lib/download";
-import { formatIst } from "../../lib/istDate";
+import {
+  formatDayMonth,
+  formatIst,
+  formatIstDate,
+  formatIstTimeOrDay,
+  shortenDates,
+} from "../../lib/istDate";
 import { isBalanceAsset } from "../../lib/manualAccounts";
 import { maskPan, maskPanText } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
@@ -25,6 +31,7 @@ import { Badge, Button, Callout, Card, Checkbox, Input, NativeSelect } from "../
 import type { Tone } from "../ui";
 import { formatUnits, groupDigits } from "../../lib/units";
 import { eventTypeLabel } from "../../lib/labels";
+import { BeforeAfter, HoldingImpactList } from "./HoldingImpactList";
 
 type PanDto = components["schemas"]["PanDto"];
 type ReviewItemSummaryDto = components["schemas"]["ReviewItemSummaryDto"];
@@ -125,6 +132,16 @@ function appText(
   const safe = maskPanText(text);
   if (changeSetKind === "transaction") return reasonText(safe, privacy);
   return privacy ? maskInrText(safe) : safe;
+}
+
+/** A proposed change's own title, with readable dates. A file's title is its name, so it stays as is. */
+function titleText(
+  text: string | null | undefined,
+  changeSetKind: string | null | undefined,
+  privacy: boolean
+): string {
+  const title = appText(text, changeSetKind, privacy);
+  return changeSetKind ? shortenDates(title) : title;
 }
 
 export const InboxReviewTab: React.FC<{
@@ -577,7 +594,7 @@ export const InboxReviewTab: React.FC<{
       )}
       {done && (
         <ResultMessage tone="success" onDismiss={() => setDone(null)}>
-          {done.verb} &quot;{appText(done.item.title, done.item.change_set_kind, privacy)}&quot;.
+          {done.verb} &quot;{titleText(done.item.title, done.item.change_set_kind, privacy)}&quot;.
         </ResultMessage>
       )}
 
@@ -640,7 +657,7 @@ export const InboxReviewTab: React.FC<{
                       >
                         <div className="flex items-start justify-between gap-2">
                           <span className="min-w-0 text-base font-semibold wrap-anywhere">
-                            {appText(it.title, it.change_set_kind, privacy)}
+                            {titleText(it.title, it.change_set_kind, privacy)}
                           </span>
                           <Badge
                             className="shrink-0"
@@ -689,14 +706,17 @@ export const InboxReviewTab: React.FC<{
                       >
                         <div className="flex items-start justify-between gap-2">
                           <span className="min-w-0 text-base font-medium wrap-anywhere">
-                            {appText(it.title, it.change_set_kind, privacy)}
+                            {titleText(it.title, it.change_set_kind, privacy)}
                           </span>
                           <Badge tone={stateTone(it.state)} className="shrink-0 capitalize">
                             {it.state}
                           </Badge>
                         </div>
                         <div className="mt-1 text-xs text-ink-muted">
-                          {it.producer_label} · {formatIst(it.resolved_at || it.updated_at)}
+                          {it.producer_label} ·{" "}
+                          <span title={formatIst(it.resolved_at || it.updated_at)}>
+                            {formatIstTimeOrDay(it.resolved_at || it.updated_at)}
+                          </span>
                         </div>
                       </button>
                     </li>
@@ -718,7 +738,7 @@ export const InboxReviewTab: React.FC<{
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="min-w-0 text-lg font-semibold wrap-anywhere">
-                        {appText(detail.title, detail.change_set_kind, privacy)}
+                        {titleText(detail.title, detail.change_set_kind, privacy)}
                       </h2>
                       <Badge tone={stateTone(detail.state)} className="shrink-0 capitalize">
                         {detail.state}
@@ -742,7 +762,10 @@ export const InboxReviewTab: React.FC<{
                     </div>
                     <p className="text-sm text-ink-muted">
                       Submitted by <strong className="text-ink">{detail.producer_label}</strong>{" "}
-                      on {formatIst(detail.created_at)}
+                      on{" "}
+                      <span className="whitespace-nowrap" title={formatIst(detail.created_at)}>
+                        {formatDayMonth(formatIstDate(detail.created_at))}
+                      </span>
                       {detail.source_count > 1 && ` · ${detail.source_count} submissions merged`}
                     </p>
                   </div>
@@ -951,7 +974,7 @@ export const InboxReviewTab: React.FC<{
                           />
                           <div className="min-w-0 text-sm">
                             <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                              <span className="min-w-0 wrap-anywhere">{appText(opt.label, detail.change_set_kind, privacy)}</span>
+                              <span className="min-w-0 wrap-anywhere">{titleText(opt.label, detail.change_set_kind, privacy)}</span>
                               {opt.inferred_from_prices && (
                                 <Badge tone="warning">
                                   Inferred from prices
@@ -1058,23 +1081,26 @@ export const InboxReviewTab: React.FC<{
                             <div className="text-2xs uppercase text-ink-muted">
                               Cost basis
                             </div>
-                            <div className="text-sm font-semibold">
-                              <Money value={csPrev.overall_impact.before_cost} privacy={privacy} /> →{" "}
-                              <Money value={csPrev.overall_impact.after_cost} privacy={privacy} />
+                            <div className="text-sm tabular-nums">
+                              <BeforeAfter
+                                money
+                                before={csPrev.overall_impact.before_cost}
+                                after={csPrev.overall_impact.after_cost}
+                                delta={csPrev.overall_impact.delta_cost}
+                                privacy={privacy}
+                              />
                             </div>
                           </div>
                           <div className="p-2.5 rounded-box border border-rule bg-surface">
                             <div className="text-2xs uppercase text-ink-muted">
                               Realized gains
                             </div>
-                            <div className="text-sm font-semibold">
-                              <Money
-                                value={csPrev.overall_impact.before_realized_gain}
-                                privacy={privacy}
-                              />{" "}
-                              →{" "}
-                              <Money
-                                value={csPrev.overall_impact.after_realized_gain}
+                            <div className="text-sm tabular-nums">
+                              <BeforeAfter
+                                money
+                                before={csPrev.overall_impact.before_realized_gain}
+                                after={csPrev.overall_impact.after_realized_gain}
+                                delta={csPrev.overall_impact.delta_realized_gain}
                                 privacy={privacy}
                               />
                             </div>
@@ -1083,14 +1109,12 @@ export const InboxReviewTab: React.FC<{
                             <div className="text-2xs uppercase text-ink-muted">
                               Estimated tax
                             </div>
-                            <div className="text-sm font-semibold">
-                              <Money
-                                value={csPrev.overall_impact.before_estimated_tax}
-                                privacy={privacy}
-                              />{" "}
-                              →{" "}
-                              <Money
-                                value={csPrev.overall_impact.after_estimated_tax}
+                            <div className="text-sm tabular-nums">
+                              <BeforeAfter
+                                money
+                                before={csPrev.overall_impact.before_estimated_tax}
+                                after={csPrev.overall_impact.after_estimated_tax}
+                                delta={csPrev.overall_impact.delta_estimated_tax}
                                 privacy={privacy}
                               />
                             </div>
@@ -1123,7 +1147,7 @@ export const InboxReviewTab: React.FC<{
                           <ul className="pl-6 list-disc text-sm space-y-0.5">
                             {(csPrev.shortfalls ?? []).map((sf, idx) => (
                               <li key={idx}>
-                                {sf.trade_date} · {sf.instrument_name} ({sf.account_label}):{" "}
+                                {formatDayMonth(sf.trade_date)} · {sf.instrument_name} ({sf.account_label}):{" "}
                                 <span className="font-mono-code font-semibold">
                                   {sf.units_short}
                                 </span>{" "}
@@ -1197,7 +1221,7 @@ export const InboxReviewTab: React.FC<{
                                         <div>
                                           <div className="font-semibold">
                                             <span className="font-mono-code">#{op.event_id}</span>{" "}
-                                            · {op.trade_date} ·{" "}
+                                            · {formatDayMonth(op.trade_date ?? "")} ·{" "}
                                             {eventTypeLabel(op.event_type ?? "")}{" "}
                                             · {op.instrument_name || "Transaction"}
                                           </div>
@@ -1290,7 +1314,7 @@ export const InboxReviewTab: React.FC<{
                                         <div>
                                           <div className="font-semibold">
                                             <span className="font-mono-code">#{op.event_id}</span>{" "}
-                                            · {op.trade_date} ·{" "}
+                                            · {formatDayMonth(op.trade_date ?? "")} ·{" "}
                                             {eventTypeLabel(op.event_type ?? "")}{" "}
                                             · {op.instrument_name || "Transaction"}
                                           </div>
@@ -1359,7 +1383,7 @@ export const InboxReviewTab: React.FC<{
                               key={op.index}
                               className="p-2.5 rounded-box border border-rule bg-surface flex flex-wrap items-center justify-between gap-2"
                             >
-                              <span className="font-medium">{op.description}</span>
+                              <span className="font-medium">{shortenDates(op.description)}</span>
                               <span
                                 className={`text-xs font-semibold ${
                                   op.status === "ready"
@@ -1432,100 +1456,22 @@ export const InboxReviewTab: React.FC<{
                     )}
 
                     {(csPrev.account_impacts ?? []).length > 0 && (
-                      <div className="space-y-1.5">
-                        <h3 className="text-sm font-semibold uppercase tracking-wider text-ink-muted">
-                          Before → After impact (as of {csPrev.as_of})
-                        </h3>
-                        <div className="border border-rule rounded-box overflow-x-auto" tabIndex={0}>
-                          <table className="cv-ledger-table text-sm">
-                            <thead>
-                              <tr>
-                                <th rowSpan={2}>Account</th>
-                                <th rowSpan={2}>Instrument</th>
-                                <th colSpan={3} scope="colgroup" className="num">
-                                  Units / balance
-                                </th>
-                                <th colSpan={2} scope="colgroup" className="num">
-                                  Cost
-                                </th>
-                              </tr>
-                              <tr>
-                                <th className="num">Before</th>
-                                <th className="num">After</th>
-                                <th className="num">Change</th>
-                                <th className="num">Before</th>
-                                <th className="num">After</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {(csPrev.account_impacts ?? []).map((imp) => (
-                                <tr key={`${imp.account_id}-${imp.instrument_id}`}>
-                                  <td>
-                                    <div className="font-medium">{imp.account_label}</div>
-                                    <div className="text-xs text-ink-muted">
-                                      {imp.owner_pan_masked ? (
-                                        <PanText pan={imp.owner_pan_masked} privacy={privacy} />
-                                      ) : (
-                                        "Unassigned"
-                                      )}
-                                    </div>
-                                  </td>
-                                  <td>
-                                    <div className="font-medium">{imp.instrument_name}</div>
-                                    {imp.isin && (
-                                      <div className="font-mono-code text-xs text-ink-muted">
-                                        {imp.isin}
-                                      </div>
-                                    )}
-                                    {imp.impact_kind === "custom" &&
-                                      (imp.before_value || imp.after_value) && (
-                                        <div className="text-xs text-ink-muted">
-                                          Stated value:{" "}
-                                          <Money
-                                            value={imp.before_value ?? "0.00"}
-                                            privacy={privacy}
-                                          />{" "}
-                                          →{" "}
-                                          <Money
-                                            value={imp.after_value ?? "0.00"}
-                                            privacy={privacy}
-                                          />
-                                        </div>
-                                      )}
-                                  </td>
-                                  <td className="num font-mono-code">
-                                    {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.before_units} privacy={privacy} />
-                                    ) : (
-                                      imp.before_units
-                                    )}
-                                  </td>
-                                  <td className="num font-mono-code font-semibold">
-                                    {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.after_units} privacy={privacy} />
-                                    ) : (
-                                      imp.after_units
-                                    )}
-                                  </td>
-                                  <td className="num font-mono-code">
-                                    {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.delta_units} privacy={privacy} />
-                                    ) : (
-                                      imp.delta_units
-                                    )}
-                                  </td>
-                                  <td className="num">
-                                    <Money value={imp.before_cost} privacy={privacy} />
-                                  </td>
-                                  <td className="num">
-                                    <Money value={imp.after_cost} privacy={privacy} />
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                      <section className="space-y-1.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                          <h3 className="text-sm font-semibold uppercase tracking-wider text-ink-muted">
+                            {detail.needs_details ? "What you hold now" : "What changes"}
+                          </h3>
+                          <span className="text-xs text-ink-muted">
+                            As of {formatDayMonth(csPrev.as_of)}
+                          </span>
                         </div>
-                      </div>
+                        <HoldingImpactList
+                          impacts={csPrev.account_impacts ?? []}
+                          privacy={privacy}
+                          currentOnly={detail.needs_details}
+                          saidAbove={csOps.map((op) => op.description).join(" ")}
+                        />
+                      </section>
                     )}
                   </div>
                 )}
@@ -1878,7 +1824,7 @@ export const InboxReviewTab: React.FC<{
                                   </NativeSelect>
                                 )}
                               </td>
-                              <td className="font-mono-code">{ev.trade_date}</td>
+                              <td className="font-mono-code whitespace-nowrap">{formatDayMonth(ev.trade_date)}</td>
                               <td>{eventTypeLabel(ev.event_type)}</td>
                               <td>
                                 <div className="font-medium">{ev.instrument_name}</div>

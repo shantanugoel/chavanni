@@ -11,9 +11,6 @@ export function SettingsThemeCard() {
           <Palette className="w-4 h-4 text-accent" />
           <span>Theme</span>
         </h2>
-        <p className="text-sm text-ink-muted mt-0.5">
-          Changes how the app looks on this device only. Your data and layout stay the same.
-        </p>
       </div>
       <ThemePicker columns="wide" />
     </Card>

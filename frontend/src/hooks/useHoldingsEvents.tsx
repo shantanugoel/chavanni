@@ -4,17 +4,20 @@ import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../api/schema";
 import type { Shortfall } from "../lib/api";
 import { eventFormValues, eventEditHint, type EventFormValues } from "../lib/eventEdit";
-import { eventTypePillClass } from "../lib/overview";
 import {
   eventEditDisabledReason,
   hidesEventUnitsAndPrice,
   showsEventAmount,
 } from "../lib/holdingsPanel";
+import { EventMark } from "../components/common/EventMark";
+import { isEverydayEvent, sourceGlyph } from "../components/common/marks/kinds";
+import { Mark } from "../components/common/marks/Mark";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money } from "../components/money/Money";
 import { accountNameWithOwner } from "../lib/pan";
 import { formatUnits } from "../lib/units";
 import { eventTypeLabel } from "../lib/labels";
+import { sourceKindLabel } from "../lib/sourceLabels";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 
@@ -42,6 +45,14 @@ export function useHoldingsEvents({
   scopeKey: string;
   onDeleteEvent: (eventId: number, confirmShortfall?: boolean) => Promise<void>;
 }) {
+  // Two people can name an account the same way. Only then does a row need the owner too.
+  const sharedLabels = useMemo(() => {
+    const owners = new Map<string, Set<string | null>>();
+    for (const ev of events) {
+      owners.set(ev.account_label, (owners.get(ev.account_label) ?? new Set()).add(ev.owner_pan));
+    }
+    return new Set([...owners].filter(([, pans]) => pans.size > 1).map(([label]) => label));
+  }, [events]);
   const [evFilter, setEvFilter] = useState<EvFilter>("all");
   const [selectedEventIds, setSelectedEventIds] = useState<Set<number>>(() => new Set());
   const [editingEv, setEditingEv] = useState<RecentEventDto | null>(null);
@@ -170,13 +181,8 @@ export function useHoldingsEvents({
           }
           return (
             <span className="inline-flex flex-wrap items-center gap-1">
-              <span
-                className={`px-1.5 py-0.5 text-2xs font-semibold rounded-badge border whitespace-nowrap ${eventTypePillClass(
-                  ev.event_type
-                )}`}
-              >
-                {eventTypeLabel(ev.event_type)}
-              </span>
+              <EventMark eventType={ev.event_type} />
+              {!isEverydayEvent(ev.event_type) && <span className="text-sm">{eventTypeLabel(ev.event_type)}</span>}
               {ev.nps_scheme_change && (
                 <span
                   title={`Part of NPS scheme change${ev.nps_change_id ? ` ${ev.nps_change_id}` : ""}`}
@@ -198,7 +204,11 @@ export function useHoldingsEvents({
         accessorKey: "account_label",
         header: "Account",
         cell: ({ row }) => (
-          <span>{accountNameWithOwner(row.original.account_label, row.original.owner_pan)}</span>
+          <span title={accountNameWithOwner(row.original.account_label, row.original.owner_pan)}>
+            {sharedLabels.has(row.original.account_label)
+              ? accountNameWithOwner(row.original.account_label, row.original.owner_pan)
+              : row.original.account_label}
+          </span>
         ),
       },
       {
@@ -265,7 +275,17 @@ export function useHoldingsEvents({
           );
         },
       },
-      { accessorKey: "source_kind", header: "Source" },
+      {
+        accessorKey: "source_kind",
+        header: "Source",
+        cell: ({ row }) => (
+          <Mark
+            name={sourceGlyph(row.original.source_kind)}
+            label={sourceKindLabel(row.original.source_kind)}
+            className="text-xl"
+          />
+        ),
+      },
       {
         id: "ev_actions",
         header: "Actions",
@@ -316,7 +336,7 @@ export function useHoldingsEvents({
         },
       },
     ],
-    [privacy, selectedEventIds]
+    [privacy, selectedEventIds, sharedLabels]
   );
 
   const editHint = editingEv

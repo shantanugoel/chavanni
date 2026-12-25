@@ -21,7 +21,7 @@ export interface ChartTokens {
 let probe: CanvasRenderingContext2D | null = null;
 
 /** ECharts reads hex and rgba only. Themes also write oklch() and color-mix(), so paint one pixel and read it. */
-function plain(colour: string): string {
+export function plain(colour: string): string {
   if (!colour || /^#|^rgba?\(\s*[\d.]+\s*,/.test(colour)) return colour;
   if (!probe) {
     const canvas = document.createElement("canvas");

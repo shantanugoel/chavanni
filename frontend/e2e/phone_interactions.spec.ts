@@ -66,10 +66,8 @@ test("Holdings cards on phones show name, value, gain, warning and open details"
     .filter({ hasText: HOLDING.name })
     .first();
   await expect(holdingCard).toBeVisible();
-  await expect(holdingCard).toContainText("Value");
-  await expect(holdingCard).toContainText("Unrealized P&L");
   await expect(holdingCard).toContainText("₹1,200");
-  await expect(holdingCard).toContainText("▲ +₹200 (+20.0%)");
+  await expect(holdingCard).toContainText("+₹200 (+20.0%)");
   const warningCard = cards
     .locator("article")
     .filter({ hasText: "Larsen & Toubro Ltd" })
@@ -145,32 +143,29 @@ test("Open lots table scrolls inside its box with an opaque sticky first column 
   }
 });
 
-test("Reconcile Action column is not fixed over account numbers at 390 px", async ({ page }) => {
+test("Reconcile shows both unit figures of a mismatch at 390 px without a sideways scroll", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  // The sample data has no mismatch, and a row that matches shows its units once.
+  await page.route("**/api/reconcile*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const rows = body.rows ?? body;
+    Object.assign(rows[0], { status: "mismatch", reported_units: "700", computed_units: "640", diff_units: "-60" });
+    await route.fulfill({ response, json: body });
+  });
   await openApp(page, "/reconcile");
   await expect(
     page.getByRole("heading", { name: "Reconcile statements vs computed ledger" })
   ).toBeVisible();
-  const actionHeader = page.getByRole("columnheader", { name: "Action" });
-  const actionStyle = await actionHeader.evaluate((el) => {
-    const s = getComputedStyle(el);
-    return { right: s.right, boxShadow: s.boxShadow };
-  });
-  expect(actionStyle.right).not.toBe("0px");
-  const firstRow = page.locator("tbody tr").first();
-  const accountCell = firstRow.locator("td").nth(2);
-  const accountBox = await accountCell.boundingBox();
-  const actionBox = await actionHeader.boundingBox();
-  expect(accountBox).not.toBeNull();
-  expect(actionBox).not.toBeNull();
-  if (accountBox && actionBox) {
-    expect(actionBox.x).toBeGreaterThanOrEqual(accountBox.x + accountBox.width - 1);
-  }
-  const wrapper = page
-    .locator(".overflow-x-auto")
-    .filter({ has: page.getByRole("columnheader", { name: "Action" }) })
-    .first();
-  expect(await wrapper.getAttribute("tabindex")).toBe("0");
+  const list = page.getByRole("list", { name: "Reconcile statement balances" });
+  const row = list.getByRole("listitem").first();
+  await expect(row).toContainText("−60");
+  await expect(row).toContainText("700 on the statement, 640 in your ledger");
+  await expect(row.getByRole("button", { name: /Inspect \/ fix/ })).toBeVisible();
+  // Rows that match fold into one line, and open with a tap.
+  await list.getByText(/match(es)? (its|their) statements?$/).click();
+  await expect(list.getByRole("listitem").last()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });
 
 test("Overview Unrealized P&L stays inside its cell, also for crores", async ({ page }) => {
@@ -423,6 +418,8 @@ test("keyboard focus is visible and not hidden under fixed bars; popup notes are
   await page.keyboard.press("Escape");
   await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
   const tips = page.locator('button[aria-label^="Explain "]');
+  // The first ? may be the one that already has focus, and focusing it again would do nothing.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await tips.first().scrollIntoViewIfNeeded();
   await tips.first().focus();
   await expect(page.locator('[role="tooltip"]')).toHaveCount(1);
@@ -829,7 +826,7 @@ test("at 1440px the holding panel is non-modal; below 1440 it still traps focus"
   await expect(page.getByRole("tab", { name: /Positions \(/ })).toBeVisible();
   const positionsTable = page
     .locator("table.cv-ledger-table")
-    .filter({ has: page.getByRole("columnheader", { name: "Unrealized P&L" }) })
+    .filter({ has: page.getByRole("columnheader", { name: "Market value" }) })
     .first();
   const tableRows = positionsTable.locator("tbody tr");
   expect(await tableRows.count()).toBeGreaterThan(1);

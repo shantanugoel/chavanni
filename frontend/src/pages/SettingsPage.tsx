@@ -315,10 +315,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-          <p className="text-base text-ink-muted">
-            Manage appearance, family PANs, automated sync schedules, passkeys, encrypted CAS
-            passwords, and AI MCP access.
-          </p>
         </div>
       </div>
 

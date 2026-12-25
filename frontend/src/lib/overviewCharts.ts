@@ -1,7 +1,7 @@
 import type { components } from "../api/schema";
 import type { ChartTokens } from "../charts/theme";
 import { dateAxis } from "../charts/dateAxis";
-import { fmtCompactInr, truncLabel } from "./overview";
+import { fmtAxisInr, fmtCompactInr, truncLabel } from "./overview";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -46,7 +46,7 @@ export function buildHeroChartOption(
           axisLabel: {
             color: tokens.inkMuted,
             fontSize: 11,
-            formatter: (v: number) => fmtCompactInr(v, privacy),
+            formatter: (v: number) => fmtAxisInr(v, privacy),
           },
           splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
         },
@@ -214,7 +214,7 @@ export function buildMonthlyCashflowOption(
     axisLabel: {
       color: tokens.inkMuted,
       fontSize: 10,
-      formatter: (v: number) => fmtCompactInr(v, privacy),
+      formatter: (v: number) => fmtAxisInr(v, privacy),
     },
     splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
   },

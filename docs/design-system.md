@@ -30,7 +30,7 @@ Colours are named by their job. Use the class, not the variable: `bg-surface`, `
 | `accent` (`-hover`, `-ink`, `-soft`) | Links and a selected row. A theme may use a different colour here from its primary button |
 | `indicator`, `focus`, `check` | The chosen tab's underline and progress, the keyboard focus ring, a ticked box or a switch that is on |
 | `highlight` (`-soft`) | The second voice: grandfathered lots |
-| `gain`, `loss` (`-soft`, `-ink`) | Up and down. Always paired with ▲ or ▼, never colour alone |
+| `gain`, `loss` (`-soft`, `-ink`) | Up and down. Always paired with ▲ or ▼, or a plain + or −, never colour alone |
 | `warning`, `error` (`-soft`, `-ink`) | Estimated or stale figures, and errors |
 | `scrim` | Behind a dialog or the slide-over panel |
 | `brand` (`-ink`, `-line`), `seal` | The sign-in screen's panel, and the brand mark |
@@ -69,7 +69,8 @@ for dates and amounts, which Quartz, Glaze, Lime and Sodium set in their text fa
 - **Spacing** is a 4px grid: `p-2` is 8px and `gap-3` is 12px. Half steps (`p-1.5`, 6px) are for tight controls only. In CSS, write `calc(var(--spacing) * 3)`. The top bar's height is `--spacing-header` (52px), so panels use `top-header` and `h-header`.
 - **Corners** are named by what they round: `rounded-control` (buttons), `rounded-field`, `rounded-card`, `rounded-box`, `rounded-popup`, `rounded-item`, `rounded-badge`. The theme sets each one. `rounded-full` is only for dots and progress bars.
 - **Depth:** the page is flat. Only things that float get a shadow: `shadow-raised` for a lifted card or panel, `shadow-overlay` for popups and dialogs. Rules drawn as inset shadows, which add no width, are tokens too: `shadow-ring` (a pressed segment), `shadow-mark` (the selected row's accent bar), `shadow-edge` (a sticky column's edge), and `shadow-thumb` for the switch knob.
-- **Motion:** 120ms for hover and press, 160ms for small reveals, 220ms for panels (`--cv-duration-*`), with `ease-out`. Only opacity, transform, colour and borders animate. Numbers never animate. Under reduced motion everything is instant.
+- **Money:** lists and summaries use `<Money short>`: three figures and a unit, such as ₹28.4 L or ₹4.60 Cr. Thousands take two decimals (₹5.50 K), and anything below a thousand is printed in full. Pointing at it shows the exact rupees, and so does a tap where the tap has nothing else to do. Screen readers always get the exact amount. Use the full figure where someone checks or files a number: the ledger, tax, Reconcile, approvals, a holding's own page, "Show as table", and any price per unit.
+- **Motion:** 120ms for hover and press, 160ms for small reveals, 220ms for panels (`--cv-duration-*`), with `ease-out`. Only opacity, transform, colour and borders animate. The icons in `components/common/marks` are the exception: each acts out its word in one second, a cause and then its result (something drops into the bag, and the bag fills). It plays once, when what it says has just changed or its row is pointed at or focused. A shake, hop or wobble of the whole icon says nothing, so none is used. Each is a line in the theme's own ink with nothing behind it, and gold for what is yours: the money, or your part of something. A shape fills only while it moves. An icon in small print is `plain`: no gold, and the colour of the words. The asset mix chart has its own colours, so its legend shows a thin bar of each colour beside the icon. Pointing at an icon, or tapping it on a phone, opens a tooltip with one line about what it means (`tips.ts`, drawn by `QuickTip`). Pass `tip` when the row knows more, such as a limit in days. Numbers never animate. Under reduced motion everything is instant.
 - **Motion presets** say what moves and take their timing from those tokens. Use one in place of `transition-*`, `duration-*` and `ease-*` classes:
 
   | Preset | Moves | Time | For |
@@ -143,6 +144,6 @@ Money still goes through `Money` and `ReturnBadge`, PANs through `PanText`, and 
 1. **One primary button per view.** If two actions compete, the less common one is `secondary`. Its colour is for action, so tabs and filters in our own themes don't use it as a fill.
 2. **Every control has a visible label.** A placeholder isn't a label.
 3. **Errors say what to do**, under the control that caused them.
-4. **Colour never works alone.** Gains and losses carry ▲ and ▼; callouts carry an icon.
+4. **Colour never works alone.** Gains and losses carry ▲ and ▼, or a plain + or − in a list; callouts carry an icon.
 5. **Tap targets are at least 28px** on phones (`sm` buttons and up).
 6. **Use the scale.** If a value you need isn't on it, add a role to every theme, with a reason in `passbook.css`, rather than an arbitrary class.

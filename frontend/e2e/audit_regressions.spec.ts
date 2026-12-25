@@ -244,14 +244,16 @@ test("events without traded units show a dash everywhere and edit without unit f
   const recent = page
     .locator("section")
     .filter({ has: page.getByRole("heading", { name: "Recent activity" }) });
+  const recentRow = (name: string, type: string) =>
+    recent.getByRole("listitem").filter({ hasText: name }).filter({ hasText: type.replace("_", " ") });
   for (const ev of nonUnit) {
-    const row = eventRow(recent, ev.name, ev.type);
-    await expect(await cellUnder(row, "Units")).toHaveText("—");
-    await expect(await cellUnder(row, "Amount")).toContainText(ev.amount);
+    const row = recentRow(ev.name, ev.type);
+    await expect(row).not.toContainText("×");
+    await expect(row).toContainText(ev.amount);
   }
   // A custom asset is counted in units, so its stated value keeps them; so does a purchase.
-  await expect(await cellUnder(eventRow(recent, PLOT, "VALUATION"), "Units")).toHaveText("3.000");
-  await expect(await cellUnder(eventRow(recent, SHARE, "BUY"), "Units")).toHaveText("4.000");
+  await expect(recentRow(PLOT, "VALUATION")).toContainText("3 ×");
+  await expect(recentRow(SHARE, "BUY")).toContainText("4 ×");
 
   await goTab(page, "Holdings");
   await page.getByRole("tab", { name: /^Ledger events \(/ }).click();
@@ -324,12 +326,12 @@ test("the corporate-action proposer adds one bonus to the Inbox, and approve and
   const holdingRow = () => page.getByRole("row").filter({ hasText: BONUS_SHARE.name }).first();
   const expectUnits = async (units: string) => {
     await goTab(page, "Holdings");
-    await expect(await cellUnder(holdingRow(), "Units")).toContainText(units);
+    await expect(holdingRow()).toContainText(`${units} ×`);
   };
 
   await openSignedIn(server, page, "/#holdings");
   await holdingRow().waitFor();
-  await expectUnits("10.00");
+  await expectUnits("10");
 
   // The fixtures already switch every scheduled job off; say so explicitly for this feed.
   const off = await page.request.patch(`${server.url}/api/settings/preferences`, {
@@ -369,7 +371,7 @@ test("the corporate-action proposer adds one bonus to the Inbox, and approve and
   await expect(approve).toBeEnabled();
   await approve.click();
   await expect(page.getByRole("status").filter({ hasText: /Approved/ })).toBeVisible();
-  await expectUnits("20.00");
+  await expectUnits("20");
 
   await goTab(page, "Inbox");
   await page.getByRole("tab", { name: /^To review/ }).click();
@@ -379,7 +381,7 @@ test("the corporate-action proposer adds one bonus to the Inbox, and approve and
     .click();
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: /Undid/ })).toBeVisible();
-  await expectUnits("10.00");
+  await expectUnits("10");
 });
 
 test("the plugin dialog keeps keyboard focus and closes on Escape", async ({ page }) => {

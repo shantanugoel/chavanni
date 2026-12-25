@@ -110,6 +110,11 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* The K, L or Cr after a short amount: smaller than its figure, in the same colour. */
+  .cv-unit {
+    font-size: max(0.82em, 11px);
+  }
+
   /* Tailwind leaves buttons with the arrow cursor. The systems' base.css covers buttons too, but not
      switches and checkboxes, which are spans. */
   :where(button, [role="button"], [role="switch"], [role="checkbox"]) {
@@ -340,6 +345,48 @@
 
 .cv-panel-slide {
   transition: transform var(--cv-duration-slow) var(--ease-out);
+}
+
+/*
+ * A row that scrolls sideways fades at the edge that has more, so a cut-off tab reads as "there is
+ * more" and not as broken. The scroll position drives it, so a row that fits has no fade. Browsers
+ * without scroll-driven animation show the row as before.
+ */
+@property --cv-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --cv-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes cv-fade-start {
+  from { --cv-fade-start: 0px; }
+  15%, to { --cv-fade-start: 28px; }
+}
+
+@keyframes cv-fade-end {
+  from, 85% { --cv-fade-end: 28px; }
+  to { --cv-fade-end: 0px; }
+}
+
+@supports (animation-timeline: scroll(self inline)) {
+  /* Quartz's own tab row already fades. */
+  .cv-more-sideways:not(.fade-x) {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black var(--cv-fade-start),
+      black calc(100% - var(--cv-fade-end)),
+      transparent
+    );
+    animation: cv-fade-start linear both, cv-fade-end linear both;
+    animation-timeline: scroll(self inline), scroll(self inline);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -69,6 +69,14 @@ export function formatDayMonth(isoDate: string, now: Date = new Date()): string 
   return m[1] === istParts(now).year ? label : `${label} ${m[1]}`;
 }
 
+/**
+ * A sentence with its business dates written as "16 Dec". A date that is part of a longer name, such as
+ * "trades_2026-12-16.csv", is left alone.
+ */
+export function shortenDates(text: string, now: Date = new Date()): string {
+  return text.replace(/(?<![\w.-])\d{4}-\d{2}-\d{2}(?![\w-]|\.\w)/g, (d) => formatDayMonth(d, now));
+}
+
 /** Stored timestamp as IST "23:30" when it is today in IST, else "16 Dec 23:30". */
 export function formatIstTimeOrDay(ts: string, now: Date = new Date()): string {
   const d = parseStored(ts);

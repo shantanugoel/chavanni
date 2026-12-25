@@ -1,0 +1,222 @@
+/*
+ * Each icon acts out what it stands for: first the cause, then its result. It plays once, when its row
+ * is pointed at or focused, and when what it says has just changed. At rest every drawing is whole, and
+ * with reduced motion it stays that way.
+ *
+ * Falling things speed up (--mk-fall), arriving things slow down (--mk-out).
+ */
+/* One ink, the colour of the words, and gold for what is yours. Nothing sits behind a drawing. */
+.mk { --mk-line: var(--cv-ink); --mk-gold: oklch(0.74 0.135 78); --mk-rupee: oklch(0.62 0.125 70); }
+[data-theme="dark"] .mk { --mk-gold: oklch(0.82 0.13 82); --mk-rupee: var(--mk-gold); }
+[data-look="contrast"]:not([data-theme="dark"]) .mk { --mk-gold: oklch(0.58 0.12 70); --mk-rupee: oklch(0.5 0.11 68); }
+/* In a line of small text, all of it takes the colour of the words. */
+.mk-plain .mk { --mk-line: currentColor; --mk-gold: currentColor; --mk-rupee: currentColor; }
+
+.mk { fill: none; stroke: var(--mk-line); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.mk * { transform-box: fill-box; transform-origin: center; }
+.mk .mk-solid { fill: var(--mk-line); stroke: none; }
+.mk :is(.mk-coin, .mk-gilt, .mk-level) { fill: var(--mk-gold); stroke: none; }
+.mk .mk-rupee { stroke: var(--mk-rupee); }
+.mk :is(.mk-ghost, .mk-level) { opacity: 0; }
+.mk .mk-draw { stroke-dasharray: 1 1.2; }
+.mk .mk-gold-light { stroke: oklch(0.93 0.11 92); stroke-width: 1.5; stroke-dasharray: 0.16 2; }
+/* Points on the 24 grid that a part turns around. */
+.mk .mk-ring { transform-box: view-box; transform-origin: 0 0; }
+.mk :is(.mk-hand, .mk-look) { transform-box: view-box; transform-origin: 12px 12px; }
+.mk .mk-val-needle { transform-box: view-box; transform-origin: 12px 13.5px; }
+.mk .mk-safe-dial { transform-box: view-box; transform-origin: 11.5px 11.25px; }
+.mk .mk-umbrella { transform-origin: center bottom; }
+.mk :is(.mk-open-flag, .mk-home-door) { transform-origin: left center; }
+.mk .mk-bonus-lid { transform-origin: left bottom; }
+.mk .mk-flap { transform-origin: center top; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .mk-play:is(:hover, :focus-within, [data-play]) .mk {
+    --mk-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --mk-fall: cubic-bezier(0.5, 0, 0.9, 0.6);
+    --mk-move: cubic-bezier(0.65, 0, 0.35, 1);
+    & * { animation-duration: 1s; animation-fill-mode: backwards; }
+
+    & .mk-buy-item { animation-name: mk-buy-item; }
+    & .mk-level-up { animation-name: mk-level-up; }
+    & .mk-level-down { animation-name: mk-level-down; }
+    & .mk-sell-turn { animation-name: mk-sell-turn; }
+    & .mk-sell-money { animation-name: mk-sell-money; }
+    & .mk-div-money { animation-name: mk-div-money; }
+    & .mk-div-hand { animation-name: mk-div-hand; }
+    & .mk-int-1 { animation-name: mk-int-1; }
+    & .mk-int-2 { animation-name: mk-int-2; }
+    & .mk-in-coin { animation-name: mk-in-coin; }
+    & .mk-out-coin { animation-name: mk-out-coin; }
+    & .mk-open-pole { animation-name: mk-open-pole; }
+    & .mk-open-flag { animation-name: mk-open-flag; }
+    & .mk-move-dot { animation-name: mk-move-dot; }
+    & .mk-move-tip { animation-name: mk-move-tip; }
+    & .mk-move-arc { animation-name: mk-draw-mid; }
+    & .mk-bonus-lid { animation-name: mk-bonus-lid; }
+    & .mk-bonus-star { animation-name: mk-bonus-star; }
+    & .mk-split-l { animation-name: mk-split-l; }
+    & .mk-split-r { animation-name: mk-split-r; }
+    & .mk-merge-l { animation-name: mk-merge-l; }
+    & .mk-merge-r { animation-name: mk-merge-r; }
+    & .mk-val-needle { animation-name: mk-val-needle; }
+    & .mk-val-arc { animation-name: mk-draw-mid; }
+    & .mk-on-1 { animation-name: mk-on-1; }
+    & .mk-on-2 { animation-name: mk-on-2; }
+    & .mk-on-3 { animation-name: mk-on-3; }
+
+    & .mk-fund-1 { animation-name: mk-fund-1; }
+    & .mk-fund-2 { animation-name: mk-fund-2; }
+    & .mk-fund-3 { animation-name: mk-fund-3; }
+    & .mk-lit-1 { animation-name: mk-lit-1; }
+    & .mk-lit-2 { animation-name: mk-lit-2; }
+    & .mk-lit-3 { animation-name: mk-lit-3; }
+    & .mk-lit-4 { animation-name: mk-lit-4; }
+    & .mk-lay-1 { animation-name: mk-lay-1; }
+    & .mk-lay-2 { animation-name: mk-lay-2; }
+    & .mk-lay-3 { animation-name: mk-lay-3; }
+    & .mk-gold-light { animation-name: mk-gold-light; }
+    & .mk-gold-flash { animation-name: mk-gold-flash; }
+    & .mk-pig-coin { animation-name: mk-pig-coin; }
+    & .mk-safe-dial { animation-name: mk-safe-dial; }
+    & .mk-safe-bolts { animation-name: mk-safe-bolts; }
+    & .mk-drop-fall { animation-name: mk-drop-fall; }
+    & .mk-drop-ring { animation-name: mk-drop-ring; }
+    & .mk-umbrella { animation-name: mk-umbrella; }
+    & .mk-rain { animation-name: mk-rain; }
+    & .mk-home-door { animation-name: mk-home-door; }
+    & .mk-home-light { animation-name: mk-home-light; }
+    & .mk-box-top { animation-name: mk-box-top; }
+    & .mk-box-thing { animation-name: mk-box-thing; }
+
+    & .mk-read-bar { animation-name: mk-read-bar; }
+    & .mk-read-1 { animation-name: mk-read-1; }
+    & .mk-read-2 { animation-name: mk-read-2; }
+    & .mk-pencil { animation-name: mk-pencil; }
+    & .mk-sign { animation-name: mk-sign; }
+    & .mk-print { animation-name: mk-print; }
+    & .mk-join-l { animation-name: mk-join-l; }
+    & .mk-join-r { animation-name: mk-join-r; }
+    & .mk-spark { animation-name: mk-spark; }
+    & .mk-flap { animation-name: mk-flap; }
+    & .mk-letter { animation-name: mk-letter; }
+
+    & .mk-ring { animation-name: mk-ring; }
+    & .mk-tick { animation-name: mk-tick; }
+    & .mk-hand { animation-name: mk-hand; }
+    & .mk-elapsed { animation-name: mk-elapsed; }
+    & .mk-bang { animation-name: mk-bang; }
+    & .mk-bang-dot { animation-name: mk-bang-dot; }
+    & .mk-look { animation-name: mk-look; }
+    & .mk-ask { animation-name: mk-ask; }
+    & .mk-ask-dot { animation-name: mk-ask-dot; }
+    & .mk-key { animation-name: mk-key; }
+  }
+}
+
+/* Buy, and the pig: it falls in (cause), then the level rises (result). */
+@keyframes mk-buy-item {
+  0% { transform: translateY(-17px); opacity: 0; animation-timing-function: var(--mk-fall); }
+  8% { opacity: 1; }
+  45% { transform: translateY(0); opacity: 1; }
+  58% { transform: translateY(1.5px); opacity: 0; }
+}
+@keyframes mk-level-up {
+  0%, 42% { clip-path: inset(100% 0 0 0); opacity: 1; animation-timing-function: var(--mk-out); }
+  72%, 84% { clip-path: inset(0); opacity: 1; }
+  100% { clip-path: inset(0); opacity: 0; }
+}
+@keyframes mk-level-down {
+  0% { clip-path: inset(0); opacity: 0; }
+  10%, 16% { clip-path: inset(0); opacity: 1; animation-timing-function: var(--mk-move); }
+  64%, 82% { clip-path: inset(52% 0 0 0); opacity: 1; }
+  100% { clip-path: inset(52% 0 0 0); opacity: 0; }
+}
+@keyframes mk-pig-coin {
+  0% { transform: translateY(-3px); animation-timing-function: var(--mk-fall); }
+  38% { transform: translateY(5px); opacity: 1; }
+  44%, 78% { transform: translateY(6px); opacity: 0; }
+  79% { transform: translateY(-3px); opacity: 0; }
+  100% { transform: none; opacity: 1; }
+}
+/* Sell: over to the money side, a pause to read it, and back. */
+@keyframes mk-sell-turn {
+  0% { transform: scaleX(1); animation-timing-function: ease-in; }
+  18% { transform: scaleX(0.04); animation-timing-function: ease-out; }
+  36%, 72% { transform: scaleX(1); animation-timing-function: ease-in; }
+  86% { transform: scaleX(0.04); animation-timing-function: ease-out; }
+  100% { transform: scaleX(1); }
+}
+@keyframes mk-sell-money { 0%, 17.9% { opacity: 0; } 18%, 86% { opacity: 1; } 86.1%, 100% { opacity: 0; } }
+@keyframes mk-div-money {
+  0% { transform: translateY(-9px); opacity: 0; animation-timing-function: var(--mk-fall); }
+  12% { opacity: 1; }
+  48% { transform: translateY(1.6px); }
+  70%, 100% { transform: none; }
+}
+@keyframes mk-div-hand { 0%, 46% { transform: none; } 58% { transform: translateY(1.8px); } 85%, 100% { transform: none; } }
+@keyframes mk-int-1 { 0% { clip-path: inset(0); } 10% { clip-path: inset(100% 0 0 0); animation-timing-function: var(--mk-move); } 50%, 100% { clip-path: inset(0); } }
+@keyframes mk-int-2 { 0% { clip-path: inset(0); } 10%, 50% { clip-path: inset(100% 0 0 0); animation-timing-function: var(--mk-move); } 92%, 100% { clip-path: inset(0); } }
+@keyframes mk-in-coin { 0%, 10% { transform: none; animation-timing-function: var(--mk-move); } 45% { transform: translateY(9.5px); opacity: 1; } 46%, 74% { transform: translateY(-5px); opacity: 0; animation-timing-function: var(--mk-out); } 100% { transform: none; opacity: 1; } }
+@keyframes mk-out-coin { 0%, 12% { transform: translateY(12px); animation-timing-function: var(--mk-out); } 70%, 100% { transform: none; } }
+@keyframes mk-open-pole { 0% { transform: translateY(-8px); opacity: 0; animation-timing-function: var(--mk-fall); } 14% { opacity: 1; } 34%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-open-flag { 0%, 36% { transform: scaleX(0); animation-timing-function: var(--mk-out); } 62% { transform: scaleX(1) skewY(-6deg); } 80% { transform: skewY(3deg); } 100% { transform: none; } }
+@keyframes mk-move-dot { 0%, 12% { transform: translate(-10.9px, 1px); animation-timing-function: ease-in; } 32% { transform: translate(-10.9px, -10.2px); animation-timing-function: linear; } 54% { transform: translate(0, -10.2px); animation-timing-function: ease-out; } 76%, 100% { transform: none; } }
+@keyframes mk-move-tip { 0%, 48% { transform: translateX(-4px); opacity: 0; animation-timing-function: var(--mk-out); } 66%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-draw-mid { 0%, 12% { stroke-dashoffset: 1.1; animation-timing-function: var(--mk-move); } 72%, 100% { stroke-dashoffset: 0; } }
+@keyframes mk-bonus-lid { 0% { transform: none; animation-timing-function: var(--mk-out); } 26%, 68% { transform: translate(-2.5px, -0.5px) rotate(-48deg); animation-timing-function: var(--mk-fall); } 90%, 100% { transform: none; } }
+@keyframes mk-bonus-star { 0%, 16% { transform: translate(2.5px, 9px) scale(0.3); opacity: 0; animation-timing-function: var(--mk-out); } 26% { opacity: 1; } 54%, 64% { transform: translate(4px, 0) scale(1.1); opacity: 1; } 80%, 100% { transform: translate(4px, -4px) scale(0.9); opacity: 0; } }
+@keyframes mk-split-l { 0%, 8% { transform: translate(6px, 15px); animation-timing-function: linear; } 36% { transform: translate(6px, 11.5px); } 52% { transform: translate(3px, 7.3px); animation-timing-function: var(--mk-out); } 86%, 100% { transform: none; } }
+@keyframes mk-split-r { 0%, 8% { transform: translate(-6px, 15px); animation-timing-function: linear; } 36% { transform: translate(-6px, 11.5px); } 52% { transform: translate(-3px, 7.3px); animation-timing-function: var(--mk-out); } 86%, 100% { transform: none; } }
+@keyframes mk-merge-l { 0%, 8% { transform: translate(-6px, -15px); animation-timing-function: ease-in; } 34% { transform: translate(-5.4px, -10.5px); animation-timing-function: linear; } 52% { transform: translate(-1.5px, -6.5px); animation-timing-function: ease-out; } 82%, 100% { transform: none; } }
+@keyframes mk-merge-r { 0%, 8% { transform: translate(6px, -15px); animation-timing-function: ease-in; } 34% { transform: translate(5.4px, -10.5px); animation-timing-function: linear; } 52% { transform: translate(1.5px, -6.5px); animation-timing-function: ease-out; } 82%, 100% { transform: none; } }
+@keyframes mk-val-needle { 0%, 12% { transform: rotate(-150deg); animation-timing-function: var(--mk-move); } 72%, 100% { transform: none; } }
+@keyframes mk-on-1 { 0% { opacity: 0.2; } 20%, 100% { opacity: 1; } }
+@keyframes mk-on-2 { 0%, 24% { opacity: 0.2; } 44%, 100% { opacity: 1; } }
+@keyframes mk-on-3 { 0%, 48% { opacity: 0.2; } 68%, 100% { opacity: 1; } }
+
+@keyframes mk-fund-1 { 0% { transform: translate(-7px, 1px); opacity: 0; animation-timing-function: var(--mk-out); } 50%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-fund-2 { 0%, 18% { transform: translate(6px, 6px); opacity: 0; animation-timing-function: var(--mk-out); } 68%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-fund-3 { 0%, 38% { transform: translate(6px, -6px); opacity: 0; animation-timing-function: var(--mk-out); } 88%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-lit-1 { 0% { transform: none; } 10%, 18% { transform: scale(1.7); } 28%, 100% { transform: none; } }
+@keyframes mk-lit-2 { 0%, 20% { transform: none; } 30%, 38% { transform: scale(1.7); } 48%, 100% { transform: none; } }
+@keyframes mk-lit-3 { 0%, 40% { transform: none; } 50%, 58% { transform: scale(1.7); } 68%, 100% { transform: none; } }
+@keyframes mk-lit-4 { 0%, 60% { transform: scale(0); animation-timing-function: var(--mk-out); } 80% { transform: scale(1.4); } 100% { transform: none; } }
+@keyframes mk-lay-1 { 0% { transform: translateY(-14px); opacity: 0; animation-timing-function: var(--mk-out); } 40%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-lay-2 { 0%, 24% { transform: translateY(-11px); opacity: 0; animation-timing-function: var(--mk-out); } 64%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-lay-3 { 0%, 48% { transform: translateY(-8px); opacity: 0; animation-timing-function: var(--mk-out); } 90%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-gold-light { 0% { stroke-dashoffset: 0.16; opacity: 1; animation-timing-function: var(--mk-move); } 62% { stroke-dashoffset: -1; opacity: 1; } 63%, 100% { stroke-dashoffset: -1; opacity: 0; } }
+@keyframes mk-gold-flash { 0%, 52% { transform: scale(0.2); opacity: 0; animation-timing-function: var(--mk-out); } 74% { transform: scale(1.5) rotate(20deg); opacity: 1; } 100% { transform: none; opacity: 1; } }
+@keyframes mk-safe-dial { 0% { transform: rotate(-270deg); animation-timing-function: var(--mk-move); } 40% { transform: rotate(-90deg); animation-timing-function: var(--mk-move); } 66%, 100% { transform: none; } }
+@keyframes mk-safe-bolts { 0% { transform: none; } 8%, 68% { transform: translateX(-3px); opacity: 0; animation-timing-function: var(--mk-out); } 82%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-drop-fall { 0% { transform: translateY(-7px); opacity: 0; animation-timing-function: var(--mk-fall); } 14% { opacity: 1; } 42% { transform: translateY(4px); opacity: 1; } 50%, 74% { transform: translateY(6px) scale(1.1, 0.5); opacity: 0; } 75% { transform: translateY(-4px); opacity: 0; } 100% { transform: none; opacity: 1; } }
+@keyframes mk-drop-ring { 0%, 42% { transform: scaleX(0); opacity: 0; animation-timing-function: var(--mk-out); } 46% { opacity: 1; } 82% { transform: scaleX(1.25); opacity: 0.7; } 100% { transform: none; opacity: 1; } }
+@keyframes mk-umbrella { 0%, 22% { transform: scale(0.16, 1.05); animation-timing-function: var(--mk-out); } 58% { transform: scale(1.07, 0.96); } 80%, 100% { transform: none; } }
+@keyframes mk-rain { 0% { transform: translateY(-5px); opacity: 0; animation-timing-function: linear; } 15% { opacity: 1; } 40% { transform: translateY(3px); opacity: 0; } 50% { transform: translateY(-5px); opacity: 0; } 62% { opacity: 1; } 88%, 100% { transform: translateY(2px); opacity: 0; } }
+@keyframes mk-home-door { 0% { transform: none; animation-timing-function: var(--mk-out); } 40%, 66% { transform: scaleX(0.28) skewY(9deg); animation-timing-function: var(--mk-move); } 94%, 100% { transform: none; } }
+@keyframes mk-home-light { 0%, 6% { opacity: 0; } 36%, 68% { opacity: 0.75; } 94%, 100% { opacity: 0; } }
+@keyframes mk-box-top { 0% { transform: none; animation-timing-function: var(--mk-out); } 34%, 64% { transform: translateY(-5px); animation-timing-function: var(--mk-move); } 92%, 100% { transform: none; } }
+@keyframes mk-box-thing { 0%, 16% { transform: translateY(5px); opacity: 0; animation-timing-function: var(--mk-out); } 46%, 62% { transform: none; opacity: 1; } 84%, 100% { transform: translateY(5px); opacity: 0; } }
+
+@keyframes mk-read-bar { 0% { transform: none; opacity: 0; } 8% { transform: none; opacity: 1; animation-timing-function: linear; } 78% { transform: translateY(13.5px); opacity: 1; } 90%, 100% { transform: translateY(13.5px); opacity: 0; } }
+@keyframes mk-read-1 { 0%, 42% { stroke-dashoffset: 1.1; animation-timing-function: var(--mk-out); } 66%, 100% { stroke-dashoffset: 0; } }
+@keyframes mk-read-2 { 0%, 62% { stroke-dashoffset: 1.1; animation-timing-function: var(--mk-out); } 90%, 100% { stroke-dashoffset: 0; } }
+@keyframes mk-pencil { 0%, 8% { transform: translate(-8.3px, 3.4px); animation-timing-function: linear; } 22% { transform: translate(-6px, 0.6px); } 32% { transform: translate(-4.6px, 3.2px); } 44% { transform: translate(-2.6px, 1.6px); } 54% { transform: translate(-0.5px, 3.4px); } 74% { transform: translate(4px, 3.6px); animation-timing-function: var(--mk-out); } 100% { transform: none; } }
+@keyframes mk-sign { 0%, 8% { stroke-dashoffset: 1.1; animation-timing-function: linear; } 74%, 100% { stroke-dashoffset: 0; } }
+@keyframes mk-print { 0% { transform: translateY(-16.5px); } 18%, 24% { transform: translateY(-12px); } 40%, 46% { transform: translateY(-7.5px); } 62%, 68% { transform: translateY(-3px); } 84%, 100% { transform: none; } }
+@keyframes mk-join-l { 0%, 10% { transform: translateX(-3.5px); animation-timing-function: var(--mk-fall); } 46%, 100% { transform: none; } }
+@keyframes mk-join-r { 0%, 10% { transform: translateX(3.5px); animation-timing-function: var(--mk-fall); } 46%, 100% { transform: none; } }
+@keyframes mk-spark { 0%, 44% { transform: scale(0.6); opacity: 0; animation-timing-function: var(--mk-out); } 58% { transform: none; opacity: 1; } 86%, 100% { transform: scale(1.12); opacity: 0; } }
+@keyframes mk-flap { 0% { transform: none; animation-timing-function: var(--mk-move); } 20% { transform: scaleY(0); opacity: 1; } 21%, 81% { transform: scaleY(0); opacity: 0; } 82% { transform: scaleY(0); opacity: 1; animation-timing-function: var(--mk-out); } 100% { transform: none; } }
+@keyframes mk-letter { 0%, 16% { transform: translateY(8px); opacity: 0; } 20% { transform: translateY(7px); opacity: 1; animation-timing-function: var(--mk-out); } 44%, 62% { transform: translateY(-5px); opacity: 1; animation-timing-function: var(--mk-move); } 80% { transform: translateY(8px); opacity: 1; } 81%, 100% { transform: translateY(8px); opacity: 0; } }
+
+@keyframes mk-ring { 0% { stroke-dashoffset: 1.1; animation-timing-function: var(--mk-move); } 58%, 100% { stroke-dashoffset: 0; } }
+@keyframes mk-tick { 0%, 56% { stroke-dashoffset: 1.1; animation-timing-function: var(--mk-out); } 88%, 100% { stroke-dashoffset: 0; } }
+@keyframes mk-hand { 0% { transform: rotate(-270deg); animation-timing-function: var(--mk-move); } 84%, 100% { transform: none; } }
+@keyframes mk-elapsed { 0% { stroke-dashoffset: 1; animation-timing-function: var(--mk-move); } 84%, 100% { stroke-dashoffset: 0; } }
+@keyframes mk-bang { 0% { transform: translateY(-6px); opacity: 0; animation-timing-function: var(--mk-fall); } 26%, 100% { transform: none; opacity: 1; } }
+@keyframes mk-bang-dot { 0%, 26% { opacity: 0; } 30%, 46% { opacity: 1; } 50%, 62% { opacity: 0.1; } 66%, 100% { opacity: 1; } }
+@keyframes mk-look { 0% { transform: rotate(-150deg); animation-timing-function: var(--mk-move); } 72%, 100% { transform: none; } }
+@keyframes mk-ask { 0%, 20% { stroke-dashoffset: 1.1; animation-timing-function: var(--mk-move); } 72%, 100% { stroke-dashoffset: 0; } }
+@keyframes mk-ask-dot { 0%, 74% { transform: scale(0); } 88%, 100% { transform: none; } }
+@keyframes mk-key { 0% { transform: rotate(-90deg); animation-timing-function: var(--mk-move); } 50%, 100% { transform: none; } }

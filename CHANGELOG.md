@@ -9,9 +9,15 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **NPS:** Import a scheme change from several schemes into one, even when the credit arrives up to 30 days later, by [Himanshu Garg](https://github.com/himanshugarg574) (#370).
 
 ### Changed
+- **Holdings** is a shorter list on computers and phones: each holding with its units and price, its yearly return, and its value with the gain under it. Sorting is by value, gain, return or name, and the average cost per unit is in the holding's panel. By [Vijay Singh](https://github.com/vijayksingh) (#373).
+- **Reconcile** lists what needs a look and folds the holdings that match into one line, in place of the count boxes and the filter. By [Vijay Singh](https://github.com/vijayksingh) (#373).
+- **Inbox → To review** says what changes when you approve: each figure before and after, with the difference, and "No change" for the rest. By [Vijay Singh](https://github.com/vijayksingh) (#373).
+- **Icons** stand in for words that repeated on every row, such as Buy, Dividend and Mutual fund. Point at one, or tap it on a phone, to see what it means. By [Vijay Singh](https://github.com/vijayksingh) (#373).
+- **Summary, Holdings, Look-through and Quality** show money as ₹5.50 K, ₹28.4 L or ₹4.60 Cr. Point at an amount to see every rupee. Your net worth, the ledger, Tax, Reconcile and a holding's panel stay exact. By [Vijay Singh](https://github.com/vijayksingh) (#373).
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed
+- **On phones,** Summary, Look-through and Reconcile no longer cut off the figures you opened them for, by [Vijay Singh](https://github.com/vijayksingh) (#373).
 - **Feeds, Imports & Storage:** Protean NPS NAV downloads now use the safe-egress direct-HTTPS path and fail cleanly on invalid HTTP 200 error pages instead of skipping them, Zerodha and CDSL statements in UTF-16 or Windows-1252 decode cleanly without mangling non-ASCII names (and reject undecodable bytes with a clear message), and a disk-full error while writing a pre-migration backup fingerprint cleans up both its temp file and unused backup copy.
 - **Tax & Ledger:** multi-lot FIFO sales and partial lot disposals now conserve exact paise without ±₹0.01 rounding drift (and dividend/income rounding now uses half-up to match tax), segregated-fund cost warnings travel with affected lots across own transfers without leaking to new purchases, cancelled-unit NPS charge cost now carries into incoming scheme changes as well as contributions, and post-2026 SGB maturity exemption checks a 30-day pre-issue lower bound.
 - **Summary:** TWR now reports a total wipeout as -100.0% instead of skipping it (and marks zero-price gaps as unknown), hides the Nifty 50 headline when benchmark history covers only a short tail of the period, and XIRR finds close/extreme roots without warning when only one real root exists.

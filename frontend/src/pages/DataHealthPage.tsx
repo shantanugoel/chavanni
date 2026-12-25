@@ -9,6 +9,9 @@ import {
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { BackupHealthSection } from "../components/datahealth/BackupHealthSection";
+import { InfoTip } from "../components/common/InfoTip";
+import { Mark } from "../components/common/marks/Mark";
+import { InstrumentName, TwoLineRow } from "../components/common/TwoLineRow";
 import { Money } from "../components/money/Money";
 import { Badge, Button, buttonClass, Callout, Card } from "../components/ui";
 import {
@@ -266,10 +269,19 @@ const ItemRow: React.FC<{
   item: DataHealthItemDto;
   privacy: boolean;
   ownerPan?: string | null;
+  /** Another row in the group has the same name, so the account has to tell them apart. */
+  sameName?: boolean;
   onNavigate: (path: string) => void;
   onChanged?: () => Promise<void>;
-}> = ({ item, privacy, ownerPan, onNavigate, onChanged }) => {
+}> = ({ item, privacy, ownerPan, sameName = false, onNavigate, onChanged }) => {
+  const account = item.account_label
+    ? accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)
+    : null;
+  const hasFix = Boolean(item.link_path && !isinSuggestionOf(item.link_path));
+  const accountInWhy = hasFix && account !== null && !sameName;
+  const hasWhy = Boolean(item.detail) || accountInWhy;
   const suggestion = isinSuggestionOf(item.link_path);
+  const [why, setWhy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -304,33 +316,55 @@ const ItemRow: React.FC<{
   };
 
   return (
-  <li className="p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
-    <div className="min-w-0 space-y-1">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold text-md text-ink break-words">
-          {item.subject}
-        </span>
-        {item.count > 1 && (
-          <Badge>{item.count} items</Badge>
-        )}
-      </div>
-      {item.account_label && (
-        <div className="text-sm text-ink-muted break-words">
-          {accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)}
-        </div>
-      )}
-      {item.detail && (
-        <div className="text-sm text-ink-muted break-words leading-relaxed">
-          {maskText(item.detail, privacy)}
-        </div>
-      )}
-      {item.link_path && !suggestion && (
-        <div className="pt-0.5">
+  <li className="px-3.5 py-2.5 sm:px-4 text-sm">
+    <TwoLineRow
+      title={
+        <>
+          <InstrumentName name={item.subject} />
+          {item.count > 1 && (
+            <span className="ml-1.5 text-xs font-normal whitespace-nowrap text-ink-muted">{item.count} entries</span>
+          )}
+        </>
+      }
+      value={
+        item.value !== null && item.value !== undefined ? (
+          <Money value={item.value} privacy={privacy} short />
+        ) : (
+          <span className="text-xs font-normal text-ink-muted">Value not known</span>
+        )
+      }
+      note={
+        item.link_path && !suggestion ? (
           <LinkButton
             path={item.link_path}
             label={item.link_label || "Open the fix"}
             onNavigate={onNavigate}
           />
+        ) : account ? (
+          <span className="break-words">{account}</span>
+        ) : null
+      }
+      subvalue={
+        hasWhy && (
+          <button
+            type="button"
+            aria-expanded={why}
+            aria-label={`Why ${item.subject} is listed`}
+            onClick={() => setWhy((open) => !open)}
+            className="-my-1.5 -mr-2 min-h-7 min-w-9 cursor-pointer px-2 text-right underline decoration-dotted underline-offset-2"
+          >
+            Why
+          </button>
+        )
+      }
+    >
+      {hasFix && sameName && account && (
+        <div className="mt-0.5 text-xs text-ink-muted break-words">{account}</div>
+      )}
+      {why && (
+        <div className="mt-1 text-xs text-ink-muted break-words leading-relaxed">
+          {accountInWhy && <div>{account}</div>}
+          {item.detail && maskText(item.detail, privacy)}
         </div>
       )}
       {suggestion && (
@@ -375,16 +409,7 @@ const ItemRow: React.FC<{
           )}
         </div>
       )}
-    </div>
-    <div className="shrink-0 sm:text-right text-base font-semibold whitespace-nowrap">
-      {item.value !== null && item.value !== undefined ? (
-        <Money value={item.value} privacy={privacy} decimals={2} />
-      ) : (
-        <span className="text-sm font-normal text-ink-muted">
-          Value not known
-        </span>
-      )}
-    </div>
+    </TwoLineRow>
   </li>
   );
 };
@@ -409,10 +434,6 @@ const HealthFacts: React.FC<{
       <Card as="section" className="p-4 sm:p-5 space-y-3 xl:col-span-2">
         <div className="space-y-0.5">
           <h2 className="text-lg font-semibold text-ink">Statement sources</h2>
-          <p className="text-sm text-ink-muted leading-relaxed">
-            Last import, the dates each statement covers, gaps between covered periods and
-            whether a new one is due under the limits in Settings.
-          </p>
         </div>
         {(data.sources ?? []).length === 0 ? (
           <div className="rounded-box border border-rule bg-surface-sunken p-4 text-base text-ink-muted">
@@ -423,59 +444,50 @@ const HealthFacts: React.FC<{
             {(data.sources ?? []).map((source) => (
               <div
                 key={`${source.source_kind}:${source.account_id}`}
-                className="py-3.5 first:pt-0 last:pb-0 space-y-1.5"
+                className="mk-play py-3 first:pt-0 last:pb-0 space-y-1.5"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-base font-semibold text-ink">
-                      {source.source_label}
-                    </div>
-                    <div className="text-sm text-ink-muted break-words">
-                      {accountNameWithOwner(
-                        source.account_label,
-                        ownerByAccount.get(source.account_id)
-                      )}
-                    </div>
-                  </div>
-                  {source.due ? (
-                    <Badge tone="warning">
-                      <AlertTriangle />
-                      <span>Due now</span>
-                    </Badge>
-                  ) : source.limit_days !== null ? (
-                    <Badge tone="gain">
-                      <CheckCircle2 />
-                      <span>Up to date</span>
-                    </Badge>
-                  ) : (
-                    <Badge>No renewal limit</Badge>
-                  )}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm text-ink">
-                  <div>
-                    <span className="text-ink-muted">Last import: </span>
-                    {source.last_import_date
-                      ? formatDayMonth(source.last_import_date)
-                      : "Never"}
-                    {source.days_since_import !== null && (
-                      <span className="text-ink-muted">
-                        {" "}
-                        · {source.days_since_import} day
-                        {source.days_since_import === 1 ? "" : "s"} ago
-                      </span>
-                    )}
-                    {source.limit_days !== null && (
-                      <span className="text-ink-muted">
-                        {" "}
-                        · {source.limit_days}-day limit
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    <span className="text-ink-muted">Covers: </span>
-                    {fmtCoverage(source)}
-                  </div>
-                </div>
+                <TwoLineRow
+                  mark={
+                    <Mark
+                      name={source.due ? "due" : source.limit_days !== null ? "good" : "statement"}
+                      label={source.due ? "Due now" : source.limit_days !== null ? "Up to date" : "No renewal limit"}
+                      tip={
+                        source.limit_days === null
+                          ? "No reminder is set for this kind of statement."
+                          : source.due
+                          ? `Due after ${source.limit_days} days. Import a newer one.`
+                          : `Next one is due ${source.limit_days} days after the last import.`
+                      }
+                      row
+                    />
+                  }
+                  title={
+                    <span className="font-semibold" title={source.source_label}>
+                      {accountNameWithOwner(source.account_label, ownerByAccount.get(source.account_id))}
+                    </span>
+                  }
+                  value={
+                    <span
+                      className={source.due ? "text-warning" : "font-normal"}
+                      title={
+                        source.last_import_date
+                          ? `Imported ${formatDayMonth(source.last_import_date)}${source.limit_days !== null ? `, due after ${source.limit_days} days` : ""}`
+                          : undefined
+                      }
+                    >
+                      {source.days_since_import === null
+                        ? "Never"
+                        : source.days_since_import === 0
+                        ? "Today"
+                        : `${source.days_since_import}d ago`}
+                    </span>
+                  }
+                  note={
+                    source.due || (data.sources ?? []).some((o) => o !== source && o.account_id === source.account_id)
+                      ? `${source.source_label} · ${fmtCoverage(source)}`
+                      : fmtCoverage(source)
+                  }
+                />
                 {(source.gaps ?? []).length > 0 && (
                   <div className="rounded-box border border-warning/50 bg-warning-soft/60 px-2.5 py-1.5 text-sm text-warning leading-relaxed">
                     <span className="font-semibold">Gap before the next statement: </span>
@@ -498,55 +510,45 @@ const HealthFacts: React.FC<{
         <Card as="section" className="p-4 sm:p-5 space-y-3">
           <div className="space-y-0.5">
             <h2 className="text-lg font-semibold text-ink">Feeds</h2>
-            <p className="text-sm text-ink-muted leading-relaxed">
-              The date of the data itself, the latest run and any error.
-            </p>
           </div>
           <div className="divide-y divide-rule">
             {(data.feeds ?? []).map((feed) => (
-              <div key={feed.job_name} className="py-3 first:pt-0 last:pb-0 space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-base font-semibold text-ink">
-                    {feed.label}
-                  </span>
-                  {feed.stale ? (
-                    <Badge tone="warning">
-                      <AlertTriangle />
-                      <span>{feed.data_date ? "Old" : "No data"}</span>
-                    </Badge>
-                  ) : (
-                    <Badge tone="gain">
-                      <CheckCircle2 />
-                      <span>Fresh</span>
-                    </Badge>
-                  )}
-                </div>
-                <div className="text-sm text-ink">
-                  <span className="text-ink-muted">Data date: </span>
-                  {feed.data_date ? formatDayMonth(feed.data_date) : "No data yet"}
-                  {feed.age_days !== null && (
-                    <span className="text-ink-muted">
-                      {" "}
-                      · {feed.age_days} day{feed.age_days === 1 ? "" : "s"} old ·{" "}
-                      {feed.limit_days}-day limit
+              <div key={feed.job_name} className="mk-play py-3 first:pt-0 last:pb-0 space-y-1">
+                <TwoLineRow
+                  mark={
+                    <Mark
+                      name={feed.last_run_status === "failed" ? "problem" : feed.stale ? "due" : "good"}
+                      label={
+                        feed.last_run_status === "failed" ? "Last run failed" : feed.stale ? (feed.data_date ? "Old" : "No data") : "Fresh"
+                      }
+                      tip={
+                        feed.last_run_status === "failed"
+                          ? "The last update didn't work. The date shows the newest prices or data you have."
+                          : feed.age_days === null
+                          ? "Nothing has come in from this feed yet."
+                          : `${feed.age_days === 0 ? "From today" : `${feed.age_days} day${feed.age_days === 1 ? "" : "s"} old`}. It counts as old after ${feed.limit_days} days.`
+                      }
+                      row
+                    />
+                  }
+                  title={<span className="font-semibold">{feed.label}</span>}
+                  value={
+                    <span
+                      className={feed.stale ? "text-warning" : "font-normal"}
+                      title={feed.age_days !== null ? `${feed.age_days} days old, ${feed.limit_days}-day limit` : undefined}
+                    >
+                      {feed.data_date ? formatDayMonth(feed.data_date) : "No data yet"}
                     </span>
-                  )}
-                </div>
-                <div className="text-sm text-ink">
-                  <span className="text-ink-muted">Last run: </span>
-                  <span
-                    className={
-                      feed.last_run_status === "failed"
-                        ? "font-semibold text-error"
-                        : ""
-                    }
-                  >
-                    {runStatusLabel(feed.last_run_status)}
-                  </span>
-                  {feed.last_run_at && (
-                    <span className="text-ink-muted"> · {formatIst(feed.last_run_at)}</span>
-                  )}
-                </div>
+                  }
+                  note={
+                    feed.last_run_status === "ok" ? null : (
+                      <span className={feed.last_run_status === "failed" ? "font-semibold text-error" : ""}>
+                        {runStatusLabel(feed.last_run_status)}
+                        {feed.last_run_at && ` · ${formatIst(feed.last_run_at)}`}
+                      </span>
+                    )
+                  }
+                />
                 {feed.last_error && (
                   <div className="rounded-box border border-error/50 bg-error-soft px-2.5 py-1.5 text-sm text-error break-words leading-relaxed">
                     {maskText(feed.last_error, privacy)}
@@ -585,14 +587,12 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
     () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
     [accounts]
   );
-  const typedGroups = useMemo(
-    () =>
-      groups.map((g) => ({
-        ...g,
-        items: g.items as DataHealthItemDto[],
-      })),
-    [groups]
-  );
+  // What a person can fix comes first. Each half keeps the API's order, by affected value.
+  const typedGroups = useMemo(() => {
+    const all = groups.map((g) => ({ ...g, items: g.items as DataHealthItemDto[] }));
+    const fixable = (g: (typeof all)[number]) => g.items.some((item) => item.link_path);
+    return [...all.filter(fixable), ...all.filter((g) => !fixable(g))];
+  }, [groups]);
 
   if (data.empty) {
     return (
@@ -601,9 +601,6 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
           <h1 className="text-2xl font-semibold tracking-tight text-ink">
             Quality
           </h1>
-          <p className="text-base text-ink-muted">
-            What can be trusted, and what to fix first.
-          </p>
         </div>
         <Card className="p-6 sm:p-8 space-y-3 max-w-3xl">
           <div>
@@ -688,9 +685,6 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
           <h1 className="text-2xl sm:text-2xl font-semibold tracking-tight text-ink">
             Quality
           </h1>
-          <p className="text-base text-ink-muted">
-            What can be trusted, and what to fix first.
-          </p>
         </div>
         <Badge variant="outline">
           <span>{data.scope}</span>
@@ -717,19 +711,14 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                 No priced holdings yet — there is no completeness percentage.
               </div>
             )}
-            <p className="text-base text-ink-muted">
-              {unpricedHoldingsLabel(data.summary.unpriced_count)}
-            </p>
+            {data.summary.unpriced_count > 0 && (
+              <p className="text-base text-ink-muted">{unpricedHoldingsLabel(data.summary.unpriced_count)}</p>
+            )}
             {data.summary.priced_value !== null && data.summary.complete_value !== null && (
               <p className="text-base text-ink-muted">
-                Complete value <Money value={data.summary.complete_value} privacy={privacy} /> of{" "}
-                <Money value={data.summary.priced_value} privacy={privacy} /> across{" "}
-                {data.summary.priced_holdings_count} priced holding
-                {sWord(data.summary.priced_holdings_count)}.{" "}
-                {completeHoldingsLabel(
-                  data.summary.complete_holdings_count,
-                  data.summary.priced_holdings_count
-                )}
+                <Money value={data.summary.complete_value} privacy={privacy} short /> of{" "}
+                <Money value={data.summary.priced_value} privacy={privacy} short />.{" "}
+                {completeHoldingsLabel(data.summary.complete_holdings_count, data.summary.priced_holdings_count)}
               </p>
             )}
           </div>
@@ -772,9 +761,6 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
         <section className="space-y-3" aria-label="What to fix first">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-lg font-semibold text-ink">What to fix first</h2>
-            <span className="text-sm text-ink-muted">
-              Ordered by affected value; unknown values last
-            </span>
           </div>
           <div className="space-y-3">
             {typedGroups.map((group) => {
@@ -793,10 +779,16 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                         <Badge>
                           {group.items.length} item{group.items.length === 1 ? "" : "s"}
                         </Badge>
+                        {group.items.every((item) => item.link_path) && (
+                          <InfoTip label={group.label} explanation={maskText(group.explanation, privacy)} />
+                        )}
                       </div>
-                      <p className="text-sm text-ink-muted leading-relaxed max-w-3xl">
-                        {maskText(group.explanation, privacy)}
-                      </p>
+                      {/* A link on every row already says what to do. */}
+                      {!group.items.every((item) => item.link_path) && (
+                        <p className="text-sm text-ink-muted leading-relaxed max-w-3xl">
+                          {maskText(group.explanation, privacy)}
+                        </p>
+                      )}
                     </div>
                   </div>
                   {group.code === "listing_not_known" ? (
@@ -812,6 +804,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                         key={item.key}
                         item={item}
                         privacy={privacy}
+                        sameName={group.items.some((o) => o.key !== item.key && o.subject === item.subject)}
                         ownerPan={
                           item.account_id != null
                             ? ownerByAccount.get(item.account_id)

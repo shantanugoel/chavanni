@@ -10,6 +10,8 @@ import {
 } from "../../lib/inbox";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { sourceKindLabel } from "../../lib/sourceLabels";
+import { sourceGlyph } from "../common/marks/kinds";
+import { Mark } from "../common/marks/Mark";
 import { maskPanText } from "../../lib/pan";
 import { Badge, Button, Callout, Card, Input } from "../ui";
 
@@ -153,15 +155,22 @@ export const InboxHistoryTab: React.FC<{
                       {imp.transcribed_by_agent && <Badge tone="warning">Transcribed by an agent</Badge>}
                     </div>
                   </td>
-                  <td>{sourceKindLabel(imp.source_kind)}</td>
+                  <td>
+                    <span className="inline-flex items-center gap-2">
+                      <Mark name={sourceGlyph(imp.source_kind)} className="text-xl" />
+                      {sourceKindLabel(imp.source_kind)}
+                    </span>
+                  </td>
                   <td className="font-mono-figure text-sm">
                     {formatIst(imp.imported_at)}
                   </td>
                   <td className="num">{imp.event_count}</td>
                   <td>
-                    <Badge tone={imp.status === "committed" ? "gain" : "neutral"}>
-                      {imp.status}
-                    </Badge>
+                    {imp.status === "committed" ? (
+                      <Mark name="good" label="Committed" tip="Its transactions are saved in your ledger." className="text-xl" />
+                    ) : (
+                      <Badge>{imp.status}</Badge>
+                    )}
                   </td>
                   <td>
                     <div className="space-y-1.5">

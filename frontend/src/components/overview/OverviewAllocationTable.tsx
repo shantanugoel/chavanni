@@ -2,7 +2,8 @@ import React from "react";
 import type { components } from "../../api/schema";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
-import { chartSwatches } from "../../lib/overview";
+import { bucketGlyph } from "../common/marks/kinds";
+import { Mark } from "../common/marks/Mark";
 import { Card } from "../ui";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
@@ -19,26 +20,32 @@ export const OverviewAllocationTable: React.FC<{
                 <thead>
                   <tr>
                     <th>Bucket</th>
-                    <th className="num">Invested</th>
+                    <th className="num hidden md:table-cell">Invested</th>
                     <th className="num">Current value</th>
-                    <th className="num">Weight</th>
-                    <th className="num">Unrealized gain</th>
+                    <th className="num hidden md:table-cell">Weight</th>
+                    <th className="num hidden md:table-cell">Unrealized gain</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.allocation_rows.map((row, idx) => (
-                    <tr key={row.label}>
+                  {data.allocation_rows.map((row) => (
+                    <tr key={row.label} className="mk-play">
                       <td className="font-semibold">
                         <span className="inline-flex items-center gap-2">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${chartSwatches[idx % chartSwatches.length]}`}
-                          />
+                          <Mark name={bucketGlyph(row.label)} className="text-xl" />
                           <span>{row.label}</span>
                         </span>
+                        <div className="pl-8.5 text-xs font-normal text-ink-muted md:hidden">
+                          {row.pct !== null ? `${row.pct}% ` : ""}
+                          <QualityBadge
+                            quality={row.quality}
+                            subject={`${row.label} allocation`}
+                            compact
+                          />
+                        </div>
                       </td>
-                      <td className="num">
+                      <td className="num hidden md:table-cell">
                         <span className="inline-flex items-center justify-end gap-1 flex-wrap">
-                          <Money value={row.cost_basis} privacy={privacy} />
+                          <Money value={row.cost_basis} privacy={privacy} short />
                           <QualityBadge
                             quality={row.quality}
                             subject={`${row.label} allocation`}
@@ -47,13 +54,24 @@ export const OverviewAllocationTable: React.FC<{
                         </span>
                       </td>
                       <td className="num font-semibold">
-                        <Money value={row.market_value} privacy={privacy} />
+                        <Money value={row.market_value} privacy={privacy} short />
+                        <div className="text-xs font-normal md:hidden">
+                          <Money
+                            value={row.unrealized_gain}
+                            privacy={privacy}
+                            short
+                            signed
+                            showArrow
+                            pct={row.unrealized_gain_pct}
+                          />
+                        </div>
                       </td>
-                      <td className="num">{row.pct !== null ? `${row.pct}%` : "—"}</td>
-                      <td className="num">
+                      <td className="num hidden md:table-cell">{row.pct !== null ? `${row.pct}%` : "—"}</td>
+                      <td className="num hidden md:table-cell">
                         <Money
                           value={row.unrealized_gain}
                           privacy={privacy}
+                          short
                           signed
                           showArrow
                           pct={row.unrealized_gain_pct}
@@ -65,17 +83,28 @@ export const OverviewAllocationTable: React.FC<{
                 <tfoot>
                   <tr>
                     <td>Total</td>
-                    <td className="num">
-                      <Money value={data.total_invested} privacy={privacy} />
+                    <td className="num hidden md:table-cell">
+                      <Money value={data.total_invested} privacy={privacy} short />
                     </td>
                     <td className="num">
-                      <Money value={data.net_worth} privacy={privacy} />
+                      <Money value={data.net_worth} privacy={privacy} short />
+                      <div className="text-xs font-normal md:hidden">
+                        <Money
+                          value={data.total_gain}
+                          privacy={privacy}
+                          short
+                          signed
+                          showArrow
+                          pct={data.total_gain_pct}
+                        />
+                      </div>
                     </td>
-                    <td className="num">{Number(data.net_worth ?? 0) > 0 ? "100.0%" : "—"}</td>
-                    <td className="num">
+                    <td className="num hidden md:table-cell">{Number(data.net_worth ?? 0) > 0 ? "100.0%" : "—"}</td>
+                    <td className="num hidden md:table-cell">
                       <Money
                         value={data.total_gain}
                         privacy={privacy}
+                        short
                         signed
                         showArrow
                         pct={data.total_gain_pct}
@@ -86,7 +115,7 @@ export const OverviewAllocationTable: React.FC<{
                     <tr>
                       <td colSpan={5} className="text-sm font-normal text-ink-muted">
                         Unrealized gain includes a bonus-stripping tax adjustment of{" "}
-                        <Money value={data.bonus_stripping_adjustment} privacy={privacy} /> added to
+                        <Money value={data.bonus_stripping_adjustment} privacy={privacy} short /> added to
                         bonus units' cost; invested stays what was paid.
                       </td>
                     </tr>

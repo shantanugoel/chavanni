@@ -57,7 +57,7 @@ function OwnTabs<V extends string>({ value, onValueChange, items, label, classNa
       <BaseTabs.List
         ref={listRef}
         aria-label={label}
-        className="relative flex max-w-full items-end gap-1 overflow-x-auto border-b border-rule [scrollbar-width:none]"
+        className="cv-more-sideways relative flex max-w-full items-end gap-1 overflow-x-auto border-b border-rule [scrollbar-width:none]"
       >
         {items.map((item) => (
           <BaseTabs.Tab

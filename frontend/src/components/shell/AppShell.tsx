@@ -365,30 +365,16 @@ export const AppShell: React.FC<AppShellProps> = ({
           })}
         </nav>
 
-        <div className="p-2.5 border-t border-rule space-y-1.5 hidden xl:block">
-          <div className="flex items-center gap-1.5">
-            <Button size="sm" className="flex-1" onClick={onOpenCommandPalette}>
-              <span className="flex flex-1 items-center justify-between gap-1.5">
-                <span className="inline-flex items-center gap-1.5">
-                  <Search />
-                  <span>Quick jump</span>
-                </span>
-                <kbd className="cv-kbd">⌘K</kbd>
-              </span>
-            </Button>
-            <IconButton
-              label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              variant="secondary"
-              size="sm"
-              onClick={onOpenShortcuts}
-            >
-              <Keyboard />
-            </IconButton>
-          </div>
-          <div className="px-1 font-mono-figure text-2xs tracking-wide text-ink-muted">
-            Saved locally
-          </div>
+        <div className="p-2.5 pl-3.5 border-t border-rule hidden xl:flex items-center justify-between gap-2">
+          <span className="font-mono-figure text-2xs tracking-wide text-ink-muted">Saved locally</span>
+          <IconButton
+            label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            size="sm"
+            onClick={onOpenShortcuts}
+          >
+            <Keyboard />
+          </IconButton>
         </div>
       </aside>
 

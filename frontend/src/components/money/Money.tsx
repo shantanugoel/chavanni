@@ -1,4 +1,6 @@
 import React from "react";
+import { shortAmount } from "../../lib/shortMoney";
+import { QuickTip } from "../common/QuickTip";
 
 export function formatIndianNumber(
   num: number,
@@ -26,6 +28,8 @@ export interface MoneyProps {
   value: string | number | null | undefined;
   privacy: boolean;
   compact?: boolean;
+  /** For lists and summaries: 5.50 K, 28.4 L or 4.60 Cr, with the exact amount on pointing. */
+  short?: boolean;
   decimals?: number;
   signed?: boolean;
   showArrow?: boolean;
@@ -41,6 +45,7 @@ export const Money: React.FC<MoneyProps> = ({
   value,
   privacy,
   compact = false,
+  short = false,
   decimals = 0,
   signed = false,
   showArrow = false,
@@ -116,12 +121,36 @@ export const Money: React.FC<MoneyProps> = ({
   }
 
   const signPrefix = signed ? (isPos ? "+" : isNeg ? "−" : "") : isNeg ? "−" : "";
+  // A short amount's tooltip, and one too small to shorten, keep the paise when there are any.
+  const exactDecimals = short && !decimals && !Number.isInteger(num) ? 2 : decimals;
   const formatted = isInr
-    ? formatIndianNumber(num, { decimals, compact })
+    ? formatIndianNumber(num, { decimals: exactDecimals, compact })
     : Math.abs(num).toLocaleString("en-US", {
-        minimumFractionDigits: decimals,
-        maximumFractionDigits: decimals,
+        minimumFractionDigits: exactDecimals,
+        maximumFractionDigits: exactDecimals,
       });
+
+  const shortened = short && isInr ? shortAmount(num) : null;
+  if (shortened) {
+    const exact = `${signPrefix}${symbol}${formatted}`;
+    return (
+      <QuickTip
+        text={exact}
+        tap="spare"
+        render={<span className={`relative ${lineClass} ${toneClass} ${className}`} />}
+      >
+        <span aria-hidden className="whitespace-nowrap">
+          {arrow}
+          {signPrefix}
+          {symbol}
+          {shortened.figure}
+          <span className="cv-unit">{`\u00a0${shortened.unit}`}</span>
+        </span>
+        <span className="sr-only">{exact}</span>{wrapPct && " "}
+        {pctStr && <span className="whitespace-nowrap">{wrapPct ? pctStr.trim() : pctStr}</span>}
+      </QuickTip>
+    );
+  }
 
   return (
     <span className={`${lineClass} ${toneClass} ${className}`}>
@@ -173,7 +202,7 @@ export const ReturnBadge: React.FC<ReturnBadgeProps> = ({
   const subLabel = kind === "TWR" ? "portfolio" : "your money";
 
   return (
-    <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+    <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
       <span className={`font-semibold whitespace-nowrap ${tone}`}>
         {glyph}
         {sign}

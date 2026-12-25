@@ -34,7 +34,6 @@ export const OverviewPerformanceChart: React.FC<{
                 ? `Time-Weighted Return vs ${benchmark}`
                 : "Portfolio Growth vs Net Invested"
             }
-            subtitle={`Period: ${selectedPeriod} · Daily mark-to-market replay`}
             ariaSummary={`Chart comparing portfolio performance against ${benchmark} and invested capital.`}
             height={265}
             headingLevel={2}
