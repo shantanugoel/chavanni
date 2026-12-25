@@ -16,9 +16,11 @@ export const OverviewHero: React.FC<{
   privacy: boolean;
   syncing: boolean;
   sampleMode?: boolean;
+  /** The chart's period, which the TWR and its Nifty 50 comparison also follow. */
+  period?: string;
   onNavigate: OverviewNavigate;
   onSyncAll: () => void;
-}> = ({ data, privacy, syncing, sampleMode = false, onNavigate, onSyncAll }) => {
+}> = ({ data, privacy, syncing, sampleMode = false, period, onNavigate, onSyncAll }) => {
   const dayChangeDates = data.day_change_dates ?? [];
   const benchmarkDiffPp =
     data.twr_pct !== null && data.benchmark_twr_pct !== null
@@ -158,6 +160,7 @@ export const OverviewHero: React.FC<{
         <div className="py-3 pr-3 sm:pr-5 lg:pl-5 border-rule border-r">
           <div className="font-label text-2xs label-case tracking-label text-ink-muted flex items-center gap-1">
             <span>Portfolio TWR</span>
+            {period && <span>· {period}</span>}
             <InfoTip term="TWR" />
           </div>
           <div className="mt-1">

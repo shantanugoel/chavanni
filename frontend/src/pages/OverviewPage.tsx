@@ -82,6 +82,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         privacy={privacy}
         syncing={syncing}
         sampleMode={sampleMode}
+        period={selectedPeriod}
         onNavigate={onNavigate}
         onSyncAll={onSyncAll}
       />
