@@ -66,6 +66,7 @@ EVENT_COLUMNS = (
     "nps_charge",
     "nps_scheme_change",
     "change_id",
+    "change_amount",
     "cost_known",
     "acquired_known",
     "original_acq_date",

@@ -1,0 +1,964 @@
+{
+  "portfolio_totals": {
+    "net_worth": "12334.739475",
+    "invested": "10537.30142857142857142857142856",
+    "gain": "1797.4380464285714285714285714",
+    "gain_pct": "17.0578592499489229486920682183519828909840960071763476099731709383342892708715216976642278522525859920176055069644849193",
+    "cost_unknown_count": 0,
+    "cost_unknown_value": "0",
+    "unpriced_count": 0,
+    "fd_snapshot_value": null,
+    "bonus_stripping_adjustment": "0.00000000000000000000000000000",
+    "xirr": {
+      "rate_pct": "16.5",
+      "annualised": true,
+      "multi_root_warning": false
+    },
+    "xirr_excluded_count": 0,
+    "twr_excluded_count": 0
+  },
+  "instrument_xirr": [
+    {
+      "name": "Half Paisa Ltd",
+      "isin": "INE000A01091",
+      "rate_pct": "53.5",
+      "annualised": true,
+      "multi_root_warning": false
+    },
+    {
+      "name": "Legacy Debt Fund",
+      "isin": "INF000A01090",
+      "rate_pct": "10.7",
+      "annualised": true,
+      "multi_root_warning": false
+    },
+    {
+      "name": "Old Shares Ltd",
+      "isin": "INE000A01092",
+      "rate_pct": "18.4",
+      "annualised": true,
+      "multi_root_warning": false
+    },
+    {
+      "name": "Open Debt Fund",
+      "isin": "INF000A01091",
+      "rate_pct": "7.1",
+      "annualised": false,
+      "multi_root_warning": false
+    },
+    {
+      "name": "Split Fill Ltd",
+      "isin": "INE000A01094",
+      "rate_pct": "15.3",
+      "annualised": true,
+      "multi_root_warning": false
+    },
+    {
+      "name": "Statement Shares Ltd",
+      "isin": "INE000A01093",
+      "rate_pct": "12.8",
+      "annualised": false,
+      "multi_root_warning": false
+    }
+  ],
+  "twr": {
+    "twr_pct": "10.3",
+    "annualised": true,
+    "points": [
+      {
+        "as_of": "2016-05-10",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2016-05-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2016-06-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2016-07-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2016-08-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2016-09-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2016-10-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2016-11-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2016-12-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-01-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-02-28",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-03-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-04-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-05-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-06-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-07-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-08-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-09-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-10-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-11-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2017-12-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-01-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-02-28",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-03-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-04-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-05-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-06-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-07-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-08-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-09-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-10-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-11-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2018-12-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-01-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-02-28",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-03-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-04-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-05-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-06-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-07-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-08-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-09-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-10-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-11-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2019-12-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-01-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-02-29",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-03-31",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-04-30",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-05-09",
+        "portfolio_value": "200.03",
+        "invested": "200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-05-10",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-05-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-06-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-07-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-08-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-09-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-10-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-11-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2020-12-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-01-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-02-28",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-03-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-04-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-05-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-06-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-07-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-08-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-09-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-10-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-11-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2021-12-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-01-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-02-28",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-03-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-04-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-05-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-06-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-07-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-08-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-09-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-10-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-11-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2022-12-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-01-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-02-28",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-03-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-04-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-05-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-06-30",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-07-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-08-31",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-09-03",
+        "portfolio_value": "1200.03",
+        "invested": "1200.03",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-09-04",
+        "portfolio_value": "1300.04",
+        "invested": "1300.04",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-09-30",
+        "portfolio_value": "1300.04",
+        "invested": "1300.04",
+        "twr_pct": "0.0"
+      },
+      {
+        "as_of": "2023-10-03",
+        "portfolio_value": "1313.38",
+        "invested": "1300.04",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2023-10-04",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2023-10-31",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2023-11-30",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2023-12-31",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2024-01-31",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2024-02-29",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2024-03-31",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2024-04-30",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2024-05-31",
+        "portfolio_value": "1483.40",
+        "invested": "1470.11",
+        "twr_pct": "1.0"
+      },
+      {
+        "as_of": "2024-06-03",
+        "portfolio_value": "1560.43",
+        "invested": "1420.10",
+        "twr_pct": "12.4"
+      },
+      {
+        "as_of": "2024-06-10",
+        "portfolio_value": "1760.78",
+        "invested": "1362.95",
+        "twr_pct": "38.4"
+      },
+      {
+        "as_of": "2024-06-15",
+        "portfolio_value": "1690.78",
+        "invested": "962.95",
+        "twr_pct": "81.6"
+      },
+      {
+        "as_of": "2024-06-30",
+        "portfolio_value": "1690.78",
+        "invested": "962.95",
+        "twr_pct": "81.6"
+      },
+      {
+        "as_of": "2024-07-15",
+        "portfolio_value": "1690.78",
+        "invested": "962.95",
+        "twr_pct": "108.5"
+      },
+      {
+        "as_of": "2024-07-31",
+        "portfolio_value": "1690.78",
+        "invested": "962.95",
+        "twr_pct": "108.5"
+      },
+      {
+        "as_of": "2024-08-05",
+        "portfolio_value": "1520.70",
+        "invested": "856.26",
+        "twr_pct": "111.0"
+      },
+      {
+        "as_of": "2024-08-06",
+        "portfolio_value": "1287.06",
+        "invested": "770.53",
+        "twr_pct": "113.3"
+      },
+      {
+        "as_of": "2024-08-11",
+        "portfolio_value": "1287.06",
+        "invested": "770.53",
+        "twr_pct": "113.3"
+      },
+      {
+        "as_of": "2024-08-12",
+        "portfolio_value": "1355.07",
+        "invested": "837.27",
+        "twr_pct": "113.9"
+      },
+      {
+        "as_of": "2024-08-15",
+        "portfolio_value": "905.07",
+        "invested": "537.27",
+        "twr_pct": "118.6"
+      },
+      {
+        "as_of": "2024-08-31",
+        "portfolio_value": "905.07",
+        "invested": "537.27",
+        "twr_pct": "118.6"
+      },
+      {
+        "as_of": "2024-09-30",
+        "portfolio_value": "905.07",
+        "invested": "537.27",
+        "twr_pct": "118.6"
+      },
+      {
+        "as_of": "2024-10-31",
+        "portfolio_value": "905.07",
+        "invested": "537.27",
+        "twr_pct": "118.6"
+      },
+      {
+        "as_of": "2024-11-10",
+        "portfolio_value": "905.07",
+        "invested": "537.27",
+        "twr_pct": "121.1"
+      },
+      {
+        "as_of": "2024-11-30",
+        "portfolio_value": "905.07",
+        "invested": "537.27",
+        "twr_pct": "121.1"
+      },
+      {
+        "as_of": "2024-12-31",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-01-31",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-02-28",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-03-31",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-04-30",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-05-31",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-06-30",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-07-31",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-08-31",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-09-30",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-10-31",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-11-30",
+        "portfolio_value": "944.70",
+        "invested": "537.27",
+        "twr_pct": "130.8"
+      },
+      {
+        "as_of": "2025-12-31",
+        "portfolio_value": "1034.10",
+        "invested": "537.27",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-01-31",
+        "portfolio_value": "1034.10",
+        "invested": "537.27",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-02-09",
+        "portfolio_value": "1034.10",
+        "invested": "537.27",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-02-10",
+        "portfolio_value": "2034.13",
+        "invested": "1537.30",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-02-28",
+        "portfolio_value": "2034.13",
+        "invested": "1537.30",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-03-31",
+        "portfolio_value": "2034.13",
+        "invested": "1537.30",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-04-30",
+        "portfolio_value": "2034.13",
+        "invested": "1537.30",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-05-10",
+        "portfolio_value": "2034.13",
+        "invested": "1537.30",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-05-11",
+        "portfolio_value": "11034.13",
+        "invested": "10537.30",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-05-31",
+        "portfolio_value": "11034.13",
+        "invested": "10537.30",
+        "twr_pct": "152.7"
+      },
+      {
+        "as_of": "2026-06-30",
+        "portfolio_value": "11563.73",
+        "invested": "10537.30",
+        "twr_pct": "164.8"
+      },
+      {
+        "as_of": "2026-07-31",
+        "portfolio_value": "11563.73",
+        "invested": "10537.30",
+        "twr_pct": "164.8"
+      },
+      {
+        "as_of": "2026-08-31",
+        "portfolio_value": "11563.73",
+        "invested": "10537.30",
+        "twr_pct": "164.8"
+      },
+      {
+        "as_of": "2026-09-30",
+        "portfolio_value": "11563.73",
+        "invested": "10537.30",
+        "twr_pct": "164.8"
+      },
+      {
+        "as_of": "2026-10-31",
+        "portfolio_value": "11563.73",
+        "invested": "10537.30",
+        "twr_pct": "164.8"
+      },
+      {
+        "as_of": "2026-11-30",
+        "portfolio_value": "11563.73",
+        "invested": "10537.30",
+        "twr_pct": "164.8"
+      },
+      {
+        "as_of": "2026-12-18",
+        "portfolio_value": "12334.74",
+        "invested": "10537.30",
+        "twr_pct": "182.4"
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+id,kind,isin,amfi_code,ticker,exchange,name,amc,category,sub_category,plan_type,option_type,sector,market_cap,ter,currency,metadata
+1,equity,INE000A01091,,,NSE,Half Paisa Ltd,,,,,,,,,INR,{}
+2,equity,INE000A01092,,,NSE,Old Shares Ltd,,,,,,,,,INR,{}
+3,mutual_fund,INF000A01090,,,,Legacy Debt Fund,,,,,,,,,INR,{}
+4,equity,INE000A01094,,,NSE,Split Fill Ltd,,,,,,,,,INR,{}
+5,mutual_fund,INF000A01091,,,,Open Debt Fund,,,,,,,,,INR,{}
+6,equity,INE000A01093,,,NSE,Statement Shares Ltd,,,,,,,,,INR,{}

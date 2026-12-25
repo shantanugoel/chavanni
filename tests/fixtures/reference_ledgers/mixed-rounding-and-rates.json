@@ -1,0 +1,302 @@
+{
+  "id": "mixed-rounding-and-rates",
+  "title": "Rupee-only reference ledger covering every tax rate boundary, rounding edge, open holdings, intraday split-fill, dividends and repeat statements",
+  "financial_year": "2024-25",
+  "inputs": {
+    "people": [
+      {
+        "pan": "ABCDE1234F",
+        "name": "Asha Example"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "D1",
+        "pan": "ABCDE1234F",
+        "kind": "demat",
+        "institution": "NSDL",
+        "number": "IN30000000000001"
+      },
+      {
+        "id": "M1",
+        "pan": "ABCDE1234F",
+        "kind": "mf_folio",
+        "institution": "Example AMC",
+        "number": "1234567"
+      }
+    ],
+    "instruments": [
+      {
+        "id": "HALF",
+        "kind": "equity",
+        "name": "Half Paisa Ltd",
+        "isin": "INE000A01091",
+        "facts": {}
+      },
+      {
+        "id": "OLD",
+        "kind": "equity",
+        "name": "Old Shares Ltd",
+        "isin": "INE000A01092",
+        "facts": {
+          "fmv_31_jan_2018": "33.35"
+        }
+      },
+      {
+        "id": "DEBT",
+        "kind": "mutual_fund",
+        "name": "Legacy Debt Fund",
+        "isin": "INF000A01090",
+        "facts": {
+          "fund_class": "other"
+        }
+      },
+      {
+        "id": "INTRA",
+        "kind": "equity",
+        "name": "Split Fill Ltd",
+        "isin": "INE000A01094",
+        "facts": {}
+      },
+      {
+        "id": "FUND",
+        "kind": "mutual_fund",
+        "name": "Open Debt Fund",
+        "isin": "INF000A01091",
+        "facts": {
+          "fund_class": "other"
+        }
+      },
+      {
+        "id": "STMT",
+        "kind": "equity",
+        "name": "Statement Shares Ltd",
+        "isin": "INE000A01093",
+        "facts": {}
+      }
+    ],
+    "transactions": [
+      {
+        "id": "o1",
+        "account": "D1",
+        "instrument": "OLD",
+        "type": "BUY",
+        "date": "2016-05-10",
+        "units": "7",
+        "amount": "200.03",
+        "charges": "0",
+        "stt": "0.20"
+      },
+      {
+        "id": "d1",
+        "account": "M1",
+        "instrument": "DEBT",
+        "type": "BUY",
+        "date": "2020-05-10",
+        "units": "10",
+        "amount": "1000.00",
+        "charges": "0",
+        "stt": "0"
+      },
+      {
+        "id": "h1",
+        "account": "D1",
+        "instrument": "HALF",
+        "type": "BUY",
+        "date": "2023-09-04",
+        "units": "2",
+        "amount": "100.01",
+        "charges": "0",
+        "stt": "0.10"
+      },
+      {
+        "id": "h2",
+        "account": "D1",
+        "instrument": "HALF",
+        "type": "BUY",
+        "date": "2023-10-04",
+        "units": "3",
+        "amount": "170.02",
+        "charges": "0.05",
+        "stt": "0.17"
+      },
+      {
+        "id": "h3",
+        "account": "D1",
+        "instrument": "HALF",
+        "type": "SELL",
+        "date": "2024-06-03",
+        "units": "1",
+        "amount": "90.10",
+        "charges": "0",
+        "stt": "0.09"
+      },
+      {
+        "id": "o2",
+        "account": "D1",
+        "instrument": "OLD",
+        "type": "SELL",
+        "date": "2024-06-10",
+        "units": "2",
+        "amount": "160.15",
+        "charges": "0",
+        "stt": "0.16"
+      },
+      {
+        "id": "d2",
+        "account": "M1",
+        "instrument": "DEBT",
+        "type": "SELL",
+        "date": "2024-06-15",
+        "units": "4",
+        "amount": "620.00",
+        "charges": "0",
+        "stt": "0"
+      },
+      {
+        "id": "div1",
+        "account": "D1",
+        "instrument": "OLD",
+        "type": "DIVIDEND",
+        "date": "2024-07-15",
+        "units": "0",
+        "amount": "250.505",
+        "charges": "0",
+        "stt": "0"
+      },
+      {
+        "id": "div2",
+        "account": "D1",
+        "instrument": "HALF",
+        "type": "DIVIDEND",
+        "date": "2024-11-10",
+        "units": "0",
+        "amount": "10.506",
+        "charges": "0",
+        "stt": "0"
+      },
+      {
+        "id": "h4",
+        "account": "D1",
+        "instrument": "HALF",
+        "type": "SELL",
+        "date": "2024-08-05",
+        "units": "2",
+        "amount": "190.33",
+        "charges": "0.07",
+        "stt": "0.19"
+      },
+      {
+        "id": "o3",
+        "account": "D1",
+        "instrument": "OLD",
+        "type": "SELL",
+        "date": "2024-08-06",
+        "units": "3",
+        "amount": "250.10",
+        "charges": "0",
+        "stt": "0.25"
+      },
+      {
+        "id": "i1",
+        "account": "D1",
+        "instrument": "INTRA",
+        "type": "BUY",
+        "date": "2024-08-12",
+        "units": "3",
+        "amount": "100.01",
+        "charges": "0.10",
+        "stt": "0.10"
+      },
+      {
+        "id": "i2",
+        "account": "D1",
+        "instrument": "INTRA",
+        "type": "SELL",
+        "date": "2024-08-12",
+        "units": "1",
+        "amount": "36.00",
+        "charges": "0.05",
+        "stt": "0.04"
+      },
+      {
+        "id": "d3",
+        "account": "M1",
+        "instrument": "DEBT",
+        "type": "SELL",
+        "date": "2024-08-15",
+        "units": "3",
+        "amount": "480.00",
+        "charges": "0",
+        "stt": "0"
+      },
+      {
+        "id": "f1",
+        "account": "M1",
+        "instrument": "FUND",
+        "type": "BUY",
+        "date": "2026-02-10",
+        "units": "12.3457",
+        "amount": "1000.03",
+        "charges": "0",
+        "stt": "0"
+      },
+      {
+        "id": "s1",
+        "account": "D1",
+        "instrument": "STMT",
+        "type": "BUY",
+        "date": "2026-05-11",
+        "units": "100",
+        "amount": "9000.00",
+        "charges": "0",
+        "stt": "9.00"
+      },
+      {
+        "id": "s2",
+        "account": "D1",
+        "instrument": "STMT",
+        "type": "OPENING_BALANCE",
+        "date": "2026-09-30",
+        "units": "0",
+        "facts": {
+          "cost_known": false,
+          "acquired_known": false,
+          "statement_amount": "15000.00"
+        }
+      },
+      {
+        "id": "s3",
+        "account": "D1",
+        "instrument": "STMT",
+        "type": "OPENING_BALANCE",
+        "date": "2026-10-31",
+        "units": "0",
+        "facts": {
+          "cost_known": false,
+          "acquired_known": false,
+          "statement_amount": "15000.00"
+        }
+      }
+    ],
+    "corporate_actions": [],
+    "prices": [
+      {"instrument": "HALF", "as_of": "2024-12-31", "price": "102.40", "prev_close": "101.20"},
+      {"instrument": "HALF", "as_of": "2025-12-31", "price": "118.75", "prev_close": "117.50"},
+      {"instrument": "HALF", "as_of": "2026-12-17", "price": "131.60", "prev_close": "129.85"},
+      {"instrument": "OLD", "as_of": "2024-12-31", "price": "88.00", "prev_close": "87.10"},
+      {"instrument": "OLD", "as_of": "2025-12-31", "price": "96.50", "prev_close": "95.80"},
+      {"instrument": "OLD", "as_of": "2026-12-17", "price": "104.25", "prev_close": "103.00"},
+      {"instrument": "DEBT", "as_of": "2024-12-31", "price": "162.50", "prev_close": "162.10"},
+      {"instrument": "DEBT", "as_of": "2025-12-31", "price": "173.80", "prev_close": "173.40"},
+      {"instrument": "DEBT", "as_of": "2026-12-17", "price": "184.15", "prev_close": "183.90"},
+      {"instrument": "INTRA", "as_of": "2024-12-31", "price": "38.20", "prev_close": "37.90"},
+      {"instrument": "INTRA", "as_of": "2025-12-31", "price": "41.10", "prev_close": "40.75"},
+      {"instrument": "INTRA", "as_of": "2026-12-17", "price": "44.80", "prev_close": "44.20"},
+      {"instrument": "FUND", "as_of": "2026-06-30", "price": "83.40", "prev_close": "83.10"},
+      {"instrument": "FUND", "as_of": "2026-12-17", "price": "86.75", "prev_close": "86.45"},
+      {"instrument": "STMT", "as_of": "2026-06-30", "price": "95.00", "prev_close": "94.25"},
+      {"instrument": "STMT", "as_of": "2026-12-17", "price": "101.50", "prev_close": "100.75"}
+    ]
+  }
+}

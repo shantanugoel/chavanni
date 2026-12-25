@@ -1,0 +1,93 @@
+{
+  "fy": "2021-22",
+  "pan": "ABCDE1234F",
+  "totals": {
+    "total_income": "32000.00",
+    "total_dividend": "0.00",
+    "taxable_dividend": "0.00",
+    "exempt_dividend": "0.00",
+    "dividend_115bbda_taxable": "0.00",
+    "gross_interest": "32000.00",
+    "taxable_interest": "4000.00",
+    "exempt_interest": "28000.00",
+    "unknown_interest": "0.00",
+    "epf_taxable_interest": "4000.00",
+    "epf_exempt_interest": "28000.00",
+    "epf_unknown_interest": "0.00",
+    "sgb_interest": "0.00",
+    "ppf_interest": "0.00",
+    "other_interest": "0.00",
+    "not_verified": true
+  },
+  "dividend_quarters": [
+    {
+      "quarter": "P1",
+      "start_date": "2021-04-01",
+      "end_date": "2021-06-15",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    },
+    {
+      "quarter": "P2",
+      "start_date": "2021-06-16",
+      "end_date": "2021-09-15",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    },
+    {
+      "quarter": "P3",
+      "start_date": "2021-09-16",
+      "end_date": "2021-12-15",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    },
+    {
+      "quarter": "P4",
+      "start_date": "2021-12-16",
+      "end_date": "2022-03-15",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    },
+    {
+      "quarter": "P5",
+      "start_date": "2022-03-16",
+      "end_date": "2022-03-31",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    }
+  ],
+  "by_instrument": [
+    {
+      "instrument_name": "Provident fund",
+      "isin": null,
+      "kind": "epf",
+      "events_count": 1,
+      "total_amount": "32000.00",
+      "taxable_amount": "4000.00",
+      "exempt_amount": "28000.00",
+      "unknown_interest": "0.00"
+    }
+  ],
+  "events": [
+    {
+      "event_id": 2,
+      "trade_date": "2022-03-31",
+      "event_type": "INTEREST",
+      "instrument_name": "Provident fund",
+      "isin": null,
+      "kind": "epf",
+      "amount": "32000.00",
+      "taxable_amount": "4000.00",
+      "exempt_amount": "28000.00",
+      "tax_bucket": "epf_split",
+      "rule_section": "10(12) / Rule 9D",
+      "rule_status": "not_verified",
+      "rule_evidence": "unverified"
+    }
+  ]
+}

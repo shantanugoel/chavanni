@@ -2,3 +2,6 @@
 # Note: union merge applies to the whole file, so conflicting edits to the same existing line or
 # heading keep both variants — review `git diff CHANGELOG.md` after merging or rebasing.
 CHANGELOG.md merge=union
+
+# Reference output fixtures include CSVs with CRLF line endings; compare exact bytes across OSes.
+tests/fixtures/reference_output/** -text

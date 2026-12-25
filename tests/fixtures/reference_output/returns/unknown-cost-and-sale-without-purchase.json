@@ -1,0 +1,246 @@
+{
+  "portfolio_totals": {
+    "net_worth": "6725.00",
+    "invested": null,
+    "gain": null,
+    "gain_pct": null,
+    "cost_unknown_count": 1,
+    "cost_unknown_value": "6725.00",
+    "unpriced_count": 0,
+    "fd_snapshot_value": null,
+    "bonus_stripping_adjustment": "0.0",
+    "xirr": {
+      "rate_pct": null,
+      "annualised": false,
+      "multi_root_warning": false
+    },
+    "xirr_excluded_count": 2,
+    "twr_excluded_count": 2
+  },
+  "instrument_xirr": [
+    {
+      "name": "No Purchase Records Ltd",
+      "isin": "INE000A01029",
+      "rate_pct": null,
+      "annualised": true,
+      "multi_root_warning": false
+    },
+    {
+      "name": "Unknown Cost Holdings Ltd",
+      "isin": "INE000A01028",
+      "rate_pct": null,
+      "annualised": true,
+      "multi_root_warning": false
+    }
+  ],
+  "twr": {
+    "twr_pct": null,
+    "annualised": false,
+    "points": [
+      {
+        "as_of": "2024-04-01",
+        "portfolio_value": "300000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-04-30",
+        "portfolio_value": "300000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-05-31",
+        "portfolio_value": "300000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-06-30",
+        "portfolio_value": "300000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-07-31",
+        "portfolio_value": "300000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-08-31",
+        "portfolio_value": "150000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-09-30",
+        "portfolio_value": "150000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-10-31",
+        "portfolio_value": "150000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-11-30",
+        "portfolio_value": "150000.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2024-12-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-01-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-02-28",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-03-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-04-30",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-05-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-06-30",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-07-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-08-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-09-30",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-10-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-11-30",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2025-12-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-01-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-02-28",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-03-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-04-30",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-05-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-06-30",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-07-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-08-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-09-30",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-10-31",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-11-30",
+        "portfolio_value": "5600.00",
+        "invested": "0.00",
+        "twr_pct": null
+      },
+      {
+        "as_of": "2026-12-18",
+        "portfolio_value": "6725.00",
+        "invested": "0.00",
+        "twr_pct": null
+      }
+    ]
+  }
+}

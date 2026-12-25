@@ -1,0 +1,21 @@
+PAN,FY,Row Type,Event ID,Date,Event Type,Account,Instrument,ISIN,Kind,Amount,Taxable Amount,Exempt Amount,Tax Classification,Rule Section,Rule Status,Rule IDs,Rule Evidence,Rule Version,Cost Source,Assumptions,Rule Explanation,Status
+ABCDE1234F,2024-25,event,9,2024-11-10,DIVIDEND,NSDL · IN30000000000001,Half Paisa Ltd,INE000A01091,equity,10.51,10.51,0.00,taxable_ifos,IFOS,verified,dividend_taxable_from_2020,verified,<RULE_VERSION>,not applicable (income),The payer is identified from the instrument's Indian ISIN or AMFI code.,Dividends from Indian companies and mutual fund income received on or after 1 April 2020 are taxable at slab rates.,exact
+ABCDE1234F,2024-25,event,8,2024-07-15,DIVIDEND,NSDL · IN30000000000001,Old Shares Ltd,INE000A01092,equity,250.50,250.50,0.00,taxable_ifos,IFOS,verified,dividend_taxable_from_2020,verified,<RULE_VERSION>,not applicable (income),The payer is identified from the instrument's Indian ISIN or AMFI code.,Dividends from Indian companies and mutual fund income received on or after 1 April 2020 are taxable at slab rates.,exact
+ABCDE1234F,2024-25,total,,,Total income,,,,,261.01,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,Total taxable dividend,,,,,261.01,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,Total exempt dividend,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,Total taxable interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,Total exempt interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,Total unknown interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,Total dividend (taxable + exempt),,,,,261.01,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,Total gross interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,EPF taxable interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,EPF exempt interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,EPF unknown interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,SGB coupon interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,PPF interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+ABCDE1234F,2024-25,total,,,Other taxable interest,,,,,0.00,,,,,,dividend_taxable_from_2020,,<RULE_VERSION>,not applicable (income),"Sum of the events above, from the same income report.",,
+# Unverified rules this file relies on:
+# - dividend_periods_itr2_unchecked | Not verified | Schedule OS item 10 | The notified Form ITR-2 for this financial year was not checked; the five dividend periods follow the checked AY 2023-24 and AY 2026-27 forms and are not verified for this year.
+# Status: Complete
+# Estimate, not tax advice. Rules checked against published sources on <RULES_CHECKED_ON>. Not reviewed by a tax professional.

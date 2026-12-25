@@ -1,0 +1,174 @@
+{
+  "as_of": "2026-12-18",
+  "scope_label": "Family",
+  "net_worth": "9282.50",
+  "total_invested": "6050.00",
+  "total_gain": "3232.50",
+  "total_gain_pct": "53.4",
+  "bonus_stripping_adjustment": "0.00",
+  "day_change": "112.50",
+  "day_change_pct": "1.2",
+  "day_change_holdings_count": 1,
+  "day_change_dates": [
+    "2026-12-17"
+  ],
+  "twr_pct": "16.5",
+  "twr_annualised": true,
+  "xirr_pct": "24.4",
+  "xirr_annualised": true,
+  "xirr_multi_root_warning": false,
+  "holdings_count": 1,
+  "cost_unknown_count": 0,
+  "cost_unknown_value": null,
+  "fd_snapshot_value": null,
+  "unpriced_count": 0,
+  "xirr_excluded_count": 0,
+  "twr_excluded_count": 0,
+  "allocation_rows": [
+    {
+      "label": "Direct Stocks",
+      "cost_basis": "6050.00",
+      "market_value": "9282.50",
+      "pct": "100.0",
+      "day_change": "112.50",
+      "unrealized_gain": "3232.50",
+      "unrealized_gain_pct": "53.4",
+      "bonus_stripping_adjustment": "0.00",
+      "cost_unknown_count": 0,
+      "cost_unknown_value": null,
+      "unpriced_count": 0
+    }
+  ],
+  "monthly_cashflows": [
+    {
+      "month_key": "2026-01",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-02",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-03",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-04",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-05",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-06",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-07",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-08",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-09",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-10",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-11",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-12",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    }
+  ],
+  "asset_mix": [
+    {
+      "label": "Direct Stocks",
+      "value": "9282.50",
+      "pct": "100.0"
+    }
+  ],
+  "top_holdings": [
+    {
+      "name": "FIFO Supplies Ltd",
+      "kind": "equity",
+      "market_value": "9282.50",
+      "cost_basis": "6050.00",
+      "weight_pct": "100.0",
+      "unrealized_gain": "3232.50",
+      "unrealized_gain_pct": "53.4",
+      "day_change": "112.50",
+      "day_change_pct": "1.2"
+    }
+  ],
+  "quality": {
+    "net_worth": {
+      "state": "exact",
+      "reason_codes": []
+    },
+    "day_change": {
+      "state": "exact",
+      "reason_codes": []
+    },
+    "invested": {
+      "state": "exact",
+      "reason_codes": []
+    },
+    "gain": {
+      "state": "exact",
+      "reason_codes": []
+    },
+    "xirr": {
+      "state": "exact",
+      "reason_codes": []
+    },
+    "twr": {
+      "state": "exact",
+      "reason_codes": []
+    }
+  }
+}

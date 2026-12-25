@@ -300,6 +300,112 @@ def test_twr_price_buy_at_new_trade_price_is_100_percent(tmp_path: Path) -> None
     assert res.twr_pct == Decimal("100.0")
 
 
+def test_twr_puts_a_days_loss_on_all_the_money_in_that_day(tmp_path: Path) -> None:
+    """₹1,000 held, ₹99,000 bought at 100, and the day closes 0.5% down: -0.5%, not -50%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn)
+    _event(conn, acc, inst, "BUY", "2026-03-02", "10", "100", "1000.00")
+    _event(conn, acc, inst, "BUY", "2026-06-01", "990", "100", "99000.00")
+    _price(conn, inst, "2026-03-02", "100")
+    _price(conn, inst, "2026-05-31", "100")
+    _price(conn, inst, "2026-06-01", "99.5")
+    _price(conn, inst, "2026-12-09", "99.5")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("-0.5")
+
+
+def test_twr_gain_before_new_money_belongs_to_what_was_held(tmp_path: Path) -> None:
+    """₹1,000 grows 20% by 19 May; ₹99,000 arrives the next day at the same price: +20%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn)
+    _event(conn, acc, inst, "BUY", "2026-03-02", "10", "100", "1000.00")
+    _event(conn, acc, inst, "BUY", "2026-05-20", "825", "120", "99000.00")
+    _price(conn, inst, "2026-03-02", "100")
+    _price(conn, inst, "2026-04-30", "100")
+    _price(conn, inst, "2026-05-19", "120")
+    _price(conn, inst, "2026-12-09", "120")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("20.0")
+
+
+def test_twr_keeps_the_interest_of_a_deposit_renewed_the_same_day(tmp_path: Path) -> None:
+    """₹1,00,000 earns ₹7,000 in a year; all of it goes into a new deposit that day: +7%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    fds = []
+    for number in ("FD-1", "FD-2"):
+        acc = _account(conn, PAN_A, number, kind="fixed_income", institution="Sample Bank")
+        fds.append((acc, _inst(conn, kind="fixed_deposit", isin=None, name=number, ticker=None)))
+    old, renewed = fds
+    _event(conn, *old, "CONTRIBUTION", "2025-06-02", "1", "1", "100000.00")
+    _event(conn, *old, "INTEREST", "2026-06-02", "1", "1", "7000.00")
+    _event(conn, *old, "WITHDRAWAL", "2026-06-02", "1", "1", "107000.00")
+    _event(conn, *renewed, "CONTRIBUTION", "2026-06-02", "1", "1", "107000.00")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2025, 6, 2), date(2026, 6, 2), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("7.0")
+
+
+def test_twr_keeps_ppf_interest_when_a_deposit_lands_on_31_march(tmp_path: Path) -> None:
+    """₹1,00,000 earns ₹7,100 on 31 March, the day another ₹1,50,000 goes in: +7.1%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A, "PPF-1", kind="fixed_income", institution="Sample Bank")
+    inst = _inst(conn, kind="ppf", isin=None, name="PPF", ticker=None)
+    _event(conn, acc, inst, "CONTRIBUTION", "2025-04-01", "1", "1", "100000.00")
+    _event(conn, acc, inst, "INTEREST", "2026-03-31", "1", "1", "7100.00")
+    _event(conn, acc, inst, "CONTRIBUTION", "2026-03-31", "1", "1", "150000.00")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2025, 4, 1), date(2026, 4, 1), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("7.1")
+
+
+def test_twr_first_day_interest_is_not_earned_by_other_holdings(tmp_path: Path) -> None:
+    """A PPF first recorded with ₹71,000 interest that day must not add 71% to a ₹1,00,000 FD."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    fd_acc = _account(conn, PAN_A, "FD-1", kind="fixed_income", institution="Sample Bank")
+    fd = _inst(conn, kind="fixed_deposit", isin=None, name="FD-1", ticker=None)
+    ppf_acc = _account(conn, PAN_A, "PPF-1", kind="fixed_income", institution="Sample Bank")
+    ppf = _inst(conn, kind="ppf", isin=None, name="PPF", ticker=None)
+    _event(conn, fd_acc, fd, "CONTRIBUTION", "2026-01-05", "1", "1", "100000.00")
+    _event(conn, ppf_acc, ppf, "OPENING_LOT", "2026-03-31", "1", "1", "1000000.00")
+    _event(conn, ppf_acc, ppf, "INTEREST", "2026-03-31", "1", "1", "71000.00")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 1, 5), date(2026, 6, 1), replay=replay_lots(ledger))
+    conn.close()
+    # 1,171,000 / (100,000 + 1,000,000)
+    assert res.twr_pct == Decimal("6.5")
+
+
+def test_twr_old_price_is_reported_when_money_arrives_two_days_running(tmp_path: Path) -> None:
+    """The next day's price may stand in for an old one, but the figure is still an estimate."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    old = _inst(conn)
+    other = _inst(conn, isin="INE000A01002", name="Other Share", ticker="OTHR")
+    _event(conn, acc, old, "BUY", "2026-01-05", "10", "100", "1000.00")
+    _event(conn, acc, other, "BUY", "2026-06-01", "10", "50", "500.00")
+    _event(conn, acc, old, "BUY", "2026-06-02", "10", "120", "1200.00")
+    _price(conn, old, "2026-06-10", "120")
+    _price(conn, other, "2026-06-10", "50")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 1, 5), date(2026, 6, 10), replay=replay_lots(ledger))
+    conn.close()
+    assert res.old_price_ids == {old}
+
+
 def test_twr_split_price_is_adjusted_and_chart_has_no_jump(tmp_path: Path) -> None:
     """Last price 100 on 1 Mar; 1:10 split 1 Jun; buy 100 at 10 on 3 Aug; price 10 in December."""
     cfg, conn = _setup(tmp_path)

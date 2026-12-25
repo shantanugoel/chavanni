@@ -9,8 +9,8 @@ NPS is stored with the existing ledger tables, without a schema change:
   external id the 12-character PRAN);
 - contributions as ``BUY`` events with units and employee / employer / voluntary amounts in
   ``detail``;
-- scheme changes as exactly two rows with one ``change_id``: a non-taxable ``TRANSFER_OUT``
-  (units that left) and a ``TRANSFER_IN`` (units that arrived), both marked ``nps_scheme_change``
+- scheme changes as one or more non-taxable ``TRANSFER_OUT`` rows (units that left)
+  and one ``TRANSFER_IN`` (units that arrived), all sharing a ``change_id`` and ``nps_scheme_change``
   and storing no cost; replay carries the cost and purchase dates through the matched pair;
 - charges taken by cancelling units as a ``TRANSFER_OUT`` marked ``nps_charge``.
 
@@ -830,13 +830,20 @@ def nps_change_id(detail: Mapping[str, object] | None) -> str:
     return str(raw).strip() if raw is not None else ""
 
 
-def validate_nps_scheme_change_events(rows: list[Mapping[str, object]]) -> None:
-    """Refuse NPS rows that are not complete, consistent scheme changes or valid NPS rows.
+def parse_change_amount(value: object) -> Decimal:
+    """The rupees moved, not the purchase cost or a contribution."""
+    from chavanni.core.ledger.mutations import parse_event_decimal
 
-    Used by imports, commits and archives. A scheme change is exactly two rows with one change_id:
-    one TRANSFER_OUT (units that left) and one TRANSFER_IN (units that arrived), on one date, to a
-    different scheme, never Tier I to Tier II. It stores no cost and no source-lot copy.
-    """
+    amount = parse_event_decimal("change_amount", value)
+    if amount <= 0 or amount != amount.quantize(Decimal("0.01")):
+        raise ValueError("change_amount must be a positive amount in rupees and paise.")
+    return amount
+
+
+def validate_nps_scheme_change_events(
+    rows: list[Mapping[str, object]], *, allow_pending_pan: bool = False
+) -> None:
+    """Check complete scheme changes at statement, commit and archive boundaries."""
     groups: dict[str, list[Mapping[str, object]]] = {}
     for row in rows:
         ev_type = str(row.get("event_type") or "").upper()
@@ -876,6 +883,10 @@ def validate_nps_scheme_change_events(rows: list[Mapping[str, object]]) -> None:
                 raise ValueError("nps_scheme_change applies only to TRANSFER_IN or TRANSFER_OUT.")
             if detail.get("nps_charge") and ev_type != "TRANSFER_OUT":
                 raise ValueError("nps_charge applies only to a TRANSFER_OUT.")
+        if "change_amount" in detail and (
+            not detail.get("nps_scheme_change") or detail.get("nps_charge")
+        ):
+            raise ValueError("change_amount applies only to NPS scheme changes.")
         if detail.get("nps_charge"):
             continue
         if ev_type in ("TRANSFER_IN", "TRANSFER_OUT") and kind == "nps" and not detail.get("nps_scheme_change"):
@@ -897,7 +908,7 @@ def validate_nps_scheme_change_events(rows: list[Mapping[str, object]]) -> None:
                 raise ValueError(
                     "An NPS scheme change stores no cost (price, amount and fees must be zero)."
                 )
-        groups.setdefault(cid, []).append(row)
+        groups.setdefault(cid, []).append({**row, "change_amount": detail.get("change_amount")})
 
     def _dec(value: object) -> Decimal:
         try:
@@ -905,31 +916,42 @@ def validate_nps_scheme_change_events(rows: list[Mapping[str, object]]) -> None:
         except InvalidOperation as exc:
             raise ValueError("An NPS scheme change row has an invalid number.") from exc
 
-    for cid, group in groups.items():
+    for group in groups.values():
         outs = [r for r in group if str(r.get("event_type")).upper() == "TRANSFER_OUT"]
         ins = [r for r in group if str(r.get("event_type")).upper() == "TRANSFER_IN"]
-        label = f"'{cid[:12]}'"
-        if len(outs) != 1 or len(ins) != 1:
+        if not outs or len(ins) != 1 or len(group) != len(outs) + 1:
             raise ValueError(
-                f"NPS scheme change {label} must have exactly one TRANSFER_OUT and one TRANSFER_IN; "
+                "An NPS scheme change needs at least one TRANSFER_OUT and exactly one TRANSFER_IN; "
                 "a half change is refused."
             )
-        out = outs[0]
         in_row = ins[0]
-        dates = {str(r.get("trade_date") or "") for r in group}
-        if len(dates) != 1:
-            raise ValueError(f"Both rows of NPS scheme change {label} must be on the same date.")
-        if _dec(out.get("quantity")) <= Decimal("0") or _dec(in_row.get("quantity")) <= Decimal("0"):
-            raise ValueError(f"NPS scheme change {label} must move positive units on both rows.")
-        if out.get("instrument_id") is not None and in_row.get("instrument_id") is not None:
-            if int(out["instrument_id"]) == int(in_row["instrument_id"]):  # type: ignore[arg-type]
-                raise ValueError(
-                    f"NPS scheme change {label} must move units to a different scheme."
-                )
-        out_tier = str(out.get("tier") or "").upper()
-        in_tier = str(in_row.get("tier") or "").upper()
-        if out_tier == "I" and in_tier == "II":
+        if any(_dec(r.get("quantity")) <= 0 for r in group):
+            raise ValueError("An NPS scheme change must move positive units on every row.")
+        schemes = [str(r["instrument_id"]) for r in group if r.get("instrument_id") is not None]
+        if len(set(schemes)) != len(schemes):
+            raise ValueError("Each row of an NPS scheme change must use a different scheme.")
+        if str(in_row.get("tier")).upper() == "II" and any(
+            str(r.get("tier")).upper() == "I" for r in outs
+        ):
             raise ValueError(
-                f"NPS scheme change {label}: Tier I can't move to Tier II; only Tier II to Tier I "
+                "NPS scheme change: Tier I can't move to Tier II; only Tier II to Tier I "
                 "and moves within a tier are allowed."
             )
+        credit_day = date.fromisoformat(str(in_row.get("trade_date")))
+        gaps = [(credit_day - date.fromisoformat(str(r.get("trade_date")))).days for r in outs]
+        if any(not 0 <= days <= 30 for days in gaps):
+            raise ValueError("An NPS scheme change credit must be 0–30 days after each debit.")
+        if len(outs) > 1 or any(gaps):
+            prans = {r.get("pran") for r in group}
+            owners = {r.get("owner_pan") for r in group}
+            if len(prans) != 1 or not all(prans) or len(owners) != 1 or (
+                not allow_pending_pan and not all(owners)
+            ):
+                raise ValueError("All rows of this NPS scheme change need the same PRAN and PAN.")
+        amounts = [r.get("change_amount") for r in group]
+        if len(outs) > 1 or any(v is not None for v in amounts):
+            if any(v is None for v in amounts):
+                raise ValueError("Give change_amount on every row of the NPS scheme change.")
+            total = sum(parse_change_amount(r["change_amount"]) for r in outs)
+            if abs(total - parse_change_amount(in_row["change_amount"])) > Decimal("0.01"):
+                raise ValueError("NPS scheme change debit amounts must match the credit within ₹0.01.")

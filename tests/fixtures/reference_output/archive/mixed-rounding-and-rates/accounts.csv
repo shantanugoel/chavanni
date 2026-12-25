@@ -1,0 +1,3 @@
+id,kind,institution,external_id,owner_pan,holding_pattern,owner_confirmed_at,status,superseded_by,created_at
+1,demat,NSDL,IN30000000000001,ABCDE1234F,single,2026-12-18T06:00:00+00:00,active,,2026-12-18T06:00:00+00:00
+2,mf_folio,Example AMC,1234567,ABCDE1234F,single,2026-12-18T06:00:00+00:00,active,,2026-12-18T06:00:00+00:00

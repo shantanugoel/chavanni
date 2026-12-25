@@ -614,12 +614,13 @@ def _assert_return_scenario(
             ],
             (Decimal("22.1"), True),
             (Decimal("22.1"), True),
-            (Decimal("20.0"), True),
+            # (100,000 + 120,000) / (100,000 + 100,000)
+            (Decimal("10.0"), True),
             _flat_twr_points(
                 _A_FLOW_DATES,
                 Decimal("100000.00"),
                 switch_date="2024-10-01",
-                after=Decimal("20.0"),
+                after=Decimal("10.0"),
             ),
         ),
         (
@@ -630,12 +631,13 @@ def _assert_return_scenario(
             ],
             (Decimal("-18.1"), True),
             (Decimal("-18.1"), True),
-            (Decimal("-20.0"), True),
+            # (100,000 + 80,000) / (100,000 + 100,000)
+            (Decimal("-10.0"), True),
             _flat_twr_points(
                 _A_FLOW_DATES,
                 Decimal("100000.00"),
                 switch_date="2024-10-01",
-                after=Decimal("-20.0"),
+                after=Decimal("-10.0"),
             ),
         ),
     ],
@@ -689,12 +691,13 @@ def test_intraday_return_scenarios_match_main_first_year(
             ],
             (Decimal("10.5"), True),
             (Decimal("10.5"), True),
-            (Decimal("9.5"), True),
+            # (100,000 + 70,000) / (100,000 + 50,000), over two years
+            (Decimal("6.4"), True),
             _flat_twr_points(
                 _B_FLOW_DATES,
                 Decimal("100000.00"),
                 switch_date="2025-01-01",
-                after=Decimal("20.0"),
+                after=Decimal("13.3"),
             ),
         ),
         (
@@ -705,12 +708,13 @@ def test_intraday_return_scenarios_match_main_first_year(
             ],
             (Decimal("-9.5"), True),
             (Decimal("-9.5"), True),
-            (Decimal("-10.5"), True),
+            # (100,000 + 50,000) / (100,000 + 70,000), over two years
+            (Decimal("-6.1"), True),
             _flat_twr_points(
                 _B_FLOW_DATES,
                 Decimal("100000.00"),
                 switch_date="2025-01-01",
-                after=Decimal("-20.0"),
+                after=Decimal("-11.8"),
             ),
         ),
         (

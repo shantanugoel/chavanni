@@ -10,7 +10,7 @@ import hashlib
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, DecimalException, localcontext
 from typing import Any
@@ -142,8 +142,9 @@ EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("pension_fund_manager", "string", "NPS pension fund manager name (e.g. 'HDFC').", max_length=MAX_FIELD_CHARS),
     FieldSpec("asset_class", "string", "NPS asset class ('E', 'C', 'G', or 'A').", enum=("E", "C", "G", "A")),
     FieldSpec("nps_charge", "boolean", "True when an NPS TRANSFER_OUT represents unit-deducted charges."),
-    FieldSpec("nps_scheme_change", "boolean", "True when an NPS TRANSFER_OUT/TRANSFER_IN pair is a scheme change."),
-    FieldSpec("change_id", "string", "Shared identifier pairing an NPS scheme change's TRANSFER_OUT and TRANSFER_IN rows.", max_length=128),
+    FieldSpec("nps_scheme_change", "boolean", "True for rows of an NPS scheme change."),
+    FieldSpec("change_id", "string", "Shared NPS scheme change ID. Required for multiple debits or a later credit.", max_length=128),
+    FieldSpec("change_amount", "decimal_string", "Rupees moved on this NPS row, not purchase cost. Required on every row for multiple debits."),
     FieldSpec("nps_change_id", "string", "Alias for change_id.", max_length=128),
     FieldSpec("original_acq_date", "date", "Original acquisition date (YYYY-MM-DD) for grandfathering/transfers."),
     FieldSpec("cost_known", "boolean", "Whether acquisition cost is known for an opening lot or transfer."),
@@ -428,7 +429,6 @@ def build_parsed_statement(
     events: list[ParsedEvent] = []
     snapshots: list[ParsedSnapshot] = []
     warnings: list[str] = []
-    seen_occ: dict[tuple[str, str], int] = defaultdict(int)
     nps_transfers: list[tuple[int, int, str | None]] = []
     fd_summary_dates: set[tuple[str, str, date]] = set()
     fd_references_by_mode: dict[tuple[str, str, bool], set[str]] = defaultdict(set)
@@ -722,6 +722,8 @@ def build_parsed_statement(
                 and row.get("nps_charge")
                 and row.get("nps_charge", "").strip().lower() in ("1", "true", "yes")
             )
+            if row.get("change_amount") and (not nps_transfer_like or nps_charge_row):
+                raise ValueError("change_amount applies only to an NPS scheme change.")
             if nps_transfer_like:
                 price = Decimal("0")
                 amount = Decimal("0")
@@ -782,7 +784,7 @@ def build_parsed_statement(
                 amount_derived=amount_derived,
             )
             if inst_kind == "nps":
-                from chavanni.core.nps import validate_nps_contribution_amounts
+                from chavanni.core.nps import parse_change_amount, validate_nps_contribution_amounts
 
                 detail = validate_nps_contribution_amounts(
                     event_type=ev_type,
@@ -807,6 +809,8 @@ def build_parsed_statement(
                     raise ValueError("change_id applies only to an NPS TRANSFER_OUT or TRANSFER_IN row.")
                 if explicit_change:
                     detail["change_id"] = explicit_change
+                if row.get("change_amount"):
+                    detail["change_amount"] = format(parse_change_amount(row["change_amount"]), ".2f")
                 if not nps_transfer_like:
                     for optional_key in ("original_acq_date", "cost_known", "acquired_known"):
                         if row.get(optional_key):
@@ -885,8 +889,6 @@ def build_parsed_statement(
             quantity=qty,
             amount=amount,
         )
-        occ = seen_occ[(acc_key, dkey)]
-        seen_occ[(acc_key, dkey)] += 1
         events.append(
             ParsedEvent(
                 account_key=acc_key,
@@ -899,7 +901,6 @@ def build_parsed_statement(
                 amount=amount,
                 fees=fees,
                 dedup_key=dkey,
-                occurrence_index=occ,
                 detail=detail,
                 description=f"{description_prefix} {ev_type} {name}",
             )
@@ -924,6 +925,14 @@ def build_parsed_statement(
             accounts_map,
             label_prefix="Chavanni CSV" if error_prefix is not None else "statement-v1",
         )
+
+    # Count repeats in file order only after every group has its final keys.
+    seen_occ: dict[tuple[str, str], int] = defaultdict(int)
+    for idx, ev in enumerate(events):
+        occurrence_key = (ev.account_key, ev.dedup_key)
+        if seen_occ[occurrence_key]:
+            events[idx] = replace(ev, occurrence_index=seen_occ[occurrence_key])
+        seen_occ[occurrence_key] += 1
 
     for idx, sn_row in normalized_snapshots:
         _inst_kind, acc_key, inst_key, _name, _fd_basis, _nps_details, _pan = _resolve_row_identity(
@@ -983,7 +992,9 @@ def _pair_and_validate_nps_transfers(
     *,
     label_prefix: str = "Chavanni CSV",
 ) -> None:
-    """Validate that NPS transfers form complete two-row scheme changes."""
+    """Only an unambiguous legacy same-day pair may omit its change ID."""
+    from chavanni.core.nps import validate_nps_scheme_change_events
+
     how = (
         "Enter an NPS scheme change from Holdings -> NPS -> Scheme change, or export the full "
         "ledger archive and import that."
@@ -995,45 +1006,6 @@ def _pair_and_validate_nps_transfers(
             by_key[explicit].append((row_num, index))
         else:
             unkeyed.append((row_num, index))
-
-    def check_group(group: list[tuple[int, int]], label: str) -> None:
-        rows = [(row_num, events[index]) for row_num, index in group]
-        outs = [(n, e) for n, e in rows if e.event_type == "TRANSFER_OUT"]
-        ins = [(n, e) for n, e in rows if e.event_type == "TRANSFER_IN"]
-        if len(outs) != 1 or len(ins) != 1:
-            nums = ", ".join(str(n) for n, _ in sorted(rows))
-            raise StatementValidationError(
-                f"{label_prefix} line(s) {nums}: NPS scheme change {label} needs exactly one "
-                f"TRANSFER_OUT and one TRANSFER_IN (two rows). {how}"
-            )
-        out_num, out_ev = outs[0]
-        in_ev = ins[0][1]
-        if in_ev.trade_date != out_ev.trade_date:
-            raise StatementValidationError(
-                f"{label_prefix} line {out_num}: both rows of NPS scheme change {label} must be on "
-                f"the same date. {how}"
-            )
-        if out_ev.quantity <= Decimal("0") or in_ev.quantity <= Decimal("0"):
-            raise StatementValidationError(
-                f"{label_prefix} line {out_num}: NPS scheme change {label} units must be greater than zero. {how}"
-            )
-        if in_ev.instrument_key == out_ev.instrument_key:
-            raise StatementValidationError(
-                f"{label_prefix} line {out_num}: NPS scheme change {label} must move to a different scheme. {how}"
-            )
-        out_tier = out_ev.instrument_key.rsplit(":", 1)[-1].upper()
-        in_tier = in_ev.instrument_key.rsplit(":", 1)[-1].upper()
-        if out_tier == "I" and in_tier == "II":
-            raise StatementValidationError(
-                f"{label_prefix} line {out_num}: NPS scheme change {label} can't move Tier I to Tier II; "
-                f"only Tier II to Tier I and moves within a tier are allowed. {how}"
-            )
-
-    assigned: dict[int, str] = {}
-    for cid, group in by_key.items():
-        check_group(group, f"'{cid}'")
-        for _n, idx in group:
-            assigned[idx] = cid
 
     if unkeyed:
         groups: dict[tuple[object, ...], list[tuple[int, int]]] = defaultdict(list)
@@ -1053,21 +1025,57 @@ def _pair_and_validate_nps_transfers(
                 nums = ", ".join(str(n) for n, _ in sorted(group))
                 raise StatementValidationError(
                     f"{label_prefix} line(s) {nums}: NPS TRANSFER_OUT/TRANSFER_IN must be a complete "
-                    f"two-row scheme change. {how}"
+                    f"two-row scheme change. For multiple debits or a later credit, give each "
+                    f"row the same change_id. {how}"
                 )
-            cid = uuid.uuid4().hex
-            check_group(group, f"(rows {', '.join(str(n) for n, _ in sorted(group))})")
-            for _n, idx in group:
-                assigned[idx] = cid
+            by_key[uuid.uuid4().hex] = group
 
-    for idx, detail in ((idx, events[idx].detail) for _n, idx, _c in candidates):
-        cid = assigned.get(idx) or detail.get("change_id")
-        if not cid:
+    for cid, group in by_key.items():
+        rows: list[Mapping[str, object]] = []
+        for _, idx in group:
+            ev = events[idx]
+            account = accounts_map[ev.account_key]
+            ev.detail.update(nps_scheme_change=True, change_id=cid)
+            rows.append({
+                "kind": "nps",
+                "event_type": ev.event_type,
+                "quantity": ev.quantity,
+                "trade_date": ev.trade_date,
+                "instrument_id": ev.instrument_key,
+                "tier": ev.instrument_key.rsplit(":", 1)[-1],
+                "owner_pan": account.detected_pan,
+                "pran": account.external_id,
+                "detail": ev.detail,
+            })
+        try:
+            validate_nps_scheme_change_events(rows, allow_pending_pan=True)
+        except ValueError as exc:
+            nums = ", ".join(str(n) for n, _ in group)
             raise StatementValidationError(
-                f"{label_prefix}: an NPS scheme change is missing its change_id. {how}"
+                f"{label_prefix} line(s) {nums}: {exc}"
+            ) from exc
+        # A corrected rupee split changes the whole move, including an otherwise
+        # identical credit. Keep legacy pair keys and ignore file order and ID spelling.
+        members = [events[idx] for _, idx in group]
+        if (
+            len(members) == 2
+            and "change_amount" not in members[0].detail
+            and members[0].trade_date == members[1].trade_date
+        ):
+            continue
+        facts = sorted(f"{ev.dedup_key}:{ev.detail.get('change_amount', '')}" for ev in members)
+        ref = hashlib.sha256("|".join(facts).encode()).hexdigest()
+        for _, idx in group:
+            ev = events[idx]
+            key = compute_dedup_key(
+                event_type=ev.event_type,
+                instrument_key=ev.instrument_key,
+                trade_date=ev.trade_date,
+                quantity=ev.quantity,
+                amount=ev.amount,
+                external_ref=ref,
             )
-        detail["nps_scheme_change"] = True
-        detail["change_id"] = str(cid)
+            events[idx] = replace(ev, dedup_key=key)
 
 
 def _field_spec_to_json_schema(spec: FieldSpec) -> dict[str, Any]:

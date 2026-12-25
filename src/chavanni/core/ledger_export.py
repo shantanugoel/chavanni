@@ -295,6 +295,7 @@ def _event_rows(conn: sqlite3.Connection, *, include_save_keys: bool = True) -> 
             wide["asset_class"] = wide["nps_tier"] = ""
         wide["nps_charge"] = "true" if detail.get("nps_charge") else ""
         wide["nps_scheme_change"] = "true" if detail.get("nps_scheme_change") else ""
+        wide["change_amount"] = scalar_text(detail.get("change_amount"))
         wide["change_id"] = (
             str(detail.get("change_id") or "")
             if detail.get("nps_scheme_change")
@@ -418,6 +419,11 @@ def _parse_archive_csv(
                 raise IngestionError(
                     f"{filename} could not be read ({exc}). Nothing was saved."
                 ) from exc
+            if filename == "ledger_events.csv" and tuple(header) == tuple(
+                c for c in columns if c != "change_amount"
+            ):
+                # Older archives have no amount column. The ledger detail is authoritative.
+                columns = tuple(header)
             if tuple(header) != columns:
                 missing = [c for c in columns if c not in header]
                 unknown = [c for c in header if c not in columns]
@@ -1346,6 +1352,7 @@ def _validate_archive_nps(tables: dict[str, list[dict[str, Any]]]) -> None:
             inst_tier[int(r["id"])] = str(meta["tier"]).upper()
     acc_kind = {int(r["id"]): str(r["kind"]) for r in tables["accounts"]}
     acc_owner = {int(r["id"]): r["owner_pan"] for r in tables["accounts"]}
+    acc_pran = {int(r["id"]): r["external_id"] for r in tables["accounts"]}
     today = today_ist()
     for row in tables["prices"]:
         if inst_kind.get(int(row["instrument_id"])) != "nps":
@@ -1391,6 +1398,7 @@ def _validate_archive_nps(tables: dict[str, list[dict[str, Any]]]) -> None:
                 "account_id": aid,
                 "instrument_id": iid,
                 "owner_pan": acc_owner.get(aid),
+                "pran": acc_pran.get(aid),
                 "kind": "nps",
                 "tier": inst_tier.get(iid),
             }

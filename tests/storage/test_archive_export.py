@@ -385,6 +385,29 @@ def _mutate_zip(
     return out.getvalue()
 
 
+def test_archive_before_change_amount_still_imports(tmp_path: Path) -> None:
+    src = _demo_cfg(tmp_path)
+    conn = connect_rw(src.db_path)
+    try:
+        archive = export_ledger_archive(conn)
+    finally:
+        conn.close()
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        rows = list(csv.reader(io.StringIO(zf.read("ledger_events.csv").decode())))
+    index = rows[0].index("change_amount")
+    buf = io.StringIO()
+    csv.writer(buf).writerows(row[:index] + row[index + 1:] for row in rows)
+    old = _mutate_zip(archive, {"ledger_events.csv": buf.getvalue().encode()})
+    dst = _cfg(tmp_path, "legacy")
+    conn = connect_rw(dst.db_path)
+    try:
+        preview = preview_import(conn, old, "legacy.zip")
+        commit_import(conn, dst, preview, old)
+        assert conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0] == len(rows) - 1
+    finally:
+        conn.close()
+
+
 def _empty_unchanged(cfg: Config, action) -> None:  # noqa: ANN001
     conn = connect_rw(cfg.db_path)
     try:

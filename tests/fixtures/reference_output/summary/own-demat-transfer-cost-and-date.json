@@ -1,0 +1,142 @@
+{
+  "as_of": "2026-12-18",
+  "scope_label": "Family",
+  "net_worth": "0.00",
+  "total_invested": "0.00",
+  "total_gain": null,
+  "total_gain_pct": null,
+  "bonus_stripping_adjustment": "0.00",
+  "day_change": null,
+  "day_change_pct": null,
+  "day_change_holdings_count": 0,
+  "day_change_dates": [],
+  "twr_pct": "16.7",
+  "twr_annualised": true,
+  "xirr_pct": "29.4",
+  "xirr_annualised": true,
+  "xirr_multi_root_warning": false,
+  "holdings_count": 0,
+  "cost_unknown_count": 0,
+  "cost_unknown_value": null,
+  "fd_snapshot_value": null,
+  "unpriced_count": 0,
+  "xirr_excluded_count": 0,
+  "twr_excluded_count": 0,
+  "allocation_rows": [],
+  "monthly_cashflows": [
+    {
+      "month_key": "2026-01",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-02",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-03",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-04",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-05",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-06",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-07",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-08",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-09",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-10",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-11",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    },
+    {
+      "month_key": "2026-12",
+      "inflow": "0.00",
+      "outflow": "0.00",
+      "net": "0.00",
+      "unclear": false
+    }
+  ],
+  "asset_mix": [],
+  "top_holdings": [],
+  "quality": {
+    "net_worth": {
+      "state": "exact",
+      "reason_codes": []
+    },
+    "day_change": {
+      "state": "unknown",
+      "reason_codes": []
+    },
+    "invested": {
+      "state": "exact",
+      "reason_codes": []
+    },
+    "gain": {
+      "state": "unknown",
+      "reason_codes": []
+    },
+    "xirr": {
+      "state": "exact",
+      "reason_codes": []
+    },
+    "twr": {
+      "state": "estimated",
+      "reason_codes": [
+        "price_history_missing"
+      ]
+    }
+  }
+}

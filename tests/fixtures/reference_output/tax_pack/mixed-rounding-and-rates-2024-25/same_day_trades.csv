@@ -1,0 +1,8 @@
+PAN,FY,Account,Instrument,ISIN,Kind,Scheme Basis,Scheme Basis Source,Buy Event ID,Sell Event ID,Buy Date,Sell Date,Units,Buy Amount,Buy Fees,Buy STT,Sale Amount,Sale Fees,Sale STT,Gain,Section Label,Rule IDs,Rule Evidence,Rule Version,Cost Source,Assumptions,Rule Explanation,Note
+ABCDE1234F,2024-25,NSDL · IN30000000000001,Split Fill Ltd,INE000A01094,equity,equity_oriented,kind,12,13,2024-08-12,2024-08-12,1.0000,33.34,0.03,0.03,36.00,0.05,0.04,2.58,Slab rate,speculative_same_day,unverified,<RULE_VERSION>,actual,Same-day matching runs before FIFO and never crosses accounts or brokers. | A speculation loss can be set off only against speculation profit. | Cost is the actual amount paid including purchase fees.,Same-day buys and sells of the same share or ETF in one account are matched first and treated as speculation income taxed at slab rates.,"Not verified: matching same-day buys and sells in the same account before FIFO is not prescribed by the Income-tax Act, Rules or any circular (docs/tax-rules.md#intraday-speculative). Speculation income is taxed at slab rates and is not included in the capital-gains tax estimate because Chavanni does not know your slab. A speculation loss can be set off only against speculation profit, so it never reduces capital gains."
+# Speculative rows count: 1.
+# Net speculative gain: 2.58.
+# Unverified rules this file relies on:
+# - speculative_same_day | Not verified | s.43(5), 73 | Same-day buys and sells of the same share or ETF in one account are matched first and treated as speculation income taxed at slab rates.
+# Status: Complete
+# Estimate, not tax advice. Rules checked against published sources on <RULES_CHECKED_ON>. Not reviewed by a tax professional.

@@ -1,0 +1,66 @@
+{
+  "fy": "2024-25",
+  "pan": "ABCDE1234F",
+  "totals": {
+    "total_income": "0.00",
+    "total_dividend": "0.00",
+    "taxable_dividend": "0.00",
+    "exempt_dividend": "0.00",
+    "dividend_115bbda_taxable": "0.00",
+    "gross_interest": "0.00",
+    "taxable_interest": "0.00",
+    "exempt_interest": "0.00",
+    "unknown_interest": "0.00",
+    "epf_taxable_interest": "0.00",
+    "epf_exempt_interest": "0.00",
+    "epf_unknown_interest": "0.00",
+    "sgb_interest": "0.00",
+    "ppf_interest": "0.00",
+    "other_interest": "0.00",
+    "not_verified": false
+  },
+  "dividend_quarters": [
+    {
+      "quarter": "P1",
+      "start_date": "2024-04-01",
+      "end_date": "2024-06-15",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    },
+    {
+      "quarter": "P2",
+      "start_date": "2024-06-16",
+      "end_date": "2024-09-15",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    },
+    {
+      "quarter": "P3",
+      "start_date": "2024-09-16",
+      "end_date": "2024-12-15",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    },
+    {
+      "quarter": "P4",
+      "start_date": "2024-12-16",
+      "end_date": "2025-03-15",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    },
+    {
+      "quarter": "P5",
+      "start_date": "2025-03-16",
+      "end_date": "2025-03-31",
+      "taxable_dividend": "0.00",
+      "exempt_dividend": "0.00",
+      "total_dividend": "0.00"
+    }
+  ],
+  "by_instrument": [],
+  "events": []
+}

@@ -236,15 +236,268 @@ class TwrSeries:
     old_price_ids: frozenset[int] = frozenset()
 
 
-def _xnpv(rate: float, cashflows: list[tuple[float, float]]) -> float:
-    return sum(amt / ((1.0 + rate) ** t) for t, amt in cashflows)
+def _xnpv_deriv_scaled(
+    u: float, pts: list[tuple[float, float]], order: int = 0
+) -> tuple[float, float]:
+    """Return `(exp(-m) * g^(order)(u), scale)` for `g(u) = sum(c_i * exp(-u * t_i))`.
+
+    Factoring out `m = max(-u * t_i)` avoids float overflow/underflow for any horizon `t_i`
+    and rate `u = ln(1 + r)` while keeping the exact signs and zeros of `g^(order)(u)`.
+    """
+    m = max(-u * t for t, _ in pts)
+    val = 0.0
+    scale = 0.0
+    for t, c in pts:
+        e = math.exp(-u * t - m)
+        coeff = c * ((-t) ** order) if order else c
+        term = coeff * e
+        val += term
+        scale += abs(term)
+    return val, scale
+
+
+def _eval_xnpv_decimal(
+    u_d: Decimal, t_dec: list[tuple[Decimal, Decimal]]
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Evaluate `(g_scaled, g'_scaled, g''_scaled, scale)` in the caller's Decimal context."""
+    m = max(-u_d * t for t, _ in t_dec)
+    g = ZERO
+    gp = ZERO
+    gpp = ZERO
+    sc = ZERO
+    for t, c in t_dec:
+        e = (-u_d * t - m).exp()
+        term = c * e
+        g += term
+        gp -= t * term
+        gpp += t * t * term
+        sc += abs(term)
+    return g, gp, gpp, sc
+
+
+def _eval_point_decimal(
+    u_d: Decimal, norm_dec: list[tuple[int, Decimal]]
+) -> tuple[Decimal, Decimal] | None:
+    """Evaluate `(g_scaled, scale)` at exact Decimal `u_d` in 60-digit precision."""
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            ctx.Emax = 999_999_999
+            ctx.Emin = -999_999_999
+            t_dec = [(Decimal(days) / Decimal(365), c) for days, c in norm_dec]
+            g, _gp, _gpp, sc = _eval_xnpv_decimal(u_d, t_dec)
+            return g, sc
+    except (DecimalException, OverflowError, ValueError):
+        return None
+
+
+def _confirm_zero_decimal(
+    u_val: float, norm_dec: list[tuple[int, Decimal]], *, exact_u: Decimal | None = None
+) -> tuple[float | None, float | None]:
+    """Check whether `u_val` (or `exact_u`) is a genuine zero of `g(u)` in 60-digit Decimal.
+
+    Returns `(confirmed_u, decimal_sign_float)`. When not an exact zero, `decimal_sign_float`
+    preserves the true non-zero sign so adjacent intervals can still bracket a nearby root.
+    """
+    u_d = exact_u if exact_u is not None else Decimal(str(u_val))
+    res = _eval_point_decimal(u_d, norm_dec)
+    if res is None:
+        return None, None
+    g, sc = res
+    if sc > ZERO and abs(g) <= Decimal("1e-40") * sc:
+        return float(u_d), 0.0
+    return None, (1.0 if g > ZERO else (-1.0 if g < ZERO else 0.0))
+
+
+def _confirm_tangent_root_decimal(
+    u_init: float, norm_dec: list[tuple[int, Decimal]], u_min: float, u_max: float
+) -> float | None:
+    """Confirm a candidate tangent (even-multiplicity) root at `g'(u) = 0` in 60-digit Decimal.
+
+    Prevents float64 rounding near a local extremum from inventing a root when none exists
+    (e.g. `[-100, 220, -121.000000001]`), while accepting exact repeated roots (`[-100, 220, -121]`).
+    Odd-multiplicity roots cross zero and are resolved precisely by `_bisect_xnpv_decimal`.
+    """
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            ctx.Emax = 999_999_999
+            ctx.Emin = -999_999_999
+            t_dec = [(Decimal(days) / Decimal(365), c) for days, c in norm_dec]
+            u_d = Decimal(str(u_init))
+            lo_d = Decimal(str(max(u_min, u_init - 0.1)))
+            hi_d = Decimal(str(min(u_max, u_init + 0.1)))
+            for _ in range(40):
+                g, gp, gpp, sc = _eval_xnpv_decimal(u_d, t_dec)
+                if gpp == ZERO:
+                    break
+                step = gp / gpp
+                nxt = u_d - step
+                if nxt < lo_d or nxt > hi_d:
+                    break
+                u_d = nxt
+                if abs(step) < Decimal("1e-45"):
+                    break
+            g, _gp, _gpp, sc = _eval_xnpv_decimal(u_d, t_dec)
+            if sc > ZERO and abs(g) <= Decimal("1e-40") * sc:
+                # Only treat as a tangent root if g does not change sign across u_d;
+                # odd-multiplicity roots (e.g. 3rd/5th order) cross zero cleanly in bisection.
+                eps = Decimal("1e-6")
+                g_left, _, _, _ = _eval_xnpv_decimal(max(lo_d, u_d - eps), t_dec)
+                g_right, _, _, _ = _eval_xnpv_decimal(min(hi_d, u_d + eps), t_dec)
+                if g_left * g_right >= ZERO:
+                    return float(u_d)
+    except (DecimalException, OverflowError, ValueError):
+        return None
+    return None
+
+
+def _bisect_xnpv_decimal(
+    lo: float,
+    hi: float,
+    norm_dec: list[tuple[int, Decimal]],
+    *,
+    lo_dec: Decimal | None = None,
+    hi_dec: Decimal | None = None,
+) -> float | None:
+    """Verify a genuine sign change on `[lo, hi]` and bisect to high precision in 60-digit Decimal.
+
+    Filters out spurious float64 rounding sign flips around high-order roots (e.g. multiplicity 5)
+    while resolving arbitrarily close distinct roots accurately.
+    """
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            ctx.Emax = 999_999_999
+            ctx.Emin = -999_999_999
+            t_dec = [(Decimal(days) / Decimal(365), c) for days, c in norm_dec]
+            lo_d = lo_dec if lo_dec is not None else Decimal(str(lo))
+            hi_d = hi_dec if hi_dec is not None else Decimal(str(hi))
+            glo, _, _, slo = _eval_xnpv_decimal(lo_d, t_dec)
+            ghi, _, _, shi = _eval_xnpv_decimal(hi_d, t_dec)
+            if slo > ZERO and abs(glo) <= Decimal("1e-40") * slo:
+                return float(lo_d)
+            if shi > ZERO and abs(ghi) <= Decimal("1e-40") * shi:
+                return float(hi_d)
+            if glo * ghi >= ZERO:
+                return None
+            for _ in range(90):
+                mid_d = (lo_d + hi_d) / Decimal(2)
+                gmid, _, _, _ = _eval_xnpv_decimal(mid_d, t_dec)
+                if gmid == ZERO or (hi_d - lo_d) < Decimal("1e-20"):
+                    return float(mid_d)
+                if glo * gmid < ZERO:
+                    hi_d = mid_d
+                else:
+                    lo_d, glo = mid_d, gmid
+            return float((lo_d + hi_d) / Decimal(2))
+    except (DecimalException, OverflowError, ValueError):
+        return None
+
+
+def _bisect_xnpv_deriv(
+    pts: list[tuple[float, float]], lo: float, hi: float, flo: float, order: int
+) -> float:
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        fmid, sc = _xnpv_deriv_scaled(mid, pts, order)
+        if not math.isfinite(fmid):
+            break
+        if (sc > 0.0 and abs(fmid) <= 1e-14 * sc) or (hi - lo) < 1e-14:
+            return mid
+        if flo * fmid < 0.0:
+            hi = mid
+        else:
+            lo, flo = mid, fmid
+    return 0.5 * (lo + hi)
+
+
+def _find_xnpv_zeros(
+    pts: list[tuple[float, float]],
+    grid: list[float],
+    order: int,
+    max_order: int,
+    norm_dec: list[tuple[int, Decimal]],
+    u_min: float,
+    u_max: float,
+) -> list[float]:
+    """Recursively isolate zeros of `g^(order)(u)` using higher-derivative critical points."""
+    if order < max_order:
+        crits = _find_xnpv_zeros(pts, grid, order + 1, max_order, norm_dec, u_min, u_max)
+        sample_u = sorted(set(grid) | set(crits))
+    else:
+        crits = []
+        sample_u = grid
+
+    vals = [_xnpv_deriv_scaled(u, pts, order) for u in sample_u]
+    crit_set = set(crits)
+    roots: list[float] = []
+    confirmed_zeros: set[int] = set()
+    u_min_dec: Decimal | None = None
+    u_max_dec: Decimal | None = None
+    if order == 0:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            u_min_dec = Decimal("1e-6").ln()
+            u_max_dec = Decimal("101").ln()
+
+    for idx, (u, (f, sc)) in enumerate(zip(sample_u, vals, strict=True)):
+        if not math.isfinite(f) or sc <= 0.0:
+            continue
+        if order == 0:
+            if u in crit_set and abs(f) <= 1e-8 * sc:
+                confirmed = _confirm_tangent_root_decimal(u, norm_dec, u_min, u_max)
+                if confirmed is not None:
+                    roots.append(confirmed)
+                    confirmed_zeros.add(idx)
+                    continue
+            if abs(f) <= 1e-12 * sc:
+                exact_u = (
+                    u_min_dec
+                    if idx == 0
+                    else (u_max_dec if idx == len(sample_u) - 1 else None)
+                )
+                confirmed, dec_sign = _confirm_zero_decimal(u, norm_dec, exact_u=exact_u)
+                if confirmed is not None:
+                    roots.append(confirmed)
+                    confirmed_zeros.add(idx)
+                elif dec_sign is not None and dec_sign != 0.0:
+                    # Replace float64 cancellation zero with the true Decimal sign so an
+                    # adjacent interval still brackets a nearby root.
+                    vals[idx] = (dec_sign * 1e-15 * sc, sc)
+        elif abs(f) <= 1e-13 * sc:
+            roots.append(u)
+
+    for i in range(len(sample_u) - 1):
+        if i in confirmed_zeros or (i + 1) in confirmed_zeros:
+            continue
+        f0, s0 = vals[i]
+        f1, s1 = vals[i + 1]
+        if not (math.isfinite(f0) and math.isfinite(f1)):
+            continue
+        if f0 * f1 < 0.0:
+            if order == 0 and (
+                (s0 > 0.0 and abs(f0) < 1e-9 * s0) or (s1 > 0.0 and abs(f1) < 1e-9 * s1)
+            ):
+                dec_root = _bisect_xnpv_decimal(
+                    sample_u[i],
+                    sample_u[i + 1],
+                    norm_dec,
+                    lo_dec=u_min_dec if i == 0 else None,
+                    hi_dec=u_max_dec if i + 1 == len(sample_u) - 1 else None,
+                )
+                if dec_root is not None:
+                    roots.append(dec_root)
+            else:
+                roots.append(_bisect_xnpv_deriv(pts, sample_u[i], sample_u[i + 1], f0, order))
+    return sorted(roots)
 
 
 def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     """Compute money-weighted XIRR in pure Python.
 
     Refuses to annualise when span < 365 days (returns simple return with annualised=False)
-    and flags potential multi-root cashflow streams.
+    and flags streams that actually have multiple distinct real roots.
     """
     by_date: dict[date, Decimal] = defaultdict(Decimal)
     for d, amt in cashflows:
@@ -263,10 +516,6 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     has_neg = any(amt < ZERO for _, amt in filtered)
     if not (has_pos and has_neg):
         return XirrResult(rate_pct=None, annualised=False)
-
-    # Check sign changes for multi-root warning
-    signs = [1 if amt > ZERO else -1 for _, amt in filtered]
-    sign_changes = sum(1 for i in range(1, len(signs)) if signs[i] != signs[i - 1])
 
     if span_days < 365:
         invested = sum((-amt for _, amt in filtered if amt < ZERO), ZERO)
@@ -287,60 +536,82 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
             return XirrResult(
                 rate_pct=None,
                 annualised=False,
-                multi_root_warning=sign_changes > 1,
+                multi_root_warning=False,
             )
         return XirrResult(
             rate_pct=simple_pct,
             annualised=False,
-            multi_root_warning=sign_changes > 1,
+            multi_root_warning=False,
         )
 
-    pts = [((d - start_d).days / 365.0, float(amt)) for d, amt in filtered]
+    # Normalise amounts in Decimal first so extreme scales (1e400 / 1e-400) stay finite in float64.
+    max_abs = max(abs(amt) for _, amt in filtered)
+    with localcontext() as ctx:
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        norm_dec = [((d - start_d).days, amt / max_abs) for d, amt in filtered]
+    pts = [(days / 365.0, float(val)) for days, val in norm_dec if float(val) != 0.0]
+    if len(pts) < 2 or not (any(c > 0.0 for _, c in pts) and any(c < 0.0 for _, c in pts)):
+        return XirrResult(rate_pct=None, annualised=True, multi_root_warning=False)
 
-    # Scan brackets in (-0.999, 100.0) to detect roots reliably
-    grid = [-0.999, -0.95, -0.75, -0.5, -0.25, -0.1, 0.0, 0.08, 0.15, 0.3, 0.6, 1.0, 2.0, 5.0, 10.0, 25.0, 100.0]
-    roots: list[float] = []
-    vals = []
-    for g in grid:
-        try:
-            v = _xnpv(g, pts)
-            vals.append((g, v if math.isfinite(v) else float("nan")))
-        except Exception:
-            vals.append((g, float("nan")))
+    signs = [1 if amt > 0.0 else -1 for _, amt in pts]
+    sign_changes = sum(1 for i in range(1, len(signs)) if signs[i] != signs[i - 1])
 
-    for i in range(len(vals) - 1):
-        a, fa = vals[i]
-        b, fb = vals[i + 1]
-        if fa != fa or fb != fb:
-            continue
-        if fa == 0.0:
-            roots.append(a)
-            continue
-        if fa * fb < 0:
-            lo, hi, flo = a, b, fa
-            for _ in range(80):
-                mid = (lo + hi) / 2.0
-                try:
-                    fmid = _xnpv(mid, pts)
-                except (OverflowError, ZeroDivisionError, ValueError):
-                    break
-                if not math.isfinite(fmid):
-                    break
-                if abs(fmid) < 1e-9 or (hi - lo) < 1e-8:
-                    roots.append(mid)
-                    break
-                if flo * fmid < 0:
-                    hi = mid
-                else:
-                    lo, flo = mid, fmid
+    # Search r in [-99.9999%, +10,000%] using log-factor u = ln(1 + r).
+    u_min = math.log(1e-6)
+    u_max = math.log(101.0)
+    raw_roots: list[float] = []
+
+    if sign_changes == 1:
+        # By Laguerre/Descartes' rule, at most one simple real root exists in (-1, +inf).
+        with localcontext() as ctx:
+            ctx.prec = 60
+            u_min_dec = Decimal("1e-6").ln()
+            u_max_dec = Decimal("101").ln()
+        f_lo, s_lo = _xnpv_deriv_scaled(u_min, pts, 0)
+        f_hi, s_hi = _xnpv_deriv_scaled(u_max, pts, 0)
+        if math.isfinite(f_lo) and s_lo > 0.0 and abs(f_lo) <= 1e-12 * s_lo:
+            confirmed, dec_sign = _confirm_zero_decimal(u_min, norm_dec, exact_u=u_min_dec)
+            if confirmed is not None:
+                raw_roots.append(confirmed)
+            elif dec_sign is not None and dec_sign != 0.0:
+                f_lo = dec_sign * 1e-15 * s_lo
+        if not raw_roots and math.isfinite(f_hi) and s_hi > 0.0 and abs(f_hi) <= 1e-12 * s_hi:
+            confirmed, dec_sign = _confirm_zero_decimal(u_max, norm_dec, exact_u=u_max_dec)
+            if confirmed is not None:
+                raw_roots.append(confirmed)
+            elif dec_sign is not None and dec_sign != 0.0:
+                f_hi = dec_sign * 1e-15 * s_hi
+        if not raw_roots and math.isfinite(f_lo) and math.isfinite(f_hi) and f_lo * f_hi < 0.0:
+            if (s_lo > 0.0 and abs(f_lo) < 1e-9 * s_lo) or (
+                s_hi > 0.0 and abs(f_hi) < 1e-9 * s_hi
+            ):
+                dec_root = _bisect_xnpv_decimal(
+                    u_min, u_max, norm_dec, lo_dec=u_min_dec, hi_dec=u_max_dec
+                )
+                if dec_root is not None:
+                    raw_roots.append(dec_root)
             else:
-                roots.append((lo + hi) / 2.0)
+                raw_roots.append(_bisect_xnpv_deriv(pts, u_min, u_max, f_lo, 0))
+    else:
+        grid = sorted(
+            {u_min, 0.0, u_max}
+            | {u_min + 0.2 * k for k in range(int(((-2.0) - u_min) / 0.2) + 1)}
+            | {-2.0 + 0.01 * k for k in range(350)}
+            | {1.5 + 0.1 * k for k in range(int((u_max - 1.5) / 0.1) + 1)}
+        )
+        max_order = min(sign_changes - 1, 4)
+        raw_roots = _find_xnpv_zeros(pts, grid, 0, max_order, norm_dec, u_min, u_max)
 
-    if vals and vals[-1][1] == 0.0:
-        roots.append(vals[-1][0])
+    r_roots = sorted(math.expm1(u) for u in raw_roots)
+    roots: list[float] = []
+    for r in r_roots:
+        if not roots or abs(r - roots[-1]) > 1e-10 * max(1.0, abs(r)):
+            roots.append(r)
 
     if not roots:
-        return XirrResult(rate_pct=None, annualised=True, multi_root_warning=sign_changes > 1)
+        return XirrResult(rate_pct=None, annualised=True, multi_root_warning=False)
 
     # Prefer the root closest to 12%
     best = min(roots, key=lambda r: abs(r - 0.12))
@@ -348,7 +619,7 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     return XirrResult(
         rate_pct=pct,
         annualised=True,
-        multi_root_warning=(len(roots) > 1 or sign_changes > 1),
+        multi_root_warning=(len(roots) > 1),
     )
 
 
@@ -623,8 +894,7 @@ def _scope_return_reasons(
             instrument_ok(ev.instrument_id) and account_ok(ev) and ev.trade_date <= cutoff
             for ev in group
         )
-        # A valid scheme change has an out leg and at least one in leg. If a half group ever
-        # reaches replay, do not treat it as an internal move.
+        # At a cutoff between debit and credit, the change is not yet complete.
         if not any(ev.event_type == "TRANSFER_OUT" for ev in group) or not any(
             ev.event_type == "TRANSFER_IN" for ev in group
         ):
@@ -1192,9 +1462,30 @@ def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | No
     pt = price_on(
         ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
     )
+    if pt is None and ev.detail.get("nps_scheme_change"):
+        # Use the same first available NAV as the chart's value on the credit date.
+        pt = price_after(
+            ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+        )
     units = abs(ev.quantity)
     if pt is not None:
         return units * pt.price
+    if ev.detail.get("nps_scheme_change"):
+        if ev.detail.get("change_amount") is not None:
+            try:
+                change_amount = Decimal(str(ev.detail["change_amount"]))
+            except (DecimalException, ValueError):
+                change_amount = ZERO
+            if change_amount > ZERO:
+                return change_amount
+        if ev.event_type == "TRANSFER_OUT" and units > ZERO:
+            prior_day = ev.trade_date - timedelta(days=1)
+            cps = replay_checkpoints(ledger, [prior_day])
+            series = cps.get((ev.account_id, ev.instrument_id))
+            if series:
+                prior_units, prior_cost = series[0][:2]
+                if prior_units > ZERO and prior_cost > ZERO:
+                    return prior_cost * min(Decimal("1"), units / prior_units)
     if ev.event_type in INFLOW_TYPES:
         return ev.amount + ev.fees
     return max(ZERO, ev.amount - ev.fees)
@@ -1225,12 +1516,14 @@ def _portfolio_values_on_dates(
     exclude_instruments: Collection[int] = (),
     price_needed_on: Collection[date] = (),
     old_price_ids: set[int] | None = None,
+    next_day_price_on: Collection[date] = (),
 ) -> list[tuple[Decimal, Decimal]]:
     """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
 
     `exclude_instruments` leaves out the whole history of those instruments, as `portfolio_cashflows`
     does for their flows. Valuation uses one shared `price_on()` for stored and trade prices.
     `old_price_ids` collects the instruments that had no price near a date in `price_needed_on`.
+    On a date in `next_day_price_on`, an instrument with only an old price takes the next day's.
     """
     if not dates:
         return []
@@ -1271,14 +1564,24 @@ def _portfolio_values_on_dates(
                     pt = price_after(
                         ledger, inst_id, d, pan=pan, account_id=acc_id
                     )
-                px_cache[cache_key] = pt.price if pt is not None else None
+                is_old = pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS
+                # Before the next day's price stands in, which would make an old one look recent.
                 if (
-                    old_price_ids is not None
+                    is_old
+                    and old_price_ids is not None
                     and d in price_needed_on
                     and ledger.instruments[inst_id].kind in _DATED_PRICE_KINDS
-                    and (pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS)
                 ):
                     old_price_ids.add(inst_id)
+                if is_old and d in next_day_price_on:
+                    next_day = d + timedelta(days=1)
+                    next_pt = price_on(ledger, inst_id, next_day, pan=pan, account_id=acc_id)
+                    # A price from after a split or bonus is not for the units held today.
+                    if next_pt is not None and next_pt.as_of == next_day and not any(
+                        ca.ex_date == next_day for ca in ledger.corporate_actions.get(inst_id, [])
+                    ):
+                        pt = next_pt
+                px_cache[cache_key] = pt.price if pt is not None else None
             px = px_cache[cache_key]
             total_val += valued_units * px if px is not None else cost
         out.append((total_val, total_cost))
@@ -1319,8 +1622,10 @@ def _sample_dates(start: date, end: date, flow_dates: set[date]) -> list[date]:
 def _annualised_twr_pct(factor: Decimal, span_days: int) -> Decimal | None:
     """Annualise a TWR growth factor; None when the result is not a finite number."""
     try:
-        if span_days <= 0:
+        if span_days <= 0 or factor < ZERO:
             return None
+        if factor == ZERO:
+            return Decimal("-100.0")
         total_factor = float(factor)
         if not math.isfinite(total_factor) or total_factor <= 0:
             return None
@@ -1364,7 +1669,8 @@ def twr_and_series(
         twr=True,
     )
     known_move_by_event = {}
-    for mv in _matched_moves_for(ledger, end):
+    moves = _matched_moves_for(ledger, end)
+    for mv in moves:
         if (
             mv.cost_known
             and mv.out_event_id in twr_internal
@@ -1372,13 +1678,89 @@ def twr_and_series(
         ):
             known_move_by_event[mv.out_event_id] = mv
             known_move_by_event[mv.in_event_id] = mv
+    shared_moves = _internal_moves(ledger, end, moves)
+    # An NPS scheme change is self-cancelling in TWR only when every leg is counted on
+    # the same day. Otherwise (cross-day gap, cutoff before credit, or a leg left out of
+    # TWR), net each group's counted legs per day at market value.
+    nps_group_by_event: dict[int, int] = {}
+    nps_gap_ids: set[int] = set()
+    for group_idx, group in enumerate(shared_moves.nps_groups):
+        same_day_counted = (
+            len({row.trade_date for row in group}) == 1
+            and all(
+                row.id in twr_internal and row.instrument_id not in twr_left_out
+                for row in group
+            )
+        )
+        for row in group:
+            nps_group_by_event[row.id] = group_idx
+            if not same_day_counted:
+                nps_gap_ids.add(row.id)
+    # Legacy NPS scheme changes without change_id: pair unambiguous same-day rows by
+    # (account_id, trade_date, src_id, dst_id) so fully counted pairs stay flow-free.
+    legacy_nps_groups: dict[tuple[int, date, int, int], list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        if ev.trade_date > end or ev.id in nps_group_by_event:
+            continue
+        inst = ledger.instruments.get(ev.instrument_id)
+        if inst is None or inst.kind != "nps":
+            continue
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if not detail.get("nps_scheme_change") or detail.get("nps_charge"):
+            continue
+        if ev.event_type == "TRANSFER_OUT":
+            src_id, dst_id = ev.instrument_id, detail.get("to_instrument_id")
+        elif ev.event_type == "TRANSFER_IN":
+            src_id, dst_id = detail.get("from_instrument_id"), ev.instrument_id
+        else:
+            continue
+        if isinstance(src_id, int) and isinstance(dst_id, int):
+            legacy_nps_groups[(ev.account_id, ev.trade_date, src_id, dst_id)].append(ev)
+
+    def _row_counted_in_twr(row: LedgerEvent) -> bool:
+        acc = ledger.accounts.get(row.account_id)
+        inst = ledger.instruments.get(row.instrument_id)
+        return (
+            acc is not None
+            and acc.status != "superseded"
+            and acc.superseded_by is None
+            and (not pan or acc.owner_pan == pan)
+            and inst is not None
+            and inst.matches_bucket(bucket)
+            and row.instrument_id not in twr_left_out
+        )
+
+    next_group_idx = len(shared_moves.nps_groups)
+    for group in legacy_nps_groups.values():
+        same_day_counted = (
+            any(row.event_type == "TRANSFER_OUT" for row in group)
+            and any(row.event_type == "TRANSFER_IN" for row in group)
+            and all(_row_counted_in_twr(row) for row in group)
+        )
+        for row in group:
+            nps_group_by_event[row.id] = next_group_idx
+            if not same_day_counted:
+                nps_gap_ids.add(row.id)
+        next_group_idx += 1
     suppressed_share_credits = _suppressed_share_credit_ids(twr_rep)
     gift_match = family_gift_match(ledger, end) if pan is None else None
     gift_inside = gift_match.inside_units if gift_match is not None else {}
     gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
     # Group external cashflows by date. Inside gift units move between dates at market value;
     # aggregating them by date lets a same-day pair cancel exactly and links different days.
-    flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
+    inflows: dict[date, Decimal] = defaultdict(Decimal)
+    outflows: dict[date, Decimal] = defaultdict(Decimal)
+    nps_group_day_flow: dict[tuple[int, date], Decimal] = defaultdict(Decimal)
+
+    def add_flow(day: date, amount: Decimal) -> None:
+        if amount < ZERO:
+            outflows[day] -= amount
+        else:
+            inflows[day] += amount
+
+    # Interest added to an EPF, PPF or FD balance arrives on one day but was earned before it.
+    balance_interest: list[LedgerEvent] = []
+    first_date_by_holding: dict[tuple[int, int], date] = {}
     inside_net_units: dict[tuple[date, int], Decimal] = defaultdict(Decimal)
     inside_fallback: dict[tuple[date, int], Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
@@ -1400,12 +1782,28 @@ def twr_and_series(
             first_any_date = ev.trade_date
         if ev.instrument_id in twr_left_out:
             continue
-        from chavanni.core.nps import is_nps_internal_move
+        from chavanni.core.nps import is_nps_charge, is_nps_internal_move
 
         if is_nps_internal_move(ev.detail):
+            if not is_nps_charge(ev.detail):
+                if first_event_date is None or ev.trade_date < first_event_date:
+                    first_event_date = ev.trade_date
+                group_idx = nps_group_by_event.get(ev.id)
+                if group_idx is None:
+                    value = _matched_move_market_value(ledger, ev, pan=pan)
+                    if value != ZERO:
+                        add_flow(ev.trade_date, value if ev.event_type == "TRANSFER_IN" else -value)
+                elif ev.id in nps_gap_ids:
+                    value = _matched_move_market_value(ledger, ev, pan=pan)
+                    signed = value if ev.event_type == "TRANSFER_IN" else -value
+                    nps_group_day_flow[(group_idx, ev.trade_date)] += signed
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
+        holding = (ev.account_id, ev.instrument_id)
+        first_date_by_holding[holding] = min(
+            ev.trade_date, first_date_by_holding.get(holding, ev.trade_date)
+        )
         if ev.id in gift_unclear:
             continue
         move = known_move_by_event.get(ev.id)
@@ -1415,9 +1813,9 @@ def twr_and_series(
             if move.out_date != move.in_date:
                 value = _matched_move_market_value(ledger, ev, pan=pan)
                 if ev.id == move.out_event_id:
-                    flows_by_date[ev.trade_date] -= value
+                    add_flow(ev.trade_date, -value)
                 else:
-                    flows_by_date[ev.trade_date] += value
+                    add_flow(ev.trade_date, value)
             continue
         if _merger_out_event(ev) and inst.effective_kind == "mutual_fund":
             # An outgoing merger row is internal only when its credit is internal too (handled
@@ -1426,7 +1824,7 @@ def twr_and_series(
                 ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
             )
             value = abs(ev.quantity) * pt.price if pt is not None else max(ZERO, ev.amount - ev.fees)
-            flows_by_date[ev.trade_date] -= value
+            add_flow(ev.trade_date, -value)
             continue
         inside = gift_inside.get(ev.id, ZERO)
         if ev.event_type in INFLOW_TYPES:
@@ -1439,7 +1837,7 @@ def twr_and_series(
                 key_day = (ev.trade_date, ev.instrument_id)
                 inside_net_units[key_day] += inside
                 inside_fallback[key_day] += inside_part
-            flows_by_date[ev.trade_date] += outside
+            add_flow(ev.trade_date, outside)
         elif ev.event_type in OUTFLOW_TYPES:
             base_value = max(ZERO, ev.amount - ev.fees)
             outside = (
@@ -1450,18 +1848,31 @@ def twr_and_series(
                 key_day = (ev.trade_date, ev.instrument_id)
                 inside_net_units[key_day] -= inside
                 inside_fallback[key_day] -= inside_part
-            flows_by_date[ev.trade_date] -= outside
+            add_flow(ev.trade_date, -outside)
         elif ev.event_type == "INTEREST":
-            if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
-                flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
+            if inst.kind in CASH_LEDGER_KINDS:
+                balance_interest.append(ev)
+            elif ev.amount > ZERO:
+                add_flow(ev.trade_date, -max(ZERO, ev.amount - ev.fees))
+    for (_group_idx, flow_day), net_flow in nps_group_day_flow.items():
+        if net_flow != ZERO:
+            add_flow(flow_day, net_flow)
     for (flow_day, flow_inst_id), net_units in inside_net_units.items():
         if net_units == ZERO:
             continue
         pt = price_on(ledger, flow_inst_id, flow_day, pan=pan)
         if pt is not None:
-            flows_by_date[flow_day] += net_units * pt.price
+            add_flow(flow_day, net_units * pt.price)
         else:
-            flows_by_date[flow_day] += inside_fallback[(flow_day, flow_inst_id)]
+            add_flow(flow_day, inside_fallback[(flow_day, flow_inst_id)])
+    # Interest on a holding's first day was not earned by anything counted before that day.
+    credited: dict[date, Decimal] = defaultdict(Decimal)
+    for ev in balance_interest:
+        if (
+            ev.amount > ZERO
+            and first_date_by_holding[(ev.account_id, ev.instrument_id)] < ev.trade_date
+        ):
+            credited[ev.trade_date] += ev.amount
 
     if first_event_date is None:
         if first_any_date is None:
@@ -1495,7 +1906,11 @@ def twr_and_series(
             points=[point],
         )
 
-    dates = _sample_dates(eff_start, end, set(flows_by_date.keys()))
+    # The day before new money arrives is valued too, so gains since the last sample are not
+    # divided by money that was not there yet. Without a recent price that day, the arrival day's
+    # price stands in: the change since the old price belongs to what was held before.
+    before_inflows = {d - timedelta(days=1) for d, amount in inflows.items() if amount}
+    dates = _sample_dates(eff_start, end, inflows.keys() | outflows.keys() | before_inflows)
     bench_id = _benchmark_instrument_id(ledger)
     bench_start = (
         latest_price(ledger, bench_id, eff_start, max_step_back_days=15) if bench_id else None
@@ -1527,6 +1942,7 @@ def twr_and_series(
             cumulative_factor = Decimal("1")
             prev_val = ZERO
             linked = False  # whether any step had money in the counted instruments at its start
+            invalid_twr = False
             points: list[TwrPoint] = []
             old_price_ids: set[int] = set()
             values = _portfolio_values_on_dates(
@@ -1535,13 +1951,22 @@ def twr_and_series(
                 pan=pan,
                 bucket=bucket,
                 # The price on the last day has its own `price_stale` rule.
-                price_needed_on=({eff_start} | {d for d, flow in flows_by_date.items() if flow})
+                price_needed_on=(
+                    {eff_start}
+                    | {d for flows in (inflows, outflows) for d, amount in flows.items() if amount}
+                )
                 - {end},
                 old_price_ids=old_price_ids,
+                next_day_price_on=before_inflows,
             )
             chain_values = (
                 _portfolio_values_on_dates(
-                    ledger, dates, pan=pan, bucket=bucket, exclude_instruments=twr_left_out
+                    ledger,
+                    dates,
+                    pan=pan,
+                    bucket=bucket,
+                    exclude_instruments=twr_left_out,
+                    next_day_price_on=before_inflows,
                 )
                 if twr_left_out
                 else values
@@ -1551,12 +1976,33 @@ def twr_and_series(
                 val, inv = values[i]
                 chain_val = chain_values[i][0]
                 if i > 0:
-                    net_flow = flows_by_date.get(d, ZERO)
                     if prev_val > ZERO:
                         linked = True
-                        sub_return = (chain_val - net_flow) / prev_val
-                        if sub_return > ZERO:
+                        # Money in counts from the start of the day and money out until its end.
+                        # Dividing by `prev_val` alone would put the day's change on new money
+                        # onto what was held before, however small that was. Interest credited to
+                        # a balance that day is linked first: the new money did not earn it.
+                        start_val = prev_val + credited.get(d, ZERO)
+                        sub_return = (
+                            (start_val / prev_val)
+                            * (chain_val + outflows.get(d, ZERO))
+                            / (start_val + inflows.get(d, ZERO))
+                        )
+                        if sub_return < ZERO:
+                            invalid_twr = True
+                        elif sub_return == ZERO:
+                            cumulative_factor = ZERO
+                        else:
                             cumulative_factor *= sub_return
+                    elif (
+                        linked
+                        and cumulative_factor == ZERO
+                        and chain_val > ZERO
+                        and inflows.get(d, ZERO) == ZERO
+                    ):
+                        # A portfolio that hit zero without a withdrawal and then regained value
+                        # with no new money reflects a zero-price gap rather than a real wipeout.
+                        invalid_twr = True
                 prev_val = chain_val
 
                 bench_pct: Decimal | None = None
@@ -1578,7 +2024,7 @@ def twr_and_series(
                     )
                 )
 
-            if not linked:
+            if not linked or invalid_twr:
                 # Nothing counted was held in this period (for example it was all sold before it, or
                 # what is left is left out): not 0 %, and no Nifty figure to compare with.
                 return TwrSeries(
@@ -1610,25 +2056,31 @@ def twr_and_series(
             bench_headline: Decimal | None = None
             if bench_start and bench_start.price > ZERO:
                 b_end = bench_by_date.get(end)
-                if b_end is not None and b_end.as_of >= bench_start.as_of:
+                if b_end is not None and b_end.as_of > bench_start.as_of:
                     bench_span_days = (b_end.as_of - bench_start.as_of).days
+                    bench_aligned = bench_start.as_of <= eff_start + timedelta(days=15)
                     ratio = float(b_end.price / bench_start.price)
-                    if annualised and bench_span_days > 0 and ratio > 0:
-                        if math.isfinite(ratio):
+                    if annualised:
+                        # Annualise only when the benchmark covers the period (with 15-day
+                        # holiday slack) or spans at least a full year of observations.
+                        if (
+                            ratio > 0
+                            and math.isfinite(ratio)
+                            and (
+                                bench_span_days >= 365
+                                or (bench_aligned and bench_span_days >= 350)
+                            )
+                        ):
                             b_ann = (ratio ** (365.0 / bench_span_days)) - 1.0
                             bench_headline = (
                                 Decimal(str(round(b_ann * 100.0, 1)))
                                 if math.isfinite(b_ann)
                                 else None
                             )
-                        else:
-                            bench_headline = None
-                    elif bench_span_days == 0:
-                        bench_headline = ZERO
-                    else:
-                        bench_headline = ((b_end.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
-                            Decimal("0.1")
-                        )
+                    elif bench_aligned:
+                        bench_headline = (
+                            (b_end.price / bench_start.price - Decimal("1")) * HUNDRED
+                        ).quantize(Decimal("0.1"))
 
             return TwrSeries(
                 twr_pct=headline_twr,

@@ -1,0 +1,8 @@
+PAN,FY,Row Type,Event ID,Date,Event Type,Account,Instrument,ISIN,Kind,Amount,Taxable Amount,Exempt Amount,Tax Classification,Rule Section,Rule Status,Rule IDs,Rule Evidence,Rule Version,Cost Source,Assumptions,Rule Explanation,Status
+ABCDE1234F,2024-25,total,,,Total EPF taxable interest,,,,,0.00,,,,,,dividend_taxable_from_2020; dividend_periods_itr2_unchecked,,<RULE_VERSION>,not applicable (income),From the income report's EPF totals; unknown stays unknown.,,
+ABCDE1234F,2024-25,total,,,Total EPF exempt interest,,,,,0.00,,,,,,dividend_taxable_from_2020; dividend_periods_itr2_unchecked,,<RULE_VERSION>,not applicable (income),From the income report's EPF totals; unknown stays unknown.,,
+ABCDE1234F,2024-25,total,,,Total EPF interest with unknown split,,,,,0.00,,,,,,dividend_taxable_from_2020; dividend_periods_itr2_unchecked,,<RULE_VERSION>,not applicable (income),From the income report's EPF totals; unknown stays unknown.,,
+# Unverified rules this file relies on:
+# - dividend_periods_itr2_unchecked | Not verified | Schedule OS item 10 | The notified Form ITR-2 for this financial year was not checked; the five dividend periods follow the checked AY 2023-24 and AY 2026-27 forms and are not verified for this year.
+# Status: Complete
+# Estimate, not tax advice. Rules checked against published sources on <RULES_CHECKED_ON>. Not reviewed by a tax professional.

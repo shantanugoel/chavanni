@@ -959,9 +959,16 @@ def _import_transaction(
             continue
         target = int(diff.conflicting_event_id) if diff.conflicting_event_id in candidates else candidates[0]
         if len(candidates) > 1:
+            partners = [diff_by_event[id(p)] for p in event_partners.get(id(diff.event), ())]
+            # A "new" debit may be an old debit with a corrected date. Ignoring it
+            # could make a smaller, unrelated change look like the only exact match.
+            if diff.event.event_type == "TRANSFER_IN" and any(p.status == "new" for p in partners):
+                raise IngestionError(
+                    "More than one NPS scheme change could match this credit. "
+                    "Delete the change you want to correct and import it again. Nothing was saved."
+                )
             partner_candidates = [
-                _partner_candidates(diff_by_event[id(partner)])
-                for partner in event_partners.get(id(diff.event), ())
+                _partner_candidates(partner) for partner in partners if partner.status != "new"
             ]
             matched = [cid for cid in candidates if _same_change(cid, partner_candidates)]
             free = [cid for cid in candidates if cid not in used_targets]
@@ -1560,7 +1567,7 @@ def _validate_committed_nps(
         SELECT le.id, le.event_type, le.quantity, le.price, le.amount, le.fees,
                le.trade_date, le.detail, le.account_id, le.instrument_id,
                i.kind AS instrument_kind, i.metadata AS instrument_metadata,
-               a.kind AS account_kind, a.owner_pan
+               a.kind AS account_kind, a.owner_pan, a.external_id AS pran
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
         JOIN instruments i ON i.id = le.instrument_id
@@ -1633,6 +1640,7 @@ def _validate_committed_nps(
                 "account_id": r["account_id"],
                 "instrument_id": r["instrument_id"],
                 "owner_pan": r["owner_pan"],
+                "pran": r["pran"],
                 "tier": tier,
                 "kind": "nps"
                 if (r["instrument_kind"] == "nps" or r["account_kind"] == "nps")
@@ -1645,10 +1653,8 @@ def _validate_committed_nps(
         message = str(exc)
         if "scheme change" in message.lower():
             message += (
-                " Both rows of every NPS scheme change must stay whole together: to keep the "
-                "existing change choose skip for the conflicting row, or to replace it choose "
-                "replace for both of its rows (or delete the existing change and import both rows "
-                "together)."
+                " Keep the whole change together. Skip the conflicting rows or replace all "
+                "rows of the change (both rows for a pair)."
             )
         raise IngestionError(f"Import refused: {message} Nothing was saved.") from exc
 

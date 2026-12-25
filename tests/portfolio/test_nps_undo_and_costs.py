@@ -21,13 +21,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chavanni.core import clock
-from chavanni.core.analytics.returns import returns_left_out
+from chavanni.core.analytics.returns import portfolio_cashflows, returns_left_out, twr_and_series
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.conflicts import incoming_fingerprint, parsed_event_partners
 from chavanni.core.ingest.models import ParsedEvent
-from chavanni.core.ledger.engine import _replay_core, replay_lots
+from chavanni.core.ledger.engine import _replay_core, load_ledger, replay_lots
 from chavanni.core.ledger.models import (
     Account,
     Instrument,
@@ -35,7 +35,12 @@ from chavanni.core.ledger.models import (
     LedgerEvent,
     PanInfo,
 )
-from chavanni.core.ledger.moves import EventPairMatches, build_matched_moves, order_replay_groups
+from chavanni.core.ledger.moves import (
+    EventPairMatches,
+    _split_nps_units,
+    build_matched_moves,
+    order_replay_groups,
+)
 from chavanni.core.ledger.quality import UNMATCHED_DISPOSAL, event_facts_with_replay, event_quality
 from chavanni.core.nps import validate_nps_scheme_change_events
 from chavanni.web.app import create_app
@@ -573,7 +578,7 @@ def test_change_fingerprint_follows_all_other_rows_not_their_order_or_generated_
     assert original != fingerprint(first)
 
 
-def test_scheme_changes_still_require_one_debit_and_one_credit_on_the_same_day() -> None:
+def test_legacy_pair_needs_no_identity_but_new_changes_do() -> None:
     debit = {
         "kind": "nps", "event_type": "TRANSFER_OUT", "quantity": "2",
         "instrument_id": 1, "trade_date": "2025-02-01",
@@ -585,6 +590,129 @@ def test_scheme_changes_still_require_one_debit_and_one_credit_on_the_same_day()
         validate_nps_scheme_change_events([debit, {**debit, "instrument_id": 2}, credit])
     with pytest.raises(ValueError):
         validate_nps_scheme_change_events([debit, {**credit, "trade_date": "2025-02-02"}])
+
+
+def test_grouped_credit_limits_unknown_cost_to_missing_units() -> None:
+    day = date(2025, 2, 1)
+    ledger, _ = _nps_direct_ledger(
+        [(1, date(2025, 1, 1), D("2"), D("20")), (2, date(2025, 1, 2), D("5"), D("80"))],
+        [(1, 3, day, D("3"), D("10"), "a")],
+    )
+    first, credit = ledger.events[-2:]
+    first.detail["change_amount"] = "60"
+    credit.detail["change_amount"] = "100"
+    second = replace(
+        first, id=credit.id + 1, account_id=2, instrument_id=2, quantity=D("5"),
+        detail={**first.detail, "change_amount": "40"},
+    )
+    ledger.events.insert(-1, second)
+    rep = replay_lots(ledger)
+    lots = [lot for lot in rep.open_lots if lot.instrument_id == 3]
+    assert sorted((lot.remaining_units, lot.remaining_cost) for lot in lots if lot.cost_known) == [
+        (D("4"), D("20")), (D("4"), D("80")),
+    ]
+    assert [lot.remaining_units for lot in lots if not lot.cost_known] == [D("2")]
+    assert not event_facts_with_replay(ledger, credit, rep).cost_known
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_grouped_chains_keep_lots_distinct_and_sell_oldest_first(order: tuple[int, int]) -> None:
+    ledger, _ = _nps_direct_ledger(
+        [
+            (2, date(2025, 1, 1), D("10"), D("100")),
+            (1, date(2025, 1, 2), D("10"), D("200")),
+            (3, date(2025, 1, 3), D("10"), D("400")),
+        ],
+        [], accounts=7,
+    )
+
+    def move(day: int, sources: list[tuple[int, int]], dest: int) -> None:
+        total = sum(qty for _, qty in sources)
+        for iid, qty in [*sources, (dest, total)]:
+            ledger.events.append(replace(
+                ledger.events[0], id=len(ledger.events) + 1, account_id=iid, instrument_id=iid,
+                event_type="TRANSFER_IN" if iid == dest else "TRANSFER_OUT",
+                trade_date=date(2025, 2, day), quantity=D(qty), price=D(0), amount=D(0),
+                detail={"change_id": str(day), "nps_scheme_change": True, "change_amount": str(qty)},
+            ))
+
+    move(1, [(i, 5) for i in order], 4)
+    move(2, [(4, 10), (3, 5)], 5)
+    move(3, [(5, 15)], 6)
+    move(4, [(6, 5)], 7)
+    lots = [lot for lot in replay_lots(ledger).open_lots if lot.instrument_id in (6, 7)]
+    assert sorted((lot.instrument_id, lot.acq_date.day, lot.remaining_cost) for lot in lots) == [
+        (6, 2, D("100")), (6, 3, D("200")), (7, 1, D("50")),
+    ]
+
+
+def test_tiny_credit_keeps_each_purchase_date_and_cost() -> None:
+    ledger, _ = _nps_direct_ledger(
+        [(1, date(2025, 1, i), D("1"), D(i)) for i in (1, 2)],
+        [(1, 2, date(2025, 2, 1), D("2"), D("0.00000001"), "small")],
+    )
+    lots = replay_lots(ledger).open_lots
+    assert sorted((lot.acq_date.day, lot.remaining_cost) for lot in lots) == [(1, D(1)), (2, D(2))]
+    assert sum(lot.remaining_units for lot in lots) == D("0.00000001")
+
+
+def test_full_move_leaves_no_units_when_the_smallest_share_leaves_last() -> None:
+    small, large = _split_nps_units(D("13"), [D("0.0001"), D("133000")])
+    assert 0 < small < D("0.00000001")
+    assert D("13") - large - small == 0
+
+
+def test_grouped_csv_carries_purchases_and_links_returns_across_gap(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    client = _client(cfg)
+    first = _contribute(client, day="2025-01-01", qty="2", price="10")["instrument_id"]
+    _contribute(client, day="2025-01-02", qty="6", price="10")
+    second = _contribute(
+        client, day="2025-01-03", qty="6", price="20", scheme_code="SM001004",
+        asset_class="C", name="SBI NPS Scheme C Tier I",
+    )["instrument_id"]
+    text = NPS_CSV_HEADER.rstrip("\n") + ",change_id,change_amount\n"
+    for code, asset, kind, day, units, rupees in [
+        ("SM001005", "G", "TRANSFER_IN", "2025-02-05", "16", "160"),
+        ("SM001003", "E", "TRANSFER_OUT", "2025-02-01", "6", "60"),
+        ("SM001004", "C", "TRANSFER_OUT", "2025-02-02", "5", "100"),
+    ]:
+        row = _csv_row(
+            scheme_code=code, name=f"SBI NPS Scheme {asset} Tier I", manager="SBI Pension Funds",
+            asset_class=asset, event_type=kind, day=day, qty=units, price="0", amount="0",
+        )
+        text += row.rstrip("\n") + f",move,{rupees}\n"
+    # Resolve the PAN from the existing PRAN during preview, not during parsing.
+    _csv_import(client, text.replace(PAN, ""), "change.csv")
+    dest = next(i for i in _holdings(client) if i not in (first, second))
+    for iid, nav in [(first, "10"), (second, "20"), (dest, "10")]:
+        _set_nav(client, iid, nav, "2025-01-31" if iid != dest else "2025-02-05")
+    conn = connect_rw(cfg.db_path)
+    try:
+        ledger = load_ledger(conn)
+    finally:
+        conn.close()
+    rep = replay_lots(ledger)
+    lots = [lot for lot in rep.open_lots if lot.instrument_id == dest]
+    assert len({lot.lot_id for lot in lots}) == 3
+    assert sorted((lot.acq_date, lot.remaining_units, lot.remaining_cost) for lot in lots) == [
+        (date(2025, 1, 1), D("2"), D("20")),
+        (date(2025, 1, 2), D("4"), D("40")),
+        (date(2025, 1, 3), D("10"), D("100")),
+    ]
+    assert sum(lot.remaining_cost for lot in rep.open_lots) == D("200")
+    start = date(2025, 1, 31)
+    for end in (date(2025, 2, 3), date(2025, 2, 6)):
+        series = twr_and_series(ledger, start, end)
+        values = {p.as_of: p.portfolio_value for p in series.points}
+        assert values[date(2025, 2, 1)] == D("140")
+        assert values[date(2025, 2, 2)] == D("40")
+        assert values[end] == (D("40") if end.day == 3 else D("200"))
+        assert all(p.twr_pct == 0 for p in series.points)
+    assert not any(d.month == 2 for d, _ in portfolio_cashflows(ledger))
+    exported = csv.DictReader(io.StringIO(client.get("/api/export/ledger.csv").text))
+    assert sorted(r["change_amount"] for r in exported if r["change_id"]) == ["100.00", "160.00", "60.00"]
+    _archive_roundtrip(client, tmp_path, "restored")
 
 
 def test_random_full_and_partial_changes_never_lose_known_cost() -> None:
@@ -1318,3 +1446,195 @@ def test_reading_again_shows_holdings_whose_change_is_paired_differently(
     moved = {name for name in after if after[name] != before[name]}
     assert moved == {"SBI NPS Scheme C Tier I", "SBI NPS Scheme A Tier I"}
     assert moved <= {h["name"] for h in body["reread"]["holding_changes"]}
+
+
+def test_same_day_nps_scheme_change_with_left_out_leg_keeps_twr_accurate() -> None:
+    """Same-day NPS switches across the TWR boundary must not invent gains or losses (#372)."""
+    from chavanni.core.ledger.models import (
+        Account,
+        Instrument,
+        Ledger,
+        LedgerEvent,
+        PanInfo,
+        PricePoint,
+    )
+
+    def make_ledger(
+        events: list[LedgerEvent],
+        prices: dict[int, list[PricePoint]],
+        *,
+        as_of: date = date(2025, 2, 10),
+    ) -> Ledger:
+        accounts = {
+            1: Account(1, "nps", "NPS Tier I", "110000000041", PAN, "single", None, "active", None),
+        }
+        instruments = {
+            iid: Instrument(
+                iid, "nps", None, None, f"SM00000{iid}", None, f"Scheme {iid}", "Test Manager",
+                "NPS", "Tier I", None, None, None, None, None, "INR",
+                {"scheme_code": f"SM00000{iid}", "pension_fund_manager": "Test Manager", "asset_class": "E", "tier": "I"},
+            )
+            for iid in (1, 2, 3, 4)
+        }
+        return Ledger(
+            as_of=as_of,
+            pans={PAN: PanInfo(PAN, "Test", True, "p1")},
+            accounts=accounts,
+            instruments=instruments,
+            events=events,
+            corporate_actions={},
+            prices_by_inst=prices,
+            scheme_classes={},
+            nav_2018={},
+            snapshots=[],
+            mf_holdings={},
+            import_latest_dates={},
+        )
+
+    def ev(
+        eid: int,
+        etype: str,
+        iid: int,
+        day: date,
+        qty: str,
+        amount: str = "0",
+        detail: dict | None = None,
+    ) -> LedgerEvent:
+        q = D(qty)
+        a = D(amount)
+        return LedgerEvent(
+            id=eid, event_type=etype, account_id=1, instrument_id=iid, trade_date=day,
+            settle_date=None, quantity=q, price=(a / q if q and a else D("0")),
+            amount=a, fees=D("0"), currency="INR", related_event_id=None,
+            source_kind="manual", import_file_id=None, dedup_key=f"twr372-{eid}",
+            occurrence_index=0, detail=detail or {},
+        )
+
+    def px(iid: int, day: date, price: str) -> PricePoint:
+        return PricePoint(
+            instrument_id=iid, as_of=day, price=D(price), prev_close=None,
+            currency="INR", source="test",
+        )
+
+    flat_prices = {
+        1: [px(1, date(2025, 1, 1), "10"), px(1, date(2025, 1, 31), "10"), px(1, date(2025, 2, 1), "10"), px(1, date(2025, 2, 10), "10")],
+        2: [px(2, date(2025, 1, 1), "10"), px(2, date(2025, 1, 31), "10"), px(2, date(2025, 2, 1), "10"), px(2, date(2025, 2, 10), "10")],
+        3: [px(3, date(2025, 2, 1), "10"), px(3, date(2025, 2, 10), "10")],
+        4: [px(4, date(2025, 1, 1), "10"), px(4, date(2025, 1, 31), "10"), px(4, date(2025, 2, 1), "10"), px(4, date(2025, 2, 10), "10")],
+    }
+    start, end = date(2025, 1, 1), date(2025, 2, 10)
+
+    # 1. Single-debit same-day switch with source left out (unmatched_disposal).
+    l_src_out = make_ledger(
+        [
+            ev(1, "BUY", 1, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
+            ev(2, "TRANSFER_OUT", 2, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c1", "to_instrument_id": 3}),
+            ev(3, "TRANSFER_IN", 3, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c1", "from_instrument_id": 2}),
+        ],
+        flat_prices,
+    )
+    assert returns_left_out(l_src_out).twr_ids == frozenset({2})
+    assert twr_and_series(l_src_out, start, end).twr_pct == D("0.0")
+
+    # 2. Mirror: destination left out (price_missing), counted source switched out on same day.
+    l_dst_out = make_ledger(
+        [
+            ev(1, "BUY", 1, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
+            ev(2, "BUY", 2, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
+            ev(3, "TRANSFER_OUT", 2, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c2", "to_instrument_id": 3}),
+            ev(4, "TRANSFER_IN", 3, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c2", "from_instrument_id": 2}),
+        ],
+        {k: v for k, v in flat_prices.items() if k != 3},
+    )
+    assert returns_left_out(l_dst_out).twr_ids == frozenset({3})
+    assert twr_and_series(l_dst_out, start, end).twr_pct == D("0.0")
+
+    # 2b. Mirror when fully disposed source has no stored NAV or trade price (with or without change_amount).
+    for extra_detail in ({"change_amount": "1000"}, {}):
+        l_dst_out_no_nav = make_ledger(
+            [
+                ev(1, "BUY", 1, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
+                LedgerEvent(
+                    id=2, event_type="BUY", account_id=1, instrument_id=2, trade_date=date(2025, 1, 1),
+                    settle_date=None, quantity=D("100"), price=D("0"), amount=D("1000"), fees=D("0"),
+                    currency="INR", related_event_id=None, source_kind="manual", import_file_id=None,
+                    dedup_key="twr372-no-nav", occurrence_index=0, detail={"nps_contribution": True},
+                ),
+                ev(3, "TRANSFER_OUT", 2, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c2b", "to_instrument_id": 3, **extra_detail}),
+                ev(4, "TRANSFER_IN", 3, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c2b", "from_instrument_id": 2, **extra_detail}),
+            ],
+            {1: flat_prices[1]},
+        )
+        assert twr_and_series(l_dst_out_no_nav, start, end).twr_pct == D("0.0")
+
+    # 3. Multi-debit same-day switch: Scheme 4 (counted, 400) + Scheme 2 (left out, 600) -> Scheme 3 (1000).
+    multi_events = [
+        ev(1, "BUY", 1, date(2025, 1, 1), "60", "600", {"nps_contribution": True}),
+        ev(2, "BUY", 4, date(2025, 1, 1), "40", "400", {"nps_contribution": True}),
+        ev(3, "TRANSFER_OUT", 4, date(2025, 2, 1), "40", "0", {"nps_scheme_change": True, "change_id": "c3", "change_amount": "400", "to_instrument_id": 3}),
+        ev(4, "TRANSFER_OUT", 2, date(2025, 2, 1), "60", "0", {"nps_scheme_change": True, "change_id": "c3", "change_amount": "600", "to_instrument_id": 3}),
+        ev(5, "TRANSFER_IN", 3, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c3", "change_amount": "1000"}),
+    ]
+    assert twr_and_series(make_ledger(multi_events, flat_prices), start, end).twr_pct == D("0.0")
+    # Netting per (group, day) avoids diluting a +₹100 gain on switch day (1700 / (1000 + 600) = 6.25% -> 6.3%).
+    rising_prices = {
+        1: [px(1, date(2025, 1, 1), "10"), px(1, date(2025, 1, 31), "10"), px(1, date(2025, 2, 1), "11.6666666667"), px(1, date(2025, 2, 10), "11.6666666667")],
+        2: flat_prices[2],
+        3: flat_prices[3],
+        4: flat_prices[4],
+    }
+    assert twr_and_series(make_ledger(multi_events, rising_prices), start, end).twr_pct == D("6.3")
+
+    # 4. Fully counted same-day switch stays flow-free so a small NAV spread is preserved.
+    spread_prices = {
+        2: [px(2, date(2025, 1, 1), "10"), px(2, date(2025, 1, 31), "10"), px(2, date(2025, 2, 1), "10")],
+        3: [px(3, date(2025, 2, 1), "10.01"), px(3, date(2025, 2, 10), "10.01")],
+    }
+    l_spread = make_ledger(
+        [
+            ev(1, "BUY", 2, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
+            ev(2, "TRANSFER_OUT", 2, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c4", "to_instrument_id": 3}),
+            ev(3, "TRANSFER_IN", 3, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c4", "from_instrument_id": 2}),
+        ],
+        spread_prices,
+    )
+    assert twr_and_series(l_spread, start, end).twr_pct == D("0.1")
+
+    # 5. Counted destination is the only counted holding: effective start is the switch date, not the left-out source's earlier buy.
+    l_only_dest = make_ledger(
+        [
+            ev(1, "BUY", 2, date(2024, 1, 1), "50", "500", {"nps_contribution": True}),
+            ev(2, "TRANSFER_OUT", 2, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c5", "to_instrument_id": 3}),
+            ev(3, "TRANSFER_IN", 3, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "change_id": "c5", "from_instrument_id": 2}),
+        ],
+        {
+            2: [px(2, date(2024, 1, 1), "10"), px(2, date(2025, 2, 1), "10")],
+            3: [px(3, date(2025, 2, 1), "10"), px(3, date(2025, 2, 10), "11")],
+        },
+    )
+    only_dest_series = twr_and_series(l_only_dest, date(2024, 1, 1), end)
+    assert only_dest_series.annualised is False
+    assert only_dest_series.twr_pct == D("10.0")
+    assert only_dest_series.points[0].as_of == date(2025, 2, 1)
+
+    # 6. Legacy 1-to-1 same-day switch without change_id:
+    #    - with a left-out source, keeps flat TWR at 0.0%;
+    #    - when both legs are counted, stays flow-free and preserves a small NAV spread.
+    l_legacy = make_ledger(
+        [
+            ev(1, "BUY", 1, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
+            ev(2, "TRANSFER_OUT", 2, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "to_instrument_id": 3}),
+            ev(3, "TRANSFER_IN", 3, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "from_instrument_id": 2}),
+        ],
+        flat_prices,
+    )
+    assert twr_and_series(l_legacy, start, end).twr_pct == D("0.0")
+    l_legacy_spread = make_ledger(
+        [
+            ev(1, "BUY", 2, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
+            ev(2, "TRANSFER_OUT", 2, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "to_instrument_id": 3}),
+            ev(3, "TRANSFER_IN", 3, date(2025, 2, 1), "100", "0", {"nps_scheme_change": True, "from_instrument_id": 2}),
+        ],
+        spread_prices,
+    )
+    assert twr_and_series(l_legacy_spread, start, end).twr_pct == D("0.1")

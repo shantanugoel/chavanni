@@ -1,0 +1,142 @@
+{
+  "fy": "2024-25",
+  "pan": "ABCDE1234F",
+  "totals": {
+    "stcg_111a_gain": "0.00",
+    "stcg_slab_gain": "0.00",
+    "ltcg_112a_gain": "0.00",
+    "ltcg_112_gain": "0.00",
+    "exempt_gain": "0.00",
+    "ltcg_112a_exemption_limit": "125000",
+    "ltcg_112a_exemption_used": "0.00",
+    "ltcg_112a_taxable": "0.00",
+    "ltcg_112a_headroom": "125000.00",
+    "estimated_stcg_111a_tax": "0.00",
+    "estimated_ltcg_112a_tax": "0.00",
+    "estimated_ltcg_112_tax": "0.00",
+    "excluded_sales_count": 2,
+    "speculative_gain": "0.00",
+    "speculative_rows_count": 0,
+    "guessed_class_count": 0
+  },
+  "display": {
+    "stcg_111a_gain": null,
+    "stcg_slab_gain": null,
+    "ltcg_112a_gain": null,
+    "ltcg_112_gain": null,
+    "exempt_gain": null,
+    "ltcg_112a_exemption_limit": "125000",
+    "ltcg_112a_exemption_used": null,
+    "ltcg_112a_exemption_left": null,
+    "ltcg_112a_taxable": null,
+    "ltcg_112a_headroom": null,
+    "estimated_stcg_111a_tax": null,
+    "estimated_ltcg_112a_tax": null,
+    "estimated_ltcg_112_tax": null,
+    "estimated_total_tax": null
+  },
+  "unknown_figures": [
+    "estimated_ltcg_112_tax",
+    "estimated_ltcg_112a_tax",
+    "estimated_stcg_111a_tax",
+    "estimated_total_tax",
+    "exempt_gain",
+    "ltcg_112_gain",
+    "ltcg_112a_exemption_left",
+    "ltcg_112a_exemption_used",
+    "ltcg_112a_gain",
+    "ltcg_112a_headroom",
+    "ltcg_112a_taxable",
+    "stcg_111a_gain",
+    "stcg_slab_gain"
+  ],
+  "section_totals": [
+    {
+      "section": "111A",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    },
+    {
+      "section": "SLAB",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    },
+    {
+      "section": "112A",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    },
+    {
+      "section": "112",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    },
+    {
+      "section": "EXEMPT",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    }
+  ],
+  "rows": [],
+  "speculative_rows": [],
+  "incomplete_rows": [
+    {
+      "sell_event_id": 2,
+      "lot_id": 1,
+      "instrument_name": "Unknown Cost Holdings Ltd",
+      "isin": "INE000A01028",
+      "acq_date": "2022-05-01",
+      "sell_date": "2024-08-01",
+      "units": "50",
+      "actual_cost": null,
+      "sale_consideration": "150000.00",
+      "transfer_expenses": "0.00",
+      "term": "LTCG",
+      "section": "112A",
+      "reasons": [
+        "cost_unknown"
+      ],
+      "unsupported": false,
+      "gain": null
+    },
+    {
+      "sell_event_id": 3,
+      "lot_id": null,
+      "instrument_name": "No Purchase Records Ltd",
+      "isin": "INE000A01029",
+      "acq_date": null,
+      "sell_date": "2024-08-02",
+      "units": "10",
+      "actual_cost": null,
+      "sale_consideration": "4000.00",
+      "transfer_expenses": "0.00",
+      "term": null,
+      "section": null,
+      "reasons": [
+        "unmatched_disposal"
+      ],
+      "unsupported": false,
+      "gain": null
+    }
+  ]
+}

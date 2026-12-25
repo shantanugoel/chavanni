@@ -1,0 +1,39 @@
+{
+  "holdings": [
+    {
+      "name": "Provident fund",
+      "isin": null,
+      "kind": "epf",
+      "bucket": "fixed_gold",
+      "units": "1",
+      "avg_cost": "900000.00",
+      "cost_basis": "900000.00",
+      "paid_avg_cost": null,
+      "tax_cost_basis": "900000.00",
+      "latest_price": "1006560.00",
+      "price_date": "2026-12-18",
+      "prev_close": null,
+      "market_value": "1006560.00",
+      "day_change": null,
+      "day_change_pct": null,
+      "unrealized_gain": "106560.00",
+      "unrealized_gain_pct": "11.8400",
+      "paid_unrealized_gain": null,
+      "paid_unrealized_gain_pct": null,
+      "xirr_pct": "2.2",
+      "xirr_annualised": true,
+      "cost_known": true,
+      "acquired_known": true,
+      "balance_only": false,
+      "cost_unknown_units": "0",
+      "pending_bonus_units": "0",
+      "bonus_stripping_adjustment": "0",
+      "unmatched_sales": [],
+      "scheme_basis": "other",
+      "scheme_basis_source": "kind",
+      "xirr_left_out_reasons": []
+    }
+  ],
+  "open_lots": [],
+  "unmatched_sales": []
+}

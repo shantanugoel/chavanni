@@ -75,6 +75,7 @@ from chavanni.core.ledger.moves import (
     build_matched_moves,
     carried_incoming_lots,
     incoming_main_lot,
+    incoming_sources,
     lot_order_key,
     lot_queue_date,
     lot_sell_order_key,
@@ -6040,6 +6041,7 @@ def _replay_core(
     sale_books: list[SaleBook] = []
     book_matches: list[int] = []  # where each book's rows start in `closed_matches`
     books_by_person: dict[str, list[SaleBook]] = defaultdict(list)
+    next_nps_lot_id = -1
     for gkey in ordered_gkeys:
         pool_entries = pool_groups[gkey]
         instrument_id = gkey[0]
@@ -6924,20 +6926,17 @@ def _replay_core(
                         )
                     elif acq_date != base_key[0]:
                         base_key = (acq_date, *base_key[1:])
-                    new_lots: list[OpenLot]
+                    new_lots: list[OpenLot] = []
                     if carry_moves and ev.id in matched_in_ids:
-                        # NPS still admits one debit. For overlapping own transfers and
-                        # mergers keep the last match, as the old reverse index did.
-                        out_id = matches.in_to_outs[ev.id][-1]
-                        out_ev = events_by_id.get(out_id)
-                        if out_ev is not None:
-                            new_lots = carried_incoming_lots(
+                        sources = incoming_sources(matches, events_by_id, ev.id, qty)
+                        for out_ev, share in sources:
+                            source_lots = carried_incoming_lots(
                                 ledger,
                                 ev,
                                 instrument_id=instrument_id,
                                 account_id=aid,
                                 owner_pan=group_owner_pan,
-                                qty=qty,
+                                qty=share,
                                 amount=amount,
                                 fees=fees,
                                 facts=facts,
@@ -6946,19 +6945,28 @@ def _replay_core(
                                 out_ev=out_ev,
                                 out_qty=abs(out_ev.quantity),
                                 slices=_debit_slices(
-                                    out_id,
+                                    out_ev.id,
                                     matches,
                                     carried_slices,
                                     preset_slices,
                                     nps_fallback_used,
                                 ),
-                                match_kind=matches.kinds.get(out_id, "own_transfer"),
+                                match_kind=matches.kinds.get(out_ev.id, "own_transfer"),
                                 next_lot_id=next_lot_id,
                             )
-                        else:
-                            new_lots = []
-                    else:
-                        new_lots = []
+                            new_lots.extend(source_lots)
+                        if instrument_kind == "nps":
+                            # Synthetic IDs from different schemes or a prior replay pass
+                            # can coincide. A later debit joins slices with the same ID.
+                            credit_id_used = False
+                            for lot in new_lots:
+                                if lot.lot_id == ev.id and not credit_id_used:
+                                    credit_id_used = True
+                                elif lot.lot_id < 0 or lot.lot_id == ev.id:
+                                    lot.lot_id = next_nps_lot_id
+                                    next_nps_lot_id -= 1
+                            if len(sources) > 1:
+                                new_lots.sort(key=lot_order_key)
                     if not new_lots:
                         new_lots = [
                             incoming_main_lot(

@@ -289,6 +289,111 @@ def test_replace_two_scheme_changes_with_equal_out_rows_works(tmp_path: Path) ->
     assert all(e["id"] in by_id for e in active)
 
 
+@pytest.mark.parametrize("correction", ["units", "amounts", "extra_debit"])
+def test_replace_group_uses_all_partners_when_both_debits_clash(
+    tmp_path: Path, correction: str
+) -> None:
+    client = nps._client(nps._cfg(tmp_path))
+    nps._contribute(client, day="2025-01-11", qty="500", price="20")
+    nps._contribute(
+        client, day="2025-01-11", qty="500", price="10", scheme_code="SM001004",
+        asset_class="C", name="SBI NPS Scheme C Tier I",
+    )
+    header = nps.NPS_CSV_HEADER.rstrip("\n") + ",change_id,change_amount\n"
+
+    def change(cid: str, dest: str, units: str, *, fix: str = "") -> str:
+        sources = [("SM001003", "E", "1000"), ("SM001004", "C", "500")]
+        if fix == "amounts":
+            sources = [("SM001003", "E", "500"), ("SM001004", "C", "1000")]
+        if fix == "extra_debit":
+            sources.append(("SM001007", "C", "100"))
+        rows = []
+        total = str(sum(D(amount) for _, _, amount in sources))
+        for code, asset, amount in [*sources, (dest, "G", total)]:
+            kind = "TRANSFER_IN" if code == dest else "TRANSFER_OUT"
+            row = nps._csv_row(
+                scheme_code=code, name=f"SBI NPS Scheme {asset} Tier I",
+                manager="SBI Pension Funds", asset_class=asset, event_type=kind,
+                day="2025-09-01", qty=units, price="0", amount="0",
+            )
+            rows.append(row.rstrip("\n") + f",{cid},{amount}\n")
+        return "".join(rows)
+
+    original = header + change("first", "SM001005", "50") + change("second", "SM001006", "50")
+    nps._csv_import(client, original, "original.csv")
+    before = {e["id"] for e in nps._events(client) if e.get("nps_change_id") == "first"}
+    assert len(before) == 3
+    if correction == "extra_debit":
+        nps._contribute(
+            client, day="2025-01-11", qty="500", price="2", scheme_code="SM001007",
+            asset_class="C", name="SBI NPS Scheme C Tier I",
+        )
+    # Only the destination identifies the old group. The new ID gives no hint.
+    units = "49" if correction == "units" else "50"
+    revised = header + change("revised", "SM001006", units, fix=correction)
+    _, preview = nps._csv_import(
+        client, revised, "revised.csv", resolution="replace_existing",
+    )
+    assert sum(d["status"] == "conflict" for d in preview["diff_events"]) == 3
+    active = [e for e in nps._events(client) if e.get("nps_scheme_change")]
+    count = 4 if correction == "extra_debit" else 3
+    assert len(active) == 3 + count
+    assert {e["id"] for e in active if e["nps_change_id"] == "first"} == before
+    assert [e["quantity"] for e in active if e["nps_change_id"] == "revised"] == [
+        f"{units}.0000"
+    ] * count
+
+
+def test_changed_debit_date_cannot_replace_smaller_change_with_same_credit(tmp_path: Path) -> None:
+    client = nps._client(nps._cfg(tmp_path))
+    nps._contribute(client, day="2025-01-11", qty="500", price="20")
+    nps._contribute(
+        client, day="2025-01-11", qty="500", price="10", scheme_code="SM001004",
+        asset_class="C", name="SBI NPS Scheme C Tier I",
+    )
+    header = nps.NPS_CSV_HEADER.rstrip("\n") + ",change_id,change_amount\n"
+
+    def change(cid: str, *, pair: bool = False, day: str = "2025-09-01") -> str:
+        rows = [
+            ("SM001003", "E", "TRANSFER_OUT", "50", "1000"),
+            ("SM001005", "G", "TRANSFER_IN", "100" if pair else "150", "1000" if pair else "1500"),
+        ]
+        if not pair:
+            rows.append(("SM001004", "C", "TRANSFER_OUT", "50", "500"))
+        text = ""
+        for code, asset, kind, qty, amount in rows:
+            row = nps._csv_row(
+                scheme_code=code, name=f"SBI NPS Scheme {asset} Tier I",
+                manager="SBI Pension Funds", asset_class=asset, event_type=kind,
+                day=day if asset == "C" else "2025-09-01", qty=qty, price="0", amount="0",
+            )
+            text += row.rstrip("\n") + f",{cid},{amount}\n"
+        return text
+
+    nps._csv_import(client, header + change("a", pair=True) + change("b"), "original.csv")
+    before = {e["id"] for e in nps._events(client) if e.get("nps_scheme_change")}
+    revised = header + change("b2", day="2025-08-30")
+    preview = client.post(
+        "/api/imports/preview", files={"file": ("revised.csv", revised.encode(), "text/csv")},
+        headers=nps.ORIGIN,
+    ).json()
+    done = client.post(
+        "/api/imports/commit",
+        json={
+            "preview_token": preview["preview_token"],
+            "pan_confirmations": {u["account_key"]: nps.PAN for u in preview["unconfirmed_accounts"]},
+            "conflict_resolutions": {
+                str(d["row_index"]): "replace_existing"
+                for d in preview["diff_events"] if d["status"] == "conflict"
+            },
+        },
+        headers=nps.ORIGIN,
+    )
+    assert done.status_code == 400, done.text
+    assert "scheme change" in done.json()["detail"].lower()
+    assert {e["id"] for e in nps._events(client) if e.get("nps_scheme_change")} == before
+
+
 def test_replace_on_share_rows_takes_only_the_old_row_the_preview_names(tmp_path: Path) -> None:
     """Each new row names its own old row (issue #187), and replacement touches only those."""
     cfg, conn = undo._setup_ledger(tmp_path)

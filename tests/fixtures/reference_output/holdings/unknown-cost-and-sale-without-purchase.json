@@ -1,0 +1,71 @@
+{
+  "holdings": [
+    {
+      "name": "Unknown Cost Holdings Ltd",
+      "isin": "INE000A01028",
+      "kind": "equity",
+      "bucket": "equity",
+      "units": "50",
+      "avg_cost": null,
+      "cost_basis": null,
+      "paid_avg_cost": null,
+      "tax_cost_basis": null,
+      "latest_price": "134.50",
+      "price_date": "2026-12-17",
+      "prev_close": "132.75",
+      "market_value": "6725.00",
+      "day_change": "87.50",
+      "day_change_pct": "1.318267419962335216572504708",
+      "unrealized_gain": null,
+      "unrealized_gain_pct": null,
+      "paid_unrealized_gain": null,
+      "paid_unrealized_gain_pct": null,
+      "xirr_pct": null,
+      "xirr_annualised": true,
+      "cost_known": false,
+      "acquired_known": true,
+      "balance_only": false,
+      "cost_unknown_units": "50",
+      "pending_bonus_units": "0",
+      "bonus_stripping_adjustment": "0.0",
+      "unmatched_sales": [],
+      "scheme_basis": "equity_oriented",
+      "scheme_basis_source": "kind",
+      "xirr_left_out_reasons": [
+        "cost_unknown"
+      ]
+    }
+  ],
+  "open_lots": [
+    {
+      "lot_id": 1,
+      "account_id": 1,
+      "instrument_id": 1,
+      "acq_date": "2022-05-01",
+      "event_type": "OPENING_LOT",
+      "original_units": "100",
+      "remaining_units": "50",
+      "unit_cost": "0",
+      "remaining_cost": "0.0",
+      "remaining_fees": "0.0",
+      "cost_known": false,
+      "acquired_known": true,
+      "moved_in": null,
+      "fmv_2018_per_unit": null,
+      "bonus_stripping_adjustment": "0.0"
+    }
+  ],
+  "unmatched_sales": [
+    {
+      "event_id": 3,
+      "account_id": 1,
+      "instrument_id": 2,
+      "instrument_name": "No Purchase Records Ltd",
+      "sell_date": "2024-08-02",
+      "units": "10",
+      "event_type": "SELL",
+      "cause": "No earlier purchase on record — an earlier statement may be missing.",
+      "still_held": false
+    }
+  ]
+}

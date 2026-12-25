@@ -1,0 +1,89 @@
+{
+  "fy": "2021-22",
+  "pan": "ABCDE1234F",
+  "totals": {
+    "stcg_111a_gain": "0.00",
+    "stcg_slab_gain": "0.00",
+    "ltcg_112a_gain": "0.00",
+    "ltcg_112_gain": "0.00",
+    "exempt_gain": "0.00",
+    "ltcg_112a_exemption_limit": "100000",
+    "ltcg_112a_exemption_used": "0.00",
+    "ltcg_112a_taxable": "0.00",
+    "ltcg_112a_headroom": "100000.00",
+    "estimated_stcg_111a_tax": "0.00",
+    "estimated_ltcg_112a_tax": "0.00",
+    "estimated_ltcg_112_tax": "0.00",
+    "excluded_sales_count": 0,
+    "speculative_gain": "0.00",
+    "speculative_rows_count": 0,
+    "guessed_class_count": 0
+  },
+  "display": {
+    "stcg_111a_gain": "0.00",
+    "stcg_slab_gain": "0.00",
+    "ltcg_112a_gain": "0.00",
+    "ltcg_112_gain": "0.00",
+    "exempt_gain": "0.00",
+    "ltcg_112a_exemption_limit": "100000",
+    "ltcg_112a_exemption_used": "0.00",
+    "ltcg_112a_exemption_left": "100000.00",
+    "ltcg_112a_taxable": "0.00",
+    "ltcg_112a_headroom": "100000.00",
+    "estimated_stcg_111a_tax": "0.00",
+    "estimated_ltcg_112a_tax": "0.00",
+    "estimated_ltcg_112_tax": "0.00",
+    "estimated_total_tax": "0.00"
+  },
+  "unknown_figures": [],
+  "section_totals": [
+    {
+      "section": "111A",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    },
+    {
+      "section": "SLAB",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    },
+    {
+      "section": "112A",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    },
+    {
+      "section": "112",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    },
+    {
+      "section": "EXEMPT",
+      "tax_rate_pct": null,
+      "sale_consideration": "0.00",
+      "cost_of_acquisition": "0.00",
+      "transfer_expenses": "0.00",
+      "gain": "0.00",
+      "rows_count": 0
+    }
+  ],
+  "rows": [],
+  "speculative_rows": [],
+  "incomplete_rows": []
+}

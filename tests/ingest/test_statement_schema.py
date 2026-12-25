@@ -29,6 +29,60 @@ def test_schema_examples_all_parse_cleanly() -> None:
         assert len(parsed.events) >= 1
 
 
+def _nps_change_rows() -> list[dict[str, str]]:
+    common = {
+        "kind": "nps", "pan": "ABCDE1234F", "pran": "110012345678", "nps_tier": "I",
+        "pension_fund_manager": "HDFC", "change_id": "move",
+    }
+    return [
+        {
+            **common, "scheme_code": code, "asset_class": asset, "name": f"Scheme {asset}",
+            "event_type": kind, "trade_date": day, "quantity": units, "change_amount": amount,
+        }
+        for code, asset, kind, day, units, amount in [
+            ("SM008001", "C", "TRANSFER_OUT", "2025-01-01", "50", "1850"),
+            ("SM008002", "G", "TRANSFER_OUT", "2025-01-31", "20", "920"),
+            ("SM008003", "E", "TRANSFER_IN", "2025-01-31", "70", "2770.01"),
+        ]
+    ]
+
+
+def test_nps_change_keeps_dates_and_accepts_one_paisa_difference() -> None:
+    rows = _nps_change_rows()
+    parsed = parse_standard_statement_dict({"format": "statement-v1", "events": rows})
+    assert [e.detail["change_amount"] for e in parsed.events] == ["1850.00", "920.00", "2770.01"]
+    assert [e.trade_date.isoformat() for e in parsed.events] == [r["trade_date"] for r in rows]
+    assert all(e.price == e.fees == e.amount == 0 for e in parsed.events)
+    reordered = parse_standard_statement_dict({
+        "format": "statement-v1",
+        "events": [{**r, "change_id": "renamed"} for r in reversed(rows)],
+    })
+    assert [e.dedup_key for e in parsed.events] == [e.dedup_key for e in reversed(reordered.events)]
+    for row in rows:
+        del row["change_amount"]
+    pair = parse_standard_statement_dict({"format": "statement-v1", "events": rows[::2]})
+    assert len(pair.events) == 2
+
+
+@pytest.mark.parametrize(
+    ("index", "field", "value"),
+    [
+        (0, "change_id", ""), (1, "change_id", "other"), (2, "change_amount", ""),
+        (0, "change_amount", ""), (0, "change_amount", "0"), (1, "change_amount", "-920"),
+        (2, "change_amount", "2770.02"), (2, "change_amount", "2770.001"),
+        (0, "pran", "110012345679"), (1, "pan", "FGHIJ5678K"),
+        (0, "trade_date", "2024-12-31"), (1, "trade_date", "2025-02-01"),
+        (1, "event_type", "TRANSFER_IN"), (1, "scheme_code", "SM008001"),
+        (2, "nps_tier", "II"),
+    ],
+)
+def test_nps_change_rejects_invalid_group(index: int, field: str, value: str) -> None:
+    rows = _nps_change_rows()
+    rows[index][field] = value
+    with pytest.raises(StatementValidationError):
+        parse_standard_statement_dict({"format": "statement-v1", "events": rows})
+
+
 def test_csv_and_statement_v1_full_parity() -> None:
     """Equity, MF, EPF, PPF, FD, NPS (contribution + charge + 2-row scheme change) match across CSV and statement-v1."""
     csv_lines = [

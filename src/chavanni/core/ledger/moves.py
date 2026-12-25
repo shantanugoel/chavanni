@@ -63,8 +63,10 @@ def _split_value(total: Decimal, slice_units: Sequence[Decimal]) -> list[Decimal
 _UNIT_QUANTUM = Decimal("0.00000001")
 
 
-def _split_units(total: Decimal, weights: Sequence[Decimal]) -> list[Decimal]:
-    """Split ``total`` units in proportion to ``weights``, rounded down to 8 decimals.
+def _split_units(
+    total: Decimal, weights: Sequence[Decimal], *, quantum: Decimal = _UNIT_QUANTUM
+) -> list[Decimal]:
+    """Split units in proportion to the weights, rounding down to the given precision.
 
     The last slice takes the exact remaining quantity, so the parts always add up to ``total``.
     """
@@ -81,7 +83,7 @@ def _split_units(total: Decimal, weights: Sequence[Decimal]) -> list[Decimal]:
         ctx.prec = 60
         for weight in weights[:-1]:
             part = (total * weight / weight_total).quantize(
-                _UNIT_QUANTUM, rounding=ROUND_DOWN
+                quantum, rounding=ROUND_DOWN
             )
             if part < ZERO:
                 part = ZERO
@@ -442,11 +444,7 @@ def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairM
 
 
 def match_nps_scheme_changes(ledger: Ledger, cutoff: date | None = None) -> EventPairMatches:
-    """Link the two rows of one NPS scheme change by their exact ``change_id``.
-
-    A scheme change is one TRANSFER_OUT and one TRANSFER_IN sharing a change_id. Units may differ
-    (different NAVs), so this never guesses from quantity/date/account; it links only the exact pair.
-    """
+    """Link each debit to the sole credit by change_id, never by dates or units."""
     cut = cutoff or ledger.as_of
     key = ("nps_scheme_change_matches", cut)
     cached = ledger.memo.get(key)
@@ -470,8 +468,9 @@ def match_nps_scheme_changes(ledger: Ledger, cutoff: date | None = None) -> Even
         groups[cid]["out" if ev.event_type == "TRANSFER_OUT" else "in"].append(ev)
     pairs: dict[int, int] = {}
     for group in groups.values():
-        if len(group["out"]) == 1 and len(group["in"]) == 1:
-            pairs[group["out"][0].id] = group["in"][0].id
+        if len(group["in"]) == 1:
+            for debit in group["out"]:
+                pairs[debit.id] = group["in"][0].id
     result = EventPairMatches(
         out_to_in=pairs,
         kinds={out_id: "nps_scheme_change" for out_id in pairs},
@@ -735,6 +734,38 @@ def incoming_main_lot(
     )
 
 
+def _split_nps_units(qty: Decimal, weights: Sequence[Decimal]) -> list[Decimal]:
+    parts = _split_units(qty, weights)
+    if ZERO not in parts or qty <= ZERO or not all(weight > ZERO for weight in weights):
+        return parts
+    # Keep even a tiny purchase separate. Reserve one fractional unit per lot,
+    # then split the rest at fixed precision so FIFO subtraction leaves no dust.
+    quantum = Decimal("1e-12")
+    while quantum * len(weights) > qty:
+        quantum /= 10
+    rest = _split_units(qty - quantum * len(weights), weights, quantum=quantum)
+    return [quantum + part for part in rest]
+
+
+def incoming_sources(
+    matches: EventPairMatches,
+    events: Mapping[int, LedgerEvent],
+    credit_id: int,
+    qty: Decimal,
+) -> list[tuple[LedgerEvent, Decimal]]:
+    """Split the credit by rupees before splitting each source by its purchase units."""
+    ids = matches.in_to_outs[credit_id]
+    if len(ids) == 1 or matches.kinds.get(ids[-1]) != "nps_scheme_change":
+        # An own transfer and a merger can overlap. Keep the last match as before.
+        debit = events.get(ids[-1])
+        return [(debit, qty)] if debit is not None else []
+    debits = sorted(
+        (events[i] for i in ids), key=lambda ev: (ev.trade_date, ev.instrument_id)
+    )
+    weights = [Decimal(str(ev.detail["change_amount"])) for ev in debits]
+    return list(zip(debits, _split_nps_units(qty, weights), strict=True))
+
+
 def carried_incoming_lots(
     ledger: Ledger,
     ev: LedgerEvent,
@@ -793,7 +824,10 @@ def carried_incoming_lots(
     weights = list(slice_units)
     if has_remainder:
         weights.append(effective_out_qty - consumed_units)
-    target_units = _split_units(qty, weights)
+    target_units = (
+        _split_nps_units(qty, weights) if match_kind == "nps_scheme_change"
+        else _split_units(qty, weights)
+    )
     entries: list[tuple[CarriedSlice | None, Decimal]] = []
     dropped: list[CarriedSlice] = []
     for idx, sl in enumerate(slices):

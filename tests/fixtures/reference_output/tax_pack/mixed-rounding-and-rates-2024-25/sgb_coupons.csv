@@ -1,0 +1,5 @@
+PAN,FY,Row Type,Event ID,Date,Event Type,Account,Instrument,ISIN,Kind,Amount,Taxable Amount,Exempt Amount,Tax Classification,Rule Section,Rule Status,Rule IDs,Rule Evidence,Rule Version,Cost Source,Assumptions,Rule Explanation,Status
+ABCDE1234F,2024-25,total,,,Total SGB coupon interest,,,,,0.00,,,,,,,,<RULE_VERSION>,not applicable (income),SGB interest is taxable; the report's sgb_interest total.,,
+# Unverified rules this file relies on: none
+# Status: Complete
+# Estimate, not tax advice. Rules checked against published sources on <RULES_CHECKED_ON>. Not reviewed by a tax professional.
