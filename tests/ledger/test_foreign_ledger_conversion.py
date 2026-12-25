@@ -1230,18 +1230,36 @@ def test_twr_surfaces_fx_exclusion_on_unrelated_rupee_flow_gap_day(tmp_path: Pat
     )
     conn.close()
 
+    # MCP get_overview must surface the exact same TWR FX exclusion (never report "exact"/0).
+    from chavanni.mcp.server import TokenScope, create_ext_read_service
 
-def test_mcp_list_events_returns_native_amounts_and_unknown_cost_when_fx_missing(
+    reads = create_ext_read_service(lambda: cfg, lambda: TokenScope(allowed_pan_ids=None))
+    mcp_ov = reads.get_overview(as_of="2021-08-31")
+    assert mcp_ov["twr_excluded_count"] >= 1
+    assert mcp_ov["twr_quality"]["state"] != "exact"
+    assert any(r["code"] == FX_RATE_MISSING for r in mcp_ov["twr_quality"]["reasons"])
+    assert any(
+        item["code"] == FX_RATE_MISSING and item["count"] >= 1 and item["twr"]
+        for item in mcp_ov["returns_left_out"]
+    )
+
+
+def test_mcp_list_events_returns_native_amounts_and_matches_proposal_expected_check(
     tmp_path: Path,
 ) -> None:
-    """MCP / ext list_events must return raw native amounts + currency and never fake 0.00."""
+    """MCP list_events returns native amounts, keeps stored cost_known for proposals, and flags FX."""
+    from chavanni.core.change_sets import _check_expected_match
     from chavanni.mcp.server import TokenScope, create_ext_read_service
 
     cfg, conn = _make_db(tmp_path)
     with write_tx(conn):
         acc = _add_account(conn)
+        acc_b = _add_account(conn, institution="Schwab", external_id="SC-MCP")
         inst = _add_instrument(
             conn, name="MCP Foreign", ticker="MCPF", isin="US0000000402", currency="USD"
+        )
+        in_inst = _add_instrument(
+            conn, name="Infosys", ticker="INFY", isin="INE009A01021", currency="INR"
         )
         _add_fx(conn, "2024-01-15", "82.00")
         ev_missing = _add_event(
@@ -1266,23 +1284,76 @@ def test_mcp_list_events_returns_native_amounts_and_unknown_cost_when_fx_missing
             amount="100",
             currency="USD",
         )
-    conn.close()
+        # Rupee Infosys buy + matched own transfer: proposal expected check must match list_events!
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=in_inst,
+            event_type="BUY",
+            trade_date="2024-01-10",
+            quantity="5",
+            price="1500",
+            amount="7500",
+            currency="INR",
+        )
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=in_inst,
+            event_type="TRANSFER_OUT",
+            trade_date="2024-02-10",
+            quantity="5",
+            price="0",
+            amount="0",
+            currency="INR",
+        )
+        ev_in_transfer = _add_event(
+            conn,
+            account_id=acc_b,
+            instrument_id=in_inst,
+            event_type="TRANSFER_IN",
+            trade_date="2024-02-10",
+            quantity="5",
+            price="0",
+            amount="0",
+            currency="INR",
+        )
 
     reads = create_ext_read_service(lambda: cfg, lambda: TokenScope(allowed_pan_ids=None))
-    payload = reads.list_events(instrument_id=inst, limit=10)
+    payload = reads.list_events(limit=20)
     by_id = {row["id"]: row for row in payload["rows"]}
 
     row_missing = by_id[ev_missing]
     assert row_missing["currency"] == "USD"
     assert row_missing["price"] == "50.00"
     assert row_missing["amount"] == "500.00"
-    assert row_missing["cost_known"] is False
+    # Stored cost_known stays True so proposal expected-checks match; FX gap is in quality!
+    assert row_missing["cost_known"] is True
+    assert FX_RATE_MISSING in row_missing["quality_reasons"]
+    assert any(r["code"] == FX_RATE_MISSING for r in row_missing["quality"]["reasons"])
 
     row_rated = by_id[ev_rated]
     assert row_rated["currency"] == "USD"
     assert row_rated["price"] == "50.00"
     assert row_rated["amount"] == "100.00"
     assert row_rated["cost_known"] is True
+
+    # Round-trip check against _check_expected_match for BOTH the rupee TRANSFER_IN and foreign BUY
+    for eid in (ev_missing, ev_rated, ev_in_transfer):
+        item = by_id[eid]
+        db_row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (eid,)).fetchone()
+        expected = {
+            "event_type": item["event_type"],
+            "trade_date": item["trade_date"],
+            "quantity": item["exact_quantity"],
+            "price": item["exact_price"],
+            "amount": item["exact_amount"],
+            "fees": item["exact_fees"],
+            "cost_known": item["cost_known"],
+            "acquired_on": item["acquired_on"],
+        }
+        assert _check_expected_match(db_row, expected) == []
+    conn.close()
 
 
 def test_merger_and_demerger_inherit_currency_refuse_mismatch_and_keep_missing_fx(
@@ -1504,6 +1575,8 @@ def test_moved_foreign_shares_with_missing_fx_report_only_fx_missing(tmp_path: P
     for ev in (ev_out, ev_in):
         eq = event_quality(ledger, ev, replay=rep)
         codes = {r.code for r in eq.reasons}
+        assert FX_RATE_MISSING in codes
+        assert any("2019-06-15" in r.detail for r in eq.reasons if r.code == FX_RATE_MISSING)
         assert COST_UNKNOWN not in codes
         assert PURCHASE_DATE_UNKNOWN not in codes
         assert DISPOSAL_VALUE_UNKNOWN not in codes
@@ -1515,6 +1588,21 @@ def test_moved_foreign_shares_with_missing_fx_report_only_fx_missing(tmp_path: P
     assert COST_UNKNOWN not in h_codes
     assert PURCHASE_DATE_UNKNOWN not in h_codes
     assert DISPOSAL_VALUE_UNKNOWN not in h_codes
+
+    # Summary lead sentence must blame missing exchange rates, not entered costs or unknown sales.
+    ov = compute_overview(
+        ledger,
+        conn,
+        _cfg,
+        pan=PAN_A,
+        bucket="all",
+        period="ALL",
+        today=date(2024, 3, 15),
+        replay=rep,
+    )
+    assert "exchange rate" in ov.lead_sentence.lower()
+    assert "until costs are entered" not in ov.lead_sentence
+    assert "sale or transfer out" not in ov.lead_sentence
     conn.close()
 
 
@@ -1553,12 +1641,49 @@ def test_foreign_dividend_missing_fx_csv_api_and_eur_reason_link(tmp_path: Path)
     assert inc.total_dividend is None
     assert len(inc.by_instrument) == 1
     assert inc.by_instrument[0].total_amount is None
+    # Affected dividend period (P1: Apr 1 - Jun 15) and May 2020 month must be None, NEVER 0.00!
+    p1 = next(q for q in inc.dividend_quarters if q.quarter == "P1")
+    p2 = next(q for q in inc.dividend_quarters if q.quarter == "P2")
+    assert p1.taxable_dividend is None
+    assert p1.exempt_dividend is None
+    assert p1.total_dividend is None
+    assert p2.total_dividend == Decimal("0.00")
+    may = next(m for m in inc.monthly_series if m.month_key == "2020-05")
+    assert may.taxable_dividend is None
+    assert may.total is None
     csv_text = export_income_csv(inc)
     assert "US Div Co" in csv_text
     assert ",unknown,unknown,unknown," in csv_text
 
+    # Tax pack dividends_by_quarter.csv must show unknown for P1, not 0.00
+    import io
+    import zipfile
+
+    pack_res = build_tax_pack(
+        ledger=ledger,
+        gains=realized_gains(ledger, "2020-21", PAN_A),
+        income=inc,
+    )
+    with zipfile.ZipFile(io.BytesIO(pack_res.zip_bytes), "r") as zf:
+        q_csv = zf.read("dividends_by_quarter.csv").decode("utf-8")
+        assert ",unknown,unknown,unknown," in q_csv
+
+    # MCP get_income_summary must NOT crash and must return None for unknown totals/amounts/P1!
+    from chavanni.mcp.server import TokenScope, create_ext_read_service
+
     sess = create_session(conn, scope="full")
     conn.close()
+
+    reads = create_ext_read_service(lambda: cfg, lambda: TokenScope(allowed_pan_ids=None))
+    mcp_inc = reads.get_income_summary(fy="2020-21")
+    assert mcp_inc["total_income"] is None
+    assert mcp_inc["taxable_dividend"] is None
+    assert mcp_inc["by_instrument"][0]["total_amount"] is None
+    assert mcp_inc["events"][0]["amount"] is None
+    mcp_p1 = next(q for q in mcp_inc["dividend_quarters"] if q["quarter"] == "P1")
+    assert mcp_p1["taxable_dividend"] is None
+    assert mcp_p1["total_dividend"] is None
+
     with TestClient(create_app(cfg), base_url="https://localhost") as client:
         client.cookies.set(session_cookie_name(cfg), sess.session_id)
         resp = client.get("/api/income?fy=2020-21")
@@ -1571,3 +1696,9 @@ def test_foreign_dividend_missing_fx_csv_api_and_eur_reason_link(tmp_path: Path)
         assert body["events"][0]["amount"] is None
         assert len(body["by_instrument"]) == 1
         assert body["by_instrument"][0]["total_amount"] is None
+        api_p1 = next(q for q in body["dividend_quarters"] if q["quarter"] == "P1")
+        assert api_p1["taxable_dividend"] is None
+        assert api_p1["total_dividend"] is None
+        api_may = next(m for m in body["monthly_series"] if m["month_key"] == "2020-05")
+        assert api_may["taxable_dividend"] is None
+        assert api_may["total"] is None

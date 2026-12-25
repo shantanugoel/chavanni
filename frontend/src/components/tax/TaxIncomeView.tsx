@@ -67,7 +67,7 @@ export const TaxIncomeView: React.FC<{
             stack: "inc",
             barMaxWidth: 20,
             itemStyle: { color: tokens.palette[1], borderRadius: [2, 2, 0, 0] },
-            data: pts.map((m) => Number(m.taxable_dividend)),
+            data: pts.map((m) => (m.taxable_dividend === null ? null : Number(m.taxable_dividend))),
           },
           {
             name: "Exempt Dividends",
@@ -75,7 +75,7 @@ export const TaxIncomeView: React.FC<{
             stack: "inc",
             barMaxWidth: 20,
             itemStyle: { color: tokens.palette[4] },
-            data: pts.map((m) => Number(m.exempt_dividend)),
+            data: pts.map((m) => (m.exempt_dividend === null ? null : Number(m.exempt_dividend))),
           },
           {
             name: "Taxable Interest / SGB",
@@ -354,12 +354,12 @@ export const TaxIncomeView: React.FC<{
           ]}
           tableRows={income.monthly_series.map((m) => [
             m.label,
-            privacy ? "₹ •••••" : m.taxable_dividend,
-            privacy ? "₹ •••••" : m.exempt_dividend,
+            privacy ? "₹ •••••" : m.taxable_dividend ?? "—",
+            privacy ? "₹ •••••" : m.exempt_dividend ?? "—",
             privacy ? "₹ •••••" : m.taxable_interest ?? "—",
             privacy ? "₹ •••••" : m.exempt_interest ?? "—",
             privacy ? "₹ •••••" : m.unknown_interest,
-            privacy ? "₹ •••••" : m.total,
+            privacy ? "₹ •••••" : m.total ?? "—",
           ])}
         />
 

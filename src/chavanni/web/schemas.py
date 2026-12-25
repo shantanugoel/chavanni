@@ -3222,19 +3222,19 @@ class DividendQuarterDto(BaseModel):
     label: str
     start_date: str
     end_date: str
-    taxable_dividend: str
-    exempt_dividend: str
-    total_dividend: str
+    taxable_dividend: str | None
+    exempt_dividend: str | None
+    total_dividend: str | None
 
 
 class MonthlyIncomePointDto(BaseModel):
     month_key: str
     label: str
-    taxable_dividend: str
-    exempt_dividend: str
+    taxable_dividend: str | None
+    exempt_dividend: str | None
     taxable_interest: str | None
     exempt_interest: str | None
-    total: str
+    total: str | None
     unknown_interest: str = "0.00"
 
 

@@ -20,6 +20,7 @@ from chavanni.core.analytics.returns import (
     family_gift_match,
     gift_cashflow_outside,
     internal_return_event_ids,
+    merge_twr_fx_exclusions,
     own_moves_with_uncounted_money,
     portfolio_totals,
     returns_left_out,
@@ -523,7 +524,15 @@ def compute_overview(
         elif holdings_list and all(h.balance_only for h in holdings_list):
             cost_txt = "gain is unavailable for FD snapshots"
         else:
-            cost_txt = "gain unknown until costs are entered"
+            from chavanni.core.ledger.quality import FX_RATE_MISSING
+
+            gain_codes = {r.code for r in gain_quality.reasons}
+            if FX_RATE_MISSING in gain_codes and COST_UNKNOWN not in gain_codes:
+                cost_txt = "gain unknown until missing exchange rates are available"
+            elif FX_RATE_MISSING in gain_codes and COST_UNKNOWN in gain_codes:
+                cost_txt = "gain unknown until costs and exchange rates are available"
+            else:
+                cost_txt = "gain unknown until costs are entered"
         lead = (
             f"{scope_label} net worth is {format_inr_lead(net_worth_opt)}, {cost_txt}. "
             f"TWR · portfolio is {twr_txt}; XIRR · your money is {xirr_txt}"
@@ -597,18 +606,33 @@ def compute_overview(
     n_gift_ambiguous = sum(
         n for code, n in totals.left_out_counts if code == GIFT_MATCH_AMBIGUOUS
     )
+    from chavanni.core.ledger.quality import FX_RATE_MISSING
+
+    n_fx_excluded = sum(
+        FX_RATE_MISSING in codes for codes in ov_left_out.twr_reasons.values()
+    )
     n_fd_excluded = sum(
         FD_SNAPSHOT_ONLY in codes or FD_BALANCE_ESTIMATED in codes
         for codes in ov_left_out.twr_reasons.values()
     )
     n_sales = max(
         0,
-        totals.twr_excluded_count - n_price_missing - n_provident - n_gift_ambiguous - n_fd_excluded,
+        totals.twr_excluded_count
+        - n_price_missing
+        - n_provident
+        - n_gift_ambiguous
+        - n_fd_excluded
+        - n_fx_excluded,
     )
     if n_sales > 0:
         lead += (
             f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
             "with a sale or transfer out whose price, value or earlier purchase is unknown."
+        )
+    if n_fx_excluded > 0:
+        lead += (
+            f" XIRR and TWR also leave out {n_fx_excluded} instrument"
+            f"{'s' if n_fx_excluded != 1 else ''} with a missing exchange rate."
         )
     if n_provident > 0:
         lead += (
@@ -925,15 +949,11 @@ def compute_overview(
         ledger, holdings_list
     )
 
-    extra_twr_fx = set(twr_res.fx_excluded_ids) - set(ov_left_out.twr_ids)
-    combined_twr_excluded_count = len(set(ov_left_out.twr_ids) | set(twr_res.fx_excluded_ids))
-    left_out_counts_map = dict(totals.left_out_counts)
-    if extra_twr_fx:
-        from chavanni.core.ledger.quality import FX_RATE_MISSING
-
-        left_out_counts_map[FX_RATE_MISSING] = (
-            left_out_counts_map.get(FX_RATE_MISSING, 0) + len(extra_twr_fx)
-        )
+    combined_twr_excluded_count, combined_left_out_counts = merge_twr_fx_exclusions(
+        ov_left_out,
+        totals.left_out_counts,
+        twr_res,
+    )
 
     return OverviewData(
         as_of=today.isoformat(),
@@ -996,7 +1016,7 @@ def compute_overview(
         twr_excluded_count=combined_twr_excluded_count,
         returns_left_out=[
             (code, RETURN_LEFT_OUT_LABELS[code], n, code in TWR_LEFT_OUT_REASONS)
-            for code, n in left_out_counts_map.items()
+            for code, n in combined_left_out_counts
         ],
         net_worth_quality=net_quality,
         day_change_quality=day_quality,

@@ -969,11 +969,11 @@ def get_income(
                 MonthlyIncomePointDto(
                     month_key=m.month_key,
                     label=m.label,
-                    taxable_dividend=_s(m.taxable_dividend) or "0.00",
-                    exempt_dividend=_s(m.exempt_dividend) or "0.00",
+                    taxable_dividend=_s(m.taxable_dividend),
+                    exempt_dividend=_s(m.exempt_dividend),
                     taxable_interest=_s(m.taxable_interest),
                     exempt_interest=_s(m.exempt_interest),
-                    total=_s(m.total) or "0.00",
+                    total=_s(m.total),
                     unknown_interest=_s(m.unknown_interest) or "0.00",
                 )
                 for m in rep.monthly_series
@@ -1036,9 +1036,9 @@ def get_income(
                     label=q.label,
                     start_date=q.start_date.isoformat(),
                     end_date=q.end_date.isoformat(),
-                    taxable_dividend=_s(q.taxable_dividend) or "0.00",
-                    exempt_dividend=_s(q.exempt_dividend) or "0.00",
-                    total_dividend=_s(q.total_dividend) or "0.00",
+                    taxable_dividend=_s(q.taxable_dividend),
+                    exempt_dividend=_s(q.exempt_dividend),
+                    total_dividend=_s(q.total_dividend),
                 )
                 for q in rep.dividend_quarters
             ],

@@ -5002,11 +5002,11 @@ export interface components {
             /** End Date */
             end_date: string;
             /** Taxable Dividend */
-            taxable_dividend: string;
+            taxable_dividend: string | null;
             /** Exempt Dividend */
-            exempt_dividend: string;
+            exempt_dividend: string | null;
             /** Total Dividend */
-            total_dividend: string;
+            total_dividend: string | null;
         };
         /**
          * EventUpdateRequest
@@ -7277,15 +7277,15 @@ export interface components {
             /** Label */
             label: string;
             /** Taxable Dividend */
-            taxable_dividend: string;
+            taxable_dividend: string | null;
             /** Exempt Dividend */
-            exempt_dividend: string;
+            exempt_dividend: string | null;
             /** Taxable Interest */
             taxable_interest: string | null;
             /** Exempt Interest */
             exempt_interest: string | null;
             /** Total */
-            total: string;
+            total: string | null;
             /**
              * Unknown Interest
              * @default 0.00

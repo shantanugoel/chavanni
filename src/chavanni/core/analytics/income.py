@@ -103,9 +103,9 @@ class DividendQuarter:
     label: str
     start_date: date
     end_date: date
-    taxable_dividend: Decimal
-    exempt_dividend: Decimal
-    total_dividend: Decimal
+    taxable_dividend: Decimal | None
+    exempt_dividend: Decimal | None
+    total_dividend: Decimal | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,11 +126,11 @@ class InstrumentIncomeRow:
 class MonthlyIncomePoint:
     month_key: str  # YYYY-MM
     label: str  # Apr 26
-    taxable_dividend: Decimal
-    exempt_dividend: Decimal
+    taxable_dividend: Decimal | None
+    exempt_dividend: Decimal | None
     taxable_interest: Decimal | None
     exempt_interest: Decimal | None
-    total: Decimal
+    total: Decimal | None
     unknown_interest: Decimal = ZERO
 
 
@@ -327,9 +327,12 @@ def _compute_income(
             "int_gross": ZERO,
             "unknown_int": False,
             "unknown_int_amt": ZERO,
+            "fx_missing_div": False,
+            "fx_missing_int": False,
         }
     )
     daily_dividends: dict[date, list[Decimal]] = defaultdict(lambda: [ZERO, ZERO])
+    fx_missing_div_dates: set[date] = set()
     report_reasons: list[QualityReason] = []
     doubtful: list[tuple[bool, object, Decimal | None, list[str]]] = []
 
@@ -380,8 +383,11 @@ def _compute_income(
             saw_fx_missing = True
             if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
                 saw_fx_missing_div = True
+                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["fx_missing_div"] = True
+                fx_missing_div_dates.add(ev.trade_date)
             else:
                 saw_fx_missing_int = True
+                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["fx_missing_int"] = True
             fx_reason = fx_missing_reason(
                 getattr(ev, "raw_currency", inst.currency),
                 ev_fx_missing,
@@ -722,12 +728,19 @@ def _compute_income(
     for m in FY_MONTHS_ORDER:
         yr = start_yr if m >= 4 else start_yr + 1
         b = month_buckets[(yr, m)]
-        d_val = _q2(Decimal(b["div"]))
-        ed_val = _q2(Decimal(b["ex_div"]))
+        m_fx_div = bool(b["fx_missing_div"])
+        m_fx_int = bool(b["fx_missing_int"])
+        d_val: Decimal | None = None if m_fx_div else _q2(Decimal(b["div"]))
+        ed_val: Decimal | None = None if m_fx_div else _q2(Decimal(b["ex_div"]))
         unknown_int = Decimal(b["unknown_int_amt"])
-        ti_val = _known_or_none(Decimal(b["tax_int"]), unknown_int)
-        ei_val = _known_or_none(Decimal(b["ex_int"]), unknown_int)
+        ti_val = None if m_fx_int else _known_or_none(Decimal(b["tax_int"]), unknown_int)
+        ei_val = None if m_fx_int else _known_or_none(Decimal(b["ex_int"]), unknown_int)
         gross_int = _q2(Decimal(b["int_gross"]))
+        m_total: Decimal | None = (
+            None
+            if (m_fx_div or m_fx_int)
+            else _q2((d_val or ZERO) + (ed_val or ZERO) + gross_int)
+        )
         monthly.append(
             MonthlyIncomePoint(
                 month_key=f"{yr}-{m:02d}",
@@ -736,7 +749,7 @@ def _compute_income(
                 exempt_dividend=ed_val,
                 taxable_interest=ti_val,
                 exempt_interest=ei_val,
-                total=_q2(d_val + ed_val + gross_int),
+                total=m_total,
                 unknown_interest=_q2(unknown_int),
             )
         )
@@ -747,26 +760,33 @@ def _compute_income(
             start_yr + spec.start_year_offset, spec.start_month, spec.start_day
         )
         q_end = date(start_yr + spec.end_year_offset, spec.end_month, spec.end_day)
-        q_tax = _q2(
-            sum(
-                (
-                    pair[0]
-                    for day, pair in daily_dividends.items()
-                    if q_start <= day <= q_end
-                ),
-                ZERO,
+        q_fx_missing = any(q_start <= day <= q_end for day in fx_missing_div_dates)
+        if q_fx_missing:
+            q_tax: Decimal | None = None
+            q_ex: Decimal | None = None
+            q_tot: Decimal | None = None
+        else:
+            q_tax = _q2(
+                sum(
+                    (
+                        pair[0]
+                        for day, pair in daily_dividends.items()
+                        if q_start <= day <= q_end
+                    ),
+                    ZERO,
+                )
             )
-        )
-        q_ex = _q2(
-            sum(
-                (
-                    pair[1]
-                    for day, pair in daily_dividends.items()
-                    if q_start <= day <= q_end
-                ),
-                ZERO,
+            q_ex = _q2(
+                sum(
+                    (
+                        pair[1]
+                        for day, pair in daily_dividends.items()
+                        if q_start <= day <= q_end
+                    ),
+                    ZERO,
+                )
             )
-        )
+            q_tot = _q2(q_tax + q_ex)
         if q_start.year == q_end.year:
             label = f"{spec.label} {q_start.year}"
         else:
@@ -780,7 +800,7 @@ def _compute_income(
                 end_date=q_end,
                 taxable_dividend=q_tax,
                 exempt_dividend=q_ex,
-                total_dividend=_q2(q_tax + q_ex),
+                total_dividend=q_tot,
             )
         )
 

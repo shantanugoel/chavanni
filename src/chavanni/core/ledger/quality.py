@@ -348,6 +348,7 @@ class AcquisitionFacts:
     cost_known: bool = True
     acquired_known: bool = True
     note: str | None = None
+    fx_missing: bool = False
 
     @property
     def complete(self) -> bool:
@@ -356,7 +357,9 @@ class AcquisitionFacts:
     @property
     def reasons(self) -> tuple[str, ...]:
         out: list[str] = []
-        if not self.cost_known:
+        if self.fx_missing:
+            out.append(FX_RATE_MISSING)
+        elif not self.cost_known:
             out.append(COST_UNKNOWN)
         if not self.acquired_known:
             out.append(PURCHASE_DATE_UNKNOWN)
@@ -1929,6 +1932,13 @@ def event_facts_with_replay(ledger, ev, replay=None) -> AcquisitionFacts:
             )
     if facts.cost_known and facts.acquired_known:
         return facts
+    if getattr(ev, "fx_missing_date", None) is not None and not facts.cost_known:
+        return AcquisitionFacts(
+            cost_known=False,
+            acquired_known=facts.acquired_known,
+            note=facts.note,
+            fx_missing=True,
+        )
     if ev.event_type not in ("TRANSFER_IN", "SWITCH_IN_MERGER") and not detail.get("nps_scheme_change"):
         return facts
     moves = _matched_move_map(ledger, replay).get(ev.id)
@@ -1954,6 +1964,7 @@ def event_facts_with_replay(ledger, ev, replay=None) -> AcquisitionFacts:
             if (cost_known and acquired_known) or fx_only
             else facts.note
         ),
+        fx_missing=fx_only,
     )
 
 
@@ -2097,6 +2108,12 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
         )
         if not facts.cost_known and ev_fx_missing is None and not fx_carried_only:
             reasons.append(make_reason(COST_UNKNOWN, value=None, detail=facts.note))
+        elif fx_carried_only and not facts.cost_known and ev_fx_missing is None:
+            ccy = getattr(ev, "raw_currency", ev.currency)
+            for missing_day in sorted(
+                {d for mv in in_moves for d in getattr(mv, "fx_missing_dates", ())}
+            ):
+                reasons.append(fx_missing_reason(ccy, missing_day))
         if not facts.acquired_known:
             reasons.append(
                 make_reason(
@@ -2108,13 +2125,22 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
     elif is_market_sale(ev.event_type, detail):
         reasons.append(make_reason(SALE_PRICE_UNKNOWN))
     elif ev.event_type == "TRANSFER_OUT" and getattr(ev, "raw_amount", ev.amount) == _ZERO and not detail.get("merger") and not detail.get("nps_charge"):
-        if not any(
-            mv.kind in ("own_transfer", "nps_scheme_change")
+        out_moves = _matched_move_map(ledger, replay).get(ev.id, ())
+        matched_out = [
+            mv
+            for mv in out_moves
+            if mv.kind in ("own_transfer", "nps_scheme_change")
             and (mv.cost_known or getattr(mv, "fx_missing_only", False))
             and mv.acquired_known
-            for mv in _matched_move_map(ledger, replay).get(ev.id, ())
-        ):
+        ]
+        if not matched_out:
             reasons.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
+        elif ev_fx_missing is None:
+            ccy = getattr(ev, "raw_currency", ev.currency)
+            for missing_day in sorted(
+                {d for mv in matched_out for d in getattr(mv, "fx_missing_dates", ())}
+            ):
+                reasons.append(fx_missing_reason(ccy, missing_day))
     inst = ledger.instruments.get(ev.instrument_id)
     if (
         inst is not None

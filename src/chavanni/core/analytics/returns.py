@@ -247,6 +247,22 @@ class TwrSeries:
     fx_missing_dates: Mapping[int, date] = field(default_factory=dict)
 
 
+def merge_twr_fx_exclusions(
+    left_out: ReturnsLeftOut,
+    totals_left_out_counts: list[tuple[str, int]] | tuple[tuple[str, int], ...],
+    twr_res: TwrSeries,
+) -> tuple[int, list[tuple[str, int]]]:
+    """Combine TWR-only FX exclusions with portfolio return left-out counts."""
+    from chavanni.core.ledger.quality import FX_RATE_MISSING
+
+    combined_twr_count = len(set(left_out.twr_ids) | set(twr_res.fx_excluded_ids))
+    extra_fx = set(twr_res.fx_excluded_ids) - set(left_out.twr_ids)
+    counts_map = dict(totals_left_out_counts)
+    if extra_fx:
+        counts_map[FX_RATE_MISSING] = counts_map.get(FX_RATE_MISSING, 0) + len(extra_fx)
+    return combined_twr_count, list(counts_map.items())
+
+
 def _xnpv_deriv_scaled(
     u: float, pts: list[tuple[float, float]], order: int = 0
 ) -> tuple[float, float]:
