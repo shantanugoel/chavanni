@@ -431,12 +431,13 @@ def _statement_fields(ev: LedgerEvent) -> dict[str, object]:
 
 def _display_event_amount(ev: LedgerEvent) -> Decimal:
     """Amount shown for an event: a statement balance shows the amount for its added units."""
+    raw_amt = ev.raw_amount
     if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
-        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        detail = ev.raw_detail if isinstance(ev.raw_detail, dict) else {}
         if detail.get("entered_for_units") is not None or ev.source_kind == "manual_edit":
-            return ev.amount
-        return statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount)
-    return ev.amount
+            return raw_amt
+        return statement_display_amount(ev.statement_units, abs(ev.quantity), raw_amt)
+    return raw_amt
 
 
 def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
@@ -452,9 +453,10 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
         owner_pan=acc.owner_pan,
         quantity=format_event_decimal(ev.quantity, 4),
-        price=format_event_decimal(ev.price, 2),
+        price=format_event_decimal(ev.raw_price, 2),
         amount=format_event_decimal(_display_event_amount(ev), 2),
-        fees=format_event_decimal(ev.fees, 2),
+        fees=format_event_decimal(ev.raw_fees, 2),
+        currency=ev.raw_currency,
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
         **_statement_fields(ev),
@@ -677,6 +679,7 @@ def _holding_dto(
         cost_basis=_s(h.cost_basis),
         latest_price=_s(h.latest_price),
         price_date=h.price_date.isoformat() if h.price_date else None,
+        fx_rate_date=h.fx_rate_date.isoformat() if getattr(h, "fx_rate_date", None) else None,
         price_source=h.price_source,
         market_value=_s(h.market_value),
         day_change=_s(h.day_change),

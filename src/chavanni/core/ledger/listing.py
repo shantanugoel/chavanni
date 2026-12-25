@@ -117,16 +117,22 @@ def _validate_listing_target(
         sub_category=row["sub_category"],
         metadata=meta,
     )
+    row_currency = str(row["currency"] or "INR").strip().upper() or "INR"
     base_status = listing_status(
         row["kind"],
         row["isin"],
         metadata={},
         effective_kind=eff_kind,
         amfi_code=row["amfi_code"],
+        currency=row_currency,
     )
     if base_status == LISTING_STATUS_NOT_APPLICABLE:
         raise ValueError("Indian listing status applies only to shares and ETFs.")
     if indian_listed is True:
+        if row_currency != "INR":
+            raise ValueError(
+                f"Currency {row_currency} is not INR, so this share cannot be marked listed in India."
+            )
         code = valid_isin(row["isin"])
         if code is not None and not is_indian_share_or_etf_isin(code):
             raise ValueError(
@@ -143,7 +149,8 @@ def _apply_one(
 ) -> dict[str, Any]:
     row = conn.execute(
         """
-        SELECT id, kind, isin, amfi_code, ticker, exchange, name, category, sub_category, metadata
+        SELECT id, kind, isin, amfi_code, ticker, exchange, name, category, sub_category,
+               currency, metadata
         FROM instruments WHERE id = ?
         """,
         (instrument_id,),
@@ -188,6 +195,7 @@ def _apply_one(
         metadata=updated_meta,
         effective_kind=eff_kind,
         amfi_code=row["amfi_code"],
+        currency=row["currency"],
     )
     return {
         "instrument_id": int(row["id"]),

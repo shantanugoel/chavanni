@@ -36,10 +36,12 @@ from chavanni.core.ledger.models import (
     LedgerEvent,
     PricePoint,
     ReplayResult,
+    require_rupee_ledger,
 )
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
+    FX_RATE_MISSING,
     LISTING_NOT_KNOWN,
     NPS_TAX_UNSUPPORTED,
     OPENING_BONUS_UNVERIFIED_NOTE,
@@ -294,13 +296,19 @@ class IncompleteGainRow:
     order_source_event_id: int | None = None
     # Gain when both the cost and the sale amount are known (a custom asset sale left out for tax).
     gain: Decimal | None = None
+    # Missing FX rate date and currency when a foreign purchase or sale lacked a rate (#329).
+    fx_missing_date: date | None = None
+    fx_missing_currency: str | None = None
 
     @property
     def status(self) -> str:
         """`needs_earlier_purchase`, `needs_sale_price`, `needs_cost`, `needs_purchase_date`,
-        `needs_cost_and_purchase_date`, `nps_tax_unsupported` or `work_this_out_by_hand`."""
+        `needs_cost_and_purchase_date`, `needs_fx_rate`, `nps_tax_unsupported` or
+        `work_this_out_by_hand`."""
         if NPS_TAX_UNSUPPORTED in self.reasons:
             return "nps_tax_unsupported"
+        if FX_RATE_MISSING in self.reasons:
+            return "needs_fx_rate"
         if CUSTOM_ASSET_TAX_UNSUPPORTED in self.reasons or LISTING_NOT_KNOWN in self.reasons:
             return "work_this_out_by_hand"
         if UNMATCHED_DISPOSAL in self.reasons:
@@ -1264,6 +1272,7 @@ def realized_gains(
     The 112A exemption and loss set-off apply across all of a PAN's assets, so the totals, headroom
     and tax estimate always use every disposal. `bucket` only filters the rows returned in `rows`.
     """
+    require_rupee_ledger(ledger, "realized_gains")
     fy_start, fy_end = fy_bounds(fy)
     rep = replay or replay_lots(ledger)
     events_by_id = {ev.id: ev for ev in ledger.events}
@@ -1520,6 +1529,20 @@ def realized_gains(
                 if custom_cost is not None and custom_sale is not None
                 else None
             )
+            fx_missing_dates = [
+                d
+                for d in (
+                    getattr(m, "cost_fx_missing_date", None),
+                    getattr(m, "sale_fx_missing_date", None),
+                )
+                if d is not None
+            ]
+            row_fx_missing = min(fx_missing_dates) if fx_missing_dates else None
+            row_reasons: tuple[str, ...] = (
+                (FX_RATE_MISSING, manual_reason)
+                if row_fx_missing is not None
+                else (manual_reason,)
+            )
             if manual_reason == LISTING_NOT_KNOWN:
                 custom_note = (
                     "Listing not known — answer whether this share or ETF is listed in India, "
@@ -1542,6 +1565,12 @@ def realized_gains(
                 manual_assumptions = (
                     "The sale is left out of every total, the estimated tax and Schedule 112A.",
                 )
+            if row_fx_missing is not None:
+                fx_note = (
+                    f"No {inst.currency} to INR exchange rate is available for "
+                    f"{row_fx_missing.isoformat()}. Enter a rate in Settings."
+                )
+                custom_note = _join_notes(fx_note, custom_note)
             incomplete.append(
                 _incomplete_row(
                     sell_event_id=m.sell_event_id,
@@ -1561,7 +1590,7 @@ def realized_gains(
                     term=None,
                     section=None,
                     possibly_112a=manual_possibly_112a,
-                    reasons=(manual_reason,),
+                    reasons=row_reasons,
                     note=custom_note,
                     rule_ids=manual_rule_ids,
                     cost_source=_cost_source_for_match(
@@ -1572,6 +1601,8 @@ def realized_gains(
                     unsupported=True,
                     unsupported_note=custom_note,
                     gain=custom_gain,
+                    fx_missing_date=row_fx_missing,
+                    fx_missing_currency=inst.currency if row_fx_missing is not None else None,
                 )
             )
             continue
@@ -1583,11 +1614,21 @@ def realized_gains(
             # Never treat it as a transfer and never work out a gain: list it, out of the totals.
             sgb_details = _sgb_details_for(inst)
             sgb_missing = _sgb_missing_dates_for_redemption(inst, m, sgb_details)
+            sp_fx_dates = [
+                d
+                for d in (
+                    getattr(m, "cost_fx_missing_date", None),
+                    getattr(m, "sale_fx_missing_date", None),
+                )
+                if d is not None
+            ]
+            sp_fx_missing = min(sp_fx_dates) if sp_fx_dates else None
             sp_reasons = tuple(
                 r
                 for r, missing in (
-                    (SALE_PRICE_UNKNOWN, True),
-                    (COST_UNKNOWN, not m.cost_known),
+                    (FX_RATE_MISSING, sp_fx_missing is not None),
+                    (SALE_PRICE_UNKNOWN, getattr(m, "sale_fx_missing_date", None) is None),
+                    (COST_UNKNOWN, not m.cost_known and getattr(m, "cost_fx_missing_date", None) is None),
                     (PURCHASE_DATE_UNKNOWN, not m.acquired_known),
                     (SGB_MATURITY_UNKNOWN, sgb_missing),
                 )
@@ -1662,6 +1703,8 @@ def realized_gains(
                     rule_evidence=_row_evidence(sp_rule_ids),
                     order_uncertain=m.order_uncertain,
                     order_source_event_id=m.order_source_event_id,
+                    fx_missing_date=sp_fx_missing,
+                    fx_missing_currency=inst.currency if sp_fx_missing is not None else None,
                 )
             )
             continue
@@ -2073,6 +2116,12 @@ def realized_gains(
                     custom_note,
                     "The sale is left out of every total, the estimated tax and Schedule 112A.",
                 )
+            ud_fx_missing = getattr(ud, "sale_fx_missing_date", None)
+            ud_reasons: tuple[str, ...] = (
+                (FX_RATE_MISSING, manual_reason)
+                if ud_fx_missing is not None
+                else (manual_reason,)
+            )
             incomplete.append(
                 _incomplete_row(
                     sell_event_id=ud.event_id,
@@ -2091,7 +2140,7 @@ def realized_gains(
                     term=None,
                     section=None,
                     possibly_112a=manual_possibly_112a,
-                    reasons=(manual_reason,),
+                    reasons=ud_reasons,
                     note=custom_note,
                     rule_ids=manual_rule_ids,
                     cost_source="unknown",
@@ -2099,6 +2148,8 @@ def realized_gains(
                     rule_evidence="unverified",
                     unsupported=True,
                     unsupported_note=custom_note,
+                    fx_missing_date=ud_fx_missing,
+                    fx_missing_currency=inst.currency if ud_fx_missing is not None else None,
                 )
             )
             continue
@@ -2111,8 +2162,11 @@ def realized_gains(
             sale_consideration = to_paisa(ud.sale_amount)
             transfer_expenses = to_paisa(ud.sell_fees)
             stt = to_paisa(ud.stt)
+        ud_fx_missing = getattr(ud, "sale_fx_missing_date", None)
         reasons = [UNMATCHED_DISPOSAL]
-        if not ud.sale_price_known:
+        if ud_fx_missing is not None:
+            reasons.append(FX_RATE_MISSING)
+        elif not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
         incomplete.append(
             _incomplete_row(
@@ -2137,6 +2191,8 @@ def realized_gains(
                 cost_source="unknown",
                 assumptions=("No earlier purchase is on record, so no gain is worked out.",),
                 rule_evidence="unverified",
+                fx_missing_date=ud_fx_missing,
+                fx_missing_currency=inst.currency if ud_fx_missing is not None else None,
             )
         )
 
@@ -3742,6 +3798,7 @@ def tax_harvesting(
     whose trial sale gives the best result under the tax estimate and slab-rate gain rules. Gain
     and loss lists are worked out separately; a locked ELSS lot stops the oldest units first order.
     """
+    require_rupee_ledger(ledger, "tax_harvesting")
     fy_start, fy_end = fy_bounds(fy)
     today = today_ist()
     current_fy = indian_fy(today)

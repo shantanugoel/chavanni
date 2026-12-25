@@ -1575,6 +1575,7 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an account link must join accounts of the same holder."
             )
+    instrument_rows = {int(row["id"]): row for row in tables["instruments"]}
     for ev in tables["ledger_events"]:
         if ev["account_id"] not in accounts:
             raise IngestionError(
@@ -1601,6 +1602,19 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             )
         except (TypeError, ValueError):
             detail_obj = {}
+        if str(ev.get("event_type") or "") != "REVERSAL":
+            from chavanni.core.ledger.models import validate_event_currency_and_detail
+
+            inst_row = instrument_rows[int(ev["instrument_id"])]
+            try:
+                validate_event_currency_and_detail(
+                    event_currency=str(ev.get("currency") or "INR"),
+                    instrument_currency=str(inst_row.get("currency") or "INR"),
+                    instrument_kind=str(inst_row.get("kind") or ""),
+                    detail=detail_obj if isinstance(detail_obj, dict) else None,
+                )
+            except ValueError as exc:
+                raise IngestionError(f"The ledger archive is damaged: {exc}") from exc
         if isinstance(detail_obj, dict):
             for key in ("_row_index", "row_index"):
                 if key in detail_obj:

@@ -535,6 +535,10 @@ class RecentEventDto(BaseModel):
     price: str
     amount: str
     fees: str
+    currency: str = Field(
+        default="INR",
+        description="Stored native currency of the transaction row.",
+    )
     employee_amount: str | None = Field(
         default=None, description="Employee share of an EPF contribution, when recorded."
     )
@@ -1027,6 +1031,10 @@ class HoldingDto(BaseModel):
     cost_basis: str | None = Field(description="None when any open lot's cost is unknown.")
     latest_price: str | None
     price_date: str | None
+    fx_rate_date: str | None = Field(
+        default=None,
+        description="Date of the exchange rate used to convert a foreign holding's value to rupees.",
+    )
     price_source: str | None
     market_value: str | None = Field(
         description="Market value when a price is available; None for a holding with no price."

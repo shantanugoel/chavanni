@@ -21,8 +21,11 @@ from chavanni.core.ledger.engine import (
     event_facts,
     events_for_instrument,
     latest_price,
+    latest_price_status,
     price_after,
+    price_after_status,
     price_on,
+    price_on_status,
     replay_checkpoints,
     replay_lots,
     statement_balance_adds_nothing,
@@ -39,6 +42,8 @@ from chavanni.core.ledger.models import (
     OpenLot,
     ReplayResult,
     UnmatchedDisposal,
+    normalize_currency,
+    require_rupee_ledger,
 )
 from chavanni.core.ledger.quality import (
     CORPORATE_ACTION_SIDE,
@@ -46,10 +51,12 @@ from chavanni.core.ledger.quality import (
     DISPOSAL_VALUE_UNKNOWN,
     FD_BALANCE_ESTIMATED,
     FD_SNAPSHOT_ONLY,
+    FX_RATE_MISSING,
     GIFT_MATCH_AMBIGUOUS,
     NPS_SCHEME_CHANGE,
     PRICE_MISSING,
     PROVIDENT_INVESTED_UNKNOWN,
+    PURCHASE_DATE_UNKNOWN,
     RETURN_LEFT_OUT_LABELS,
     SALE_PRICE_UNKNOWN,
     TWR_LEFT_OUT_REASONS,
@@ -676,7 +683,7 @@ def is_unvalued_transfer_out(ev: LedgerEvent) -> bool:
 
     if is_nps_internal_move(ev.detail):
         return False
-    return ev.amount == ZERO and not ev.detail.get("merger")
+    return ev.raw_amount == ZERO and not ev.detail.get("merger")
 
 
 def _event_scope_reason_codes(
@@ -698,26 +705,46 @@ def _event_scope_reason_codes(
     if statement_balance_adds_nothing(ev):
         return set()
     codes: set[str] = set()
+    ev_fx_missing = getattr(ev, "fx_missing_date", None)
+    if ev_fx_missing is not None:
+        codes.add(FX_RATE_MISSING)
     if ev.event_type in ACQUISITION_EVENTS:
         facts = event_facts(ledger, ev)
         if twr:
             if ev.event_type in NO_MONEY_ARRIVAL_TYPES and facts.cost_known:
                 # The balance of an EPF or PPF account is its value; it has no price.
-                if ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS and (
-                    price_on(
+                if ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS:
+                    pt_on, fx_on = price_on_status(
                         ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
-                    ) is None
-                    and price_after(
-                        ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
-                    ) is None
-                ):
-                    codes.add(PRICE_MISSING)
-            elif not facts.cost_known and price_on(
-                ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
-            ) is None:
-                codes.add(COST_UNKNOWN)
+                    )
+                    if fx_on is not None:
+                        codes.add(FX_RATE_MISSING)
+                    elif pt_on is None:
+                        pt_after, fx_after = price_after_status(
+                            ledger,
+                            ev.instrument_id,
+                            ev.trade_date,
+                            pan=pan,
+                            account_id=ev.account_id,
+                        )
+                        if fx_after is not None:
+                            codes.add(FX_RATE_MISSING)
+                        elif pt_after is None:
+                            codes.add(PRICE_MISSING)
+            elif not facts.cost_known:
+                pt_on, fx_on = price_on_status(
+                    ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+                )
+                if fx_on is not None:
+                    codes.add(FX_RATE_MISSING)
+                elif pt_on is None and ev_fx_missing is None:
+                    codes.add(COST_UNKNOWN)
         else:
-            codes.update(facts.reasons)
+            if ev_fx_missing is not None:
+                if not facts.acquired_known:
+                    codes.add(PURCHASE_DATE_UNKNOWN)
+            else:
+                codes.update(facts.reasons)
     elif is_market_sale(ev.event_type, ev.detail):
         codes.add(SALE_PRICE_UNKNOWN)
     elif is_unvalued_transfer_out(ev):
@@ -987,15 +1014,16 @@ def _scope_return_reasons(
             skey, (lot.instrument_id, pan_arg, aid_arg)
         )
     for inst_id, pan_arg, aid_arg in held_price_scopes.values():
-        if latest_price(
+        pt, fx_missing = latest_price_status(
             ledger,
             inst_id,
             cutoff,
             max_step_back_days=None,
             pan=pan_arg,
             account_id=aid_arg,
-        ) is None:
-            base[inst_id].add(PRICE_MISSING)
+        )
+        if pt is None:
+            base[inst_id].add(FX_RATE_MISSING if fx_missing is not None else PRICE_MISSING)
     # A provident fund (or fixed deposit) whose stated balance left money unplaced, or an open FD
     # that is past maturity or missing recent interest, has no reliable return.
     for (acc_id, inst_id), state in cash_balances:
@@ -1322,6 +1350,8 @@ def portfolio_cashflows(
     `exclude_instruments` leaves out every flow of those instruments (for example ones with an
     unknown cost); `current_value` must then exclude their value too.
     """
+    if instrument_id is None:
+        require_rupee_ledger(ledger, "portfolio_cashflows")
     cutoff = end_date or ledger.as_of
     cfs: list[tuple[date, Decimal]] = []
 
@@ -1443,9 +1473,11 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
         and ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS
     )
     if no_money_arrival or not event_facts(ledger, ev).cost_known:
-        pt = price_on(
+        pt, fx_missing = price_on_status(
             ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
         )
+        if fx_missing is not None:
+            return ZERO
         if pt is None:
             pt = price_after(
                 ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
@@ -1459,9 +1491,11 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
 
 def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) -> Decimal:
     """Market value of one leg of a matched move on its own date, for TWR."""
-    pt = price_on(
+    pt, fx_missing = price_on_status(
         ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
     )
+    if fx_missing is not None:
+        return ZERO
     if pt is None and ev.detail.get("nps_scheme_change"):
         # Use the same first available NAV as the chart's value on the credit date.
         pt = price_after(
@@ -1517,6 +1551,7 @@ def _portfolio_values_on_dates(
     price_needed_on: Collection[date] = (),
     old_price_ids: set[int] | None = None,
     next_day_price_on: Collection[date] = (),
+    fx_missing_by_date: dict[int, set[int]] | None = None,
 ) -> list[tuple[Decimal, Decimal]]:
     """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
 
@@ -1524,7 +1559,10 @@ def _portfolio_values_on_dates(
     does for their flows. Valuation uses one shared `price_on()` for stored and trade prices.
     `old_price_ids` collects the instruments that had no price near a date in `price_needed_on`.
     On a date in `next_day_price_on`, an instrument with only an old price takes the next day's.
+    When an instrument's FX rate is missing on a date, `fx_missing_by_date[i]` records that
+    instrument and never falls back to a later price or to cost.
     """
+    require_rupee_ledger(ledger, "_portfolio_values_on_dates")
     if not dates:
         return []
     cps = replay_checkpoints(ledger, dates)
@@ -1543,7 +1581,7 @@ def _portfolio_values_on_dates(
     for i, d in enumerate(dates):
         total_val = ZERO
         total_cost = ZERO
-        px_cache: dict[tuple[int, int], Decimal | None] = {}
+        px_cache: dict[tuple[int, int], tuple[Decimal | None, bool]] = {}
         for acc_id, inst_id, series in scoped:
             units, cost, cash_val, known_cost, pending_units = series[i]
             if cash_val is not None:
@@ -1557,32 +1595,54 @@ def _portfolio_values_on_dates(
             total_cost += known_cost
             cache_key = (inst_id, acc_id)
             if cache_key not in px_cache:
-                pt = price_on(
+                pt, fx_missing = price_on_status(
                     ledger, inst_id, d, pan=pan, account_id=acc_id
                 )
-                if pt is None:
-                    pt = price_after(
-                        ledger, inst_id, d, pan=pan, account_id=acc_id
-                    )
-                is_old = pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS
-                # Before the next day's price stands in, which would make an old one look recent.
-                if (
-                    is_old
-                    and old_price_ids is not None
-                    and d in price_needed_on
-                    and ledger.instruments[inst_id].kind in _DATED_PRICE_KINDS
-                ):
-                    old_price_ids.add(inst_id)
-                if is_old and d in next_day_price_on:
-                    next_day = d + timedelta(days=1)
-                    next_pt = price_on(ledger, inst_id, next_day, pan=pan, account_id=acc_id)
-                    # A price from after a split or bonus is not for the units held today.
-                    if next_pt is not None and next_pt.as_of == next_day and not any(
-                        ca.ex_date == next_day for ca in ledger.corporate_actions.get(inst_id, [])
-                    ):
-                        pt = next_pt
-                px_cache[cache_key] = pt.price if pt is not None else None
-            px = px_cache[cache_key]
+                if fx_missing is not None:
+                    # Never fall back to a later price or to cost when the FX rate is missing.
+                    px_cache[cache_key] = (None, True)
+                else:
+                    if pt is None:
+                        pt_after, fx_after = price_after_status(
+                            ledger, inst_id, d, pan=pan, account_id=acc_id
+                        )
+                        if fx_after is not None:
+                            px_cache[cache_key] = (None, True)
+                            pt = None
+                        else:
+                            pt = pt_after
+                    if cache_key not in px_cache:
+                        is_old = pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS
+                        # Before the next day's price stands in, which would make an old one look recent.
+                        if (
+                            is_old
+                            and old_price_ids is not None
+                            and d in price_needed_on
+                            and ledger.instruments[inst_id].kind in _DATED_PRICE_KINDS
+                        ):
+                            old_price_ids.add(inst_id)
+                        if is_old and d in next_day_price_on:
+                            next_day = d + timedelta(days=1)
+                            next_pt, next_fx = price_on_status(
+                                ledger, inst_id, next_day, pan=pan, account_id=acc_id
+                            )
+                            # A price from after a split or bonus is not for the units held today.
+                            if (
+                                next_fx is None
+                                and next_pt is not None
+                                and next_pt.as_of == next_day
+                                and not any(
+                                    ca.ex_date == next_day
+                                    for ca in ledger.corporate_actions.get(inst_id, [])
+                                )
+                            ):
+                                pt = next_pt
+                        px_cache[cache_key] = (pt.price if pt is not None else None, False)
+            px, is_fx_missing = px_cache[cache_key]
+            if is_fx_missing:
+                if fx_missing_by_date is not None:
+                    fx_missing_by_date.setdefault(i, set()).add(inst_id)
+                continue
             total_val += valued_units * px if px is not None else cost
         out.append((total_val, total_cost))
     return out
@@ -1657,7 +1717,33 @@ def twr_and_series(
     flows, their value on every date and their first event date. The chart's value and invested
     columns still show the whole portfolio, since they are amounts and not a return.
     """
+    require_rupee_ledger(ledger, "twr_and_series")
     twr_left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket).twr_ids
+    return _twr_and_series_impl(
+        ledger,
+        start,
+        end,
+        pan=pan,
+        bucket=bucket,
+        max_points=max_points,
+        replay=replay,
+        twr_left_out=twr_left_out,
+        _retry_fx=True,
+    )
+
+
+def _twr_and_series_impl(
+    ledger: Ledger,
+    start: date,
+    end: date,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+    max_points: int | None = None,
+    replay: ReplayResult | None = None,
+    twr_left_out: frozenset[int] = frozenset(),
+    _retry_fx: bool = False,
+) -> TwrSeries:
     twr_rep = replay or _replay_for(ledger, end)
     _twr_reasons, twr_internal = _scope_return_reasons(
         ledger,
@@ -1884,7 +1970,12 @@ def twr_and_series(
     # No day has passed with money in the counted instruments: there is no return to show, and a
     # Nifty figure beside nothing would read as a made-up gap.
     if eff_start >= end:
-        val, inv = _portfolio_value_on(ledger, end, pan=pan, bucket=bucket)
+        end_fx_missing: dict[int, set[int]] = {}
+        val, inv = _portfolio_values_on_dates(
+            ledger, [end], pan=pan, bucket=bucket, fx_missing_by_date=end_fx_missing
+        )[0]
+        if end_fx_missing.get(0):
+            return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
         try:
             with localcontext() as ctx:
                 ctx.prec = 120
@@ -1945,6 +2036,10 @@ def twr_and_series(
             invalid_twr = False
             points: list[TwrPoint] = []
             old_price_ids: set[int] = set()
+            required_dates = (
+                {eff_start, end} | inflows.keys() | outflows.keys() | before_inflows
+            )
+            chart_fx_missing: dict[int, set[int]] = {}
             values = _portfolio_values_on_dates(
                 ledger,
                 dates,
@@ -1958,52 +2053,82 @@ def twr_and_series(
                 - {end},
                 old_price_ids=old_price_ids,
                 next_day_price_on=before_inflows,
+                fx_missing_by_date=chart_fx_missing,
             )
-            chain_values = (
-                _portfolio_values_on_dates(
+            if twr_left_out:
+                chain_fx_missing: dict[int, set[int]] = {}
+                chain_values = _portfolio_values_on_dates(
                     ledger,
                     dates,
                     pan=pan,
                     bucket=bucket,
                     exclude_instruments=twr_left_out,
                     next_day_price_on=before_inflows,
+                    fx_missing_by_date=chain_fx_missing,
                 )
-                if twr_left_out
-                else values
-            )
+            else:
+                chain_fx_missing = chart_fx_missing
+                chain_values = values
 
+            # Exclude any instrument that lacks an FX rate on a required date (start, end, a flow
+            # date, or the day before an inflow). Non-flow monthly sample dates with a missing FX
+            # rate (e.g. an archive holiday gap) are simply skipped instead of failing TWR.
+            newly_excluded_fx: set[int] = set()
+            for idx_d, missing_ids in chain_fx_missing.items():
+                if dates[idx_d] in required_dates:
+                    newly_excluded_fx.update(missing_ids)
+            if _retry_fx and newly_excluded_fx - set(twr_left_out):
+                return _twr_and_series_impl(
+                    ledger,
+                    start,
+                    end,
+                    pan=pan,
+                    bucket=bucket,
+                    max_points=max_points,
+                    replay=replay,
+                    twr_left_out=frozenset(set(twr_left_out) | newly_excluded_fx),
+                    _retry_fx=False,
+                )
+
+            chain_seen_first = False
             for i, d in enumerate(dates):
                 val, inv = values[i]
                 chain_val = chain_values[i][0]
-                if i > 0:
-                    if prev_val > ZERO:
-                        linked = True
-                        # Money in counts from the start of the day and money out until its end.
-                        # Dividing by `prev_val` alone would put the day's change on new money
-                        # onto what was held before, however small that was. Interest credited to
-                        # a balance that day is linked first: the new money did not earn it.
-                        start_val = prev_val + credited.get(d, ZERO)
-                        sub_return = (
-                            (start_val / prev_val)
-                            * (chain_val + outflows.get(d, ZERO))
-                            / (start_val + inflows.get(d, ZERO))
-                        )
-                        if sub_return < ZERO:
+                if i not in chain_fx_missing:
+                    if chain_seen_first:
+                        if prev_val > ZERO:
+                            linked = True
+                            # Money in counts from the start of the day and money out until its end.
+                            # Dividing by `prev_val` alone would put the day's change on new money
+                            # onto what was held before, however small that was. Interest credited to
+                            # a balance that day is linked first: the new money did not earn it.
+                            start_val = prev_val + credited.get(d, ZERO)
+                            sub_return = (
+                                (start_val / prev_val)
+                                * (chain_val + outflows.get(d, ZERO))
+                                / (start_val + inflows.get(d, ZERO))
+                            )
+                            if sub_return < ZERO:
+                                invalid_twr = True
+                            elif sub_return == ZERO:
+                                cumulative_factor = ZERO
+                            else:
+                                cumulative_factor *= sub_return
+                        elif (
+                            linked
+                            and cumulative_factor == ZERO
+                            and chain_val > ZERO
+                            and inflows.get(d, ZERO) == ZERO
+                        ):
+                            # A portfolio that hit zero without a withdrawal and then regained value
+                            # with no new money reflects a zero-price gap rather than a real wipeout.
                             invalid_twr = True
-                        elif sub_return == ZERO:
-                            cumulative_factor = ZERO
-                        else:
-                            cumulative_factor *= sub_return
-                    elif (
-                        linked
-                        and cumulative_factor == ZERO
-                        and chain_val > ZERO
-                        and inflows.get(d, ZERO) == ZERO
-                    ):
-                        # A portfolio that hit zero without a withdrawal and then regained value
-                        # with no new money reflects a zero-price gap rather than a real wipeout.
-                        invalid_twr = True
-                prev_val = chain_val
+                    prev_val = chain_val
+                    chain_seen_first = True
+
+                if i in chart_fx_missing:
+                    # Omit chart points that cannot be valued in rupees rather than plotting cost.
+                    continue
 
                 bench_pct: Decimal | None = None
                 if bench_start and bench_start.price > ZERO and d >= bench_start.as_of:
@@ -2226,6 +2351,7 @@ def portfolio_totals(
     Pass the `replay` the holdings came from, if any.
     See core/ledger/quality.py. Web and MCP both use this.
     """
+    require_rupee_ledger(ledger, "portfolio_totals")
     with localcontext() as ctx:
         # Accepted 15-digit edits can push products past the default 28-digit context; TWR/XIRR
         # still report unknown if they overflow, while totals stay computable.
@@ -2252,6 +2378,10 @@ class DayChangeSummary:
 
 
 def day_change_summary(holdings_list: list[HoldingSummary]) -> DayChangeSummary:
+    if any(normalize_currency(getattr(h, "currency", "INR")) != "INR" for h in holdings_list):
+        raise ValueError(
+            "day_change_summary requires rupee holdings (basis='book' or 'tax'), not native currency."
+        )
     with localcontext() as ctx:
         ctx.prec = 120
         ctx.Emax = 999_999_999

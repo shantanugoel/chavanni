@@ -386,6 +386,9 @@ def compute_overview(
     replay: ReplayResult | None = None,
 ) -> OverviewData:
     """Compute every figure the Overview page and API show for one scope and period."""
+    from chavanni.core.ledger.models import require_rupee_ledger
+
+    require_rupee_ledger(ledger, "compute_overview")
     rep = replay if replay is not None else replay_lots(ledger)
     holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
 
@@ -816,6 +819,7 @@ def compute_overview(
         mk: {"in": ZERO, "out": ZERO} for _, _, mk, _ in month_keys
     }
     first_month_start = date(month_keys[0][0], month_keys[0][1], 1)
+    from chavanni.core.labels import join_notes as _join_notes
     from chavanni.core.ledger.engine import acquisition_date
 
     internal_ids = internal_return_event_ids(
@@ -825,6 +829,7 @@ def compute_overview(
     gift_inside = gift_match.inside_units if gift_match is not None else {}
     gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
     unclear_months: set[str] = set()
+    fx_unclear_months: set[str] = set()
     for ev in ledger.events:
         if ev.id in internal_ids or statement_balance_adds_nothing(ev):
             continue
@@ -840,6 +845,16 @@ def compute_overview(
             mk_unclear = f"{ev.trade_date.year:04d}-{ev.trade_date.month:02d}"
             if mk_unclear in cf_map:
                 unclear_months.add(mk_unclear)
+            continue
+        if getattr(ev, "fx_missing_date", None) is not None and (
+            ev.event_type in INFLOW_TYPES
+            or ev.event_type in OUTFLOW_TYPES
+            or (ev.event_type == "INTEREST" and inst.kind not in CASH_LEDGER_KINDS)
+        ):
+            flow_date_fx = acquisition_date(ev) if ev.event_type in INFLOW_TYPES else ev.trade_date
+            mk_fx = f"{flow_date_fx.year:04d}-{flow_date_fx.month:02d}"
+            if mk_fx in cf_map:
+                fx_unclear_months.add(mk_fx)
             continue
         inflow_details = event_facts(ledger, ev) if ev.event_type in INFLOW_TYPES else None
         if inflow_details is not None:
@@ -877,11 +892,18 @@ def compute_overview(
             inflow=_s(cf_map[mk]["in"]) or "0.00",
             outflow=_s(cf_map[mk]["out"]) or "0.00",
             net=_s(cf_map[mk]["in"] - cf_map[mk]["out"]) or "0.00",
-            unclear=mk in unclear_months,
-            note=(
-                "Transfers between family members in this month could not be matched; their amounts are left out."
-                if mk in unclear_months
-                else None
+            unclear=(mk in unclear_months or mk in fx_unclear_months),
+            note=_join_notes(
+                (
+                    "Transfers between family members in this month could not be matched; their amounts are left out."
+                    if mk in unclear_months
+                    else None
+                ),
+                (
+                    "An exchange rate is missing for a foreign transaction in this month; its amount is left out."
+                    if mk in fx_unclear_months
+                    else None
+                ),
             ),
         )
         for _, _, mk, lbl in month_keys

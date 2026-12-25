@@ -486,8 +486,8 @@ class AccountLinks:
         q2 = abs(Decimal(str(getattr(two, "quantity", "0")))).quantize(Decimal("0.001"))
         if q1 != q2:
             return False
-        a1 = abs(Decimal(str(getattr(one, "amount", "0"))))
-        a2 = abs(Decimal(str(getattr(two, "amount", "0"))))
+        a1 = abs(Decimal(str(getattr(one, "raw_amount", getattr(one, "amount", "0")))))
+        a2 = abs(Decimal(str(getattr(two, "raw_amount", getattr(two, "amount", "0")))))
         return abs(a1 - a2) <= Decimal("1.00") or a1 == 0 or a2 == 0
 
     def folio_choice_block_reason(self, account_id: int, instrument_id: int) -> str | None:
@@ -1098,12 +1098,19 @@ def link_replay_plan(ledger: Ledger, cutoff) -> LinkReplayPlan | None:
             continue
         acc = ledger.accounts.get(ev.account_id)
         inst = ledger.instruments.get(ev.instrument_id)
+        from chavanni.core.tax.fund_class import (
+            LISTING_STATUS_NOT_INDIAN,
+            instrument_listing_status,
+        )
+
         if (
             acc is None
             or inst is None
             or not acc.owner_pan
             or not _live(acc)
             or not is_demat_security(inst)
+            or (inst.currency or "INR").strip().upper() != "INR"
+            or instrument_listing_status(inst) == LISTING_STATUS_NOT_INDIAN
             or account_role(acc) not in ("demat", "broker")
         ):
             continue

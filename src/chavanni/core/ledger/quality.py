@@ -47,6 +47,8 @@ DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 # Units are held but there is no current price, so their value and return cannot be worked out
 # (issue #111).
 PRICE_MISSING = "price_missing"
+# A foreign-currency trade, dividend or valuation has no exchange rate on its required date (#329).
+FX_RATE_MISSING = "fx_rate_missing"
 # NPS withdrawals, exit/annuity tax and Tier II sales are not computed yet.
 NPS_TAX_UNSUPPORTED = "nps_tax_unsupported"
 # A scheme's own XIRR after a move between NPS schemes (the person/family totals count both sides).
@@ -304,6 +306,7 @@ RETURN_LEFT_OUT_LABELS = {
     SALE_PRICE_UNKNOWN: "a sale has no known price",
     DISPOSAL_VALUE_UNKNOWN: "a transfer out has no known value",
     PRICE_MISSING: "a holding has no known price",
+    FX_RATE_MISSING: "an exchange rate is missing",
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
     CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
     NPS_SCHEME_CHANGE: "units moved between NPS schemes",
@@ -319,6 +322,7 @@ TWR_LEFT_OUT_REASONS = frozenset(
         SALE_PRICE_UNKNOWN,
         DISPOSAL_VALUE_UNKNOWN,
         PRICE_MISSING,
+        FX_RATE_MISSING,
         UNMATCHED_DISPOSAL,
         CORPORATE_ACTION_SIDE,
         PROVIDENT_INVESTED_UNKNOWN,
@@ -666,6 +670,14 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/inbox?tab=jobs",
         "Open Sync & Backups",
     ),
+    FX_RATE_MISSING: ReasonSpec(
+        FX_RATE_MISSING,
+        "Exchange rate missing",
+        "No exchange rate is available for this date. Enter a rate in Settings.",
+        UNKNOWN,
+        "/settings?tab=system",
+        "Enter exchange rate",
+    ),
     NPS_TAX_UNSUPPORTED: ReasonSpec(
         NPS_TAX_UNSUPPORTED,
         "NPS tax isn't supported yet",
@@ -944,6 +956,7 @@ REASON_ORDER: tuple[str, ...] = (
     SALE_PRICE_UNKNOWN,
     DISPOSAL_VALUE_UNKNOWN,
     PRICE_MISSING,
+    FX_RATE_MISSING,
     UNMATCHED_DISPOSAL,
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
@@ -993,6 +1006,7 @@ def reason_spec(code: str) -> ReasonSpec:
 _NET_VALUE_CODES = frozenset(
     {
         PRICE_MISSING,
+        FX_RATE_MISSING,
         PRICE_STALE,
         CUSTOM_PRICE_OLD,
         FD_BALANCE_ESTIMATED,
@@ -1002,13 +1016,20 @@ _NET_VALUE_CODES = frozenset(
     }
 )
 _COST_CODES = frozenset(
-    {COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN, DEMAT_LINK_UNVERIFIED, SEGREGATION_COST_UNVERIFIED}
+    {
+        COST_UNKNOWN,
+        FX_RATE_MISSING,
+        PROVIDENT_INVESTED_UNKNOWN,
+        DEMAT_LINK_UNVERIFIED,
+        SEGREGATION_COST_UNVERIFIED,
+    }
 )
 # Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
-_INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
+_INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING, FX_RATE_MISSING})
 _GAIN_CODES = frozenset(
     {
         COST_UNKNOWN,
+        FX_RATE_MISSING,
         PROVIDENT_INVESTED_UNKNOWN,
         DEMAT_LINK_UNVERIFIED,
         PRICE_MISSING,
@@ -1025,6 +1046,7 @@ _GAIN_CODES = frozenset(
 _REALIZED_CODES = frozenset(
     {
         SALE_PRICE_UNKNOWN,
+        FX_RATE_MISSING,
         UNMATCHED_DISPOSAL,
         COST_UNKNOWN,
         PURCHASE_DATE_UNKNOWN,
@@ -1083,6 +1105,7 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
     "look_through": frozenset(
         {
             PRICE_MISSING,
+            FX_RATE_MISSING,
             PRICE_STALE,
             NO_DISCLOSURE,
             DISCLOSURE_STALE,
@@ -1092,7 +1115,7 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
             PARTIAL_DISCLOSURE,
         }
     ),
-    "income": frozenset({EPF_EMPLOYEE_AMOUNT_MISSING, EPF_SPLIT_UNKNOWN}),
+    "income": frozenset({EPF_EMPLOYEE_AMOUNT_MISSING, EPF_SPLIT_UNKNOWN, FX_RATE_MISSING}),
     "row": frozenset(REASON_ORDER),
 }
 
@@ -1987,6 +2010,31 @@ def _nps_change_cause_reason(ledger, ev, mv, replay=None) -> QualityReason | Non
     )
 
 
+def fx_missing_link(missing_date: date) -> str:
+    return f"/settings?tab=system&fx_date={missing_date.isoformat()}"
+
+
+def fx_missing_reason(
+    currency: str | None,
+    missing_date: date,
+    *,
+    value: Decimal | None = None,
+    count: int = 1,
+) -> QualityReason:
+    ccy = (currency or "USD").strip().upper() or "USD"
+    return make_reason(
+        FX_RATE_MISSING,
+        count=count,
+        value=value,
+        detail=(
+            f"No {ccy} to INR exchange rate is available for {missing_date.isoformat()}. "
+            "Enter a rate in Settings."
+        ),
+        link_path=fx_missing_link(missing_date),
+        link_label="Enter exchange rate",
+    )
+
+
 def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Quality:
     """Quality of one ledger event, following what the replay carried for matched moves."""
     from chavanni.core.ledger.engine import (
@@ -1999,6 +2047,9 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
 
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     reasons: list[QualityReason] = []
+    ev_fx_missing = getattr(ev, "fx_missing_date", None)
+    if ev_fx_missing is not None:
+        reasons.append(fx_missing_reason(getattr(ev, "raw_currency", ev.currency), ev_fx_missing))
     if detail.get("nps_scheme_change"):
         # A scheme change row is never edited directly.  Its quality follows the replay: known
         # when the source lots carried cost and dates, otherwise one cause on the outgoing row
@@ -2014,7 +2065,7 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
                     reasons.append(cause)
     elif ev.event_type in ACQUISITION_EVENTS:
         facts = event_facts_with_replay(ledger, ev, replay)
-        if not facts.cost_known:
+        if not facts.cost_known and ev_fx_missing is None:
             reasons.append(make_reason(COST_UNKNOWN, value=None, detail=facts.note))
         if not facts.acquired_known:
             reasons.append(
@@ -2026,7 +2077,7 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
             )
     elif is_market_sale(ev.event_type, detail):
         reasons.append(make_reason(SALE_PRICE_UNKNOWN))
-    elif ev.event_type == "TRANSFER_OUT" and ev.amount == _ZERO and not detail.get("merger") and not detail.get("nps_charge"):
+    elif ev.event_type == "TRANSFER_OUT" and getattr(ev, "raw_amount", ev.amount) == _ZERO and not detail.get("merger") and not detail.get("nps_charge"):
         if not any(
             mv.kind in ("own_transfer", "nps_scheme_change") and mv.cost_known and mv.acquired_known
             for mv in _matched_move_map(ledger, replay).get(ev.id, ())
@@ -2157,8 +2208,25 @@ def lot_quality(
     value = lot.remaining_units * price if price is not None else None
     reasons: list[QualityReason] = []
     detail = lot.quality_note
+    inst_lot = ledger.instruments.get(lot.instrument_id)
+    inst_ccy = (getattr(inst_lot, "currency", "INR") or "INR").strip().upper() if inst_lot is not None else "INR"
     if price is None:
-        reasons.append(make_reason(PRICE_MISSING))
+        fx_val_missing = None
+        if inst_ccy != "INR":
+            from chavanni.core.ledger.engine import latest_price_status
+
+            _pt_chk, fx_val_missing = latest_price_status(
+                ledger,
+                lot.instrument_id,
+                ledger.as_of,
+                max_step_back_days=None,
+                pan=getattr(lot, "owner_pan", None),
+                account_id=getattr(lot, "account_id", None),
+            )
+        if fx_val_missing is not None:
+            reasons.append(fx_missing_reason(inst_ccy, fx_val_missing))
+        else:
+            reasons.append(make_reason(PRICE_MISSING))
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
             reasons.append(make_reason(CUSTOM_PRICE_OLD, value=value))
@@ -2172,7 +2240,11 @@ def lot_quality(
         if sgb_price_estimated_for(ledger, lot.instrument_id, price_source):
             reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=value))
     if not lot.cost_known:
-        reasons.append(make_reason(COST_UNKNOWN, value=value, detail=detail))
+        lot_fx_missing = getattr(lot, "cost_fx_missing_date", None)
+        if lot_fx_missing is not None:
+            reasons.append(fx_missing_reason(inst_ccy, lot_fx_missing, value=value))
+        else:
+            reasons.append(make_reason(COST_UNKNOWN, value=value, detail=detail))
     if not lot.acquired_known:
         reasons.append(make_reason(PURCHASE_DATE_UNKNOWN, value=value, detail=detail))
     if lot.acquired_known and fmv_2018_missing(
@@ -2282,6 +2354,7 @@ def event_reason_breakdowns(
     transfer_ids: dict[int, set[int]] = {}
     cost_ids: dict[int, set[int]] = {}
     date_ids: dict[int, set[int]] = {}
+    fx_missing_dates: dict[int, set[date]] = {}
     for ev in ledger.events:
         if ev.trade_date > ledger.as_of:
             continue
@@ -2293,13 +2366,16 @@ def event_reason_breakdowns(
         inst = ledger.instruments.get(ev.instrument_id)
         if inst is None or not inst.matches_bucket(bucket):
             continue
+        ev_fx_missing = getattr(ev, "fx_missing_date", None)
+        if ev_fx_missing is not None:
+            fx_missing_dates.setdefault(ev.instrument_id, set()).add(ev_fx_missing)
         if is_market_sale(ev.event_type, ev.detail):
             sale_ids.setdefault(ev.instrument_id, set()).add(ev.id)
         elif is_unvalued_transfer_out(ev):
             transfer_ids.setdefault(ev.instrument_id, set()).add(ev.id)
         if ev.event_type in ACQUISITION_EVENTS:
             facts = event_facts_with_replay(ledger, ev, rep)
-            if not facts.cost_known:
+            if not facts.cost_known and ev_fx_missing is None:
                 cost_ids.setdefault(ev.instrument_id, set()).add(ev.id)
             if not facts.acquired_known:
                 date_ids.setdefault(ev.instrument_id, set()).add(ev.id)
@@ -2375,6 +2451,25 @@ def event_reason_breakdowns(
             item[PURCHASE_DATE_UNKNOWN] = make_reason(
                 PURCHASE_DATE_UNKNOWN, count=len(date_ids[inst_id]), value=None
             )
+        if FX_RATE_MISSING in code_set:
+            inst = ledger.instruments.get(inst_id)
+            inst_ccy = getattr(inst, "currency", "USD") if inst is not None else "USD"
+            missing_set = set(fx_missing_dates.get(inst_id, ()))
+            if not missing_set:
+                from chavanni.core.ledger.engine import latest_price_status
+
+                _pt_fx, val_fx_missing = latest_price_status(
+                    ledger, inst_id, ledger.as_of, max_step_back_days=None, pan=pan
+                )
+                if val_fx_missing is not None:
+                    missing_set.add(val_fx_missing)
+            if missing_set:
+                first_missing = min(missing_set)
+                item[FX_RATE_MISSING] = fx_missing_reason(
+                    inst_ccy, first_missing, count=len(missing_set)
+                )
+            else:
+                item[FX_RATE_MISSING] = make_reason(FX_RATE_MISSING, value=None)
         out[inst_id] = item
     ledger.memo[key] = out
     return out
@@ -2495,19 +2590,41 @@ def holding_quality(
     due = [e for e in due_bonuses(ledger, rep, pan) if e.instrument_id == h.instrument_id]
     unit_price = price
     if lots:
+        inst_h_ccy = (
+            getattr(ledger.instruments.get(h.instrument_id), "currency", "INR")
+            if ledger.instruments.get(h.instrument_id) is not None
+            else "INR"
+        )
         cost_lots = [lot for lot in lots if not lot.cost_known]
+        fx_cost_lots = [
+            lot for lot in cost_lots if getattr(lot, "cost_fx_missing_date", None) is not None
+        ]
+        other_cost_lots = [
+            lot for lot in cost_lots if getattr(lot, "cost_fx_missing_date", None) is None
+        ]
         cost_due = [e for e in due if e.bonus_stripping_cost_unknown]
-        if cost_lots or cost_due:
-            units = sum((lot.remaining_units for lot in cost_lots), _ZERO) + sum(
+        if fx_cost_lots:
+            fx_units = sum((lot.remaining_units for lot in fx_cost_lots), _ZERO)
+            earliest_fx = min(lot.cost_fx_missing_date for lot in fx_cost_lots)
+            reasons.append(
+                fx_missing_reason(
+                    inst_h_ccy,
+                    earliest_fx,
+                    count=len(fx_cost_lots),
+                    value=fx_units * unit_price if unit_price is not None else None,
+                )
+            )
+        if other_cost_lots or cost_due:
+            units = sum((lot.remaining_units for lot in other_cost_lots), _ZERO) + sum(
                 (e.credited_units for e in cost_due), _ZERO
             )
-            details = {lot.quality_note for lot in cost_lots if lot.quality_note} | {
+            details = {lot.quality_note for lot in other_cost_lots if lot.quality_note} | {
                 e.bonus_stripping_note for e in cost_due if e.bonus_stripping_note
             }
             reasons.append(
                 make_reason(
                     COST_UNKNOWN,
-                    count=len(cost_lots) + len(cost_due),
+                    count=len(other_cost_lots) + len(cost_due),
                     value=units * unit_price if unit_price is not None else None,
                     detail=next(iter(details)) if len(details) == 1 else None,
                 )
@@ -2689,8 +2806,15 @@ def holding_quality(
         )
 
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.
+    # If a native price exists but the valuation-date FX rate is missing, report FX_RATE_MISSING.
+    h_fx_missing = getattr(h, "fx_missing_date", None)
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
-        reasons.append(make_reason(PRICE_MISSING))
+        if h_fx_missing is not None:
+            inst_obj = ledger.instruments.get(h.instrument_id)
+            inst_ccy = getattr(inst_obj, "currency", "USD") if inst_obj is not None else "USD"
+            reasons.append(fx_missing_reason(inst_ccy, h_fx_missing))
+        else:
+            reasons.append(make_reason(PRICE_MISSING))
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
             reasons.append(make_reason(CUSTOM_PRICE_OLD, value=market_value))
@@ -2755,6 +2879,8 @@ def holding_quality(
         elif code == DISPOSAL_VALUE_UNKNOWN and code in event_details:
             reasons.append(event_details[code])
         elif code == UNMATCHED_DISPOSAL and code in event_details:
+            reasons.append(event_details[code])
+        elif code == FX_RATE_MISSING and code in event_details:
             reasons.append(event_details[code])
         elif code == PRICE_MISSING:
             reasons.append(make_reason(PRICE_MISSING))
@@ -2902,11 +3028,17 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     first_detail = " ".join(
         part for part in (sale_price_note, bonus_note) if part
     ) or None
+    fx_missing_d = getattr(row, "fx_missing_date", None)
+    fx_missing_ccy = getattr(row, "fx_missing_currency", None)
     reasons = [
-        make_reason(
-            code,
-            value=row.sale_consideration,
-            detail=first_detail if i == 0 else None,
+        (
+            fx_missing_reason(fx_missing_ccy, fx_missing_d, value=row.sale_consideration)
+            if code == FX_RATE_MISSING and fx_missing_d is not None
+            else make_reason(
+                code,
+                value=row.sale_consideration,
+                detail=first_detail if i == 0 else None,
+            )
         )
         for i, code in enumerate(row.reasons)
     ]

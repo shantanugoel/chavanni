@@ -552,13 +552,15 @@ def _trade(
     detail: str = "{}",
     source_kind: str = "manual",
 ) -> int:
+    inst_row = conn.execute("SELECT currency FROM instruments WHERE id = ?", (inst,)).fetchone()
+    ccy = str(inst_row["currency"] or "INR") if inst_row is not None else "INR"
     return int(
         conn.execute(
             """
             INSERT INTO ledger_events (
                 event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
-                source_kind, dedup_key, detail, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?, '2016-01-01')
+                currency, source_kind, dedup_key, detail, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?, ?, '2016-01-01')
             """,
             (
                 etype,
@@ -568,6 +570,7 @@ def _trade(
                 qty,
                 str(Decimal(amount) / Decimal(qty)),
                 amount,
+                ccy,
                 source_kind,
                 f"trade-{next(_trade_seq)}",
                 detail,
@@ -1621,15 +1624,16 @@ def test_gold_bond_issue_entry_long_after_the_issue_date_is_not_an_original_subs
 
 
 @pytest.mark.parametrize(
-    ("isin", "currency", "rule"),
+    ("isin", "currency", "rule", "expected_taxable"),
     [
-        ("INE111A01011", "INR", "dividend_taxable_from_2020"),
-        ("US0000000001", "USD", "dividend_foreign_taxable"),
-        (None, "INR", "dividend_payer_unknown_from_2020"),
+        ("INE111A01011", "INR", "dividend_taxable_from_2020", Decimal("1000.00")),
+        # Foreign USD dividend on 2026-06-01 converts via bundled SBI rate (94.40) -> ₹94,400.
+        ("US0000000001", "USD", "dividend_foreign_taxable", Decimal("94400.00")),
+        (None, "INR", "dividend_payer_unknown_from_2020", Decimal("1000.00")),
     ],
 )
 def test_dividend_after_april_2020_cites_the_rule_for_its_payer(
-    tmp_path: Path, isin: str | None, currency: str, rule: str
+    tmp_path: Path, isin: str | None, currency: str, rule: str, expected_taxable: Decimal
 ) -> None:
     conn, acc = _plain_db(tmp_path, "payer.db")
     with write_tx(conn):
@@ -1644,7 +1648,7 @@ def test_dividend_after_april_2020_cites_the_rule_for_its_payer(
     conn.close()
     (ev,) = rep.events
     assert ev.rule_ids == (rule,)
-    assert ev.taxable_amount == Decimal("1000.00")
+    assert ev.taxable_amount == expected_taxable
     assert rep.not_verified is False
 
 

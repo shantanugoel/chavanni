@@ -141,6 +141,7 @@ def _is_indian_listed_equity_row(r: sqlite3.Row) -> bool:
             metadata=meta_dict,
             effective_kind=eff_kind,
             amfi_code=r["amfi_code"],
+            currency=r["currency"],
         )
         == LISTING_STATUS_INDIAN
     )
@@ -164,7 +165,7 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
     rows = conn.execute(
         f"""
         SELECT DISTINCT le.instrument_id, i.kind, i.isin, i.amfi_code, i.ticker, i.name,
-                        i.category, i.sub_category, i.metadata
+                        i.category, i.sub_category, i.currency, i.metadata
         FROM ledger_events le
         JOIN instruments i ON i.id = le.instrument_id
         WHERE (
@@ -208,7 +209,7 @@ def _read_rows(conn: sqlite3.Connection, ids: list[int]) -> list[sqlite3.Row]:
         return []
     return conn.execute(
         f"""
-        SELECT id, kind, ticker, amfi_code, isin, name, category, sub_category, metadata
+        SELECT id, kind, ticker, amfi_code, isin, name, category, sub_category, currency, metadata
         FROM instruments
         WHERE id IN ({','.join('?' for _ in ids)})
         """,

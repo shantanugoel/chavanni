@@ -247,6 +247,9 @@ def compute_income(
     replay: ReplayResult | None = None,
 ) -> IncomeReport:
     """Aggregate dividends, SGB coupons, and EPF/PPF interest for an Indian FY."""
+    from chavanni.core.ledger.models import require_rupee_ledger
+
+    require_rupee_ledger(ledger, "compute_income")
     with localcontext() as ctx:
         # Accepted 15-digit event edits can make values exceed the default 28-digit context.
         ctx.prec = 120
@@ -284,6 +287,8 @@ def _compute_income(
         if pan and acc.owner_pan != pan:
             continue
         inst = ledger.instruments[ev.instrument_id]
+        if getattr(ev, "fx_missing_date", None) is not None:
+            continue
         if _dividend_payer(inst, ev) != "indian_company":
             continue
         amt = _q2(ev.amount)
@@ -349,6 +354,7 @@ def _compute_income(
     saw_epf_post_2021 = False
     saw_epf_missing = False
     saw_epf_unknown_split = False
+    saw_fx_missing = False
 
     for ev in ledger.events:
         if ev.event_type not in INCOME_EVENT_TYPES:
@@ -362,6 +368,16 @@ def _compute_income(
             continue
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
+            continue
+        ev_fx_missing = getattr(ev, "fx_missing_date", None)
+        if ev_fx_missing is not None:
+            from chavanni.core.ledger.quality import FX_RATE_MISSING, fx_missing_reason
+
+            saw_fx_missing = True
+            report_reasons.append(
+                fx_missing_reason(getattr(ev, "raw_currency", inst.currency), ev_fx_missing)
+            )
+            doubtful.append((True, ev.id, None, [FX_RATE_MISSING]))
             continue
         amt = _q2(ev.amount)
         if amt <= ZERO:
@@ -816,8 +832,8 @@ def _compute_income(
             build_quality(
                 report_reasons,
                 figure="income",
-                figure_known=True,
-                cap_unknown=True,
+                figure_known=not saw_fx_missing,
+                cap_unknown=not saw_fx_missing,
             ),
             groups=group_items(doubtful),
         )

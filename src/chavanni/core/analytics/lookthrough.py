@@ -727,6 +727,24 @@ def _analyze_base(
             continue
         base_count += 1
         if h.market_value is None:
+            from chavanni.core.ledger.quality import FX_RATE_MISSING
+
+            fx_missing_d = getattr(h, "fx_missing_date", None)
+            if fx_missing_d is not None:
+                inst_obj = ledger.instruments.get(h.instrument_id)
+                inst_ccy = getattr(inst_obj, "currency", "USD") if inst_obj is not None else "USD"
+                unpriced_reason = FX_RATE_MISSING
+                unpriced_detail = (
+                    f"No {inst_ccy} to INR exchange rate is available for "
+                    f"{fx_missing_d.isoformat()}, so its market value is unknown and it "
+                    "is not counted in the base total."
+                )
+            else:
+                unpriced_reason = PRICE_MISSING
+                unpriced_detail = (
+                    "No price is stored for this holding, so its market value is unknown and it "
+                    "is not counted in the base total."
+                )
             if h.kind in ("etf", "mutual_fund"):
                 asset_class, source, _detail = _fund_asset_class(ledger, h)
                 funds.append(
@@ -736,7 +754,7 @@ def _analyze_base(
                         source=source,
                         value=None,
                         status="uncovered",
-                        reason_code=PRICE_MISSING,
+                        reason_code=unpriced_reason,
                         covered_value=None,
                         uncovered_value=None,
                     )
@@ -747,12 +765,9 @@ def _analyze_base(
                 _make_uncovered(
                     h,
                     None,
-                    PRICE_MISSING,
+                    unpriced_reason,
                     asset_class=asset_class,
-                    detail=(
-                        "No price is stored for this holding, so its market value is unknown and it "
-                        "is not counted in the base total."
-                    ),
+                    detail=unpriced_detail,
                 )
             )
             continue
@@ -1270,6 +1285,9 @@ def compute_look_through(
     replay: ReplayResult | None = None,
 ) -> LookThroughReport:
     """Compute look-through coverage, exposures, SEBI overlap, allocations, and plan audit."""
+    from chavanni.core.ledger.models import require_rupee_ledger
+
+    require_rupee_ledger(ledger, "compute_look_through")
     with localcontext() as ctx:
         # Accepted 15-digit event edits can make values exceed the default 28-digit context.
         ctx.prec = 120

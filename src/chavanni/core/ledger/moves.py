@@ -402,7 +402,7 @@ def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairM
     ) -> bool:
         if not accepts_base(lev, lacc, rev, racc):
             return False
-        a, b = abs(lev.amount), abs(rev.amount)
+        a, b = abs(lev.raw_amount), abs(rev.raw_amount)
         if a > ZERO and b > ZERO and abs(a - b) > max(a, b) * Decimal("0.01"):
             return False
         return True
@@ -641,6 +641,7 @@ class CarriedSlice:
     transfer_rule_ids: tuple[str, ...]
     statement_bonus_credit_id: int | None
     fifo_key: tuple[object, ...] = ()
+    cost_fx_missing_date: date | None = None
 
     @classmethod
     def from_match(
@@ -682,6 +683,7 @@ class CarriedSlice:
             transfer_rule_ids=m.transfer_rule_ids,
             statement_bonus_credit_id=m.statement_bonus_credit_id,
             fifo_key=getattr(m, "fifo_key", ()),
+            cost_fx_missing_date=getattr(m, "cost_fx_missing_date", None),
         )
 
 
@@ -731,6 +733,7 @@ def incoming_main_lot(
             else None
         ),
         fifo_key=fifo_key,
+        cost_fx_missing_date=ev.fx_missing_date,
     )
 
 
@@ -867,14 +870,21 @@ def carried_incoming_lots(
             cost = row_part_cost
             acq_fee = row_part_fee
             cost_known = True
+            lot_fx_missing_date = None
         elif sl is not None and sl.cost_known:
             cost = sl.cost_amount
             acq_fee = sl.fees
             cost_known = True
+            lot_fx_missing_date = None
         else:
             cost = row_part_cost
             acq_fee = row_part_fee
             cost_known = False
+            lot_fx_missing_date = (
+                ev.fx_missing_date
+                if ev.fx_missing_date is not None
+                else (sl.cost_fx_missing_date if sl is not None else None)
+            )
 
         if row_acq_known:
             lot_acq_date = acq_date
@@ -985,6 +995,7 @@ def carried_incoming_lots(
                 ),
                 fifo_key=(sl.fifo_key if sl is not None else ()),
                 queue_date=ev.trade_date,
+                cost_fx_missing_date=lot_fx_missing_date,
             )
         )
     _keep_senders_order(new_lots)

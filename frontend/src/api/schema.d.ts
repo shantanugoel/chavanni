@@ -5965,6 +5965,11 @@ export interface components {
             latest_price: string | null;
             /** Price Date */
             price_date: string | null;
+            /**
+             * Fx Rate Date
+             * @description Date of the exchange rate used to convert a foreign holding's value to rupees.
+             */
+            fx_rate_date?: string | null;
             /** Price Source */
             price_source: string | null;
             /**
@@ -8568,6 +8573,12 @@ export interface components {
             amount: string;
             /** Fees */
             fees: string;
+            /**
+             * Currency
+             * @description Stored native currency of the transaction row.
+             * @default INR
+             */
+            currency: string;
             /**
              * Employee Amount
              * @description Employee share of an EPF contribution, when recorded.

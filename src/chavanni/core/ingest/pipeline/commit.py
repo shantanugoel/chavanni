@@ -328,7 +328,33 @@ def _append_import_event(
     values: dict[str, object],
     now: str,
     origin: str | None,
+    *,
+    inst_meta_cache: dict[int, tuple[str, str]] | None = None,
 ) -> int:
+    from chavanni.core.ledger.models import validate_event_currency_and_detail
+
+    cached_meta = inst_meta_cache.get(instrument_id) if inst_meta_cache is not None else None
+    if cached_meta is None:
+        inst_row = conn.execute(
+            "SELECT kind, currency FROM instruments WHERE id = ?",
+            (instrument_id,),
+        ).fetchone()
+        if inst_row is None:
+            raise IngestionError(f"Instrument {instrument_id} does not exist.")
+        cached_meta = (str(inst_row["kind"] or ""), str(inst_row["currency"] or "INR"))
+        if inst_meta_cache is not None:
+            inst_meta_cache[instrument_id] = cached_meta
+    inst_kind, inst_ccy = cached_meta
+    try:
+        clean_currency = validate_event_currency_and_detail(
+            event_currency=str(values.get("currency") or "INR"),
+            instrument_currency=inst_ccy,
+            instrument_kind=inst_kind,
+            detail=values.get("detail") if isinstance(values.get("detail"), Mapping) else None,
+        )
+    except ValueError as exc:
+        raise IngestionError(str(exc)) from exc
+    values = {**values, "currency": clean_currency}
     while conn.execute(
         """
         SELECT 1 FROM ledger_events
@@ -1353,6 +1379,7 @@ def _import_transaction(
 
     inserted_event_ids: dict[int, int] = {}
     replaced_here: set[int] = set()
+    inst_meta_cache: dict[int, tuple[str, str]] = {}
     for diff in preview.diff_events:
         if diff.status == "problem":
             skipped_dups += 1
@@ -1472,6 +1499,7 @@ def _import_transaction(
             conn, import_file_id, preview.source_kind, acc_id, inst_id,
             ev.dedup_key, ev.occurrence_index, _import_event_values(ev, detail), now,
             origin_of(diff.row_index) if origin_of is not None else None,
+            inst_meta_cache=inst_meta_cache,
         )
         inserted_event_ids[diff.row_index] = eid
         active_count_cache[ckey] = held + 1

@@ -1,0 +1,1154 @@
+"""Tests for read-time currency conversion of foreign trades and valuations (#329)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from chavanni.core.analytics.data_health import build_data_health
+from chavanni.core.analytics.income import compute_income
+from chavanni.core.analytics.lookthrough import compute_look_through
+from chavanni.core.analytics.overview import compute_overview
+from chavanni.core.analytics.returns import (
+    day_change_summary,
+    portfolio_cashflows,
+    portfolio_totals,
+    returns_left_out,
+    twr_and_series,
+)
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.fx import delete_manual_fx_rate, set_manual_fx_rate
+from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ledger.cache import LedgerCache
+from chavanni.core.ledger.corporate_actions import (
+    CorporateActionError,
+    create_action,
+    parse_draft,
+)
+from chavanni.core.ledger.engine import (
+    compute_holdings,
+    compute_reconcile,
+    latest_price,
+    load_ledger,
+    replay_lots,
+)
+from chavanni.core.ledger.listing import set_indian_listed
+from chavanni.core.ledger.mutations import delete_events, insert_manual_event
+from chavanni.core.ledger.quality import (
+    COST_UNKNOWN,
+    FX_RATE_MISSING,
+    PRICE_MISSING,
+    PURCHASE_DATE_UNKNOWN,
+    holding_quality,
+)
+from chavanni.core.ledger_export import export_ledger_archive, parse_ledger_export
+from chavanni.core.tax.gains import realized_gains, tax_harvesting
+from chavanni.core.tax.pack import build_tax_pack
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
+
+PAN_A = "ABCDE1234F"
+_SEQ = 0
+
+
+def _make_db(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Me', 1, '2026-01-01')",
+            (PAN_A,),
+        )
+    return cfg, conn
+
+
+def _add_account(
+    conn: sqlite3.Connection,
+    *,
+    kind: str = "broker",
+    institution: str = "E*TRADE",
+    external_id: str = "ET-1",
+    pan: str = PAN_A,
+) -> int:
+    return int(
+        conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES (?, ?, ?, ?, '2026-01-01')",
+            (kind, institution, external_id, pan),
+        ).lastrowid
+    )
+
+
+def _add_instrument(
+    conn: sqlite3.Connection,
+    *,
+    kind: str = "equity",
+    name: str = "Acme Corp",
+    ticker: str | None = "ACME",
+    isin: str | None = "US0000000001",
+    currency: str = "USD",
+    exchange: str = "NASDAQ",
+    metadata: dict[str, object] | None = None,
+) -> int:
+    return int(
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (kind, isin, ticker, exchange, name, currency, json.dumps(metadata or {})),
+        ).lastrowid
+    )
+
+
+def _add_event(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    instrument_id: int,
+    event_type: str,
+    trade_date: str,
+    quantity: str,
+    price: str,
+    amount: str,
+    fees: str = "0",
+    currency: str | None = None,
+    source_kind: str = "manual",
+    detail: dict[str, object] | None = None,
+) -> int:
+    global _SEQ
+    _SEQ += 1
+    if currency is None:
+        row = conn.execute(
+            "SELECT currency FROM instruments WHERE id = ?", (instrument_id,)
+        ).fetchone()
+        currency = str(row["currency"] or "INR")
+    return int(
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+                currency, source_kind, dedup_key, occurrence_index, detail, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '2026-01-01')
+            """,
+            (
+                event_type,
+                account_id,
+                instrument_id,
+                trade_date,
+                quantity,
+                price,
+                amount,
+                fees,
+                currency,
+                source_kind,
+                f"fx-test-{_SEQ}",
+                json.dumps(detail or {}),
+            ),
+        ).lastrowid
+    )
+
+
+def _add_price(
+    conn: sqlite3.Connection,
+    *,
+    instrument_id: int,
+    as_of: str,
+    price: str,
+    prev_close: str | None = None,
+    source: str = "yahoo_us",
+    currency: str | None = None,
+) -> None:
+    if currency is None:
+        row = conn.execute(
+            "SELECT currency FROM instruments WHERE id = ?", (instrument_id,)
+        ).fetchone()
+        currency = str(row["currency"] or "INR")
+    conn.execute(
+        "INSERT OR REPLACE INTO prices (instrument_id, as_of, source, price, prev_close, currency) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (instrument_id, as_of, source, price, prev_close, currency),
+    )
+
+
+def _add_fx(conn: sqlite3.Connection, as_of: str, rate: str, *, base: str = "USD") -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate) "
+        "VALUES (?, 'INR', ?, 'manual', ?)",
+        (base, as_of, rate),
+    )
+
+
+def test_sample_trade_book_tax_and_native_gains(tmp_path: Path) -> None:
+    """Issue #329 sample trade: buy $1,500 on 2024-01-15, sell $2,200 on 2026-11-20."""
+    _cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        inst = _add_instrument(conn)
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="10",
+            price="150",
+            amount="1500",
+        )
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="SELL",
+            trade_date="2026-11-20",
+            quantity="10",
+            price="220",
+            amount="2200",
+        )
+
+    as_of = date(2026, 11, 30)
+    book_ledger = load_ledger(conn, as_of=as_of, basis="book")
+    tax_ledger = load_ledger(conn, as_of=as_of, basis="tax")
+    native_ledger = load_ledger(conn, as_of=as_of, basis="native")
+    conn.close()
+
+    book_rep = replay_lots(book_ledger)
+    tax_rep = replay_lots(tax_ledger)
+    native_rep = replay_lots(native_ledger)
+
+    assert len(book_rep.closed_matches) == 1
+    bm = book_rep.closed_matches[0]
+    tm = tax_rep.closed_matches[0]
+    nm = native_rep.closed_matches[0]
+
+    assert bm.sale_amount - bm.cost_amount == Decimal("79415.00")
+    assert tm.sale_amount - tm.cost_amount == Decimal("83422.00")
+    assert nm.sale_amount - nm.cost_amount == Decimal("700")
+
+    # Verify realized_gains on book and tax report those exact gains on the manual-tax row.
+    book_gains = realized_gains(book_ledger, "2026-27", PAN_A)
+    tax_gains = realized_gains(tax_ledger, "2026-27", PAN_A)
+    assert book_gains.incomplete_rows[0].gain == Decimal("79415.00")
+    assert tax_gains.incomplete_rows[0].gain == Decimal("83422.00")
+
+
+def test_rupee_only_cache_shares_single_object_across_all_bases(tmp_path: Path) -> None:
+    """With no foreign holding, book, tax and native return the exact same cached Ledger."""
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn, institution="Zerodha", external_id="Z-1")
+        inst = _add_instrument(
+            conn, name="Infosys Ltd", ticker="INFY", isin="INE009A01021", currency="INR", exchange="NSE"
+        )
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="10",
+            price="1500",
+            amount="15000",
+            currency="INR",
+        )
+    conn.close()
+
+    cache = LedgerCache(cfg.db_path)
+    try:
+        as_of = date(2026, 11, 20)
+        l_book = cache.get(as_of, basis="book")
+        l_tax = cache.get(as_of, basis="tax")
+        l_native = cache.get(as_of, basis="native")
+        assert l_book is l_tax
+        assert l_book is l_native
+        assert l_book.basis == "book"
+        assert l_book.fx_store is None
+        assert l_book.has_foreign_currency is False
+
+        # Adding an FX rate to a rupee-only DB must not invalidate the cached Ledger.
+        other = connect_rw(cfg.db_path)
+        try:
+            set_manual_fx_rate(other, base="USD", as_of=date(2024, 1, 15), rate="83.00")
+        finally:
+            other.close()
+        assert cache.get(as_of, basis="book") is l_book
+    finally:
+        cache.close()
+
+
+def test_totals_refuse_native_ledger_while_holdings_allow_it(tmp_path: Path) -> None:
+    """Totals, returns, overview, income, look-through, tax and Quality refuse basis='native'."""
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        inst = _add_instrument(conn)
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="10",
+            price="150",
+            amount="1500",
+        )
+        _add_price(conn, instrument_id=inst, as_of="2024-02-01", price="175", prev_close="170")
+
+    as_of = date(2024, 2, 1)
+    native = load_ledger(conn, as_of=as_of, basis="native")
+    book = load_ledger(conn, as_of=as_of, basis="book")
+    assert native.basis == "native"
+
+    native_holdings = compute_holdings(native)
+    assert len(native_holdings) == 1
+    assert native_holdings[0].currency == "USD"
+    assert native_holdings[0].cost_basis == Decimal("1500")
+    assert native_holdings[0].market_value == Decimal("1750")
+
+    with pytest.raises(ValueError, match="native"):
+        portfolio_totals(native, native_holdings)
+    with pytest.raises(ValueError, match="native"):
+        day_change_summary(native_holdings)
+    with pytest.raises(ValueError, match="native"):
+        twr_and_series(native, date(2024, 1, 1), as_of)
+    with pytest.raises(ValueError, match="native"):
+        portfolio_cashflows(native)
+    with pytest.raises(ValueError, match="native"):
+        compute_overview(native, conn, cfg, pan=PAN_A, bucket="all", period="1Y", today=as_of)
+    with pytest.raises(ValueError, match="native"):
+        compute_income(native, "2023-24", pan=PAN_A)
+    with pytest.raises(ValueError, match="native"):
+        compute_look_through(native, pan=PAN_A)
+    with pytest.raises(ValueError, match="native"):
+        realized_gains(native, "2023-24", PAN_A)
+    with pytest.raises(ValueError, match="native"):
+        tax_harvesting(native, "2023-24", PAN_A)
+    with pytest.raises(ValueError, match="native"):
+        build_data_health(native, conn, cfg, pan=PAN_A, today=as_of)
+
+    book_gains = realized_gains(book, "2023-24", PAN_A)
+    book_income = compute_income(book, "2023-24", pan=PAN_A)
+    with pytest.raises(ValueError, match="native"):
+        build_tax_pack(ledger=native, gains=book_gains, income=book_income)
+    conn.close()
+
+
+def test_all_three_bases_match_identical_lots_across_actions_transfers_and_missing_rate(
+    tmp_path: Path,
+) -> None:
+    """Book, tax and native match the exact same lots, units and dates even with missing rates."""
+    _cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        broker_a = _add_account(conn, institution="Broker A", external_id="A-1")
+        broker_b = _add_account(conn, institution="Broker B", external_id="B-1")
+        inst = _add_instrument(conn, name="Foreign Co", ticker="FCO", isin="US0000000010")
+        # Two buys on the same day with different prices (tests native content tie-breaking),
+        # plus a non-manual BUY on a pre-archive date (missing FX rate, must NOT look like
+        # a zero-amount statement merger allotment).
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2019-06-15",
+            quantity="5",
+            price="100",
+            amount="500",
+            source_kind="broker_csv",
+        )
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="10",
+            price="120",
+            amount="1200",
+        )
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="10",
+            price="130",
+            amount="1300",
+        )
+        # 2-for-1 split on 2024-03-01 and 1-for-5 bonus on 2024-05-01
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, source, created_at) "
+            "VALUES (?, 'SPLIT', '2024-03-01', '2', '1', 'manual', '2026-01-01')",
+            (inst,),
+        )
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, source, created_at) "
+            "VALUES (?, 'BONUS', '2024-05-01', '1', '5', 'manual', '2026-01-01')",
+            (inst,),
+        )
+        # Partial transfer from Broker A to Broker B
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="TRANSFER_OUT",
+            trade_date="2024-06-10",
+            quantity="15",
+            price="0",
+            amount="0",
+        )
+        _add_event(
+            conn,
+            account_id=broker_b,
+            instrument_id=inst,
+            event_type="TRANSFER_IN",
+            trade_date="2024-06-11",
+            quantity="15",
+            price="0",
+            amount="0",
+        )
+        # Partial sales at both brokers
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="SELL",
+            trade_date="2024-08-01",
+            quantity="7",
+            price="80",
+            amount="560",
+        )
+        _add_event(
+            conn,
+            account_id=broker_b,
+            instrument_id=inst,
+            event_type="SELL",
+            trade_date="2024-09-01",
+            quantity="12",
+            price="85",
+            amount="1020",
+        )
+
+    as_of = date(2024, 10, 1)
+    reps = {
+        b: replay_lots(load_ledger(conn, as_of=as_of, basis=b))
+        for b in ("book", "tax", "native")
+    }
+    conn.close()
+
+    def _lot_sig(rep):
+        return [
+            (
+                lot.lot_id,
+                lot.account_id,
+                lot.instrument_id,
+                lot.acq_date,
+                lot.event_type,
+                lot.original_units,
+                lot.remaining_units,
+                lot.split_date,
+            )
+            for lot in rep.open_lots
+        ]
+
+    def _match_sig(rep):
+        return [
+            (
+                m.sell_event_id,
+                m.lot_id,
+                m.account_id,
+                m.acq_date,
+                m.sell_date,
+                m.units,
+                m.split_date,
+            )
+            for m in rep.closed_matches
+        ]
+
+    assert _lot_sig(reps["book"]) == _lot_sig(reps["tax"]) == _lot_sig(reps["native"])
+    assert _match_sig(reps["book"]) == _match_sig(reps["tax"]) == _match_sig(reps["native"])
+    # Ensure the 2019-06-15 pre-archive BUY was NOT misread as a zero-amount credit and is in lots.
+    assert any(m.acq_date == date(2019, 6, 15) for m in reps["book"].closed_matches)
+
+
+def test_valuation_uses_valuation_date_fx_after_splits_and_preserves_both_dates(
+    tmp_path: Path,
+) -> None:
+    """On a US holiday, a changed FX rate changes the rupee value; splits apply before FX."""
+    _cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        inst = _add_instrument(conn)
+        _add_fx(conn, "2024-01-12", "80.00")
+        _add_fx(conn, "2024-01-15", "82.00")
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-12",
+            quantity="10",
+            price="100",
+            amount="1000",
+        )
+        # Friday close $100; Monday 2024-01-15 is a US holiday (no Monday price)
+        _add_price(conn, instrument_id=inst, as_of="2024-01-12", price="100", prev_close="99")
+
+    fri_ledger = load_ledger(conn, as_of=date(2024, 1, 12), basis="book")
+    mon_ledger = load_ledger(conn, as_of=date(2024, 1, 15), basis="book")
+
+    fri_h = compute_holdings(fri_ledger)[0]
+    mon_h = compute_holdings(mon_ledger)[0]
+
+    assert fri_h.latest_price == Decimal("8000.00")
+    assert fri_h.market_value == Decimal("80000.00")
+    assert fri_h.price_date == date(2024, 1, 12)
+    assert fri_h.fx_rate_date == date(2024, 1, 12)
+    assert fri_h.day_change is None
+
+    # Monday: same Friday $100 price, converted at Monday's 82.00 rate -> ₹8,200/share.
+    assert mon_h.latest_price == Decimal("8200.00")
+    assert mon_h.market_value == Decimal("82000.00")
+    assert mon_h.price_date == date(2024, 1, 12)
+    assert mon_h.fx_rate_date == date(2024, 1, 15)
+
+    # Now add a 2-for-1 split on Saturday 2024-01-13: $100 adjusts to $50 BEFORE multiplying by 82.
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, source, created_at) "
+            "VALUES (?, 'SPLIT', '2024-01-13', '2', '1', 'manual', '2026-01-01')",
+            (inst,),
+        )
+    mon_split = load_ledger(conn, as_of=date(2024, 1, 15), basis="book")
+    mon_split_h = compute_holdings(mon_split)[0]
+    assert mon_split_h.units == Decimal("20")
+    assert mon_split_h.latest_price == Decimal("4100.00")
+    assert mon_split_h.market_value == Decimal("82000.00")
+    assert mon_split_h.price_date == date(2024, 1, 12)
+    assert mon_split_h.fx_rate_date == date(2024, 1, 15)
+    conn.close()
+
+
+def test_foreign_shares_never_pool_across_brokers_and_transfers_carry_cost_and_date(
+    tmp_path: Path,
+) -> None:
+    """Selling 10 with 6 at broker A leaves 4 unmatched; broker B is untouched. Transfers carry cost."""
+    _cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        broker_a = _add_account(conn, institution="E*TRADE", external_id="ET-A")
+        broker_b = _add_account(conn, institution="Schwab", external_id="SCH-B")
+        inst = _add_instrument(conn)
+        _add_fx(conn, "2024-01-15", "82.00")
+        _add_fx(conn, "2024-02-15", "83.00")
+        _add_fx(conn, "2024-03-15", "84.00")
+        # 6 shares at Broker A, 10 shares at Broker B
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="6",
+            price="100",
+            amount="600",
+        )
+        _add_event(
+            conn,
+            account_id=broker_b,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-02-15",
+            quantity="10",
+            price="110",
+            amount="1100",
+        )
+        # Sell 10 at Broker A -> must close only Broker A's 6 and leave 4 unmatched!
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="SELL",
+            trade_date="2024-03-15",
+            quantity="10",
+            price="120",
+            amount="1200",
+        )
+
+    ledger = load_ledger(conn, as_of=date(2024, 3, 20), basis="book")
+    rep = replay_lots(ledger)
+    assert len(rep.closed_matches) == 1
+    assert rep.closed_matches[0].units == Decimal("6")
+    assert rep.closed_matches[0].lot_account_id == broker_a
+    assert len(rep.unmatched_disposals) == 1
+    assert rep.unmatched_disposals[0].account_id == broker_a
+    assert rep.unmatched_disposals[0].units == Decimal("4")
+    # Broker B's 10 shares remain intact
+    b_lots = [lot for lot in rep.open_lots if lot.account_id == broker_b]
+    assert len(b_lots) == 1
+    assert b_lots[0].remaining_units == Decimal("10")
+    assert b_lots[0].remaining_cost == Decimal("91300.00")  # 1100 * 83
+
+    # Partial transfer of 4 out of 10 shares from Broker B to Broker A (even on an FX gap day!)
+    # must carry original purchase date 2024-02-15 and exact pro-rata rupee cost (4/10 * 91300).
+    with write_tx(conn):
+        _add_event(
+            conn,
+            account_id=broker_b,
+            instrument_id=inst,
+            event_type="TRANSFER_OUT",
+            trade_date="2024-04-10",
+            quantity="4",
+            price="0",
+            amount="0",
+        )
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="TRANSFER_IN",
+            trade_date="2024-04-11",
+            quantity="4",
+            price="0",
+            amount="0",
+        )
+    ledger2 = load_ledger(conn, as_of=date(2024, 4, 20), basis="book")
+    rep2 = replay_lots(ledger2)
+    a_open = [lot for lot in rep2.open_lots if lot.account_id == broker_a]
+    b_open = [lot for lot in rep2.open_lots if lot.account_id == broker_b]
+    assert len(a_open) == 1 and len(b_open) == 1
+    assert a_open[0].acq_date == date(2024, 2, 15)
+    assert a_open[0].remaining_units == Decimal("4")
+    assert a_open[0].remaining_cost == Decimal("36520.00")
+    assert b_open[0].remaining_units == Decimal("6")
+    assert b_open[0].remaining_cost == Decimal("54780.00")
+    assert a_open[0].remaining_cost + b_open[0].remaining_cost == Decimal("91300.00")
+    conn.close()
+
+
+def test_missing_fx_on_purchase_sale_valuation_and_dividend(tmp_path: Path) -> None:
+    """Missing FX rate marks figures unknown (`—`), names FX_RATE_MISSING in Quality, never ₹0."""
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        # 1) Purchase with missing FX (2019-06-15, pre-archive) + valid valuation on 2024-02-01
+        inst_buy = _add_instrument(conn, name="Missing Buy FX", ticker="MBFX", isin="US0000000101")
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst_buy,
+            event_type="BUY",
+            trade_date="2019-06-15",
+            quantity="10",
+            price="50",
+            amount="500",
+        )
+        _add_price(conn, instrument_id=inst_buy, as_of="2024-02-01", price="80")
+
+        # 2) Valid purchase + sale on SBI gap day 2020-05-31 (no FX rate)
+        inst_sell = _add_instrument(conn, name="Missing Sale FX", ticker="MSFX", isin="US0000000102")
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst_sell,
+            event_type="BUY",
+            trade_date="2020-02-10",
+            quantity="5",
+            price="100",
+            amount="500",
+        )
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst_sell,
+            event_type="SELL",
+            trade_date="2020-05-31",
+            quantity="5",
+            price="120",
+            amount="600",
+        )
+        # Also a TRANSFER_OUT with a native amount on gap day 2020-05-31: must stay out of gains!
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst_buy,
+            event_type="TRANSFER_OUT",
+            trade_date="2020-05-31",
+            quantity="2",
+            price="60",
+            amount="120",
+        )
+        # Foreign dividend on 2020-05-31 (missing FX)
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst_buy,
+            event_type="DIVIDEND",
+            trade_date="2020-05-31",
+            quantity="1",
+            price="10",
+            amount="10",
+        )
+
+        # 3) Opening balance with native USD cost but unknown purchase date -> PURCHASE_DATE_UNKNOWN
+        inst_nodate = _add_instrument(conn, name="No Date FX", ticker="NDFX", isin="US0000000103")
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst_nodate,
+            event_type="OPENING_LOT",
+            trade_date="2024-01-15",
+            quantity="4",
+            price="100",
+            amount="400",
+            detail={"cost_known": True, "acquired_known": False},
+        )
+        _add_price(conn, instrument_id=inst_nodate, as_of="2024-02-01", price="110")
+
+    # Check as of 2024-02-01
+    ledger = load_ledger(conn, as_of=date(2024, 2, 1), basis="book")
+    rep = replay_lots(ledger)
+    holdings = {h.instrument_id: h for h in compute_holdings(ledger, rep)}
+
+    # Missing purchase rate: units kept (10 - 2 = 8), cost_basis None, market_value known!
+    h_buy = holdings[inst_buy]
+    assert h_buy.units == Decimal("8")
+    assert h_buy.cost_known is False
+    assert h_buy.cost_basis is None
+    assert h_buy.unrealized_gain is None
+    assert h_buy.market_value is not None and h_buy.market_value > Decimal("0")
+    hq_buy = holding_quality(ledger, h_buy, replay=rep, pan=PAN_A)
+    buy_codes = {r.code for r in hq_buy.reasons}
+    assert FX_RATE_MISSING in buy_codes
+    assert COST_UNKNOWN not in buy_codes
+    fx_reason = next(r for r in hq_buy.reasons if r.code == FX_RATE_MISSING)
+    assert fx_reason.link_path == "/settings?tab=system&fx_date=2019-06-15"
+
+    # Opening balance without purchase date -> PURCHASE_DATE_UNKNOWN, NOT FX_RATE_MISSING
+    h_nodate = holdings[inst_nodate]
+    assert h_nodate.cost_basis is None
+    hq_nodate = holding_quality(ledger, h_nodate, replay=rep, pan=PAN_A)
+    nodate_codes = {r.code for r in hq_nodate.reasons}
+    assert PURCHASE_DATE_UNKNOWN in nodate_codes
+    assert FX_RATE_MISSING not in nodate_codes
+
+    # Missing sale rate in FY 2020-21: SELL is in incomplete_rows with FX_RATE_MISSING,
+    # while TRANSFER_OUT on 2020-05-31 is NOT in gains!
+    gains = realized_gains(ledger, "2020-21", PAN_A, replay=rep)
+    assert len(gains.incomplete_rows) == 1
+    inc_row = gains.incomplete_rows[0]
+    assert inc_row.instrument_id == inst_sell
+    assert inc_row.sale_consideration is None
+    assert inc_row.gain is None
+    assert FX_RATE_MISSING in inc_row.reasons
+    assert inc_row.status == "needs_fx_rate"
+    assert inc_row.fx_missing_date == date(2020, 5, 31)
+
+    # Missing dividend rate in FY 2020-21: not silently dropped; income quality is unknown.
+    inc = compute_income(ledger, "2020-21", pan=PAN_A, replay=rep)
+    assert inc.quality.state == "unknown"
+    assert any(r.code == FX_RATE_MISSING for r in inc.quality.reasons)
+
+    # Missing valuation rate on gap day 2020-05-31 for inst_sell (if held on 2020-05-31):
+    # create a held foreign share priced on 2020-05-29 and valued on 2020-05-31.
+    with write_tx(conn):
+        inst_val = _add_instrument(conn, name="Missing Val FX", ticker="MVFX", isin="US0000000104")
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst_val,
+            event_type="BUY",
+            trade_date="2020-02-10",
+            quantity="10",
+            price="100",
+            amount="1000",
+        )
+        _add_price(conn, instrument_id=inst_val, as_of="2020-05-29", price="110")
+        # Later price with rate exists on 2020-06-15 — TWR must NOT fall back to price_after or cost!
+        _add_price(conn, instrument_id=inst_val, as_of="2020-06-15", price="120")
+
+    val_ledger = load_ledger(conn, as_of=date(2020, 5, 31), basis="book", instrument_ids=[inst_val])
+    val_rep = replay_lots(val_ledger)
+    val_h = compute_holdings(val_ledger, val_rep)[0]
+    assert val_h.latest_price is None
+    assert val_h.market_value is None
+    assert val_h.cost_basis is not None
+    assert val_h.fx_missing_date == date(2020, 5, 31)
+    val_hq = holding_quality(val_ledger, val_h, replay=val_rep, pan=PAN_A)
+    assert {r.code for r in val_hq.reasons} == {FX_RATE_MISSING}
+    assert PRICE_MISSING not in {r.code for r in val_hq.reasons}
+    assert val_hq.reasons[0].link_path == "/settings?tab=system&fx_date=2020-05-31"
+
+    val_totals = portfolio_totals(val_ledger, [val_h], pan=PAN_A, replay=val_rep)
+    assert val_totals.net_worth is None
+    assert val_totals.xirr.rate_pct is None
+    assert returns_left_out(val_ledger, val_rep, pan=PAN_A).reasons[inst_val] == (FX_RATE_MISSING,)
+
+    val_twr = twr_and_series(val_ledger, date(2020, 2, 10), date(2020, 5, 31), pan=PAN_A, replay=val_rep)
+    assert val_twr.twr_pct is None
+    # Chart must NOT plot cost as value on 2020-05-31!
+    assert all(pt.as_of != date(2020, 5, 31) for pt in val_twr.points)
+
+    val_lt = compute_look_through(val_ledger, pan=PAN_A, replay=val_rep)
+    assert any(u.reason_code == FX_RATE_MISSING for u in val_lt.uncovered_holdings)
+    assert not any(u.reason_code == PRICE_MISSING for u in val_lt.uncovered_holdings)
+
+    dh = build_data_health(val_ledger, conn, cfg, pan=PAN_A, today=date(2020, 5, 31), replay=val_rep)
+    fx_items = [it for it in dh["items"] if it["code"] == FX_RATE_MISSING]
+    assert len(fx_items) == 1
+    assert fx_items[0]["link_path"].startswith("/settings?")
+    assert "tab=system" in fx_items[0]["link_path"]
+    assert "fx_date=2020-05-31" in fx_items[0]["link_path"]
+
+    # Monthly cashflow overview on 2020-06-15 sees the missing 2020-05-31 sale/dividend as unclear
+    ov_ledger = load_ledger(conn, as_of=date(2020, 6, 15), basis="book", instrument_ids=[inst_sell])
+    ov = compute_overview(
+        ov_ledger, conn, cfg, pan=PAN_A, bucket="all", period="1Y", today=date(2020, 6, 15)
+    )
+    may_cf = next(m for m in ov.monthly_cashflows if m.month_key == "2020-05")
+    assert may_cf.unclear is True
+    assert may_cf.note is not None and "exchange rate" in may_cf.note.lower()
+    conn.close()
+
+
+def test_twr_survives_august_2021_fx_archive_gap(tmp_path: Path) -> None:
+    """TWR skips non-flow monthly sample dates with missing FX instead of going blank."""
+    _cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        inst = _add_instrument(conn)
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2020-02-10",
+            quantity="10",
+            price="100",
+            amount="1000",
+        )
+        _add_price(conn, instrument_id=inst, as_of="2020-02-10", price="100")
+        _add_price(conn, instrument_id=inst, as_of="2021-07-30", price="125")
+        _add_price(conn, instrument_id=inst, as_of="2021-09-30", price="140")
+
+    # Span both the 2020-05-31 month-end gap AND the Aug 3–17 2021 gap.
+    ledger = load_ledger(conn, as_of=date(2021, 9, 30), basis="book")
+    res = twr_and_series(ledger, date(2020, 2, 10), date(2021, 9, 30), pan=PAN_A)
+    assert res.twr_pct is not None
+    assert res.twr_pct > Decimal("0")
+    assert all(pt.as_of != date(2020, 5, 31) for pt in res.points)
+    conn.close()
+
+
+def test_cache_refreshes_immediately_when_fx_rate_changes(tmp_path: Path) -> None:
+    """A newly added, edited, or deleted manual FX rate takes effect without a restart."""
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        inst = _add_instrument(conn)
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2019-06-15",
+            quantity="10",
+            price="100",
+            amount="1000",
+        )
+    conn.close()
+
+    cache = LedgerCache(cfg.db_path)
+    try:
+        as_of = date(2024, 2, 1)
+        l1 = cache.get(as_of, basis="book")
+        assert compute_holdings(l1)[0].cost_basis is None
+
+        writer = connect_rw(cfg.db_path)
+        try:
+            set_manual_fx_rate(writer, base="USD", as_of=date(2019, 6, 15), rate="70.00")
+            l2 = cache.get(as_of, basis="book")
+            assert l2 is not l1
+            assert compute_holdings(l2)[0].cost_basis == Decimal("70000.00")
+
+            set_manual_fx_rate(writer, base="USD", as_of=date(2019, 6, 15), rate="71.50")
+            l3 = cache.get(as_of, basis="book")
+            assert compute_holdings(l3)[0].cost_basis == Decimal("71500.00")
+
+            delete_manual_fx_rate(writer, base="USD", as_of=date(2019, 6, 15))
+            l4 = cache.get(as_of, basis="book")
+            assert compute_holdings(l4)[0].cost_basis is None
+        finally:
+            writer.close()
+    finally:
+        cache.close()
+
+
+def test_detail_money_custom_snapshot_once_and_edit_foreign_row_noop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Detail money converts with event; custom snapshot converts once; editing a foreign row stays native."""
+    from datetime import UTC, datetime
+
+    import chavanni.core.clock as clock_mod
+
+    monkeypatch.setattr(clock_mod, "now_utc", lambda: datetime(2024, 1, 16, 6, 0, tzinfo=UTC))
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        inst = _add_instrument(conn)
+        _add_fx(conn, "2024-01-15", "80.00")
+        _add_fx(conn, "2024-01-16", "81.00")
+        ev_id = _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="10",
+            price="150",
+            amount="1500",
+            fees="5",
+            detail={"stt": "1.5", "foreign_tax_withheld": "2.25"},
+        )
+        _add_price(conn, instrument_id=inst, as_of="2024-01-15", price="150")
+
+        # Custom foreign asset with a statement snapshot reported_value ($500 for 10 units = $50/unit)
+        custom = _add_instrument(
+            conn, kind="custom", name="Foreign Bond", ticker="FBOND", isin="US0000000201", currency="USD"
+        )
+        imp_id = int(
+            conn.execute(
+                "INSERT INTO import_files (sha256, filename, parser_version, source_kind, status, imported_at) "
+                "VALUES ('snap-fx-1', 'stmt.csv', 'v1', 'custom_csv', 'committed', '2024-01-15T00:00:00Z')"
+            ).lastrowid
+        )
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=custom,
+            event_type="OPENING_LOT",
+            trade_date="2024-01-15",
+            quantity="10",
+            price="0",
+            amount="0",
+            source_kind="cas_cdsl",
+            detail={"opening_balance_only": True, "cost_known": False, "acquired_known": False},
+        )
+        conn.execute(
+            "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, reported_value, source_kind) "
+            "VALUES (?, ?, ?, '2024-01-15', '10', '500', 'cas_cdsl')",
+            (imp_id, acc, custom),
+        )
+
+    ledger = load_ledger(conn, as_of=date(2024, 1, 15), basis="book")
+    ev = next(e for e in ledger.events if e.id == ev_id)
+    assert ev.amount == Decimal("120000.00")
+    assert ev.fees == Decimal("400.00")
+    assert ev.detail["stt"] == "120.000"
+    assert ev.detail["foreign_tax_withheld"] == "180.0000"
+
+    # Custom snapshot price must be converted ONCE ($50 * 80 = ₹4,000, NOT ₹320,000!)
+    pt = latest_price(ledger, custom, date(2024, 1, 15), max_step_back_days=None, pan=PAN_A, account_id=acc)
+    assert pt is not None
+    assert pt.price == Decimal("4000.00")
+    rec_rows = compute_reconcile(ledger, pan=PAN_A)
+    custom_rec = next(r for r in rec_rows if r.instrument_id == custom)
+    assert custom_rec.reported_value == Decimal("40000.00")
+
+    # Web API: GET /api/events returns native USD values; PATCH with same values is a no-op!
+    sess = create_session(conn, scope="full")
+    conn.close()
+    with TestClient(create_app(cfg), base_url="https://localhost") as client:
+        client.cookies.set(session_cookie_name(cfg), sess.session_id)
+        evs_resp = client.get("/api/events")
+        assert evs_resp.status_code == 200
+        row_dto = next(e for e in evs_resp.json() if e["id"] == ev_id)
+        assert row_dto["currency"] == "USD"
+        assert row_dto["amount"] == "1500.00"
+        assert row_dto["price"] == "150.00"
+        assert row_dto["fees"] == "5.00"
+
+        patch_resp = client.patch(
+            f"/api/events/{ev_id}",
+            headers={"Origin": "https://localhost"},
+            json={
+                "trade_date": row_dto["trade_date"],
+                "quantity": row_dto["quantity"],
+                "price": row_dto["price"],
+                "amount": row_dto["amount"],
+                "fees": row_dto["fees"],
+            },
+        )
+        assert patch_resp.status_code == 200
+        assert patch_resp.json()["amount"] == "1500.00"
+        assert patch_resp.json()["currency"] == "USD"
+
+        # Holding detail price history converts each point at its own date (150 * 80 = 12000.00),
+        # while the holding's current valuation on 2024-01-16 uses 2024-01-16's FX rate (81.00).
+        det = client.get(f"/api/holdings/{inst}")
+        assert det.status_code == 200
+        assert det.json()["price_history"][0]["price"] == "12000.00"
+        assert det.json()["holding"]["price_date"] == "2024-01-15"
+        assert det.json()["holding"]["fx_rate_date"] == "2024-01-16"
+        assert det.json()["holding"]["latest_price"] == "12150.00"
+
+
+def test_currency_consistency_trigger_writes_links_archive_and_legacy_delete(
+    tmp_path: Path,
+) -> None:
+    """Trade and instrument currencies must match across SQL, manual entry, links and archives."""
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        usd_inst = _add_instrument(conn, name="US Share", ticker="USS", isin="US0000000301", currency="USD")
+        inr_inst = _add_instrument(conn, name="IN Share", ticker="INS", isin="INE009A01021", currency="INR")
+        epf_inst = _add_instrument(conn, kind="epf", name="EPF", ticker=None, isin=None, currency="INR")
+
+    # 1. SQL trigger rejects mismatched event currency
+    with pytest.raises(sqlite3.IntegrityError, match="currency"):
+        with write_tx(conn):
+            _add_event(
+                conn,
+                account_id=acc,
+                instrument_id=usd_inst,
+                event_type="BUY",
+                trade_date="2024-01-15",
+                quantity="1",
+                price="100",
+                amount="100",
+                currency="INR",
+            )
+
+    # 2. SQL trigger rejects changing instrument currency when an event already exists
+    with write_tx(conn):
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=usd_inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="1",
+            price="100",
+            amount="100",
+            currency="USD",
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="currency"):
+        with write_tx(conn):
+            conn.execute("UPDATE instruments SET currency = 'INR' WHERE id = ?", (usd_inst,))
+
+    # 3. Manual entry defaults to INR and refuses mismatch, Indian-only kinds and Indian-only detail
+    with pytest.raises(ValueError, match="currency"):
+        with write_tx(conn):
+            insert_manual_event(
+                conn,
+                account_id=acc,
+                instrument_id=usd_inst,
+                event_type="BUY",
+                trade_date=date(2024, 1, 15),
+                quantity=Decimal("1"),
+                price=Decimal("100"),
+                amount=Decimal("100"),
+                fees=Decimal("0"),
+                now="2026-01-01T00:00:00Z",
+            )
+    with pytest.raises(ValueError, match="employee_amount"):
+        with write_tx(conn):
+            insert_manual_event(
+                conn,
+                account_id=acc,
+                instrument_id=usd_inst,
+                event_type="BUY",
+                trade_date=date(2024, 1, 15),
+                quantity=Decimal("1"),
+                price=Decimal("100"),
+                amount=Decimal("100"),
+                fees=Decimal("0"),
+                currency="USD",
+                detail={"employee_amount": "50"},
+                now="2026-01-01T00:00:00Z",
+            )
+    with pytest.raises(ValueError, match="INR"):
+        set_indian_listed(conn, usd_inst, True)
+
+    # 4. ISIN link refuses linking instruments with different currencies
+    with pytest.raises(CorporateActionError, match="different currencies"):
+        draft = parse_draft(
+            instrument_id=inr_inst,
+            action_kind="ISIN_CHANGE",
+            ex_date="2024-06-01",
+            new_isin="US0000000301",
+        )
+        create_action(conn, draft)
+
+    # 5. Archive restore rejects mismatched event/instrument currency
+    archive_bytes = export_ledger_archive(conn)
+    import io
+    import zipfile
+
+    tampered = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as zin, zipfile.ZipFile(
+        tampered, "w", zipfile.ZIP_DEFLATED
+    ) as zout:
+        for info in zin.infolist():
+            raw = zin.read(info.filename)
+            if info.filename == "ledger_events.csv":
+                raw = raw.replace(b",USD,", b",INR,")
+            zout.writestr(info, raw)
+    with pytest.raises(IngestionError, match="currency"):
+        parse_ledger_export(tampered.getvalue())
+
+    # 6. A legacy mismatched row (bypassed trigger) can still be read without crashing AND deleted!
+    with write_tx(conn):
+        conn.execute("DROP TRIGGER trg_ledger_events_currency_match")
+        legacy_id = _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=usd_inst,
+            event_type="BUY",
+            trade_date="2024-02-01",
+            quantity="2",
+            price="5000",
+            amount="10000",
+            currency="INR",
+        )
+        # Re-create trigger so deletion runs with the trigger active
+        trigger_sql = (
+            Path(__file__).resolve().parents[2]
+            / "src/chavanni/core/db/migrations/012_currency_consistency.sql"
+        ).read_text(encoding="utf-8").split("CREATE TRIGGER trg_instruments_currency_match")[0]
+        conn.execute(trigger_sql)
+    # load_ledger does not crash and keeps the INR row in rupees without double-converting
+    legacy_ledger = load_ledger(conn, as_of=date(2024, 2, 10), basis="book")
+    legacy_ev = next(e for e in legacy_ledger.events if e.id == legacy_id)
+    assert legacy_ev.amount == Decimal("10000")
+    # Deleting/reversing the legacy mismatched row succeeds even with the trigger active
+    delete_events(conn, [legacy_id])
+    after_del = load_ledger(conn, as_of=date(2024, 2, 10), basis="book")
+    assert all(e.id != legacy_id for e in after_del.events)
+    # Silence unused variable lint for epf_inst while checking INR-only refusal
+    with pytest.raises(ValueError, match="INR"):
+        with write_tx(conn):
+            conn.execute("UPDATE instruments SET currency = 'USD' WHERE id = ?", (epf_inst,))
+            insert_manual_event(
+                conn,
+                account_id=acc,
+                instrument_id=epf_inst,
+                event_type="CONTRIBUTION",
+                trade_date=date(2024, 1, 15),
+                quantity=Decimal("1"),
+                price=Decimal("100"),
+                amount=Decimal("100"),
+                fees=Decimal("0"),
+                currency="USD",
+                now="2026-01-01T00:00:00Z",
+            )
+    conn.close()

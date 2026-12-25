@@ -475,7 +475,7 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
     # ticker fits a share still held (net units > 0). No price is stored for a share nobody holds.
     held_rows = conn.execute(
         """
-        SELECT i.id, i.isin, i.amfi_code, i.ticker, i.name, i.kind, i.metadata,
+        SELECT i.id, i.isin, i.amfi_code, i.ticker, i.name, i.kind, i.currency, i.metadata,
                COALESCE(SUM(
                    CASE
                        WHEN le.event_type IN ('BUY', 'TRANSFER_IN', 'SWITCH_IN_MERGER',
@@ -518,6 +518,7 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                 hr["isin"],
                 metadata=hr_meta if isinstance(hr_meta, dict) else {},
                 amfi_code=hr["amfi_code"],
+                currency=hr["currency"],
             )
             == LISTING_STATUS_NOT_INDIAN
         ):

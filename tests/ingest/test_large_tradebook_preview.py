@@ -71,8 +71,9 @@ def test_new_rows_do_not_each_cost_queries_or_replays(tmp_path: Path):
     large, large_queries, large_replays = _preview(conn, _tradebook(1500))
     assert [len(p.diff_events) for p in (small, large)] == [300, 1500]
     assert {d.status for d in large.diff_events} == {"new"}
-    # The trial import checks and writes each row once; nothing else asks the database per row.
-    assert large_queries - small_queries <= 2 * 1200 + 120
+    # The trial import checks and writes each row once (plus the currency-consistency BEFORE
+    # INSERT trigger fires one trace callback per insert); nothing else asks the database per row.
+    assert large_queries - small_queries <= 3 * 1200 + 120
     # One replay serves every note of the preview.
     assert small_replays <= 2
     assert large_replays == small_replays

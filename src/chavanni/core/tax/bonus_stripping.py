@@ -155,11 +155,13 @@ def is_statement_bonus_credit_event(ev) -> bool:
     A CDSL bonus row changed to BUY at zero and a CAS BONUS row (also stored as BUY) are the same
     thing: the narration/marker makes it a bonus credit, never a zero-cost purchase nobody priced.
     """
+    raw_amount = getattr(ev, "raw_amount", ev.amount)
+    raw_fees = getattr(ev, "raw_fees", ev.fees)
     return (
         ev.event_type in BONUS_EVENT_TYPES
         and abs(ev.quantity) > ZERO
-        and ev.amount == ZERO
-        and ev.fees == ZERO
+        and raw_amount == ZERO
+        and raw_fees == ZERO
         and is_bonus_credit(ev.detail)
     )
 
@@ -940,7 +942,11 @@ def apply_bonus_stripping_day(
     )
     if not day_match_indices and not has_same_day_unlinked:
         return []
-    if inst is None or not bonus_stripping_applies(inst.effective_kind, day):
+    if (
+        inst is None
+        or (inst.currency or "INR").strip().upper() != "INR"
+        or not bonus_stripping_applies(inst.effective_kind, day)
+    ):
         return []
     bonus_actions = sorted(
         [

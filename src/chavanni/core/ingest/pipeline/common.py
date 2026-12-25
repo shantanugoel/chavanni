@@ -218,6 +218,13 @@ def _find_existing_instrument(
     *,
     pinned_id: int | None = None,
 ) -> sqlite3.Row | None:
+    def _same_ccy(row: sqlite3.Row | None) -> sqlite3.Row | None:
+        if row is None:
+            return None
+        row_ccy = str(row["currency"] or "INR").strip().upper() or "INR"
+        inst_ccy = str(inst.currency or "INR").strip().upper() or "INR"
+        return row if row_ccy == inst_ccy else None
+
     if pinned_id is not None:
         row = conn.execute(
             "SELECT * FROM instruments WHERE id = ?",
@@ -304,7 +311,7 @@ def _find_existing_instrument(
                         "AND kind = ? AND coalesce(trim(isin), '') = '' ORDER BY id LIMIT 1",
                         (inst.ticker.strip().upper(), inst.kind),
                     ).fetchone()
-                    if row is not None:
+                    if row is not None and _same_ccy(row) is not None:
                         try:
                             meta = json.loads(row["metadata"] or "{}")
                         except (TypeError, ValueError):
@@ -316,8 +323,13 @@ def _find_existing_instrument(
             # attach to an Indian-ISIN catalogue row (#327).
             row = conn.execute(
                 "SELECT * FROM instruments WHERE upper(trim(coalesce(ticker, ''))) = ? "
-                "AND kind = ? AND coalesce(trim(isin), '') = '' ORDER BY id LIMIT 1",
-                (inst.ticker.strip().upper(), inst.kind),
+                "AND kind = ? AND coalesce(trim(isin), '') = '' "
+                "AND upper(trim(coalesce(currency, 'INR'))) = ? ORDER BY id LIMIT 1",
+                (
+                    inst.ticker.strip().upper(),
+                    inst.kind,
+                    str(inst.currency or "INR").strip().upper() or "INR",
+                ),
             ).fetchone()
             if row:
                 return row
@@ -326,8 +338,14 @@ def _find_existing_instrument(
         # ISIN isn't the file's: its units would be read as units of after the split.
         row = conn.execute(
             "SELECT * FROM instruments WHERE ticker = ? AND kind = ? "
-            "AND (? = 0 OR coalesce(trim(isin), '') = '') ORDER BY id LIMIT 1",
-            (inst.ticker, inst.kind, 1 if inst.isin else 0),
+            "AND (? = 0 OR coalesce(trim(isin), '') = '') "
+            "AND upper(trim(coalesce(currency, 'INR'))) = ? ORDER BY id LIMIT 1",
+            (
+                inst.ticker,
+                inst.kind,
+                1 if inst.isin else 0,
+                str(inst.currency or "INR").strip().upper() or "INR",
+            ),
         ).fetchone()
         if row:
             return row
@@ -336,8 +354,13 @@ def _find_existing_instrument(
         # kind and name so two CSV files for one EPF account land in one instrument/account.
         row = conn.execute(
             "SELECT * FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
-            "AND isin IS NULL AND amfi_code IS NULL AND ticker IS NULL",
-            (inst.kind, inst.name.strip()),
+            "AND isin IS NULL AND amfi_code IS NULL AND ticker IS NULL "
+            "AND upper(trim(coalesce(currency, 'INR'))) = ?",
+            (
+                inst.kind,
+                inst.name.strip(),
+                str(inst.currency or "INR").strip().upper() or "INR",
+            ),
         ).fetchone()
         if row:
             return row

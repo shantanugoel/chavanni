@@ -2330,6 +2330,9 @@ def build_tax_pack(
     generated_at: datetime | None = None,
 ) -> TaxPackResult:
     """Lay out one PAN and FY's reports as a zip; one call uses only the passed state."""
+    from chavanni.core.ledger.models import require_rupee_ledger
+
+    require_rupee_ledger(ledger, "build_tax_pack")
     pan = gains.pan
     fy = gains.fy
     pan_info = ledger.pans.get(pan)

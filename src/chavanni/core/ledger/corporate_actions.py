@@ -1309,6 +1309,12 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
             "SELECT * FROM instruments WHERE id = ?", (target_id,)
         ).fetchone()
     if target is not None and int(target_id) != int(source_id):
+        src_ccy = str(source["currency"] or "INR").strip().upper() or "INR"
+        tgt_ccy = str(target["currency"] or "INR").strip().upper() or "INR"
+        if src_ccy != tgt_ccy:
+            raise CorporateActionError(
+                f"Cannot link instruments with different currencies ({src_ccy} and {tgt_ccy})."
+            )
         source_name = str(source["name"]).strip()
         target_name = str(target["name"]).strip()
         better_name = _better_company_name(target_name, source_name)

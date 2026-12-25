@@ -237,13 +237,13 @@ def sync_historical_equity_prices(
     for r in conn.execute(
         """
         SELECT i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name,
-               i.category, i.sub_category, i.metadata, MIN(le.trade_date) AS first_trade
+               i.category, i.sub_category, i.currency, i.metadata, MIN(le.trade_date) AS first_trade
         FROM instruments i
         JOIN ledger_events le ON le.instrument_id = i.id
         WHERE i.kind IN ('equity', 'etf', 'sgb')
           AND i.ticker IS NOT NULL AND trim(i.ticker) != ''
         GROUP BY i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name,
-                 i.category, i.sub_category, i.metadata
+                 i.category, i.sub_category, i.currency, i.metadata
         """
     ):
         iid = int(r["id"])
@@ -270,6 +270,7 @@ def sync_historical_equity_prices(
                     metadata=meta if isinstance(meta, dict) else {},
                     effective_kind=eff_kind,
                     amfi_code=r["amfi_code"],
+                    currency=r["currency"],
                 )
                 != LISTING_STATUS_INDIAN
             ):
