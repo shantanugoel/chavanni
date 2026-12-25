@@ -9,6 +9,10 @@ type HoldingImpactDto = components["schemas"]["ReviewAccountImpactDto"];
 const num = (value: string | null | undefined) =>
   value === null || value === undefined ? null : Number(value);
 
+/** The difference in whole paise, so no decimal is lost on the way. */
+const rupeeDiff = (before: number, after: number) =>
+  (Math.round(after * 100) - Math.round(before * 100)) / 100;
+
 /** Paise only when two different amounts would otherwise read as the same rupee figure. */
 function moneyDecimals(before: number | null, after: number | null): number {
   if (before === null || after === null || before === after) return 0;
@@ -36,7 +40,7 @@ export const BeforeAfter: React.FC<{
   const decimals = moneyDecimals(b, a);
   const show = (value: string | null | undefined) =>
     money ? <Money value={value} privacy={privacy} decimals={decimals} /> : groupDigits(value ?? "—");
-  const diff = delta != null ? Number(delta) : b !== null && a !== null ? a - b : null;
+  const diff = delta != null ? Number(delta) : b !== null && a !== null ? rupeeDiff(b, a) : null;
 
   return (
     <>
