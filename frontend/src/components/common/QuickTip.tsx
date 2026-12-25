@@ -30,23 +30,30 @@ export const QuickTip: React.FC<
 > = ({ label, text, tap, render, children }) => {
   const id = useId();
   const byTouch = useRef(false);
+  const wasOpen = useRef(false);
   return (
     <Tooltip.Trigger
       id={id}
       handle={quickTip}
       payload={{ label, text }}
       delay={250}
-      closeOnClick={false}
-      onPointerDown={(e) => {
+      onPointerDownCapture={(e) => {
         byTouch.current = e.pointerType !== "mouse";
+        // Read before Base UI closes it: a second tap on the same thing puts it away.
+        wasOpen.current = e.currentTarget.hasAttribute("data-popup-open");
       }}
       onClick={(e) => {
-        if (!byTouch.current || tap === "none") return;
-        // The hand cursor is inherited, so it tells whether something around this opens on a tap.
-        if (tap === "spare" && getComputedStyle(e.currentTarget).cursor === "pointer") return;
+        const touched = byTouch.current;
+        byTouch.current = false;
+        // Something around this, such as a row that opens its holding, already uses the tap.
+        const taken = tap === "spare" && e.currentTarget.closest("button, a, summary, .cursor-pointer");
+        // Base UI closes the tip on any click, and one that is about to open, so it can't cover a new panel.
+        if (!touched || tap === "none" || taken) return;
         e.preventDefault();
         e.stopPropagation();
-        quickTip.open(id);
+        if (wasOpen.current) return;
+        // After that close, open it for the finger.
+        window.setTimeout(() => quickTip.open(id));
         window.addEventListener("scroll", closeOnScroll, { once: true, capture: true, passive: true });
       }}
       render={render}

@@ -28,9 +28,12 @@ export const Mark: React.FC<{
     if (shown.current === name) return;
     shown.current = name;
     setChanged(true);
+  }, [name]);
+  useEffect(() => {
+    if (!changed) return;
     const timer = window.setTimeout(() => setChanged(false), 1100);
     return () => window.clearTimeout(timer);
-  }, [name]);
+  }, [changed, name]);
   return (
     <QuickTip
       label={label}
@@ -49,7 +52,7 @@ export const Mark: React.FC<{
       <svg className={`mk ${row ? "size-[26px]" : "size-full"}`} viewBox="0 0 24 24" aria-hidden>
         {GLYPHS[name]}
       </svg>
-      {label && <span className="sr-only">{label}</span>}
+      {label && <span className="sr-only">{tip ? `${label}. ${tip}` : label}</span>}
     </QuickTip>
   );
 };

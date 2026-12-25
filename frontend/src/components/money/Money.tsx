@@ -119,11 +119,13 @@ export const Money: React.FC<MoneyProps> = ({
   }
 
   const signPrefix = signed ? (isPos ? "+" : isNeg ? "−" : "") : isNeg ? "−" : "";
-  const formatted = formatIndianNumber(num, { decimals, compact });
+  // A short amount's tooltip, and one too small to shorten, keep the paise when there are any.
+  const exactDecimals = short && !decimals && !Number.isInteger(num) ? 2 : decimals;
+  const formatted = formatIndianNumber(num, { decimals: exactDecimals, compact });
 
   const shortened = short && currency === "INR" ? shortAmount(num) : null;
   if (shortened) {
-    const exact = `${signPrefix}${symbol}${formatIndianNumber(num, { decimals })}`;
+    const exact = `${signPrefix}${symbol}${formatted}`;
     return (
       <QuickTip
         text={exact}
@@ -137,7 +139,7 @@ export const Money: React.FC<MoneyProps> = ({
           {shortened.figure}
           <span className="cv-unit">{`\u00a0${shortened.unit}`}</span>
         </span>
-        <span className="sr-only">{exact}</span>
+        <span className="sr-only">{exact}</span>{wrapPct && " "}
         {pctStr && <span className="whitespace-nowrap">{wrapPct ? pctStr.trim() : pctStr}</span>}
       </QuickTip>
     );

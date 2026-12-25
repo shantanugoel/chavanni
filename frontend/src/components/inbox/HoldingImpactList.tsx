@@ -36,11 +36,12 @@ export const BeforeAfter: React.FC<{
 }> = ({ before, after, money = false, delta, privacy, currentOnly = false }) => {
   const b = num(before);
   const a = num(after);
-  const same = b === a;
+  const diff = delta != null ? Number(delta) : b !== null && a !== null ? (money ? rupeeDiff(b, a) : a - b) : null;
+  // A difference too small to print is no change to the person reading it.
+  const same = b === a || diff === 0;
   const decimals = moneyDecimals(b, a);
   const show = (value: string | null | undefined) =>
     money ? <Money value={value} privacy={privacy} decimals={decimals} /> : groupDigits(value ?? "—");
-  const diff = delta != null ? Number(delta) : b !== null && a !== null ? rupeeDiff(b, a) : null;
 
   return (
     <>
@@ -65,7 +66,7 @@ export const BeforeAfter: React.FC<{
               {money ? (
                 <Money value={Math.abs(diff)} privacy={privacy} decimals={decimals} />
               ) : (
-                groupDigits(String(delta).replace("-", ""))
+                groupDigits((delta ?? String(diff)).replace(/^[+-]/, ""))
               )}
             </>
           )}

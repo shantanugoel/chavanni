@@ -9,6 +9,7 @@
   --spacing-header: calc(var(--spacing) * 13);
 
   --font-weight-normal: 400;
+  --font-weight-medium: 500;
 
   /* Letter spacing for running text. The spacing of labels is named below. */
   --tracking-tight: -0.025em;

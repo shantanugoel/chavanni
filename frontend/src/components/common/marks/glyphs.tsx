@@ -360,17 +360,3 @@ export const GLYPHS = {
 } satisfies Record<string, React.ReactNode>;
 
 export type GlyphName = keyof typeof GLYPHS;
-
-/** The asset mix chart's colours. The icons are all one ink, so the legend shows each colour beside them. */
-const CHART: Partial<Record<GlyphName, string>> = {
-  fund: "oklch(0.5 0.115 268)",
-  share: "oklch(0.55 0.155 32)",
-  gold: "oklch(0.77 0.125 80)",
-  etf: "oklch(0.56 0.085 200)",
-  pension: "oklch(0.52 0.115 348)",
-  deposit: "oklch(0.62 0.1 172)",
-  liquid: "oklch(0.58 0.105 235)",
-  retirement: "oklch(0.5 0.115 305)",
-};
-
-export const chartColour = (name: GlyphName): string => CHART[name] ?? "oklch(0.48 0.07 55)";

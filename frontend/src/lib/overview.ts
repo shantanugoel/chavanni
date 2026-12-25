@@ -35,19 +35,5 @@ export function truncLabel(s: string, max = 26): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-export function eventTypePillClass(eventType: string): string {
-  const t = eventType.toUpperCase();
-  if (t === "BUY" || t === "SWITCH_IN" || t === "OPENING_LOT" || t === "SGB_ISSUE" || t === "RSU_VEST") {
-    return "border-gain/40 bg-gain-soft text-gain";
-  }
-  if (t === "SELL" || t === "SWITCH_OUT" || t === "REDEMPTION") {
-    return "border-loss/40 bg-loss-soft text-loss";
-  }
-  if (t === "DIVIDEND" || t === "DIVIDEND_REINVEST" || t === "INTEREST") {
-    return "border-highlight/45 bg-highlight-soft text-highlight";
-  }
-  return "border-rule bg-surface text-ink-muted";
-}
-
 /** Swatch classes for the chart series, in order; index with idx % chartSwatches.length. */
 export const chartSwatches = ["bg-chart-1", "bg-chart-2", "bg-chart-3", "bg-chart-4", "bg-chart-5", "bg-chart-6", "bg-chart-7", "bg-chart-8", "bg-chart-9", "bg-chart-10"] as const;

@@ -6,6 +6,7 @@ import { LedgerChart } from "../../charts/LedgerChart";
 import { plain, readChartTokens } from "../../charts/theme";
 import { Money } from "../money/Money";
 import { fmtCompactInr, chartSwatches } from "../../lib/overview";
+import { useTheme } from "../../theme/store";
 import { bucketColour, bucketGlyph } from "../common/marks/kinds";
 import { Mark } from "../common/marks/Mark";
 import { buildSectorBarOption } from "../../lib/overviewCharts";
@@ -94,6 +95,7 @@ export const OverviewAllocation: React.FC<{
   sampleMode?: boolean;
   onSyncAll?: () => void;
 }> = ({ data, privacy, themeKey, syncing = false, sampleMode = false, onSyncAll }) => {
+  const mode = useTheme().resolved;
   const [breakdownMode, setBreakdownMode] = useState<"cap" | "sector">("cap");
   const [assetShowTable, setAssetShowTable] = useState(false);
   const [capShowTable, setCapShowTable] = useState(false);
@@ -176,7 +178,7 @@ export const OverviewAllocation: React.FC<{
               data: assetMix.map((s) => ({
                 name: s.label,
                 value: Number(s.value),
-                itemStyle: { color: plain(bucketColour(s.label)) },
+                itemStyle: { color: plain(bucketColour(s.label, mode)) },
               })),
             },
           ],
@@ -193,7 +195,7 @@ export const OverviewAllocation: React.FC<{
       ro?.disconnect();
       chart?.dispose();
     };
-  }, [assetMix, assetShowTable, themeKey, privacy]);
+  }, [assetMix, assetShowTable, themeKey, mode, privacy]);
   return (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Asset Mix with Center Callout & Full Tabular Legend */}
@@ -256,7 +258,7 @@ export const OverviewAllocation: React.FC<{
                             <span
                               aria-hidden
                               className="h-4 w-1 shrink-0 rounded-full"
-                              style={{ background: bucketColour(s.label) }}
+                              style={{ background: bucketColour(s.label, mode) }}
                             />
                             <Mark name={bucketGlyph(s.label)} className="text-lg" />
                             <span className="min-w-0 leading-tight text-ink">{s.label}</span>

@@ -16,6 +16,7 @@ import { Money } from "../components/money/Money";
 import { Badge, Button, buttonClass, Callout, Card } from "../components/ui";
 import {
   attentionCountLabel,
+  completeHoldingsLabel,
   formatHealthPct,
   groupHealthItems,
   unpricedHoldingsLabel,
@@ -576,6 +577,13 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
             )}
             {data.summary.unpriced_count > 0 && (
               <p className="text-base text-ink-muted">{unpricedHoldingsLabel(data.summary.unpriced_count)}</p>
+            )}
+            {data.summary.priced_value !== null && data.summary.complete_value !== null && (
+              <p className="text-base text-ink-muted">
+                <Money value={data.summary.complete_value} privacy={privacy} short /> of{" "}
+                <Money value={data.summary.priced_value} privacy={privacy} short />.{" "}
+                {completeHoldingsLabel(data.summary.complete_holdings_count, data.summary.priced_holdings_count)}
+              </p>
             )}
           </div>
           {data.summary.attention_count > 0 ? (

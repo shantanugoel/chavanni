@@ -20,7 +20,8 @@ function inUnits(abs: number, unit: number, decimals: number): string {
   return (Math.round(abs / (unit / steps)) / steps).toFixed(decimals);
 }
 
-const FULL_INR = /₹\s?(\d[\d,]*(?:\.\d+)?)(?!\d|,\d|\.\d|\s?(?:L|Cr|K)\b)/g;
+/** A whole rupee amount, without a comma that belongs to the sentence, and not one that is short already. */
+const FULL_INR = /₹\s?(\d+(?:,\d+)*(?:\.\d+)?)(?!\d|,\d|\.\d|\s?(?:k|thousand|l|lacs?|lakhs?|cr|crores?)\b)/gi;
 
 /** Shortens the amounts inside a sentence that arrives ready-made, such as a note on Summary. */
 export function shortenInrText(text: string): string {

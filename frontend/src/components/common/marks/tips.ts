@@ -10,7 +10,7 @@ export const TIPS: Record<GlyphName, string> = {
   takenOut: "Money taken out of this account.",
   opening: "What you already owned when your records here begin.",
   moved: "Moved from one place to another.",
-  bonus: "Extra shares from the company, at no cost to you.",
+  bonus: "Extra shares or units, at no cost to you.",
   split: "Each share was divided into more shares of a lower value.",
   merged: "The company joined another, and your shares were exchanged.",
   valued: "A new value was noted. No money moved.",
@@ -23,7 +23,7 @@ export const TIPS: Record<GlyphName, string> = {
   pension: "Provident fund savings that earn interest every year.",
   deposit: "Money kept with a bank for a fixed time, at a fixed rate.",
   liquid: "Lends money for interest. Usually steadier than shares.",
-  retirement: "Pension savings, mostly locked until you retire.",
+  retirement: "Pension savings. Money in Tier I is locked until you retire.",
   property: "A home or land, at the value you entered.",
   asset: "Something else you own, at the value you entered.",
 
@@ -52,7 +52,7 @@ const EVENT_TIPS: Record<string, string> = {
 
 export function eventTip(eventType: string): string | undefined {
   const type = eventType.toUpperCase();
-  if (type.startsWith("SWITCH")) return "Moved from one fund or scheme to another.";
+  if (type.startsWith("SWITCH")) return "Moved from one fund or scheme to another. For a mutual fund, tax counts it as a sale.";
   if (type.startsWith("TRANSFER")) return "Moved between accounts. Nothing was bought or sold.";
   return EVENT_TIPS[type];
 }

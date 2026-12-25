@@ -375,7 +375,8 @@
 }
 
 @supports (animation-timeline: scroll(self inline)) {
-  .cv-more-sideways {
+  /* Quartz's own tab row already fades. */
+  .cv-more-sideways:not(.fade-x) {
     mask-image: linear-gradient(
       to right,
       transparent,

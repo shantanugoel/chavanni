@@ -150,7 +150,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
                   >
                     <div className="mt-2 space-y-0.5 text-xs text-ink-muted">
                       <div>
-                        {r.sector} · {r.market_cap}
+                        <Money value={r.total_value} privacy={privacy} decimals={2} /> · {r.sector} · {r.market_cap}
                         {r.isin && <span className="font-mono-code"> · {r.isin}</span>}
                       </div>
                       {r.via_names.length > 0 && <div>Through {r.via_names.join(", ")}</div>}

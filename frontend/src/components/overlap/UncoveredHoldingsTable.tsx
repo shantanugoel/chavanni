@@ -111,6 +111,11 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
                       }
                     >
                       <div className="mt-2 text-xs text-ink-muted leading-snug">
+                        {u.value !== null && (
+                          <div>
+                            <Money value={u.value} privacy={privacy} decimals={2} />
+                          </div>
+                        )}
                         {u.reason_detail} {u.isin && <span className="font-mono-code">{u.isin}</span>}
                       </div>
                     </OpensUp>
