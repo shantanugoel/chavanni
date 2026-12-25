@@ -1429,27 +1429,33 @@ export const InboxReviewTab: React.FC<{
                           <table className="cv-ledger-table text-sm">
                             <thead>
                               <tr>
-                                <th rowSpan={2}>Account</th>
+                                <th rowSpan={2} className="hidden md:table-cell">Account</th>
                                 <th rowSpan={2}>Instrument</th>
-                                <th colSpan={3} scope="colgroup" className="num">
+                                <th rowSpan={2} className="num md:hidden">
+                                  Before → After
+                                </th>
+                                <th colSpan={3} scope="colgroup" className="num hidden md:table-cell">
                                   Units / balance
                                 </th>
-                                <th colSpan={2} scope="colgroup" className="num">
+                                <th colSpan={2} scope="colgroup" className="num hidden md:table-cell">
                                   Cost
                                 </th>
                               </tr>
                               <tr>
-                                <th className="num">Before</th>
-                                <th className="num">After</th>
-                                <th className="num">Change</th>
-                                <th className="num">Before</th>
-                                <th className="num">After</th>
+                                <th className="num hidden md:table-cell">Before</th>
+                                <th className="num hidden md:table-cell">After</th>
+                                <th className="num hidden md:table-cell">Change</th>
+                                <th className="num hidden md:table-cell">Before</th>
+                                <th className="num hidden md:table-cell">After</th>
                               </tr>
                             </thead>
                             <tbody>
-                              {(csPrev.account_impacts ?? []).map((imp) => (
+                              {(csPrev.account_impacts ?? []).map((imp) => {
+                                const units = (value: string) =>
+                                  imp.impact_kind === "cash" ? <Money value={value} privacy={privacy} /> : value;
+                                return (
                                 <tr key={`${imp.account_id}-${imp.instrument_id}`}>
-                                  <td>
+                                  <td className="hidden md:table-cell">
                                     <div className="font-medium">{imp.account_label}</div>
                                     <div className="text-xs text-ink-muted">
                                       {imp.owner_pan_masked ? (
@@ -1466,6 +1472,14 @@ export const InboxReviewTab: React.FC<{
                                         {imp.isin}
                                       </div>
                                     )}
+                                    <div className="mt-0.5 text-xs text-ink-muted md:hidden">
+                                      {imp.account_label}
+                                      {imp.owner_pan_masked && (
+                                        <div>
+                                          <PanText pan={imp.owner_pan_masked} privacy={privacy} />
+                                        </div>
+                                      )}
+                                    </div>
                                     {imp.impact_kind === "custom" &&
                                       (imp.before_value || imp.after_value) && (
                                         <div className="text-xs text-ink-muted">
@@ -1482,35 +1496,38 @@ export const InboxReviewTab: React.FC<{
                                         </div>
                                       )}
                                   </td>
-                                  <td className="num font-mono-code">
-                                    {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.before_units} privacy={privacy} />
-                                    ) : (
-                                      imp.before_units
-                                    )}
+                                  <td className="num align-top md:hidden">
+                                    <div className="text-xs text-ink-muted">Units / balance</div>
+                                    <div>
+                                      {units(imp.before_units)} →{" "}
+                                      <span className="font-semibold">{units(imp.after_units)}</span>
+                                    </div>
+                                    <div className="mt-1 text-xs text-ink-muted">Cost</div>
+                                    <div>
+                                      <Money value={imp.before_cost} privacy={privacy} /> →
+                                    </div>
+                                    <div>
+                                      <Money value={imp.after_cost} privacy={privacy} />
+                                    </div>
                                   </td>
-                                  <td className="num font-mono-code font-semibold">
-                                    {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.after_units} privacy={privacy} />
-                                    ) : (
-                                      imp.after_units
-                                    )}
+                                  <td className="num hidden md:table-cell font-mono-code">
+                                    {units(imp.before_units)}
                                   </td>
-                                  <td className="num font-mono-code">
-                                    {imp.impact_kind === "cash" ? (
-                                      <Money value={imp.delta_units} privacy={privacy} />
-                                    ) : (
-                                      imp.delta_units
-                                    )}
+                                  <td className="num hidden md:table-cell font-mono-code font-semibold">
+                                    {units(imp.after_units)}
                                   </td>
-                                  <td className="num">
+                                  <td className="num hidden md:table-cell font-mono-code">
+                                    {units(imp.delta_units)}
+                                  </td>
+                                  <td className="num hidden md:table-cell">
                                     <Money value={imp.before_cost} privacy={privacy} />
                                   </td>
-                                  <td className="num">
+                                  <td className="num hidden md:table-cell">
                                     <Money value={imp.after_cost} privacy={privacy} />
                                   </td>
                                 </tr>
-                              ))}
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
