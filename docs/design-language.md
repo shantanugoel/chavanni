@@ -22,7 +22,7 @@ Chavanni has seven built-in themes ([Design system](design-system.md#themes)). T
 | `--cv-ink` / `--cv-ink-muted` | `#1b2748` / `#6a6254` | `#ece6d8` / `#9a9586` | Indigo ink and muted labels |
 | `--cv-rule` / `--cv-rule-strong` | `#d3c3a5` / `#b3a07e` | `#2b3245` / `#3e475c` | Ledger rules and borders |
 | `--cv-accent` / `--cv-highlight` | `#a83424` / `#94600c` | `#e0836c` / `#dfa74b` | Actions/focus and second voice |
-| `--cv-gain` / `--cv-loss` | `#1f5d43` / `#a83424` | `#64c99a` / `#e0836c` | Positive/negative deltas (always with `▲`/`▼`) |
+| `--cv-gain` / `--cv-loss` | `#1f5d43` / `#a83424` | `#64c99a` / `#e0836c` | Positive/negative deltas (always with a sign or `▲`/`▼`, never colour alone) |
 | `--cv-warning` / `--cv-error` | `#94600c` / `#a83424` | `#e0aa50` / `#f08d7f` | Stale labels, conflicts, validation errors |
 
 - **Chart palette:** `--cv-chart-1` … `--cv-chart-6` (7 to 10 are lighter versions, made in `styles/theme.css`) and `--cv-chart-area-from`/`--cv-chart-area-to` in each theme's file, tuned for both surfaces.
@@ -61,7 +61,7 @@ flowchart LR
 
 ## Components, states and copy
 
-- **Primitives (`frontend/src/components/`):** `LedgerTable` (TanStack Table 8 with sticky header/first column, sorting, `/` filtering, double-ruled totals; phone cards use the same filtered rows), `LedgerChart` (ECharts 6), `CommandPalette`, `InfoTip`, and `ToggleSwitch`. Quality states are dotted-underlined mono labels, not boxed pills.
+- **Primitives (`frontend/src/components/`):** `LedgerTable` (TanStack Table 8 with sticky header/first column, sorting, `/` filtering, double-ruled totals; phone cards use the same filtered rows), `LedgerChart` (ECharts 6), `CommandPalette`, `InfoTip`, and `ToggleSwitch`. Quality states are dotted-underlined mono labels, not boxed pills. Holdings and Recent activity are lists: an icon for the kind, the name with units × price under it, and the value with its gain under it.
 - **Loading and errors:** skeleton cards while loading; errors inline beside their cause, with a top banner for app-wide/sync faults. An unreachable server shows "Chavanni can't be reached" with Try again. A tab older than the server shows a quiet line with **Reload**, and never reloads by itself. A failed refresh keeps the last figures with a note and clears when loading succeeds; it hides stale figures when scope changes so they never sit under another person's name. A failed save with a save key says the entry may already be saved and retrying is safe.
 - **Empty and first-run states:** every empty screen says what will appear and what to do next; neutral states such as Reconcile's "Nothing checked yet" never look green or passed. An empty install offers **Import statements** (recommended, with detailed CAS steps) or **Explore with sample data**, which shows a permanent **Sample data** banner with **Leave** on every page.
 - **Tax footer:** the Tax screen and exports carry the persistent footer from `rules_disclaimer`: *"Estimate, not tax advice. Rules checked against published sources on <date>. Not reviewed by a tax professional."* The date comes from `RULES_CHECKED_ON`, never from the frontend.

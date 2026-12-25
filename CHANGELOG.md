@@ -4,7 +4,12 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ## [Unreleased]
 
+### Changed
+- **Holdings** is a shorter list on computers and phones: each holding with its units and price, its yearly return, and its value with the gain under it. Sorting is by value, gain, return or name, and the average cost per unit is in the holding's panel. By [Vijay Singh](https://github.com/vijayksingh).
+- **Inbox → To review** says what changes when you approve: each figure before and after, with the difference, and "No change" for the rest. By [Vijay Singh](https://github.com/vijayksingh).
+
 ### Fixed
+- **On phones,** Summary, Look-through and Reconcile no longer cut off the figures you opened them for, by [Vijay Singh](https://github.com/vijayksingh).
 - **Summary:** Monthly Cashflows no longer counts a repeat statement with unchanged holdings as new money in, by [AjanRaj](https://github.com/ajanraj) (#348).
 
 ## [0.6.0] - 2026-12-25
