@@ -194,21 +194,23 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
             <table className="cv-ledger-table cv-ledger-table-compact text-sm">
               <thead>
                 <tr>
-                  <th>Status</th>
+                  {/* Phones have room for two columns: what was checked, and the units compared. */}
+                  <th className="hidden md:table-cell">Status</th>
                   <th>Instrument</th>
-                  <th>Account</th>
-                  <th>As of</th>
-                  <th className="num">Statement units</th>
-                  <th className="num">Computed units</th>
-                  <th className="num">Difference</th>
-                  <th className="num">Statement value</th>
-                  <th>Action</th>
+                  <th className="hidden md:table-cell">Account</th>
+                  <th className="hidden md:table-cell">As of</th>
+                  <th className="num md:hidden">Units</th>
+                  <th className="num hidden md:table-cell">Statement units</th>
+                  <th className="num hidden md:table-cell">Computed units</th>
+                  <th className="num hidden md:table-cell">Difference</th>
+                  <th className="num hidden md:table-cell">Statement value</th>
+                  <th className="hidden md:table-cell">Action</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredRows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="text-center py-8 text-ink-muted">
+                    <td colSpan={10} className="text-center py-8 text-ink-muted">
                       {rows.length === 0
                         ? "No statements checked yet. Import a CAMS/KFintech/MFCentral mutual fund statement or a CDSL depository statement in Inbox."
                         : "No rows match this filter."}
@@ -219,30 +221,62 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                     const diff = Number(r.diff_units);
                     const isMismatch = r.status === "mismatch";
                     const isCompare = r.status === "can't compare";
+                    const status = isMismatch ? (
+                      <Badge tone="warning">
+                        <AlertTriangle />
+                        Mismatch
+                      </Badge>
+                    ) : isCompare ? (
+                      <Badge tone="neutral">
+                        <AlertTriangle />
+                        Can&apos;t compare
+                      </Badge>
+                    ) : (
+                      <Badge tone="gain">
+                        <CheckCircle2 />
+                        Matches
+                      </Badge>
+                    );
+                    const difference = isCompare
+                      ? "—"
+                      : isMismatch
+                      ? `${diff > 0 ? "▲ +" : "▼ −"}${formatUnits(Math.abs(diff), 4)}`
+                      : "0.0000";
+                    const details = ((r.breakdown ?? []).length > 0 || r.note) && (
+                      <details className="text-xs text-ink-muted mt-0.5">
+                        <summary className="cursor-pointer text-accent font-semibold whitespace-nowrap">
+                          Details
+                        </summary>
+                        {(r.breakdown ?? []).length > 0 && (
+                          <div className="mt-0.5">
+                            {(r.breakdown ?? [])
+                              .map(
+                                (b) =>
+                                  `${b.account_label}${b.as_of ? ` (${b.as_of})` : ""}: ${
+                                    b.reported_units != null
+                                      ? `${formatUnits(b.reported_units, 4)} statement, `
+                                      : ""
+                                  }${formatUnits(b.computed_units, 4)} ledger`
+                              )
+                              .join(" · ")}
+                          </div>
+                        )}
+                        {r.note && <div className="mt-0.5">{r.note}</div>}
+                      </details>
+                    );
+                    const fix = isMismatch && (
+                      <Button variant="link" size="sm" onClick={() => onFixOpeningLot(r)}>
+                        Inspect / fix →
+                      </Button>
+                    );
                     return (
                       <tr
                         key={`${r.account_id}-${r.instrument_id}-${r.as_of}-${r.status}`}
                         className={isMismatch ? "bg-warning-soft/35" : ""}
                       >
-                        <td>
-                          {isMismatch ? (
-                            <Badge tone="warning">
-                              <AlertTriangle />
-                              Mismatch
-                            </Badge>
-                          ) : isCompare ? (
-                            <Badge tone="neutral">
-                              <AlertTriangle />
-                              Can&apos;t compare
-                            </Badge>
-                          ) : (
-                            <Badge tone="gain">
-                              <CheckCircle2 />
-                              Matches
-                            </Badge>
-                          )}
-                        </td>
-                        <td className="max-w-[170px]">
+                        <td className="hidden md:table-cell">{status}</td>
+                        <td className="md:max-w-[170px]">
+                          <div className="mb-1 md:hidden">{status}</div>
                           <div className="font-semibold break-words">{r.instrument_name}</div>
                           <div className="font-mono-code text-xs text-ink-muted">
                             {r.isin || sourceKindLabel(r.source_kind)}
@@ -268,55 +302,52 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                               {r.outside_broker_hint}
                             </div>
                           )}
-                        </td>
-                        <td className="text-sm max-w-[220px] break-words">
-                          <div>{r.account_label}</div>
-                          {((r.breakdown ?? []).length > 0 || r.note) && (
-                            <details className="text-xs text-ink-muted mt-0.5">
-                              <summary className="cursor-pointer text-accent font-semibold whitespace-nowrap">
-                                Details
-                              </summary>
-                              {(r.breakdown ?? []).length > 0 && (
-                                <div className="mt-0.5">
-                                  {(r.breakdown ?? [])
-                                    .map(
-                                      (b) =>
-                                        `${b.account_label}${b.as_of ? ` (${b.as_of})` : ""}: ${
-                                          b.reported_units != null
-                                            ? `${formatUnits(b.reported_units, 4)} statement, `
-                                            : ""
-                                        }${formatUnits(b.computed_units, 4)} ledger`
-                                    )
-                                    .join(" · ")}
-                                </div>
+                          <div className="mt-1 space-y-0.5 text-xs text-ink-muted break-words md:hidden">
+                            <div>{r.account_label}</div>
+                            <div>
+                              As of <span className="font-mono-figure">{r.as_of}</span>
+                              {r.reported_value != null && (
+                                <>
+                                  {" · "}
+                                  <Money value={r.reported_value} privacy={privacy} />
+                                </>
                               )}
-                              {r.note && <div className="mt-0.5">{r.note}</div>}
-                            </details>
+                            </div>
+                            {details}
+                            {fix}
+                          </div>
+                        </td>
+                        <td className="hidden md:table-cell text-sm max-w-[220px] break-words">
+                          <div>{r.account_label}</div>
+                          {details}
+                        </td>
+                        <td className="hidden md:table-cell font-mono-figure text-sm whitespace-nowrap">{r.as_of}</td>
+                        <td className="num align-top md:hidden">
+                          <div className="text-xs text-ink-muted">Statement</div>
+                          <div>{formatUnits(r.reported_units, 4)}</div>
+                          <div className="mt-1 text-xs text-ink-muted">Computed</div>
+                          <div>{formatUnits(r.computed_units, 4)}</div>
+                          {isMismatch && (
+                            <>
+                              <div className="mt-1 text-xs text-ink-muted">Difference</div>
+                              <div className="font-semibold whitespace-nowrap text-loss">{difference}</div>
+                            </>
                           )}
                         </td>
-                        <td className="font-mono-figure text-sm whitespace-nowrap">{r.as_of}</td>
-                        <td className="num">{formatUnits(r.reported_units, 4)}</td>
-                        <td className="num">{formatUnits(r.computed_units, 4)}</td>
+                        <td className="num hidden md:table-cell">{formatUnits(r.reported_units, 4)}</td>
+                        <td className="num hidden md:table-cell">{formatUnits(r.computed_units, 4)}</td>
                         <td
-                          className={`num font-semibold whitespace-nowrap ${
+                          className={`num hidden md:table-cell font-semibold whitespace-nowrap ${
                             isMismatch ? "text-loss" : "text-ink-muted"
                           }`}
                         >
-                          {isCompare
-                            ? "—"
-                            : isMismatch
-                            ? `${diff > 0 ? "▲ +" : "▼ −"}${formatUnits(Math.abs(diff), 4)}`
-                            : "0.0000"}
+                          {difference}
                         </td>
-                        <td className="num">
+                        <td className="num hidden md:table-cell">
                           <Money value={r.reported_value} privacy={privacy} />
                         </td>
-                        <td className="whitespace-nowrap pr-2">
-                          {isMismatch && (
-                            <Button variant="link" size="sm" onClick={() => onFixOpeningLot(r)}>
-                              Inspect / fix →
-                            </Button>
-                          )}
+                        <td className="hidden md:table-cell whitespace-nowrap pr-2">
+                          {fix}
                         </td>
                       </tr>
                     );
