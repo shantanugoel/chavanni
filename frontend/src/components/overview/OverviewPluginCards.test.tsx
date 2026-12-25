@@ -54,7 +54,7 @@ describe("OverviewPluginCards", () => {
     render(<OverviewPluginCards cards={[SAMPLE_CARD]} privacy={false} onNavigate={onNavigate} />);
 
     expect(screen.getByText("Asset drift")).toBeTruthy();
-    expect(screen.getByText("₹22.5\u00a0L")).toBeTruthy();
+    expect(screen.getByText("₹22.5 L")).toBeTruthy();
     expect(screen.getByText("Estimate only — not financial advice.")).toBeTruthy();
     expect(screen.getByText(/Stale \(last refresh failed\)/)).toBeTruthy();
 
@@ -65,9 +65,9 @@ describe("OverviewPluginCards", () => {
   it("masks all plugin card values (including badge, targets, table col 0, callout title, and footer) when Privacy Mode is on", () => {
     render(<OverviewPluginCards cards={[SAMPLE_CARD]} privacy={true} onNavigate={vi.fn()} />);
 
-    expect(screen.queryByText("₹22.5\u00a0L")).toBeNull();
-    expect(screen.queryByText("₹15.4\u00a0L")).toBeNull();
-    expect(screen.queryByText("₹2.50\u00a0L")).toBeNull();
+    expect(screen.queryByText("₹22.5 L")).toBeNull();
+    expect(screen.queryByText("₹15.4 L")).toBeNull();
+    expect(screen.queryByText("₹2.50 L")).toBeNull();
     expect(screen.queryByText("Rebalance check")).toBeNull();
     expect(screen.queryByText(/60\.0%/)).toBeNull();
     expect(screen.queryByText("Hybrid")).toBeNull();
@@ -96,7 +96,7 @@ describe("OverviewPluginCards", () => {
     expect(screen.getByText("Unverified plugin content hidden in privacy mode.")).toBeTruthy();
     expect(screen.queryByText("Secret Net Worth ₹99 Cr")).toBeNull();
     expect(screen.queryByText("82% on track")).toBeNull();
-    expect(screen.queryByText("₹22.5\u00a0L")).toBeNull();
+    expect(screen.queryByText("₹22.5 L")).toBeNull();
   });
 
   it("marks only outdated cards while they are made again or when that failed", () => {
