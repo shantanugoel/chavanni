@@ -2182,7 +2182,7 @@ def list_corporate_actions(
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    ledger, native_ledger = ledger_cache.get_with_native()
+    ledger = ledger_cache.get()
     if instrument_id not in ledger.instruments:
         raise HTTPException(status_code=404, detail="Instrument not found.")
     return _corporate_action_dtos(

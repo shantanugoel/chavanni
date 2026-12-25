@@ -867,3 +867,180 @@ def test_sold_out_later_split_unadjusted_daily_never_polls_sold_out_and_spinoff_
         ("2024-01-18", "571.00"),
     ]
     conn.close()
+
+
+def test_split_sale_rebuy_rsu_transfer_opening_espp_exchanges_and_isin_change(
+    tmp_path: Path,
+) -> None:
+    """Regression probes 1-5 from code re-review."""
+    _cfg, conn = _make_env(tmp_path)
+    split_ts = int(datetime(2024, 6, 10, 9, 30, tzinfo=ET).timestamp())
+    nvda_payload = _yahoo_payload(
+        [
+            (datetime(2024, 1, 10, 16, 0, tzinfo=ET), 54.35),
+            (datetime(2024, 5, 10, 16, 0, tzinfo=ET), 90.00),
+            (datetime(2024, 6, 7, 16, 0, tzinfo=ET), 120.89),
+            (datetime(2024, 6, 10, 16, 0, tzinfo=ET), 121.00),
+            (datetime(2024, 7, 10, 16, 0, tzinfo=ET), 128.44),
+        ],
+        regular_start=datetime(2024, 7, 10, 9, 30, tzinfo=ET),
+        regular_end=datetime(2024, 7, 10, 16, 0, tzinfo=ET),
+        splits={"s1": {"date": split_ts, "numerator": 10, "denominator": 1}},
+    )
+    now_after = datetime(2024, 7, 11, 2, 0, tzinfo=UTC)
+
+    # Probe 1: Buy 5 Jan, sell all 5 May, unrecorded 10:1 split Jun 10, rebuy 10 Jul -> NOT blocked!
+    with write_tx(conn):
+        _add_fx(conn, "2024-01-10", "83.00")
+        _add_fx(conn, "2024-05-10", "83.00")
+        _add_fx(conn, "2024-07-10", "83.00")
+        acc1, rebuy_id = _add_us_holding(
+            conn,
+            ticker="NVDA",
+            isin="US67066G1040",
+            name="NVIDIA Rebuy",
+            trades=[
+                ("BUY", "2024-01-10", "5", "543.50", "2717.50"),
+                ("SELL", "2024-05-10", "5", "900.00", "4500.00"),
+                ("BUY", "2024-07-10", "10", "124.00", "1240.00"),
+            ],
+        )
+    with _mock_client(lambda req: httpx.Response(200, json=nvda_payload)) as http:
+        sync_us_equity_prices(
+            conn, http=http, as_of=date(2024, 7, 10), now_utc=now_after, instrument_ids=[rebuy_id]
+        )
+    l1 = load_ledger(conn, as_of=date(2024, 7, 10))
+    h1 = next(h for h in compute_holdings(l1) if h.instrument_id == rebuy_id)
+    assert h1.market_value == Decimal("10") * Decimal("128.44") * Decimal("83.00")
+    assert not any(r.code == UNRECORDED_US_SPLIT for r in holding_quality(l1, h1).reasons)
+
+    # Probe 2: RSU_VEST, TRANSFER_IN, and low-cost OPENING_LOT held across unrecorded split ARE blocked!
+    for label, evs in (
+        ("RSU", [("RSU_VEST", "2024-01-10", "5", "543.50", "2717.50")]),
+        ("TRF", [("TRANSFER_IN", "2024-01-10", "5", "543.50", "2717.50")]),
+        (
+            "RSUBUY",
+            [
+                ("RSU_VEST", "2024-01-10", "5", "543.50", "2717.50"),
+                ("BUY", "2024-07-10", "1", "124.00", "124.00"),
+            ],
+        ),
+        (
+            "OPENBUY",
+            [
+                ("OPENING_LOT", "2024-01-10", "5", "150.00", "750.00"),
+                ("BUY", "2024-07-10", "1", "124.00", "124.00"),
+            ],
+        ),
+    ):
+        with write_tx(conn):
+            _, iid = _add_us_holding(
+                conn,
+                ticker=f"NV{label}",
+                isin=f"US00000{label[:5]:<5}".replace(" ", "0"),
+                name=f"NV {label}",
+                trades=evs,
+            )
+        with _mock_client(lambda req: httpx.Response(200, json=nvda_payload)) as http:
+            sync_us_equity_prices(
+                conn, http=http, as_of=date(2024, 7, 10), now_utc=now_after, instrument_ids=[iid]
+            )
+        dates = [
+            r[0]
+            for r in conn.execute(
+                "SELECT as_of FROM prices WHERE instrument_id = ? AND source = ? ORDER BY as_of",
+                (iid, US_PRICE_SOURCE),
+            )
+        ]
+        assert all(d < "2024-06-10" for d in dates), f"{label} leaked post-split price: {dates}"
+        lg = load_ledger(conn, as_of=date(2024, 7, 10))
+        hg = next(h for h in compute_holdings(lg) if h.instrument_id == iid)
+        assert any(r.code == UNRECORDED_US_SPLIT for r in holding_quality(lg, hg).reasons), label
+
+    # Probe 3 & 4: US ISIN / US exchanges (NasdaqGS, XNAS, NYSE ARCA) with ESPP discount ($70 vs $124)
+    # or low-cost OPENING_LOT ($15) are NOT rejected by wrong-exchange guard!
+    espp_payload = _yahoo_payload(
+        [(datetime(2024, 7, 10, 16, 0, tzinfo=ET), 124.00)],
+        regular_start=datetime(2024, 7, 10, 9, 30, tzinfo=ET),
+        regular_end=datetime(2024, 7, 10, 16, 0, tzinfo=ET),
+    )
+    for idx, (exch, etype, px) in enumerate(
+        (
+            ("NasdaqGS", "BUY", "70.00"),
+            ("XNAS", "OPENING_LOT", "15.00"),
+            ("NYSE ARCA", "BUY", "70.00"),
+        ),
+        start=1,
+    ):
+        with write_tx(conn):
+            iid = int(
+                conn.execute(
+                    "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                    "VALUES ('equity', ?, ?, ?, ?, 'USD', '{}')",
+                    (f"US000000100{idx}", f"ESPP{idx}", exch, f"ESPP {idx}"),
+                ).lastrowid
+            )
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind, dedup_key,
+                    occurrence_index, detail, created_at
+                ) VALUES (?, ?, ?, '2024-07-10', '2024-07-10', '5', ?, ?, '0',
+                          'USD', 'manual', ?, 0, '{}', '2024-07-10')
+                """,
+                (etype, acc1, iid, px, str(Decimal(px) * 5), f"espp-{idx}"),
+            )
+        with _mock_client(lambda req: httpx.Response(200, json=espp_payload)) as http:
+            sync_us_equity_prices(
+                conn, http=http, as_of=date(2024, 7, 10), now_utc=now_after, instrument_ids=[iid]
+            )
+        saved = conn.execute(
+            "SELECT price FROM prices WHERE instrument_id = ? AND source = ?",
+            (iid, US_PRICE_SOURCE),
+        ).fetchone()
+        assert saved is not None and saved["price"] == "124.00", exch
+
+    # Probe 5: ISIN_CHANGE on a manual USD share (blank exchange) does NOT default successor to NSE!
+    with write_tx(conn):
+        old_id = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                "VALUES ('equity', 'US0000002001', 'NEWUS', NULL, 'Old US Co', 'USD', '{}')"
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('BUY', ?, ?, '2024-01-10', '2024-01-10', '5', '100', '500', '0',
+                      'USD', 'manual', 'old-us-1', 0, '{}', '2024-01-10')
+            """,
+            (acc1, old_id),
+        )
+        create_action(
+            conn,
+            parse_draft(
+                instrument_id=old_id,
+                action_kind="ISIN_CHANGE",
+                ex_date="2024-06-01",
+                new_isin="US0000002002",
+            ),
+        )
+    new_row = conn.execute(
+        "SELECT id, exchange FROM instruments WHERE isin = 'US0000002002'"
+    ).fetchone()
+    assert new_row is not None
+    assert new_row["exchange"] != "NSE"
+    with _mock_client(lambda req: httpx.Response(200, json=espp_payload)) as http:
+        res_new = sync_us_equity_prices(
+            conn,
+            http=http,
+            as_of=date(2024, 7, 10),
+            now_utc=now_after,
+            instrument_ids=[int(new_row["id"])],
+        )
+    assert res_new["synced_instruments"] == 1
+    conn.close()

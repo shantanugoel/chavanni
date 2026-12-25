@@ -840,6 +840,7 @@ def _resolve_target_company(
         )
     except ValueError as exc:
         raise CorporateActionError(str(exc)) from exc
+    default_exchange = "NSE" if source_currency == "INR" else None
     cur = conn.execute(
         """
         INSERT INTO instruments (kind, isin, exchange, name, currency)
@@ -848,7 +849,7 @@ def _resolve_target_company(
         (
             str(source["kind"]),
             target_isin,
-            str(source["exchange"] or "NSE"),
+            source["exchange"] or default_exchange,
             name,
             source_currency,
         ),
@@ -1303,6 +1304,8 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
             ).fetchone()
     else:
         name = draft.new_name or str(source["name"]).strip() or new_isin
+        src_ccy_new = str(source["currency"] or "INR").strip().upper() or "INR"
+        default_exchange_new = "NSE" if src_ccy_new == "INR" else None
         cur = conn.execute(
             """
             INSERT INTO instruments (
@@ -1314,7 +1317,7 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
                 str(source["kind"]),
                 new_isin,
                 source["ticker"],
-                str(source["exchange"] or "NSE"),
+                source["exchange"] or default_exchange_new,
                 name,
                 source["amc"],
                 source["category"],
@@ -1323,7 +1326,7 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
                 source["option_type"],
                 source["sector"],
                 source["market_cap"],
-                str(source["currency"] or "INR"),
+                src_ccy_new,
                 str(source["metadata"] or "{}"),
             ),
         )

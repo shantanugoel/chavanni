@@ -2949,11 +2949,27 @@ def holding_quality(
         if h_fx_missing is not None:
             reasons.append(fx_missing_reason(inst_ccy, h_fx_missing))
         elif can_enter_price and (inst_ccy != "INR" or not lookups_on):
-            detail = (
-                "No price stored. Enter a price by hand, or turn on Per-holding price lookups in Settings."
-                if not lookups_on
-                else "No price stored. Run the US price sync, or enter a price by hand."
+            mismatch_ticker = inst_meta.get("yahoo_us_exchange_mismatch")
+            has_ticker = bool(
+                inst_obj is not None and str(inst_obj.ticker or "").strip()
             )
+            if not lookups_on:
+                detail = (
+                    "No price stored. Enter a price by hand, or turn on Per-holding price "
+                    "lookups in Settings."
+                )
+            elif mismatch_ticker:
+                detail = (
+                    f"Yahoo Finance returned a different price for {mismatch_ticker} than your "
+                    "trade, so it wasn't saved. Enter the closing price by hand."
+                )
+            elif inst_ccy != "INR" and not has_ticker:
+                detail = (
+                    "No price stored. Enter a closing price by hand (this holding has no ticker "
+                    "for automatic US price sync)."
+                )
+            else:
+                detail = "No price stored. Run the US price sync, or enter a price by hand."
             reasons.append(
                 make_reason(
                     PRICE_MISSING,

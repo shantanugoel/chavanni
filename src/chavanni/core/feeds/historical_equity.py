@@ -32,26 +32,46 @@ HEADERS = {
 HISTORY_GAP_DAYS = 15
 US_PRICE_SOURCE = "yahoo_us"
 DEFAULT_US_TIMEZONE = ZoneInfo("America/New_York")
-_US_TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-/ ^=`]{0,19}$")
-_US_EXCHANGES = frozenset(
+# Blocklist known non-US venues instead of allow-listing US spellings so free-text inputs like
+# NasdaqGS, XNAS, XNYS, ARCX, NYSE ARCA, PINK, OTCMKTS, or blank manual entries still price.
+_NON_US_EXCHANGES = frozenset(
     {
-        "",
-        "US",
-        "NYSE",
-        "NASDAQ",
-        "AMEX",
-        "ARCA",
-        "NYSEARCA",
-        "BATS",
-        "CBOE",
-        "NMS",
-        "NYQ",
-        "NGM",
-        "NCM",
-        "ASE",
-        "PCX",
-        "OTC",
-        "PNK",
+        "NSE",
+        "BSE",
+        "MCX",
+        "NCDEX",
+        "LSE",
+        "LON",
+        "XLON",
+        "TSX",
+        "TSE",
+        "XTSE",
+        "TSXV",
+        "XETRA",
+        "FRA",
+        "XFRA",
+        "AMS",
+        "XAMS",
+        "EPA",
+        "XPAR",
+        "SWX",
+        "XSWX",
+        "SIX",
+        "HKEX",
+        "HKG",
+        "XHKG",
+        "ASX",
+        "XASX",
+        "SGX",
+        "XSES",
+        "TYO",
+        "JPX",
+        "XTKS",
+        "KRX",
+        "XKOS",
+        "TWSE",
+        "SHG",
+        "SHE",
     }
 )
 _UNIT_CHANGING_EVENTS = (
@@ -135,8 +155,8 @@ def yahoo_us_symbol(ticker: str) -> str | None:
 
 
 def _is_us_exchange(exchange: object) -> bool:
-    """True when the stored exchange is blank (manual entry) or a known US venue."""
-    return str(exchange or "").strip().upper() in _US_EXCHANGES
+    """True when the stored exchange is blank or not a known non-US exchange."""
+    return str(exchange or "").strip().upper() not in _NON_US_EXCHANGES
 
 
 def _format_us_price(unadj: float) -> Decimal:
@@ -636,8 +656,8 @@ def us_price_feed_enabled(conn: sqlite3.Connection) -> bool:
 
 def _open_usd_holdings(
     conn: sqlite3.Connection, *, as_of: date
-) -> dict[int, date | None]:
-    """Canonical instrument ID -> earliest open-lot acq date for open USD equity/ETF holdings."""
+) -> tuple[dict[int, date | None], object]:
+    """Return `(canonical_id -> earliest_open_lot_acq_date, native_ledger)` for open US holdings."""
     from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 
     ledger = load_ledger(conn, as_of=as_of, basis="native")
@@ -663,7 +683,7 @@ def _open_usd_holdings(
         if not str(inst.ticker or "").strip() or not _is_us_exchange(inst.exchange):
             continue
         out[int(h.instrument_id)] = earliest_lot.get(int(h.instrument_id))
-    return out
+    return out, ledger
 
 
 def has_us_equity_holdings(
@@ -671,7 +691,8 @@ def has_us_equity_holdings(
 ) -> bool:
     """True when the ledger has a US-listed USD equity/ETF with a ticker (open-only by default)."""
     if open_only:
-        return bool(_open_usd_holdings(conn, as_of=as_of or today_ist()))
+        open_map, _ = _open_usd_holdings(conn, as_of=as_of or today_ist())
+        return bool(open_map)
     rows = conn.execute(
         """
         SELECT i.exchange
@@ -698,18 +719,50 @@ def has_us_equity_holdings(
     return any(_is_us_exchange(r["exchange"]) for r in rows)
 
 
+def _own_trade_prices(conn: sqlite3.Connection, ids: Collection[int]) -> list[tuple[date, Decimal]]:
+    """Own BUY/SELL trade prices (excluding OPENING_LOT, whose price is average cost, not market)."""
+    out: list[tuple[date, Decimal]] = []
+    for r in conn.execute(
+        f"""
+        SELECT le.trade_date, le.amount, le.quantity FROM ledger_events le
+        WHERE le.event_type IN ('BUY', 'SELL')
+          AND le.instrument_id IN ({','.join('?' for _ in ids)})
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        """,
+        tuple(ids),
+    ):
+        try:
+            day = date.fromisoformat(str(r["trade_date"])[:10])
+            out.append((day, Decimal(str(r["amount"])) / abs(Decimal(str(r["quantity"])))))
+        except (ValueError, ArithmeticError):
+            continue
+    return sorted(out)
+
+
 def _matches_own_prices_for_exchange(
     parsed: list[tuple[date, Decimal, Decimal | None]],
-    own_prices: list[tuple[date, Decimal]],
+    trade_prices: list[tuple[date, Decimal]],
     unexplained_splits: set[date],
+    *,
+    isin: str | None,
+    exchange: str | None,
 ) -> bool:
-    """Reject a wrong-exchange Yahoo ticker (e.g. LSE NATO vs US NATO) using own trade prices."""
-    if not own_prices or not parsed:
+    """Reject a wrong-exchange Yahoo ticker ONLY when neither ISIN nor exchange proves US listing."""
+    clean_isin = str(isin or "").strip().upper()
+    clean_exch = str(exchange or "").strip().upper()
+    # A US ISIN or explicit non-blank exchange already identifies a US venue; don't reject
+    # discounted employee purchases or option exercises on known US listings.
+    if clean_isin.startswith("US") or clean_exch:
+        return True
+    if not trade_prices or not parsed:
         return True
     closes = {d: px for d, px, _ in parsed}
     compared = 0
     matched = 0
-    for day, own in own_prices:
+    for day, own in trade_prices:
         if own <= Decimal("0"):
             continue
         near = next(
@@ -721,47 +774,64 @@ def _matches_own_prices_for_exchange(
         compared += 1
         if near * Decimal("0.65") <= own <= near * Decimal("1.5"):
             matched += 1
-    if compared == 0:
+    if compared == 0 or matched > 0:
         return True
-    if matched > 0:
-        return True
-    # If an unexplained split sits after a trade, let the split-withholding logic flag it instead.
-    return any(s > day for s in unexplained_splits for day, _ in own_prices)
+    return any(s > day for s in unexplained_splits for day, _ in trade_prices)
 
 
 def _unrecorded_pre_split_cutoff(
+    native_ledger,
+    inst_id: int,
     parsed: list[tuple[date, Decimal, Decimal | None]],
     yahoo_splits: list[date],
     explained_dates: set[date],
-    own_prices: list[tuple[date, Decimal]],
+    trade_prices: list[tuple[date, Decimal]],
 ) -> tuple[date, list[date]]:
-    """Detect unrecorded Yahoo splits where the user held pre-split units (even if they bought again later)."""
+    """Detect unrecorded Yahoo splits where units were actually held on the split date.
+
+    - Replays the native ledger on `s - 1 day`: if no units were held (e.g. sold before split and
+      rebought after), the split is NOT blocking.
+    - Covers BUY, RSU_VEST, TRANSFER_IN, OPENING_LOT, and demerger children equally.
+    - Allows an exemption only when pre-split BUY/SELL trade prices (never OPENING_LOT average
+      cost) show the ledger's lots were already entered in post-split units.
+    """
     unexplained = [s for s in sorted(yahoo_splits) if s not in explained_dates]
-    if not unexplained or not own_prices:
+    if not unexplained:
         return date.max, []
+    from chavanni.core.ledger.engine import replay_lots
+
     closes = {d: px for d, px, _ in parsed}
     blocking: list[date] = []
     for s in unexplained:
-        # Check whether any trade before `s` matches the unadjusted pre-split close (proving
-        # pre-split units exist in the ledger that were never split).
-        has_pre_split_lot = False
-        for day, own in own_prices:
-            if day >= s or own <= Decimal("0"):
-                continue
+        rep_before = replay_lots(native_ledger, as_of=s - timedelta(days=1))
+        units_before = sum(
+            (
+                lot.remaining_units
+                for lot in rep_before.open_lots
+                if lot.instrument_id == inst_id and lot.remaining_units > Decimal("0")
+            ),
+            Decimal("0"),
+        )
+        if units_before <= Decimal("0"):
+            continue
+        pre_trades = [(d, px) for d, px in trade_prices if d < s and px > Decimal("0")]
+        saw_pre_split_match = False
+        saw_post_split_price = False
+        for day, own in pre_trades:
             near = next(
                 (closes[d] for n in range(5) if (d := day - timedelta(days=n)) in closes),
                 None,
             )
             if near is None or near <= Decimal("0"):
-                # Even without a bar on the exact trade day, an unrecorded split after an earlier
-                # trade is unsafe unless later evidence proves units were already split.
-                has_pre_split_lot = True
-                break
+                continue
             if near * Decimal("0.65") <= own <= near * Decimal("1.5"):
-                has_pre_split_lot = True
+                saw_pre_split_match = True
                 break
-        if has_pre_split_lot:
-            blocking.append(s)
+            if own < near * Decimal("0.65"):
+                saw_post_split_price = True
+        if saw_post_split_price and not saw_pre_split_match:
+            continue
+        blocking.append(s)
     if not blocking:
         return date.max, []
     return min(blocking), blocking
@@ -806,7 +876,7 @@ def sync_us_equity_prices(
     from chavanni.core.ledger.isin_history import canonical_instrument_id
 
     allowed = {int(i) for i in instrument_ids} if instrument_ids is not None else None
-    open_holdings = _open_usd_holdings(conn, as_of=today)
+    open_holdings, native_ledger = _open_usd_holdings(conn, as_of=today)
     # Build candidate instrument IDs: open USD holdings always; sold-out only when explicitly asked.
     candidate_ids: set[int] = set(open_holdings)
     if include_sold_out or allowed is not None:
@@ -1001,8 +1071,28 @@ def sync_us_equity_prices(
                 continue
 
             own_px = _own_prices(conn, group)
+            trade_px = _own_trade_prices(conn, group)
             unexplained_splits = set(yahoo_splits) - explained_dates
-            if not _matches_own_prices_for_exchange(parsed, own_px, unexplained_splits):
+            if not _matches_own_prices_for_exchange(
+                parsed,
+                trade_px,
+                unexplained_splits,
+                isin=r["isin"],
+                exchange=r["exchange"],
+            ):
+                with write_tx(conn):
+                    conn.executemany(
+                        """
+                        UPDATE instruments
+                        SET metadata = json_set(
+                            CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
+                            '$.yahoo_us_exchange_mismatch',
+                            ?
+                        )
+                        WHERE id = ?
+                        """,
+                        [(ticker, gid) for gid in group],
+                    )
                 failed_tickers.append(ticker)
                 continue
 
@@ -1022,7 +1112,7 @@ def sync_us_equity_prices(
                 isin_current_on=None,
             )
             pre_split_cutoff, blocking_splits = _unrecorded_pre_split_cutoff(
-                effective_parsed, yahoo_splits, explained_dates, own_px
+                native_ledger, inst_id, effective_parsed, yahoo_splits, explained_dates, trade_px
             )
             if pre_split_cutoff < date.max:
                 believable = [(d, px) for d, px in believable if d < pre_split_cutoff]
@@ -1093,10 +1183,13 @@ def sync_us_equity_prices(
                     conn.executemany(
                         """
                         UPDATE instruments
-                        SET metadata = json_set(
-                            CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
-                            '$.yahoo_us_unrecorded_split_dates',
-                            json(?)
+                        SET metadata = json_remove(
+                            json_set(
+                                CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
+                                '$.yahoo_us_unrecorded_split_dates',
+                                json(?)
+                            ),
+                            '$.yahoo_us_exchange_mismatch'
                         )
                         WHERE id = ?
                         """,
@@ -1108,7 +1201,8 @@ def sync_us_equity_prices(
                         UPDATE instruments
                         SET metadata = json_remove(
                             CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
-                            '$.yahoo_us_unrecorded_split_dates'
+                            '$.yahoo_us_unrecorded_split_dates',
+                            '$.yahoo_us_exchange_mismatch'
                         )
                         WHERE id = ?
                         """,
