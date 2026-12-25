@@ -7,7 +7,7 @@ Chavanni is a modern Indian passbook: khadi paper, indigo ink, vermilion and mar
 1. **Numbers first.** Every screen leads with exact, aligned, clearly labelled figures.
 2. **Scope is always visible.** The active Family/PAN, asset bucket, and period stay anchored in the top bar.
 3. **Review before commit.** Statement imports show `+ New`, `= Duplicate`, and `! Conflict` counts before writing.
-4. **Never rely on colour alone.** Gains, losses, and reconciliation states pair colour with `▲`, `▼`, or explicit labels.
+4. **Never rely on colour alone.** Gains, losses, and reconciliation states pair colour with `▲`, `▼`, a plain `+` or `−`, or explicit labels.
 5. **Private by default.** `P` masks every rupee amount with fixed-width `₹ •••••` placeholders (not CSS blur, which leaks digit count). PANs are always `••••••XXXX` (`<PanText>` in `lib/pan.ts`), with an eye button to reveal one PAN; privacy mode hides all. Pickers show only label and masked PAN. NPS PRANs are masked by account kind; labels never show a raw PRAN. Tier I holdings carry a visible **Locked** label.
 6. **Plain words.** Say it once where it changes a decision. Labels are sentence-case, direct, action-oriented (`Commit`, `Export Schedule 112A CSV`). One visible caveat per screen; full legal detail stays in the metric's explanation or a disclosure.
 
@@ -37,7 +37,7 @@ All figures render through `<Money>` and `<ReturnBadge>` (`frontend/src/componen
 | --- | --- |
 | INR in tables/detail | Indian grouping (`₹4,21,38,560`); whole rupees in dense tables, exact figures in detail and exports |
 | INR in summaries/axes | Compact `₹1.25 L`, `₹4.21 Cr` |
-| Change | `▲ +₹12,430 (+2.4%)` / `▼ −₹12,430 (−2.4%)` with true minus `−` |
+| Change | `▲ +₹12,430 (+2.4%)` / `▼ −₹12,430 (−2.4%)` with true minus `−`; lists that show one on every row leave out the triangle |
 | Returns | Always labelled `Portfolio TWR · portfolio` / `Your Money (XIRR)` to one decimal place (`p.a.` when annualised) |
 | Unavailable | `—`, never `₹0` |
 | Bonus-stripping adjustment | Shown separately from paid cost/invested with the "Not verified" note; tax cost includes it, paid cost stays what was paid |

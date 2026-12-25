@@ -30,7 +30,7 @@ Colours are named by their job. Use the class, not the variable: `bg-surface`, `
 | `accent` (`-hover`, `-ink`, `-soft`) | Links and a selected row. A theme may use a different colour here from its primary button |
 | `indicator`, `focus`, `check` | The chosen tab's underline and progress, the keyboard focus ring, a ticked box or a switch that is on |
 | `highlight` (`-soft`) | The second voice: grandfathered lots |
-| `gain`, `loss` (`-soft`, `-ink`) | Up and down. Always paired with ▲ or ▼, never colour alone |
+| `gain`, `loss` (`-soft`, `-ink`) | Up and down. Always paired with ▲ or ▼, or a plain + or −, never colour alone |
 | `warning`, `error` (`-soft`, `-ink`) | Estimated or stale figures, and errors |
 | `scrim` | Behind a dialog or the slide-over panel |
 | `brand` (`-ink`, `-line`), `seal` | The sign-in screen's panel, and the brand mark |
@@ -143,6 +143,6 @@ Money still goes through `Money` and `ReturnBadge`, PANs through `PanText`, and 
 1. **One primary button per view.** If two actions compete, the less common one is `secondary`. Its colour is for action, so tabs and filters in our own themes don't use it as a fill.
 2. **Every control has a visible label.** A placeholder isn't a label.
 3. **Errors say what to do**, under the control that caused them.
-4. **Colour never works alone.** Gains and losses carry ▲ and ▼; callouts carry an icon.
+4. **Colour never works alone.** Gains and losses carry ▲ and ▼, or a plain + or − in a list; callouts carry an icon.
 5. **Tap targets are at least 28px** on phones (`sm` buttons and up).
 6. **Use the scale.** If a value you need isn't on it, add a role to every theme, with a reason in `passbook.css`, rather than an arbitrary class.

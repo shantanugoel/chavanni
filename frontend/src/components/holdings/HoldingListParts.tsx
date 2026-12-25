@@ -63,9 +63,9 @@ export const HoldingName: React.FC<{
     <>
       <span className="font-semibold">{h.name}</span>{" "}
       {h.nps_details?.locked && (
-        <span title="Locked" className="ml-0.5 inline-block align-[-0.1em] text-ink-muted [&_svg]:size-3.5">
+        <span className="ml-0.5 inline-flex items-center gap-1 align-[-0.1em] text-xs whitespace-nowrap text-ink-muted [&_svg]:size-3.5">
           <Lock aria-hidden />
-          <span className="sr-only">Locked</span>
+          <span>Locked</span>
         </span>
       )}
     </>

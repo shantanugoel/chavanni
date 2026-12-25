@@ -60,7 +60,7 @@ export const OverviewRecentActivity: React.FC<{
                         {!hidesEventUnitsAndPrice(ev) && (
                           <div className="text-xs text-ink-muted whitespace-nowrap">
                             {formatUnits(ev.quantity)}
-                            {Number(ev.price) > 0 && (
+                            {Number(ev.price) > 0 ? (
                               <>
                                 {" × "}
                                 <Money
@@ -69,6 +69,8 @@ export const OverviewRecentActivity: React.FC<{
                                   decimals={Number.isInteger(Number(ev.price)) ? 0 : 2}
                                 />
                               </>
+                            ) : (
+                              " units"
                             )}
                           </div>
                         )}
