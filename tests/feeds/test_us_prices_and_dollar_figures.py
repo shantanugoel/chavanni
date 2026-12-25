@@ -175,7 +175,7 @@ def test_yahoo_us_session_close_half_day_timezone_dedup_and_currency() -> None:
     )
     rows, splits, err = _parse_yahoo_us_chart(payload, {}, now_utc=now_21_ist)
     assert err is None
-    assert splits == []
+    assert splits == {}
     assert [d for d, _, _ in rows] == [date(2026, 6, 12), date(2026, 6, 15)]
     assert rows[-1] == (date(2026, 6, 15), Decimal("205.50"), Decimal("200.00"))
 
@@ -1043,4 +1043,246 @@ def test_split_sale_rebuy_rsu_transfer_opening_espp_exchanges_and_isin_change(
             instrument_ids=[int(new_row["id"])],
         )
     assert res_new["synced_instruments"] == 1
+    conn.close()
+
+
+def test_split_ratio_guard_espp_two_splits_reverse_split_and_non_us_exchanges(
+    tmp_path: Path,
+) -> None:
+    """Ratio-aware split guard catches ESPP/partial-split cases, allows reverse splits, and checks non-US venues."""
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        for d in ("2021-01-10", "2024-01-10", "2024-06-07", "2024-07-10"):
+            _add_fx(conn, d, "83.00")
+    now_after = datetime(2024, 7, 11, 1, 0, tzinfo=UTC)
+
+    # 1. Discounted ESPP buy ($300 vs $543.50 close) + later buy (with and without RSU vest)
+    # must NOT disable the unrecorded 10:1 split guard.
+    split_2024_ts = int(datetime(2024, 6, 10, 9, 30, tzinfo=ET).timestamp())
+    nvda_payload = _yahoo_payload(
+        [
+            (datetime(2024, 1, 10, 16, 0, tzinfo=ET), 54.35),
+            (datetime(2024, 6, 7, 16, 0, tzinfo=ET), 120.89),
+            (datetime(2024, 7, 10, 16, 0, tzinfo=ET), 128.44),
+        ],
+        splits={str(split_2024_ts): {"date": split_2024_ts, "numerator": 10, "denominator": 1}},
+        regular_start=datetime(2024, 7, 10, 9, 30, tzinfo=ET),
+        regular_end=datetime(2024, 7, 10, 16, 0, tzinfo=ET),
+    )
+    for tag, trades in (
+        (
+            "ESPPBUY",
+            [
+                ("BUY", "2024-01-10", "5", "300.00", "1500.00"),
+                ("BUY", "2024-07-10", "1", "105.00", "105.00"),
+            ],
+        ),
+        (
+            "ESPPRSU",
+            [
+                ("BUY", "2024-01-10", "5", "300.00", "1500.00"),
+                ("RSU_VEST", "2024-01-10", "5", "543.50", "2717.50"),
+                ("BUY", "2024-07-10", "1", "105.00", "105.00"),
+            ],
+        ),
+    ):
+        with write_tx(conn):
+            acc, iid = _add_us_holding(
+                conn,
+                ticker=tag,
+                isin=f"US0000{tag[:6]:<6}".replace(" ", "0"),
+                name=tag,
+                trades=trades,
+            )
+        with _mock_client(lambda req: httpx.Response(200, json=nvda_payload)) as http:
+            sync_us_equity_prices(
+                conn, http=http, as_of=date(2024, 7, 10), now_utc=now_after, instrument_ids=[iid]
+            )
+        saved_dates = [
+            r[0]
+            for r in conn.execute(
+                "SELECT as_of FROM prices WHERE instrument_id = ? AND source = ? ORDER BY as_of",
+                (iid, US_PRICE_SOURCE),
+            )
+        ]
+        assert all(d < "2024-06-10" for d in saved_dates), f"{tag}: {saved_dates}"
+        lg = load_ledger(conn, as_of=date(2024, 7, 10))
+        hg = next(h for h in compute_holdings(lg) if h.instrument_id == iid)
+        assert any(r.code == UNRECORDED_US_SPLIT for r in holding_quality(lg, hg).reasons), tag
+
+    # 2. Two splits (4:1 on 2021-07-20, 10:1 on 2024-06-10): trade adjusted only for the 4:1
+    # ($100 vs $400 unadjusted) must still withhold & flag the 10:1 split!
+    split_2021_ts = int(datetime(2021, 7, 20, 9, 30, tzinfo=ET).timestamp())
+    two_split_payload = _yahoo_payload(
+        [
+            (datetime(2021, 1, 10, 16, 0, tzinfo=ET), 10.00),  # unadj: 10 * 4 * 10 = 400
+            (datetime(2024, 1, 10, 16, 0, tzinfo=ET), 50.00),  # unadj: 50 * 10 = 500
+            (datetime(2024, 7, 10, 16, 0, tzinfo=ET), 128.44),
+        ],
+        splits={
+            str(split_2021_ts): {"date": split_2021_ts, "numerator": 4, "denominator": 1},
+            str(split_2024_ts): {"date": split_2024_ts, "numerator": 10, "denominator": 1},
+        },
+        regular_start=datetime(2024, 7, 10, 9, 30, tzinfo=ET),
+        regular_end=datetime(2024, 7, 10, 16, 0, tzinfo=ET),
+    )
+    with write_tx(conn):
+        _, two_id = _add_us_holding(
+            conn,
+            ticker="TWOSPL",
+            isin="US0000003001",
+            name="Two Split Co",
+            trades=[
+                ("BUY", "2021-01-10", "20", "100.00", "2000.00"),
+                ("BUY", "2024-07-10", "1", "124.00", "124.00"),
+            ],
+        )
+    with _mock_client(lambda req: httpx.Response(200, json=two_split_payload)) as http:
+        sync_us_equity_prices(
+            conn, http=http, as_of=date(2024, 7, 10), now_utc=now_after, instrument_ids=[two_id]
+        )
+    two_dates = [
+        r[0]
+        for r in conn.execute(
+            "SELECT as_of FROM prices WHERE instrument_id = ? AND source = ? ORDER BY as_of",
+            (two_id, US_PRICE_SOURCE),
+        )
+    ]
+    assert "2024-07-10" not in two_dates
+    lg2 = load_ledger(conn, as_of=date(2024, 7, 10))
+    hg2 = next(h for h in compute_holdings(lg2) if h.instrument_id == two_id)
+    split_reasons = [r for r in holding_quality(lg2, hg2).reasons if r.code == UNRECORDED_US_SPLIT]
+    assert split_reasons and "2024-06-10" in split_reasons[0].detail
+
+    # 3. 1:8 reverse split with lots already in post-split units ($40 vs $5 pre-split close)
+    # plus a later buy ($42) must price cleanly with no split warning.
+    rev_payload = _yahoo_payload(
+        [
+            (datetime(2024, 1, 10, 16, 0, tzinfo=ET), 40.00),  # unadj: 40 * (1/8) = 5.00
+            (datetime(2024, 7, 10, 16, 0, tzinfo=ET), 42.00),
+        ],
+        splits={str(split_2024_ts): {"date": split_2024_ts, "numerator": 1, "denominator": 8}},
+        regular_start=datetime(2024, 7, 10, 9, 30, tzinfo=ET),
+        regular_end=datetime(2024, 7, 10, 16, 0, tzinfo=ET),
+    )
+    with write_tx(conn):
+        _, rev_id = _add_us_holding(
+            conn,
+            ticker="REVSPL",
+            isin="US0000003002",
+            name="Reverse Split Co",
+            trades=[
+                ("BUY", "2024-01-10", "5", "40.00", "200.00"),
+                ("BUY", "2024-07-10", "2", "42.00", "84.00"),
+            ],
+        )
+    with _mock_client(lambda req: httpx.Response(200, json=rev_payload)) as http:
+        sync_us_equity_prices(
+            conn, http=http, as_of=date(2024, 7, 10), now_utc=now_after, instrument_ids=[rev_id]
+        )
+    lg_rev = load_ledger(conn, as_of=date(2024, 7, 10))
+    hg_rev = next(h for h in compute_holdings(lg_rev) if h.instrument_id == rev_id)
+    assert hg_rev.market_value == Decimal("7") * Decimal("42.00") * Decimal("83.00")
+    assert not any(r.code == UNRECORDED_US_SPLIT for r in holding_quality(lg_rev, hg_rev).reasons)
+
+    # 4. Unrecognised non-US exchanges (LSEETF, IBIS, "London", "LSE - USD") with non-US ISIN
+    # still run the own-price check and refuse wrong-exchange collisions; blocklisted LSE shows
+    # enter-by-hand guidance without blaming US price sync.
+    nato_payload = _yahoo_payload(
+        [(datetime(2024, 7, 10, 16, 0, tzinfo=ET), 124.00)],
+        regular_start=datetime(2024, 7, 10, 9, 30, tzinfo=ET),
+        regular_end=datetime(2024, 7, 10, 16, 0, tzinfo=ET),
+    )
+    for idx, exch in enumerate(("LSEETF", "IBIS", "London", "LSE - USD"), start=1):
+        with write_tx(conn):
+            iid = int(
+                conn.execute(
+                    "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                    "VALUES ('etf', ?, 'NATO', ?, ?, 'USD', '{}')",
+                    (f"IE000OJ5TQ0{idx}", exch, f"NATO {exch}"),
+                ).lastrowid
+            )
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind, dedup_key,
+                    occurrence_index, detail, created_at
+                ) VALUES ('BUY', ?, ?, '2024-07-10', '2024-07-10', '10', '15.00', '150.00', '0',
+                          'USD', 'manual', ?, 0, '{}', '2024-07-10')
+                """,
+                (acc, iid, f"nato-{idx}"),
+            )
+        with _mock_client(lambda req: httpx.Response(200, json=nato_payload)) as http:
+            sync_us_equity_prices(
+                conn, http=http, as_of=date(2024, 7, 10), now_utc=now_after, instrument_ids=[iid]
+            )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM prices WHERE instrument_id = ? AND source = ?",
+                (iid, US_PRICE_SOURCE),
+            ).fetchone()[0]
+            == 0
+        ), exch
+        lg_n = load_ledger(conn, as_of=date(2024, 7, 10))
+        hg_n = next(h for h in compute_holdings(lg_n) if h.instrument_id == iid)
+        q_n = holding_quality(lg_n, hg_n)
+        assert any("different price for NATO" in r.detail for r in q_n.reasons), exch
+
+    # Recognised US venue with a non-US ISIN (e.g. ADR / Cayman issuer on NasdaqGS) still skips
+    # the own-price check so discounted ESPP buys price cleanly.
+    with write_tx(conn):
+        adr_id = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                "VALUES ('equity', 'KYG000001001', 'KYADR', 'NasdaqGS', 'Cayman ADR', 'USD', '{}')"
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('BUY', ?, ?, '2024-07-10', '2024-07-10', '5', '70.00', '350.00', '0',
+                      'USD', 'manual', 'ky-adr-1', 0, '{}', '2024-07-10')
+            """,
+            (acc, adr_id),
+        )
+    with _mock_client(lambda req: httpx.Response(200, json=nato_payload)) as http:
+        sync_us_equity_prices(
+            conn, http=http, as_of=date(2024, 7, 10), now_utc=now_after, instrument_ids=[adr_id]
+        )
+    assert (
+        conn.execute(
+            "SELECT price FROM prices WHERE instrument_id = ? AND source = ?",
+            (adr_id, US_PRICE_SOURCE),
+        ).fetchone()[0]
+        == "124.00"
+    )
+
+    # Blocklisted LSE holding gets enter-by-hand guidance, not "Run the US price sync".
+    with write_tx(conn):
+        lse_id = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                "VALUES ('etf', 'IE000OJ5TQ99', 'NATO', 'LSE', 'NATO LSE', 'USD', '{}')"
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('BUY', ?, ?, '2024-07-10', '2024-07-10', '10', '15.00', '150.00', '0',
+                      'USD', 'manual', 'nato-lse', 0, '{}', '2024-07-10')
+            """,
+            (acc, lse_id),
+        )
+    lg_lse = load_ledger(conn, as_of=date(2024, 7, 10))
+    hg_lse = next(h for h in compute_holdings(lg_lse) if h.instrument_id == lse_id)
+    q_lse = holding_quality(lg_lse, hg_lse)
+    assert any("skips LSE listings" in r.detail and "by hand" in r.detail for r in q_lse.reasons)
+    assert not any("Run the US price sync" in r.detail for r in q_lse.reasons)
     conn.close()

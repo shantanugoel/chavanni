@@ -2949,10 +2949,13 @@ def holding_quality(
         if h_fx_missing is not None:
             reasons.append(fx_missing_reason(inst_ccy, h_fx_missing))
         elif can_enter_price and (inst_ccy != "INR" or not lookups_on):
+            from chavanni.core.feeds.historical_equity import is_us_exchange
+
             mismatch_ticker = inst_meta.get("yahoo_us_exchange_mismatch")
             has_ticker = bool(
                 inst_obj is not None and str(inst_obj.ticker or "").strip()
             )
+            inst_exch = inst_obj.exchange if inst_obj is not None else None
             if not lookups_on:
                 detail = (
                     "No price stored. Enter a price by hand, or turn on Per-holding price "
@@ -2967,6 +2970,12 @@ def holding_quality(
                 detail = (
                     "No price stored. Enter a closing price by hand (this holding has no ticker "
                     "for automatic US price sync)."
+                )
+            elif inst_ccy != "INR" and not is_us_exchange(inst_exch):
+                exch_label = str(inst_exch or "").strip()
+                detail = (
+                    f"No price stored. Automatic US price sync skips {exch_label} listings; "
+                    "enter the closing price by hand."
                 )
             else:
                 detail = "No price stored. Run the US price sync, or enter a price by hand."

@@ -190,7 +190,7 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
         """
     ).fetchall()
     out: list[int] = []
-    from chavanni.core.feeds.historical_equity import _is_us_exchange
+    from chavanni.core.feeds.historical_equity import is_us_exchange
     from chavanni.core.feeds.lookups import per_holding_lookups_enabled
 
     lookups_on = per_holding_lookups_enabled(conn)
@@ -201,7 +201,7 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
         if r["kind"] in ("equity", "etf"):
             ccy = str(r["currency"] or "INR").strip().upper()
             if ccy == "USD":
-                if not lookups_on or not _has_text(r["ticker"]) or not _is_us_exchange(r["exchange"]):
+                if not lookups_on or not _has_text(r["ticker"]) or not is_us_exchange(r["exchange"]):
                     continue
             elif not _is_indian_listed_equity_row(r):
                 continue
