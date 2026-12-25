@@ -125,7 +125,7 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
                     <div>{formatUnits(h.units, 3)} units</div>
                     <div>
                       Cost{" "}
-                      <Money value={h.cost_basis} privacy={privacy} decimals={2} />
+                      <Money value={h.cost_basis} privacy={privacy} short />
                       {" · "}NAV{" "}
                       <Money value={h.latest_price} privacy={privacy} decimals={4} />
                     </div>
@@ -156,7 +156,7 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
                 </td>
                 <td className="num whitespace-nowrap hidden sm:table-cell">{formatUnits(h.units, 3)}</td>
                 <td className="num whitespace-nowrap hidden sm:table-cell">
-                  <Money value={h.cost_basis} privacy={privacy} decimals={2} />
+                  <Money value={h.cost_basis} privacy={privacy} short />
                 </td>
                 <td className="num whitespace-nowrap hidden sm:table-cell">
                   <Money value={h.latest_price} privacy={privacy} decimals={4} />
@@ -165,15 +165,15 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
                   )}
                 </td>
                 <td className="num font-semibold whitespace-nowrap">
-                  <Money value={h.market_value} privacy={privacy} decimals={2} />
+                  <Money value={h.market_value} privacy={privacy} short />
                   <div className="sm:hidden mt-0.5 text-xs font-normal">
                     <span className="text-ink-muted">Gain </span>
                     <Money
                       value={h.unrealized_gain}
                       privacy={privacy}
+                      short
                       signed
                       showArrow
-                      decimals={2}
                     />
                   </div>
                 </td>
@@ -181,10 +181,10 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
                   <Money
                     value={h.unrealized_gain}
                     privacy={privacy}
+                    short
                     signed
                     showArrow
                     pct={h.unrealized_gain_pct}
-                    decimals={2}
                   />
                 </td>
                 <td className="num whitespace-nowrap hidden sm:table-cell">

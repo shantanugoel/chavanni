@@ -44,13 +44,14 @@ export const OverviewMovers: React.FC<{
                         <div className="min-w-0">
                           <div className="text-base font-semibold truncate">{h.name}</div>
                           <div className="text-xs text-ink-muted">
-                            <Money value={h.market_value} privacy={privacy} /> · {h.weight_pct}%
+                            <Money value={h.market_value} privacy={privacy} short /> · {h.weight_pct}%
                           </div>
                         </div>
                         <div className="text-right shrink-0 text-sm font-semibold">
                           <Money
                             value={h.unrealized_gain}
                             privacy={privacy}
+                            short
                             signed
                             showArrow
                             pct={h.unrealized_gain_pct}
@@ -84,13 +85,14 @@ export const OverviewMovers: React.FC<{
                         <div className="min-w-0">
                           <div className="text-base font-semibold truncate">{h.name}</div>
                           <div className="text-xs text-ink-muted">
-                            <Money value={h.market_value} privacy={privacy} /> · {h.weight_pct}%
+                            <Money value={h.market_value} privacy={privacy} short /> · {h.weight_pct}%
                           </div>
                         </div>
                         <div className="text-right shrink-0 text-sm font-semibold">
                           <Money
                             value={h.unrealized_gain}
                             privacy={privacy}
+                            short
                             signed
                             showArrow
                             pct={h.unrealized_gain_pct}

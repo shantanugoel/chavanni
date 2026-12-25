@@ -1,4 +1,6 @@
 import React from "react";
+import { shortAmount } from "../../lib/shortMoney";
+import { QuickTip } from "../common/QuickTip";
 
 export function formatIndianNumber(
   num: number,
@@ -26,6 +28,8 @@ export interface MoneyProps {
   value: string | number | null | undefined;
   privacy: boolean;
   compact?: boolean;
+  /** For lists and summaries: 5.50 K, 28.4 L or 4.60 Cr, with the exact amount on pointing. */
+  short?: boolean;
   decimals?: number;
   signed?: boolean;
   showArrow?: boolean;
@@ -41,6 +45,7 @@ export const Money: React.FC<MoneyProps> = ({
   value,
   privacy,
   compact = false,
+  short = false,
   decimals = 0,
   signed = false,
   showArrow = false,
@@ -115,6 +120,28 @@ export const Money: React.FC<MoneyProps> = ({
 
   const signPrefix = signed ? (isPos ? "+" : isNeg ? "−" : "") : isNeg ? "−" : "";
   const formatted = formatIndianNumber(num, { decimals, compact });
+
+  const shortened = short && currency === "INR" ? shortAmount(num) : null;
+  if (shortened) {
+    const exact = `${signPrefix}${symbol}${formatIndianNumber(num, { decimals })}`;
+    return (
+      <QuickTip
+        text={exact}
+        tap="spare"
+        render={<span className={`relative ${lineClass} ${toneClass} ${className}`} />}
+      >
+        <span aria-hidden className="whitespace-nowrap">
+          {arrow}
+          {signPrefix}
+          {symbol}
+          {shortened.figure}
+          <span className="cv-unit">{`\u00a0${shortened.unit}`}</span>
+        </span>
+        <span className="sr-only">{exact}</span>
+        {pctStr && <span className="whitespace-nowrap">{wrapPct ? pctStr.trim() : pctStr}</span>}
+      </QuickTip>
+    );
+  }
 
   return (
     <span className={`${lineClass} ${toneClass} ${className}`}>

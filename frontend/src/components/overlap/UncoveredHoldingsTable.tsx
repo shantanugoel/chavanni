@@ -41,7 +41,7 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
         id: "value",
         accessorFn: (r) => (r.value === null ? -1 : Number(r.value)),
         header: "Value",
-        cell: ({ row }) => <Money value={row.original.value} privacy={privacy} decimals={2} />,
+        cell: ({ row }) => <Money value={row.original.value} privacy={privacy} short />,
       },
       {
         accessorKey: "reason_label",
@@ -104,7 +104,7 @@ export const UncoveredHoldingsTable: React.FC<{ data: LookThroughResponse; priva
                               />
                             }
                             title={<InstrumentName name={u.name} />}
-                            value={<Money value={u.value} privacy={privacy} />}
+                            value={<Money value={u.value} privacy={privacy} short />}
                             note={u.reason_label}
                             subvalue={u.disclosure_month}
                           />

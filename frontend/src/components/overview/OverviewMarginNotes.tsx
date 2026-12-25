@@ -2,6 +2,7 @@ import { X } from "../ui/icons";
 import React from "react";
 import type { components } from "../../api/schema";
 import type { OverviewNavigate } from "../../lib/overview";
+import { shortenInrText } from "../../lib/shortMoney";
 import { maskInrText } from "../../lib/privacy";
 import { Button, IconButton } from "../ui";
 
@@ -56,7 +57,7 @@ export const OverviewMarginNotes: React.FC<{
             </IconButton>
           </div>
           <p className="text-sm text-ink-muted leading-snug">
-            {privacy ? maskInrText(note.body) : note.body}
+            {privacy ? maskInrText(note.body) : shortenInrText(note.body)}
           </p>
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
             <Button

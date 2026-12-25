@@ -2,6 +2,7 @@ import { AlertTriangle, Clock, Info, Puzzle } from "../ui/icons";
 import React from "react";
 import type { components } from "../../api/schema";
 import type { OverviewNavigate } from "../../lib/overview";
+import { shortenInrText } from "../../lib/shortMoney";
 import { Badge, Button, Card } from "../ui";
 import type { Tone } from "../ui";
 
@@ -88,7 +89,7 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
   // Privacy Mode treats ALL plugin-generated values as sensitive so unverified plugins cannot
   // bypass masking by omitting sensitivity flags. For unverified plugins, collapse the entire
   // card body behind a placeholder showing only the plugin name and Unverified badge.
-  const maskVal = (text: string): string => (privacy ? "•••••" : text);
+  const maskVal = (text: string): string => (privacy ? "•••••" : shortenInrText(text));
 
   if (privacy && pluginSource === "unverified") {
     return (
@@ -154,7 +155,7 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
           </div>
           {card.subtitle && (
             <p className="text-sm text-ink-muted">
-              {privacy ? "Portfolio figures hidden in privacy mode" : card.subtitle}
+              {privacy ? "Portfolio figures hidden in privacy mode" : shortenInrText(card.subtitle)}
             </p>
           )}
         </div>
@@ -221,7 +222,7 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
               </div>
               {m.subtext && (
                 <div className="text-xs text-ink-muted">
-                  {privacy ? "•••••" : m.subtext}
+                  {privacy ? "•••••" : m.subtext && shortenInrText(m.subtext)}
                 </div>
               )}
             </div>
@@ -345,7 +346,7 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
                   {privacy ? "Details hidden in privacy mode" : c.title}
                 </div>
                 <div>
-                  {privacy ? "•••••" : c.body}
+                  {privacy ? "•••••" : shortenInrText(c.body)}
                 </div>
               </div>
             </div>

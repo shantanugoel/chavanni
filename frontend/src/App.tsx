@@ -11,7 +11,7 @@ import { holdingFixIn, type HoldingFix } from "./lib/holdingsPanel";
 import { AppShell, pageName, type NavBadge, type NavTab } from "./components/shell/AppShell";
 import { leavePanel, panelHasTypedText, RightPanel } from "./components/shell/RightPanel";
 import { SessionEnded } from "./components/shell/SessionEnded";
-import { MarkTips } from "./components/common/marks/MarkTips";
+import { QuickTipHost } from "./components/common/QuickTip";
 import { Button, Callout, Card, Spinner, TooltipProvider } from "./components/ui";
 import { hasOpenFocusTrap } from "./hooks/useFocusTrap";
 import { useAuthStatus } from "./hooks/useAuthStatus";
@@ -261,7 +261,7 @@ function reloadApp() {
 export const App: React.FC = () => (
   <TooltipProvider>
     <AppRoot />
-    <MarkTips />
+    <QuickTipHost />
   </TooltipProvider>
 );
 

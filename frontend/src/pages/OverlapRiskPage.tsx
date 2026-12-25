@@ -178,8 +178,8 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
               {coverageKnown ? (
                 <>
                   <span>
-                    Covers <Money value={data.covered_value} privacy={privacy} decimals={2} /> of{" "}
-                    <Money value={data.total_value} privacy={privacy} decimals={2} /> (
+                    Covers <Money value={data.covered_value} privacy={privacy} short /> of{" "}
+                    <Money value={data.total_value} privacy={privacy} short /> (
                     {data.coverage_pct}%)
                   </span>
                   <QualityBadge
@@ -207,7 +207,7 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
                 <Money
                   value={coverageKnown ? data.covered_value : null}
                   privacy={privacy}
-                  decimals={2}
+                  short
                 />
               </span>
             </div>
@@ -217,7 +217,7 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
                 <Money
                   value={coverageKnown ? data.not_in_shares_value : null}
                   privacy={privacy}
-                  decimals={2}
+                  short
                 />
               </span>
             </div>
@@ -227,7 +227,7 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
                 <Money
                   value={coverageKnown ? data.uncovered_value : null}
                   privacy={privacy}
-                  decimals={2}
+                  short
                 />
               </span>
               {unpricedUncovered > 0 && (
@@ -250,7 +250,7 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
             <Money
               value={coverageKnown ? data.covered_value : null}
               privacy={privacy}
-              decimals={2}
+              short
             />
           </div>
         </Card>
@@ -294,7 +294,7 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
           </div>
           {feeDragNum > 0 ? (
             <div className="text-xl font-semibold text-warning">
-              <Money value={data.estimated_annual_commission_drag} privacy={privacy} />
+              <Money value={data.estimated_annual_commission_drag} privacy={privacy} short />
             </div>
           ) : (
             <div className="text-xl font-semibold text-gain">

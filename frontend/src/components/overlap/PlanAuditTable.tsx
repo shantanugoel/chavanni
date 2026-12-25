@@ -17,7 +17,7 @@ export const PlanAuditTable: React.FC<{ data: LookThroughResponse; privacy: bool
         {feeDragNum > 0 && (
           <span className="text-sm text-warning font-semibold">
             Estimated 10-yr compounded drag: ~
-            <Money value={Math.round(feeDragNum * 14)} privacy={privacy} />
+            <Money value={Math.round(feeDragNum * 14)} privacy={privacy} short />
           </span>
         )}
       </div>
@@ -50,13 +50,13 @@ export const PlanAuditTable: React.FC<{ data: LookThroughResponse; privacy: bool
                 </td>
                 <td className="font-semibold">{p.scheme_name}</td>
                 <td className="num">
-                  <Money value={p.market_value} privacy={privacy} />
+                  <Money value={p.market_value} privacy={privacy} short />
                 </td>
                 <td className="num">{p.ter ? `${p.ter}%` : "—"}</td>
                 <td className="num">
                   {p.estimated_annual_drag ? (
                     <span className="text-warning font-semibold">
-                      <Money value={p.estimated_annual_drag} privacy={privacy} />
+                      <Money value={p.estimated_annual_drag} privacy={privacy} short />
                     </span>
                   ) : (
                     "—"

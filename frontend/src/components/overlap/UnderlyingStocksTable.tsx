@@ -82,7 +82,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
         id: "total_value",
         accessorFn: (r) => Number(r.total_value),
         header: "Total Value",
-        cell: ({ row }) => <Money value={row.original.total_value} privacy={privacy} />,
+        cell: ({ row }) => <Money value={row.original.total_value} privacy={privacy} short />,
       },
       {
         id: "via_names",
@@ -144,7 +144,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
                             ? `${Number(r.direct_pct) > 0 ? `${r.direct_pct}% direct · ` : ""}${r.fund_pct}% via funds & ETFs`
                             : "Direct only"
                         }
-                        subvalue={<Money value={r.total_value} privacy={privacy} />}
+                        subvalue={<Money value={r.total_value} privacy={privacy} short />}
                       />
                     }
                   >

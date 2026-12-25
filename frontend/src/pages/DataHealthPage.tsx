@@ -192,7 +192,7 @@ const ItemRow: React.FC<{
       }
       value={
         item.value !== null && item.value !== undefined ? (
-          <Money value={item.value} privacy={privacy} />
+          <Money value={item.value} privacy={privacy} short />
         ) : (
           <span className="text-xs font-normal text-ink-muted">{healthItemValueUnknownText()}</span>
         )

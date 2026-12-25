@@ -1,14 +1,4 @@
-import { Tooltip } from "@base-ui/react/tooltip";
 import type { GlyphName } from "./glyphs";
-
-export interface MarkTip {
-  /** The word the icon stands for. Left out where the word is printed beside it. */
-  label?: string;
-  text: string;
-}
-
-/** Every icon opens the same tooltip (MarkTips), so a long ledger has one popup and not hundreds. */
-export const markTips = Tooltip.createHandle<MarkTip>();
 
 /** What each icon means, in one line. A caller that knows more, such as a limit in days, says that. */
 export const TIPS: Record<GlyphName, string> = {

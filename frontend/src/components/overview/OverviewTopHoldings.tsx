@@ -117,7 +117,7 @@ export const OverviewTopHoldings: React.FC<{
                           </span>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="text-xs text-ink-muted">
-                              <Money value={h.market_value} privacy={privacy} compact />
+                              <Money value={h.market_value} privacy={privacy} short />
                             </span>
                             <span className="font-semibold w-11 text-right">{h.weight_pct}%</span>
                           </div>

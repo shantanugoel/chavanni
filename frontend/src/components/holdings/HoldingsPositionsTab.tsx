@@ -164,10 +164,10 @@ export const HoldingsPositionsTab: React.FC<{
     return (
       <div className="text-right tabular-nums">
         <div className="font-semibold text-ink">
-          <Money value={totals.netWorth} privacy={privacy} />
+          <Money value={totals.netWorth} privacy={privacy} short />
         </div>
         <div className="mt-0.5 text-xs font-normal">
-          <Money value={totals.gain} privacy={privacy} signed pct={totals.gainPct} />
+          <Money value={totals.gain} privacy={privacy} short signed pct={totals.gainPct} />
         </div>
       </div>
     );
@@ -214,7 +214,7 @@ export const HoldingsPositionsTab: React.FC<{
                 Invested
               </div>
               <div className="text-lg font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
-                <Money value={totalCost} privacy={privacy} />
+                <Money value={totalCost} privacy={privacy} short />
                 {summary && (
                   <QualityBadge
                     quality={summary.invested_quality}
@@ -229,7 +229,7 @@ export const HoldingsPositionsTab: React.FC<{
                 Current Value
               </div>
               <div className="text-lg font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
-                <Money value={totalValue} privacy={privacy} />
+                <Money value={totalValue} privacy={privacy} short />
                 {summary && (
                   <QualityBadge
                     quality={summary.market_value_quality}
@@ -244,7 +244,7 @@ export const HoldingsPositionsTab: React.FC<{
                 Unrealized P&amp;L
               </div>
               <div className="text-lg font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
-                <Money value={totalGain} privacy={privacy} signed showArrow pct={totalGainPct} />
+                <Money value={totalGain} privacy={privacy} short signed showArrow pct={totalGainPct} />
                 {summary && (
                   <QualityBadge
                     quality={summary.gain_quality}
@@ -347,7 +347,7 @@ export const HoldingsPositionsTab: React.FC<{
                         <TwoLineRow
                           mark={<HoldingMark holding={h} />}
                           title={<HoldingTitle holding={h} onOpen={() => onSelectInstrument(h.instrument_id)} />}
-                          value={<Money value={h.market_value} privacy={privacy} />}
+                          value={<Money value={h.market_value} privacy={privacy} short />}
                           note={
                             <HoldingNote holding={h} privacy={privacy} weight={weightOf(h)} pricesAsOf={pricesAsOf} />
                           }

@@ -1,8 +1,8 @@
-import { Tooltip } from "@base-ui/react/tooltip";
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { QuickTip } from "../QuickTip";
 import { GLYPHS, type GlyphName } from "./glyphs";
 import "./marks.css";
-import { markTips, TIPS } from "./tips";
+import { TIPS } from "./tips";
 
 /**
  * An icon that stands for a repeated word. Pointing at it, or tapping it, says what it means. With
@@ -31,26 +31,11 @@ export const Mark: React.FC<{
     const timer = window.setTimeout(() => setChanged(false), 1100);
     return () => window.clearTimeout(timer);
   }, [name]);
-  const id = useId();
-  const byTouch = useRef(false);
   return (
-    <Tooltip.Trigger
-      id={id}
-      handle={markTips}
-      payload={{ label, text: tip ?? TIPS[name] }}
-      delay={250}
-      closeOnClick={false}
-      onPointerDown={(e) => {
-        byTouch.current = e.pointerType !== "mouse";
-      }}
-      onClick={(e) => {
-        // A finger can't hover, so a tap on the icon explains it and the row around it stays shut.
-        if (!byTouch.current || plain) return;
-        e.preventDefault();
-        e.stopPropagation();
-        markTips.open(id);
-        window.addEventListener("scroll", () => markTips.close(), { once: true, capture: true, passive: true });
-      }}
+    <QuickTip
+      label={label}
+      text={tip ?? TIPS[name]}
+      tap={plain ? "none" : "explain"}
       render={
         <span
           data-play={changed ? "" : undefined}
@@ -65,6 +50,6 @@ export const Mark: React.FC<{
         {GLYPHS[name]}
       </svg>
       {label && <span className="sr-only">{label}</span>}
-    </Tooltip.Trigger>
+    </QuickTip>
   );
 };

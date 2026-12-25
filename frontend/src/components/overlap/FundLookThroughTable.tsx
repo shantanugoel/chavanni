@@ -51,7 +51,7 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         accessorFn: (r) => (r.market_value === null ? -1 : Number(r.market_value)),
         header: "Market Value",
         cell: ({ row }) => (
-          <Money value={row.original.market_value} privacy={privacy} decimals={2} />
+          <Money value={row.original.market_value} privacy={privacy} short />
         ),
       },
       {
@@ -109,7 +109,7 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
           <div className="text-right">
             {row.original.not_in_shares_value !== null ? (
               <>
-                <Money value={row.original.not_in_shares_value} privacy={privacy} decimals={2} />
+                <Money value={row.original.not_in_shares_value} privacy={privacy} short />
                 <div className="text-xs text-ink-muted">
                   {row.original.not_in_shares_weight_pct}% of the fund
                 </div>
@@ -120,7 +120,7 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
                       <Money
                         value={row.original.trust_units_value}
                         privacy={privacy}
-                        decimals={2}
+                        short
                       />{" "}
                       ({row.original.trust_units_weight_pct}%)
                     </div>

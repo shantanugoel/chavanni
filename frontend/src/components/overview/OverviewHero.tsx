@@ -48,13 +48,14 @@ export const OverviewHero: React.FC<{
 
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mt-1.5">
             <h1 className="font-serif-display text-4xl sm:text-5xl font-semibold tracking-tight leading-none text-ink">
-              <Money value={data.net_worth} privacy={privacy} />
+              <Money value={data.net_worth} privacy={privacy} short />
             </h1>
             <span className="inline-flex items-baseline gap-2 text-sm font-mono-figure">
               <span className="text-ink-muted">1D</span>
               <Money
                 value={data.day_change}
                 privacy={privacy}
+                short
                 signed
                 showArrow
                 pct={data.day_change_pct}
@@ -122,7 +123,7 @@ export const OverviewHero: React.FC<{
             Invested Capital
           </div>
           <div className="text-lg min-[1560px]:text-xl font-semibold text-ink mt-1 tabular-nums">
-            <Money value={data.total_invested} privacy={privacy} />
+            <Money value={data.total_invested} privacy={privacy} short />
           </div>
           {fdSnapshotValue && (
             <div className="text-sm text-ink-muted mt-1">Leaves out {fdSnapshotValue} of FD balances</div>
@@ -137,6 +138,7 @@ export const OverviewHero: React.FC<{
             <Money
               value={data.total_gain}
               privacy={privacy}
+              short
               signed
               showArrow
               pct={data.total_gain_pct}
@@ -148,7 +150,7 @@ export const OverviewHero: React.FC<{
               className="text-sm text-ink-muted mt-1"
               title="Ignored bonus-stripping losses are added to tax cost; invested stays what was paid."
             >
-              Includes <Money value={data.bonus_stripping_adjustment} privacy={privacy} compact /> tax adjustment
+              Includes <Money value={data.bonus_stripping_adjustment} privacy={privacy} short /> tax adjustment
             </div>
           )}
         </div>

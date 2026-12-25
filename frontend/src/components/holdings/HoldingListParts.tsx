@@ -127,14 +127,14 @@ export const HoldingGain: React.FC<{ holding: HoldingDto; privacy: boolean }> = 
       —
     </span>
   ) : (
-    <Money value={h.unrealized_gain} privacy={privacy} signed pct={h.unrealized_gain_pct} />
+    <Money value={h.unrealized_gain} privacy={privacy} short signed pct={h.unrealized_gain_pct} />
   );
 
 /** What it is worth, with the gain under it. */
 export const HoldingValue: React.FC<{ holding: HoldingDto; privacy: boolean }> = ({ holding: h, privacy }) => (
   <div className="text-right tabular-nums">
     <div className="font-semibold text-ink">
-      <Money value={h.market_value} privacy={privacy} />
+      <Money value={h.market_value} privacy={privacy} short />
     </div>
     <div className="mt-0.5 text-xs">
       <HoldingGain holding={h} privacy={privacy} />

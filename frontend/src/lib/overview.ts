@@ -1,4 +1,5 @@
 import type { NavTab } from "../components/shell/AppShell";
+import { shortAmount } from "./shortMoney";
 
 export const PERIODS = ["1M", "6M", "1Y", "5Y", "FY", "CY", "ALL"];
 
@@ -17,10 +18,16 @@ export function fmtCompactInr(val: number, privacy: boolean): string {
   if (privacy) return "₹••••";
   const abs = Math.abs(val);
   const sign = val < 0 ? "−" : "";
-  if (abs >= 1e7) return `${sign}₹${(abs / 1e7).toFixed(2)} Cr`;
-  if (abs >= 1e5) return `${sign}₹${(abs / 1e5).toFixed(2)} L`;
-  if (abs >= 1e3) return `${sign}₹${(abs / 1e3).toFixed(1)}K`;
+  const short = shortAmount(abs);
+  if (short) return `${sign}₹${short.figure} ${short.unit}`;
   return `${sign}₹${abs.toFixed(0)}`;
+}
+
+/** The same for a chart's scale, without the closing zeros: 15 L, 7.5 L. */
+export function fmtAxisInr(val: number, privacy: boolean): string {
+  return fmtCompactInr(val, privacy)
+    .replace(/(\.\d*?)0+(?=\s)/, "$1")
+    .replace(/\.(?=\s)/, "");
 }
 
 export function truncLabel(s: string, max = 26): string {
