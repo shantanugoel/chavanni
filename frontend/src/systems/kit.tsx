@@ -98,7 +98,7 @@ export interface KitOptions {
   /** The boxes our own popups use: a small one beside a button, and a dialog with its sheet. */
   surface: { popover: string; dialog: string; sheet: string };
   menuDanger?: Record<string, unknown>;
-  tabs?: Record<string, unknown>;
+  tabs?: { className?: string; [prop: string]: unknown };
 }
 
 export interface Kit {
@@ -246,7 +246,7 @@ export function createKit(o: KitOptions): Kit {
         aria-label={label}
         size={sizeOf(size)}
         fill={fill}
-        className={join("overflow-x-auto [scrollbar-width:none]", className)}
+        className={join("cv-more-sideways overflow-x-auto [scrollbar-width:none]", className)}
       >
         {items.map((item) => (
           <P.SegmentedControlItem key={item.value} value={item.value} disabled={item.disabled} className="shrink-0">
@@ -311,7 +311,7 @@ export function createKit(o: KitOptions): Kit {
   function Tabs({ value, onValueChange, items, label, className, children }: TabsProps<string>) {
     return (
       <P.Tabs value={value} onValueChange={(next: string) => onValueChange(next)} className={join("min-w-0 max-w-full", className)}>
-        <P.TabsList aria-label={label} {...o.tabs}>
+        <P.TabsList aria-label={label} {...o.tabs} className={join("cv-more-sideways", o.tabs?.className)}>
           {items.map((item) => (
             <P.TabsTrigger key={item.value} value={item.value} disabled={item.disabled} className="shrink-0">
               {item.label}
