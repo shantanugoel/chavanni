@@ -1,4 +1,4 @@
-import { useId, type ComponentType, type ElementType, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ComponentType, type ElementType, type ReactNode } from "react";
 import type { ButtonProps, ButtonSize, ButtonVariant, IconButtonProps } from "../components/ui/Button";
 import type { BadgeProps, Tone } from "../components/ui/Badge";
 import type { CalloutProps, CalloutTone } from "../components/ui/Callout";
@@ -7,7 +7,7 @@ import type { ConfirmDialogProps, DialogProps, MenuProps, PopoverProps, TooltipP
 import type { SegmentedControlProps } from "../components/ui/SegmentedControl";
 import type { NativeSelectProps, SelectProps } from "../components/ui/Select";
 import type { CheckboxProps, SwitchProps } from "../components/ui/Switch";
-import type { TabPanelProps, TabsProps } from "../components/ui/Tabs";
+import { scrollActiveTabIntoView, type TabPanelProps, type TabsProps } from "../components/ui/Tabs";
 
 /*
  * A kit is one design system's own components behind our component calls. Screens go on writing
@@ -309,9 +309,14 @@ export function createKit(o: KitOptions): Kit {
   }
 
   function Tabs({ value, onValueChange, items, label, className, children }: TabsProps<string>) {
+    const listRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+      scrollActiveTabIntoView(listRef.current);
+    }, [value]);
+
     return (
       <P.Tabs value={value} onValueChange={(next: string) => onValueChange(next)} className={join("min-w-0 max-w-full", className)}>
-        <P.TabsList aria-label={label} {...o.tabs} className={join("cv-more-sideways", o.tabs?.className)}>
+        <P.TabsList ref={listRef} aria-label={label} {...o.tabs} className={join("cv-more-sideways", o.tabs?.className)}>
           {items.map((item) => (
             <P.TabsTrigger key={item.value} value={item.value} disabled={item.disabled} className="shrink-0">
               {item.label}

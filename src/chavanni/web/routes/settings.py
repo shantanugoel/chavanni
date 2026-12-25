@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 import re
 import shlex
@@ -166,9 +165,6 @@ from chavanni.web.schemas import (
     SignOutOthersResponse,
     SqliteId,
 )
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 
@@ -372,7 +368,7 @@ def update_preferences(
             ) from exc
         prefs["backup_second_dir"] = normalized
     try:
-        set_app_settings(conn, prefs, config=cfg)
+        set_app_settings(conn, prefs)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     second = second_backup_status(conn, cfg)
@@ -586,13 +582,7 @@ def get_mcp_tokens(request: Request, conn: RealDbDep) -> list[McpTokenDto]:
     return [_token_dto(conn, r, now_dt=now_dt) for r in list_mcp_tokens(conn)]
 
 
-@router.post("/api/settings/mcp-tokens", response_model=McpTokenCreatedResponse, tags=["settings"])
-def post_mcp_token(
-    body: McpTokenCreateRequest,
-    request: Request,
-    conn: RealDbDep,
-    ctx: DataContextDep,
-) -> McpTokenCreatedResponse:
+def _require_real_token_admin(request: Request, conn: RealDbDep, ctx: DataContextDep) -> None:
     cfg = get_real_config(request)
     require_full_session(request, conn, cfg)
     if ctx.mode == "sample":
@@ -600,6 +590,16 @@ def post_mcp_token(
             status_code=400,
             detail="MCP tokens belong to your real data and cannot be changed in Sample Data mode.",
         )
+
+
+@router.post("/api/settings/mcp-tokens", response_model=McpTokenCreatedResponse, tags=["settings"])
+def post_mcp_token(
+    body: McpTokenCreateRequest,
+    request: Request,
+    conn: RealDbDep,
+    ctx: DataContextDep,
+) -> McpTokenCreatedResponse:
+    _require_real_token_admin(request, conn, ctx)
     expires_at = (
         datetime.now(UTC) + timedelta(days=body.expires_in_days)
         if body.expires_in_days is not None
@@ -638,13 +638,7 @@ def patch_mcp_token(
     conn: RealDbDep,
     ctx: DataContextDep,
 ) -> McpTokenDto:
-    cfg = get_real_config(request)
-    require_full_session(request, conn, cfg)
-    if ctx.mode == "sample":
-        raise HTTPException(
-            status_code=400,
-            detail="MCP tokens belong to your real data and cannot be changed in Sample Data mode.",
-        )
+    _require_real_token_admin(request, conn, ctx)
     try:
         updated = set_mcp_token_auto_apply(conn, token_id, body.auto_apply_cas)
     except ValueError as exc:
@@ -658,13 +652,7 @@ def patch_mcp_token(
 def post_pause_mcp_token(
     token_id: int, request: Request, conn: RealDbDep, ctx: DataContextDep
 ) -> dict:
-    cfg = get_real_config(request)
-    require_full_session(request, conn, cfg)
-    if ctx.mode == "sample":
-        raise HTTPException(
-            status_code=400,
-            detail="MCP tokens belong to your real data and cannot be changed in Sample Data mode.",
-        )
+    _require_real_token_admin(request, conn, ctx)
     paused = pause_mcp_token(conn, token_id)
     if not paused:
         raise HTTPException(status_code=404, detail="Active unpaused token not found.")
@@ -675,13 +663,7 @@ def post_pause_mcp_token(
 def post_resume_mcp_token(
     token_id: int, request: Request, conn: RealDbDep, ctx: DataContextDep
 ) -> dict:
-    cfg = get_real_config(request)
-    require_full_session(request, conn, cfg)
-    if ctx.mode == "sample":
-        raise HTTPException(
-            status_code=400,
-            detail="MCP tokens belong to your real data and cannot be changed in Sample Data mode.",
-        )
+    _require_real_token_admin(request, conn, ctx)
     resumed = resume_mcp_token(conn, token_id)
     if not resumed:
         raise HTTPException(status_code=404, detail="Paused token not found.")
@@ -692,13 +674,7 @@ def post_resume_mcp_token(
 def delete_mcp_token(
     token_id: int, request: Request, conn: RealDbDep, ctx: DataContextDep
 ) -> dict:
-    cfg = get_real_config(request)
-    require_full_session(request, conn, cfg)
-    if ctx.mode == "sample":
-        raise HTTPException(
-            status_code=400,
-            detail="MCP tokens belong to your real data and cannot be changed in Sample Data mode.",
-        )
+    _require_real_token_admin(request, conn, ctx)
     revoked = revoke_mcp_token(conn, token_id)
     if not revoked:
         raise HTTPException(status_code=404, detail="Active token not found.")
@@ -1079,7 +1055,7 @@ async def restore_local_backup_api(
     bundle_state = None
     if is_bundle:
         try:
-            bundle_state = read_bundle_state(entry_path, entry_path.name)
+            bundle_state = read_bundle_state(entry_path)
             if bundle_state.config_files.get("config.toml") is not None:
                 validate_config_toml_bytes(
                     bundle_state.config_files["config.toml"] or b"",

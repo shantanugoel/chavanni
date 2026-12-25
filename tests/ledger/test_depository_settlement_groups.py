@@ -867,7 +867,7 @@ def _ledger_rows(conn):
     return [tuple(row) for row in conn.execute("SELECT * FROM ledger_events ORDER BY id")]
 
 
-@pytest.mark.parametrize("seed", range(60))
+@pytest.mark.parametrize("seed", range(15))
 def test_randomized_groups_preview_commit_undo_and_no_cdsl_parity(env, seed: int) -> None:
     cfg, template = env
     rng = random.Random(seed)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from urllib.parse import parse_qs
 
 from fastapi import (
@@ -47,9 +46,6 @@ from chavanni.web.schemas import (
     RegisterVerifyRequest,
     SignInLinkRequest,
 )
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 

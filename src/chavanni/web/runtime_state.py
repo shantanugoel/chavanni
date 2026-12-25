@@ -296,7 +296,7 @@ def probe_local_health(port: int, *, timeout: float = 1.0) -> bool:
                 pass
 
 
-def detect_live_cross_host_owner(cfg: Config, record: RuntimeRecord) -> bool:
+def detect_live_cross_host_owner(record: RuntimeRecord) -> bool:
     """Return True if `record` indicates a live server on another hostname sharing this folder.
 
     When `web.lock` is not held locally on the same hostname, the prior process is dead and its
@@ -306,6 +306,93 @@ def detect_live_cross_host_owner(cfg: Config, record: RuntimeRecord) -> bool:
     if record.hostname == socket.gethostname():
         return False
     return record_is_live(record)
+
+
+class CrossHostOwnerError(RuntimeError):
+    """Another live Chavanni process on another host/container owns this data folder."""
+
+    def __init__(self, record: RuntimeRecord) -> None:
+        self.record = record
+        super().__init__(f"{record.hostname} ({record.mode})")
+
+
+class RuntimeClaimError(RuntimeError):
+    """Another Chavanni process raced to claim `locks/web.runtime.json`."""
+
+
+def clear_stale_runtime_record(cfg: Config) -> None:
+    """Verify no cross-host owner is live and clear any stale runtime record."""
+    rt_path = runtime_record_path(cfg)
+    try:
+        snap_stat: os.stat_result | None = os.lstat(rt_path)
+    except FileNotFoundError:
+        snap_stat = None
+    existing = read_runtime_record(cfg)
+    if existing is not None and detect_live_cross_host_owner(existing):
+        raise CrossHostOwnerError(existing)
+    if existing is not None or snap_stat is not None:
+        if not remove_stale_runtime_record(
+            cfg,
+            snap_stat,
+            existing.instance_id if existing is not None else None,
+        ):
+            raise RuntimeClaimError("Runtime record was replaced concurrently.")
+
+
+def claim_runtime_session(
+    cfg: Config,
+    *,
+    mode: Literal["start", "web"],
+    host: str,
+    port: int,
+    version: str,
+    on_tick: Callable[[], None] | None = None,
+    owner_log: logging.Logger | None = None,
+) -> tuple[RuntimeRecord, RuntimeHeartbeat]:
+    """Write an exclusive `starting` runtime record and start its heartbeat thread."""
+    import signal
+
+    rt_path = runtime_record_path(cfg)
+    instance_id = secrets.token_hex(16)
+    now_iso = datetime.now(UTC).isoformat()
+    initial_record = RuntimeRecord(
+        mode=mode,
+        status="starting",
+        pid=os.getpid(),
+        host=host,
+        port=port,
+        hostname=socket.gethostname(),
+        started_at=now_iso,
+        updated_at=now_iso,
+        instance_id=instance_id,
+        version=version,
+    )
+    try:
+        write_runtime_record(cfg, initial_record, exclusive=True)
+    except FileExistsError as exc:
+        raise RuntimeClaimError("Runtime record was claimed concurrently.") from exc
+
+    logger = owner_log or log
+
+    def _on_ownership_lost() -> None:
+        logger.critical(
+            "Runtime record %s was claimed by another Chavanni instance; shutting down.",
+            rt_path,
+        )
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    heartbeat = RuntimeHeartbeat(
+        cfg,
+        initial_record,
+        on_tick=on_tick,
+        on_ownership_lost=_on_ownership_lost,
+    )
+    try:
+        heartbeat.start()
+    except BaseException:
+        remove_runtime_record(cfg, instance_id)
+        raise
+    return initial_record, heartbeat
 
 
 def record_is_live(record: RuntimeRecord) -> bool:

@@ -47,9 +47,8 @@ TOOL_ARGS: dict[str, dict] = {
 PAN_TOOLS = [t for t in TOOL_ARGS if t not in ("list_pans", "get_job_status", "get_corporate_action_feed")]
 
 
-@pytest.fixture
-def env(tmp_path: Path):
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+def _build_env(root: Path):
+    cfg = Config.load(data_dir=root / "data", config_dir=root / "cfg")
     cfg.ensure_dirs()
     migrate(cfg.db_path)
     conn = connect_rw(cfg.db_path)
@@ -60,6 +59,31 @@ def env(tmp_path: Path):
     _, _, only_b = create_mcp_token(conn, "B only", allowed_pan_ids=[ids[PAN_B]])
     sess = create_session(conn, scope="full")
     app = create_app(cfg)
+    return cfg, conn, ids, full, only_a, only_b, sess, app
+
+
+@pytest.fixture
+def env(tmp_path: Path):
+    cfg, conn, ids, full, only_a, only_b, sess, app = _build_env(tmp_path)
+    with TestClient(app, base_url="https://localhost") as client:
+        yield {
+            "cfg": cfg,
+            "conn": conn,
+            "ids": ids,
+            "client": client,
+            "full": full,
+            "a": only_a,
+            "b": only_b,
+            "sess": sess,
+        }
+    conn.close()
+
+
+@pytest.fixture(scope="module")
+def ro_env(tmp_path_factory: pytest.TempPathFactory):
+    cfg, conn, ids, full, only_a, only_b, sess, app = _build_env(
+        tmp_path_factory.mktemp("mcp-hardening-ro")
+    )
     with TestClient(app, base_url="https://localhost") as client:
         yield {
             "cfg": cfg,
@@ -198,8 +222,8 @@ def test_settings_api_creates_limited_expiring_tokens(env) -> None:
 # --- A limited token cannot read another PAN through any of the 13 tools ------------------------
 
 
-def test_there_are_exactly_the_thirteen_tools(env) -> None:
-    r = _rpc(env["client"], env["a"], "tools/list")
+def test_there_are_exactly_the_thirteen_tools(ro_env) -> None:
+    r = _rpc(ro_env["client"], ro_env["a"], "tools/list")
     names = {t["name"] for t in r.json()["result"]["tools"]}
     assert names == set(TOOL_ARGS) | {
         "get_statement_schema",
@@ -210,9 +234,9 @@ def test_there_are_exactly_the_thirteen_tools(env) -> None:
 
 
 @pytest.mark.parametrize("tool", list(TOOL_ARGS))
-def test_limited_token_family_scope_contains_only_allowed_pans(env, tool: str) -> None:
-    conn, client = env["conn"], env["client"]
-    err, text, _ = _call(client, env["a"], tool, TOOL_ARGS[tool])
+def test_limited_token_family_scope_contains_only_allowed_pans(ro_env, tool: str) -> None:
+    conn, client = ro_env["conn"], ro_env["client"]
+    err, text, _ = _call(client, ro_env["a"], tool, TOOL_ARGS[tool])
     assert not err, text
     for marker in _markers_of_b(conn):
         assert marker not in text, f"{tool}: output for a token limited to A contains {marker!r}"
@@ -228,14 +252,14 @@ def _strip(payload):  # noqa: ANN001
 
 
 @pytest.mark.parametrize("tool", PAN_TOOLS)
-def test_limited_token_family_totals_equal_the_allowed_pans_own_totals(env, tool: str) -> None:
-    client = env["client"]
+def test_limited_token_family_totals_equal_the_allowed_pans_own_totals(ro_env, tool: str) -> None:
+    client = ro_env["client"]
     args = TOOL_ARGS[tool]
-    err, text, limited = _call(client, env["a"], tool, args)
+    err, text, limited = _call(client, ro_env["a"], tool, args)
     assert not err, text
-    err2, text2, own = _call(client, env["full"], tool, {**args, "pan": PAN_A})
+    err2, text2, own = _call(client, ro_env["full"], tool, {**args, "pan": PAN_A})
     assert not err2, text2
-    err3, _t3, everyone = _call(client, env["full"], tool, args)
+    err3, _t3, everyone = _call(client, ro_env["full"], tool, args)
     assert _strip(limited) == _strip(own)
     # ...and it is not just the whole family's numbers.
     assert _strip(limited) != _strip(everyone) or tool in (
@@ -244,21 +268,21 @@ def test_limited_token_family_totals_equal_the_allowed_pans_own_totals(env, tool
     )
 
 
-def test_each_token_sees_its_own_pan_not_the_others(env) -> None:
-    client = env["client"]
-    _, _, a_ov = _call(client, env["a"], "get_overview")
-    _, _, b_ov = _call(client, env["b"], "get_overview")
-    _, _, all_ov = _call(client, env["full"], "get_overview")
+def test_each_token_sees_its_own_pan_not_the_others(ro_env) -> None:
+    client = ro_env["client"]
+    _, _, a_ov = _call(client, ro_env["a"], "get_overview")
+    _, _, b_ov = _call(client, ro_env["b"], "get_overview")
+    _, _, all_ov = _call(client, ro_env["full"], "get_overview")
     assert a_ov["net_worth"] != b_ov["net_worth"]
     assert float(a_ov["net_worth"]) + float(b_ov["net_worth"]) == pytest.approx(float(all_ov["net_worth"]), abs=0.05)
 
 
 @pytest.mark.parametrize("tool", PAN_TOOLS)
 @pytest.mark.parametrize("how", ["full", "masked", "label", "lowercase"])
-def test_limited_token_cannot_ask_for_another_pan(env, tool: str, how: str) -> None:
-    conn, client = env["conn"], env["client"]
+def test_limited_token_cannot_ask_for_another_pan(ro_env, tool: str, how: str) -> None:
+    conn, client = ro_env["conn"], ro_env["client"]
     ref = {"full": PAN_B, "masked": "******" + PAN_B[-4:], "label": "Meera (Spouse)", "lowercase": PAN_B.lower()}[how]
-    err, text, payload = _call(client, env["a"], tool, {**TOOL_ARGS[tool], "pan": ref})
+    err, text, payload = _call(client, ro_env["a"], tool, {**TOOL_ARGS[tool], "pan": ref})
     for marker in _markers_of_b(conn):
         if marker == ref:
             continue  # the error text may repeat what the caller typed
@@ -267,26 +291,26 @@ def test_limited_token_cannot_ask_for_another_pan(env, tool: str, how: str) -> N
 
 
 @pytest.mark.parametrize("tool", ["get_lots", "list_events"])
-def test_limited_token_cannot_reach_another_pans_instruments(env, tool: str) -> None:
-    conn, client = env["conn"], env["client"]
+def test_limited_token_cannot_reach_another_pans_instruments(ro_env, tool: str) -> None:
+    conn, client = ro_env["conn"], ro_env["client"]
     only_b = _b_only_instruments(conn)
     assert only_b, "the demo data should have instruments only the second PAN holds"
     owner_saw_some = False
-    missing_err, missing_text, _ = _call(client, env["a"], tool, {"instrument_id": 99999999})
+    missing_err, missing_text, _ = _call(client, ro_env["a"], tool, {"instrument_id": 99999999})
     assert missing_err and "Unknown instrument_id" in missing_text
     for inst in only_b:
-        err, text, _payload = _call(client, env["a"], tool, {"instrument_id": inst})
+        err, text, _payload = _call(client, ro_env["a"], tool, {"instrument_id": inst})
         # A hidden instrument must read exactly like one that does not exist (#166 review).
         assert err, text
         assert text == missing_text, (text, missing_text)
-        _err_b, _t, payload_b = _call(client, env["b"], tool, {"instrument_id": inst})
+        _err_b, _t, payload_b = _call(client, ro_env["b"], tool, {"instrument_id": inst})
         owner_saw_some = owner_saw_some or bool(payload_b["rows"])
     assert owner_saw_some, "the owner's own token should see them (test would prove nothing otherwise)"
 
 
-def test_get_holdings_and_look_through_of_limited_token_exclude_other_holdings(env) -> None:
-    conn, client = env["conn"], env["client"]
-    _, _, holdings = _call(client, env["a"], "get_holdings")
+def test_get_holdings_and_look_through_of_limited_token_exclude_other_holdings(ro_env) -> None:
+    conn, client = ro_env["conn"], ro_env["client"]
+    _, _, holdings = _call(client, ro_env["a"], "get_holdings")
     only_b = set(_b_only_instruments(conn))
     assert only_b.isdisjoint({h["instrument_id"] for h in holdings["rows"]})
     assert holdings["rows"]
@@ -294,16 +318,16 @@ def test_get_holdings_and_look_through_of_limited_token_exclude_other_holdings(e
         assert h["owner_pans"] == ["******" + PAN_A[-4:]]
 
 
-def test_list_pans_shows_only_allowed_pans(env) -> None:
-    client = env["client"]
-    _, _, pans = _call(client, env["a"], "list_pans")
+def test_list_pans_shows_only_allowed_pans(ro_env) -> None:
+    client = ro_env["client"]
+    _, _, pans = _call(client, ro_env["a"], "list_pans")
     assert [p["masked_pan"] for p in pans] == ["******" + PAN_A[-4:]]
-    _, _, all_pans = _call(client, env["full"], "list_pans")
+    _, _, all_pans = _call(client, ro_env["full"], "list_pans")
     assert len(all_pans) == 2
 
 
-def test_job_status_still_works_for_limited_tokens(env) -> None:
-    err, text, payload = _call(env["client"], env["a"], "get_job_status")
+def test_job_status_still_works_for_limited_tokens(ro_env) -> None:
+    err, text, payload = _call(ro_env["client"], ro_env["a"], "get_job_status")
     assert not err, text
     assert isinstance(payload, list)
 

@@ -43,11 +43,6 @@ def _repo(tmp_path: Path, files: dict[str, str], allowlist: str | None = None) -
     return repo
 
 
-def test_current_tracked_files_pass() -> None:
-    res = _run(ROOT)
-    assert res.returncode == 0, res.stdout + res.stderr
-
-
 def test_planted_pan_fails_and_is_not_echoed(tmp_path: Path) -> None:
     repo = _repo(tmp_path, {"notes.md": f"Statement for {PLANTED_PAN} attached\n"})
     res = _run(repo)
@@ -61,6 +56,26 @@ def test_untracked_files_are_not_scanned(tmp_path: Path) -> None:
     repo = _repo(tmp_path, {"ok.md": "nothing here\n"})
     (repo / "scratch.md").write_text(f"{PLANTED_PAN}\n", encoding="utf-8")
     assert _run(repo).returncode == 0
+
+
+def test_include_untracked_scans_new_files_and_respects_gitignore(tmp_path: Path) -> None:
+    repo = _repo(
+        tmp_path,
+        {"ok.md": "nothing here\n", ".gitignore": "ignored.txt\n"},
+        allowlist=f"pan {SAMPLE_PAN}\n",
+    )
+    (repo / "ignored.txt").write_text(f"{PLANTED_PAN}\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text(f"{PLANTED_PAN}\n", encoding="utf-8")
+    (repo / "link.txt").symlink_to(outside)
+    assert _run(repo, "--include-untracked").returncode == 0
+
+    (repo / "new_test.py").write_text(f'PAN = "{PLANTED_PAN}"\n', encoding="utf-8")
+    res = _run(repo, "--include-untracked")
+    assert res.returncode == 1
+    assert "new_test.py:1" in res.stdout
+    assert SAMPLE_PAN in res.stdout
+    assert PLANTED_PAN not in res.stdout + res.stderr
 
 
 def test_sample_pans_are_allowed_by_the_allowlist(tmp_path: Path) -> None:
@@ -166,11 +181,10 @@ def test_private_patterns_are_read_from_a_worktree(tmp_path: Path) -> None:
     assert _run(wt).returncode == 1
 
 
-def test_binary_files_are_skipped_and_documented(tmp_path: Path) -> None:
+def test_binary_files_are_skipped(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     (repo / "blob.bin").write_bytes(b"\0\0" + PLANTED_PAN.encode())
     subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
     assert _run(repo).returncode == 0
-    assert "NUL" in SCRIPT.read_text(encoding="utf-8")

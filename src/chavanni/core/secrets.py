@@ -31,7 +31,8 @@ class SecretKeyError(RuntimeError):
     """Raised when the master key is missing or has unsafe file permissions."""
 
 
-def _keyfile_path(config: Config) -> Path:
+def master_key_path(config: Config) -> Path:
+    """Where this install reads and writes its 32-byte master key."""
     cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     if cred_dir:
         cred_key = Path(cred_dir) / "chavanni-master-key"
@@ -40,14 +41,9 @@ def _keyfile_path(config: Config) -> Path:
     return config.config_dir / "master.key"
 
 
-def master_key_path(config: Config) -> Path:
-    """Where this install reads and writes its 32-byte master key."""
-    return _keyfile_path(config)
-
-
 def load_master_key(config: Config) -> bytes:
     """Load the 32-byte AES-256 master key, rejecting group/world-readable files."""
-    path = _keyfile_path(config)
+    path = master_key_path(config)
     if not path.exists():
         raise SecretKeyError(
             f"Master key not found at {path}. Run `chavanni secret set <name>` or create it first."
@@ -86,7 +82,7 @@ def _wait_for_master_key(config: Config, path: Path, attempts: int = 100) -> byt
                     mode = stat.S_IMODE(path.stat().st_mode)
                     if (mode & 0o077) != 0:
                         raise
-                    if path.read_bytes().__len__() != 32:
+                    if len(path.read_bytes()) != 32:
                         raise
             time.sleep(0.005)
     raise last if last is not None else SecretKeyError(f"Could not read master key {path}.")
@@ -98,7 +94,7 @@ def ensure_master_key(config: Config) -> bytes:
     Two processes starting without a key can both try to create it. O_EXCL makes one the winner;
     the loser reads the winner's key and never replaces it.
     """
-    path = _keyfile_path(config)
+    path = master_key_path(config)
     if path.exists():
         try:
             return load_master_key(config)

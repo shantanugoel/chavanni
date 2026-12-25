@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
@@ -21,7 +20,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from chavanni.core.config import Config
 from chavanni.core.permissions import known_problem, primary_sqlite_code
 
 # The built app is same-origin only: one script bundle, one stylesheet, self-hosted fonts and
@@ -150,6 +148,21 @@ def _has_forbidden_query(query: bytes) -> bool:
     return False
 
 
+async def send_response_for_scope(
+    response: Response, scope: Scope, receive: Receive, send: Send
+) -> None:
+    """Send an ASGI `Response`, stripping the body when the request method is HEAD."""
+    if scope.get("method") == "HEAD":
+        async def send_headers_only(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.body":
+                message = {**message, "body": b""}
+            await send(message)
+
+        await response(scope, receive, send_headers_only)
+    else:
+        await response(scope, receive, send)
+
+
 class RejectPanQueryMiddleware:
     """Refuse PAN query keys or values before routing, authentication or any PAN lookup."""
 
@@ -168,33 +181,14 @@ class RejectPanQueryMiddleware:
                     response = JSONResponse({"detail": message}, status_code=400, headers=headers)
                 else:
                     response = PlainTextResponse(message, status_code=400, headers=headers)
-                if scope.get("method") == "HEAD":
-                    async def send_headers_only(message: dict[str, Any]) -> None:
-                        if message["type"] == "http.response.body":
-                            message = {**message, "body": b""}
-                        await send(message)
-
-                    await response(scope, receive, send_headers_only)
-                else:
-                    await response(scope, receive, send)
+                await send_response_for_scope(response, scope, receive, send)
                 return
         await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:
-    def __init__(
-        self,
-        app: Any,
-        config: Config | None = None,
-        *,
-        config_getter: Callable[[], Config] | None = None,
-    ) -> None:
+    def __init__(self, app: Any) -> None:
         self.app = app
-        self._config_getter = config_getter or (lambda: config)
-
-    @property
-    def config(self) -> Config | None:
-        return self._config_getter()
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope["type"] != "http":

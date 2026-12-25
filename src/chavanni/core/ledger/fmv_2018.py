@@ -211,8 +211,6 @@ def fmv_2018_source_label(source: str | None) -> str | None:
         return None
     if source in _SOURCE_LABELS:
         return _SOURCE_LABELS[source]
-    if source.endswith("_seed"):
-        return "Recorded 31 Jan 2018 value"
     return "Recorded 31 Jan 2018 value"
 
 

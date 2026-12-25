@@ -103,4 +103,34 @@ describe("SettingsPasskeysCard", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Passkeys for other addresses" })).toBeNull();
   });
+
+  it("gives each passkey Remove button a distinct accessible name even with identical labels", () => {
+    const passkeys: PasskeyDto[] = [
+      {
+        id: 1,
+        label: "Laptop",
+        created_at: new Date(Date.UTC(2026, 10, 1, 4, 30, 10)).toISOString(),
+        last_used_at: null,
+        rp_id: "localhost",
+        matches_current_host: true,
+      },
+      {
+        id: 2,
+        label: "Laptop",
+        created_at: new Date(Date.UTC(2026, 10, 1, 4, 30, 25)).toISOString(),
+        last_used_at: null,
+        rp_id: "localhost",
+        matches_current_host: true,
+      },
+    ];
+
+    render(<SettingsPasskeysCard {...baseProps} passkeys={passkeys} confirmPasskeyId={1} />);
+
+    const removeButtons = screen.getAllByRole("button", { name: /^Remove passkey Laptop, created / });
+    expect(removeButtons).toHaveLength(2);
+    expect(removeButtons[0].getAttribute("aria-label")).not.toBe(
+      removeButtons[1].getAttribute("aria-label")
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
 });

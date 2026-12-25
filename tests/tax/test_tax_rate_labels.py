@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -146,7 +144,7 @@ def test_api_exposes_labels_for_the_selected_fy(tmp_path: Path, monkeypatch: pyt
 def test_frontend_has_no_hard_coded_fy_or_rate_label() -> None:
     offenders: list[str] = []
     for path in sorted((ROOT / "frontend" / "src").rglob("*")):
-        if path.suffix not in (".ts", ".tsx"):
+        if path.suffix not in (".ts", ".tsx") or ".test." in path.name:
             continue
         text = path.read_text(encoding="utf-8")
         if re.search(r"""(?:\bFY\s+|[\"'`])\d{4}-\d{2}""", text):
@@ -160,24 +158,3 @@ def test_frontend_has_no_hard_coded_fy_or_rate_label() -> None:
     assert "12.5%" not in info
     assert "₹1.25" not in info
     assert "₹1,25,000" not in info
-
-
-def test_frontend_current_ist_fy_fallback() -> None:
-    node = shutil.which("node")
-    assert node is not None
-    script = r"""
-import assert from "node:assert/strict";
-import { currentFyIst } from "./frontend/src/lib/istDate.ts";
-assert.equal(currentFyIst(new Date("2026-03-31T17:00:00Z")), "2025-26"); // 22:30 IST, 31 Mar
-assert.equal(currentFyIst(new Date("2026-03-31T20:00:00Z")), "2026-27"); // 01:30 IST, 1 Apr
-assert.equal(currentFyIst(new Date("2026-12-01T06:00:00Z")), "2026-27");
-assert.equal(currentFyIst(new Date("2027-03-31T20:00:00Z")), "2027-28");
-"""
-    result = subprocess.run(
-        [node, "--input-type=module", "-e", script],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr

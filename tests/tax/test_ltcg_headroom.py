@@ -220,10 +220,19 @@ def _cost(rows: list[RealizedGainRow]) -> Decimal:
     return sum(estimate_capital_gains_tax(rows, LIMIT), set_off_losses(rows, LIMIT).slab_left * 30 / 100)
 
 
-AMOUNTS = [Decimal(v) for v in ("-80000", "-30000", "0", "20000", "90000", "200000")]
+AMOUNTS = [Decimal(v) for v in ("-50000", "0", "50000", "200000")]
+EXTRA_HEADROOM_CASES = [
+    (Decimal("-80000"), Decimal("20000"), Decimal("90000"), Decimal("20000")),
+    (Decimal("-30000"), Decimal("-80000"), Decimal("90000"), Decimal("90000")),
+    (Decimal("20000"), Decimal("-30000"), Decimal("-30000"), Decimal("90000")),
+    (Decimal("-80000"), Decimal("90000"), Decimal("-30000"), Decimal("20000")),
+]
 
 
-@pytest.mark.parametrize(("s111a", "slab", "a112a", "b112"), list(product(AMOUNTS, repeat=4)))
+@pytest.mark.parametrize(
+    ("s111a", "slab", "a112a", "b112"),
+    [*product(AMOUNTS, repeat=4), *EXTRA_HEADROOM_CASES],
+)
 def test_headroom_is_the_most_new_112a_gain_that_adds_no_tax(
     s111a: Decimal, slab: Decimal, a112a: Decimal, b112: Decimal
 ) -> None:

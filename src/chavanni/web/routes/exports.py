@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 from fastapi import (
     APIRouter,
     HTTPException,
@@ -25,9 +23,6 @@ from chavanni.web.routes.common import (
     DbDep,
     get_config,
 )
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 

@@ -734,3 +734,25 @@ def test_corrupt_config_in_prerestore_bundle_returns_400_and_reload_error_return
             assert "restored on disk" in detail.lower()
             assert "nothing was changed" not in detail.lower()
 
+
+def test_backfill_returns_503_with_retry_after_while_restore_drains_jobs(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    with database_access_lock(cfg) as db_lock:
+        app = create_app(cfg, held_db_lock=db_lock)
+        with TestClient(app) as client:
+            headers = _authed_headers(client, cfg)
+            coord = app.state.restore_coordinator
+            with coord._lock:
+                coord._admitting_jobs = False
+            try:
+                res = client.post(
+                    "/api/jobs/sync-corporate-actions/backfill",
+                    json={"start_date": "2026-01-01", "end_date": "2026-01-05"},
+                    headers=headers,
+                )
+            finally:
+                with coord._lock:
+                    coord._admitting_jobs = True
+            assert res.status_code == 503
+            assert res.headers.get("retry-after") == "2"
+

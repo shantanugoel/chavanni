@@ -10,14 +10,11 @@ import logging
 import logging.config
 import math
 import os
-import secrets
-import signal
-import socket
 import sqlite3
 import sys
 import warnings
 from contextlib import ExitStack
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -105,16 +102,15 @@ from chavanni.web.auth import (
     issue_start_signin_code,
 )
 from chavanni.web.runtime_state import (
+    CrossHostOwnerError,
+    RuntimeClaimError,
     RuntimeHeartbeat,
-    RuntimeRecord,
     WebProcessLock,
-    detect_live_cross_host_owner,
+    claim_runtime_session,
+    clear_stale_runtime_record,
     read_runtime_record,
     record_is_live,
     remove_runtime_record,
-    remove_stale_runtime_record,
-    runtime_record_path,
-    write_runtime_record,
 )
 
 log = logging.getLogger(__name__)
@@ -1029,10 +1025,6 @@ def _run_command(
     *,
     db_lock: DatabaseAccessLock | None = None,
 ) -> None:
-    if args.command == "migrate":
-        _run_migrate(args, cfg)
-        return
-
     if args.command == "export-openapi":
         # Only describes the API: it must not create or change anyone's data folders.
         if args.output.exists() and args.output.is_dir():
@@ -1105,7 +1097,6 @@ def _run_command(
                 )
             )
             return
-        _run_desktop_helper_readonly(args, cfg)
         return
 
     if args.command == "mcp":
@@ -1164,74 +1155,45 @@ def _run_command(
         instance_id: str | None = None
         heartbeat: RuntimeHeartbeat | None = None
         try:
-            rt_path = runtime_record_path(cfg)
             try:
-                snap_stat: os.stat_result | None = os.lstat(rt_path)
-            except FileNotFoundError:
-                snap_stat = None
-            existing = read_runtime_record(cfg)
-            if existing is not None and detect_live_cross_host_owner(cfg, existing):
+                clear_stale_runtime_record(cfg)
+            except CrossHostOwnerError as exc:
                 print(
                     "Error: Another Chavanni server appears to be running on this data folder "
-                    f"from another host/container ({existing.hostname}, mode={existing.mode}). "
+                    f"from another host/container ({exc.record.hostname}, mode={exc.record.mode}). "
                     "Stop it before starting `chavanni web`.",
                     file=sys.stderr,
                 )
-                raise SystemExit(1)
-            if existing is not None or snap_stat is not None:
-                if not remove_stale_runtime_record(
-                    cfg,
-                    snap_stat,
-                    existing.instance_id if existing is not None else None,
-                ):
-                    print(
-                        "Error: Another Chavanni web server just claimed this data folder. Run "
-                        "only one web server process per data folder.",
-                        file=sys.stderr,
-                    )
-                    raise SystemExit(1)
+                raise SystemExit(1) from None
+            except RuntimeClaimError:
+                print(
+                    "Error: Another Chavanni web server just claimed this data folder. Run "
+                    "only one web server process per data folder.",
+                    file=sys.stderr,
+                )
+                raise SystemExit(1) from None
             from chavanni.cli.start import port_answers
 
             if port_answers(args.port, args.host):
                 print(f"Error: Port {args.port} is already in use.", file=sys.stderr)
                 raise SystemExit(1)
-            instance_id = secrets.token_hex(16)
-            now_iso = datetime.now(UTC).isoformat()
-            initial_record = RuntimeRecord(
-                mode="web",
-                status="starting",
-                pid=os.getpid(),
-                host=args.host,
-                port=args.port,
-                hostname=socket.gethostname(),
-                started_at=now_iso,
-                updated_at=now_iso,
-                instance_id=instance_id,
-                version=build_version(),
-            )
             try:
-                write_runtime_record(cfg, initial_record, exclusive=True)
-            except FileExistsError:
+                initial_record, heartbeat = claim_runtime_session(
+                    cfg,
+                    mode="web",
+                    host=args.host,
+                    port=args.port,
+                    version=build_version(),
+                    owner_log=log,
+                )
+            except RuntimeClaimError:
                 print(
                     "Error: Another Chavanni web server just claimed this data folder. Run only "
                     "one web server process per data folder.",
                     file=sys.stderr,
                 )
                 raise SystemExit(1) from None
-
-            def _on_ownership_lost() -> None:
-                log.critical(
-                    "Runtime record %s was claimed by another Chavanni instance; shutting down.",
-                    rt_path,
-                )
-                os.kill(os.getpid(), signal.SIGTERM)
-
-            heartbeat = RuntimeHeartbeat(
-                cfg,
-                initial_record,
-                on_ownership_lost=_on_ownership_lost,
-            )
-            heartbeat.start()
+            instance_id = initial_record.instance_id
             migrate(cfg.db_path)
             app = create_app(
                 cfg,

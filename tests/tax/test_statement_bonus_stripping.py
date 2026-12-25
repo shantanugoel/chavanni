@@ -27,7 +27,6 @@ from chavanni.core.ledger.quality import (
     realized_row_quality,
 )
 from chavanni.core.tax.bonus_stripping import (
-    clean_bonus_ratio,
     statement_bonus_credit_prefills,
 )
 from chavanni.core.tax.gains import realized_gains
@@ -483,9 +482,6 @@ def test_bonus_credit_prefill_ratio_clean_or_empty_and_account_by_account(world:
     assert prefill.allotment_date == date(2025, 6, 1)
     assert prefill.record_date is None
 
-    # A ratio that cannot be written cleanly in the form is left empty.
-    assert clean_bonus_ratio(D(1), D(60000)) == ("", "")
-    assert clean_bonus_ratio(D(123), D(10000)) == ("0.0123", "1")
     with world.client() as client:
         detail = client.get(f"/api/holdings/{inst}").json()
         assert detail["bonus_credit_prefills"][0]["ratio_num"] == "1"

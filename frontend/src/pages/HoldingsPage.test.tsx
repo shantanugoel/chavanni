@@ -51,7 +51,6 @@ const page = (
       onEditEvent={done}
       onDeleteEvent={done}
       onBulkDeleteEvents={done}
-      onRemoveInstrument={done}
     />
   );
 };

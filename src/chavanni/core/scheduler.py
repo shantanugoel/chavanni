@@ -414,10 +414,6 @@ def _run_one(
         return "failed"
 
 
-def _spawn_thread(name: str, fn: Callable[[], None]) -> None:
-    threading.Thread(target=fn, name=name, daemon=True).start()
-
-
 def _last_ok_starts(conn: sqlite3.Connection) -> dict[str, datetime]:
     """Start time of each scheduled job's latest successful run."""
     out: dict[str, datetime] = {}

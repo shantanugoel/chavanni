@@ -143,18 +143,26 @@ BAD_BODIES = [
 ]
 
 
+@pytest.fixture(scope="module")
+def ro_validation_world(tmp_path_factory: pytest.TempPathFactory):
+    w = World(tmp_path_factory.mktemp("ca-validation-ro"))
+    inst = _one_holder(w)
+    before = _dump(w.conn)
+    with w.client() as client:
+        yield w, inst, before, client
+    w.conn.close()
+
+
 @pytest.mark.parametrize(("over", "message"), BAD_BODIES)
 def test_nonsense_is_refused_with_a_clear_400_and_writes_nothing(
-    world: World, over: dict[str, Any], message: str
+    ro_validation_world, over: dict[str, Any], message: str
 ) -> None:
-    inst = _one_holder(world)
-    before = _dump(world.conn)
-    with world.client() as client:
-        r = client.post("/api/corporate-actions", json=_body(inst, **over), headers=ORIGIN)
-        assert r.status_code == 400, r.text
-        assert message in r.json()["detail"]
-        p = client.post("/api/corporate-actions/preview", json=_body(inst, **over), headers=ORIGIN)
-        assert p.status_code == 400, p.text
+    world, inst, before, client = ro_validation_world
+    r = client.post("/api/corporate-actions", json=_body(inst, **over), headers=ORIGIN)
+    assert r.status_code == 400, r.text
+    assert message in r.json()["detail"]
+    p = client.post("/api/corporate-actions/preview", json=_body(inst, **over), headers=ORIGIN)
+    assert p.status_code == 400, p.text
     assert _dump(world.conn) == before
     for pan in (PAN_A, PAN_B):
         assert pan not in r.text and pan not in p.text
@@ -645,56 +653,6 @@ def test_mcp_and_overview_see_the_whole_bonus_shares(world: World) -> None:
     res = asyncio.run(create_mcp_server(world.cfg).call_tool("get_lots", {}))
     lots = res.structured_content["rows"]
     assert sorted(Decimal(lot["remaining_units"]) for lot in lots) == [Decimal(7), Decimal(15)]
-
-
-# ---------------------------------------------------------------------------------------
-# The form's words match the API's meaning
-# ---------------------------------------------------------------------------------------
-
-_FORM_SCRIPT = r"""
-import { corporateActionBody, emptyCorporateActionForm, formFromSaved } from "./frontend/src/lib/corporateAction.ts";
-const defaults = emptyCorporateActionForm("2021-03-01");
-const bonus = { ...defaults, held: "2", received: "1", allotmentDate: "2021-03-05" };
-const split = { ...defaults, kind: "SPLIT", held: "1", received: "5", allotmentDate: "2021-03-05" };
-const back = formFromSaved({ action_kind: "BONUS", ex_date: "2021-03-01", allotment_date: null, ratio_num: "1", ratio_den: "2" });
-console.log(JSON.stringify({
-  defaults: corporateActionBody(defaults, 7),
-  bonus: corporateActionBody(bonus, 7),
-  split: corporateActionBody(split, 7),
-  back,
-}));
-"""
-
-
-def test_the_form_sends_what_its_sentences_say() -> None:
-    import shutil
-    import subprocess
-
-    node = shutil.which("node")
-    assert node is not None, "node is required to test the frontend helpers"
-    out = subprocess.run(
-        [node, "--input-type=module", "-e", _FORM_SCRIPT],
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    forms = json.loads(out.stdout)
-    # "You received [1] new shares for every [1] held": a 1-for-1 bonus.
-    assert (forms["defaults"]["ratio_num"], forms["defaults"]["ratio_den"]) == ("1", "1")
-    # "You received [1] new share for every [2] held": 1 new for 2 held.
-    assert (forms["bonus"]["ratio_num"], forms["bonus"]["ratio_den"]) == ("1", "2")
-    assert forms["bonus"]["allotment_date"] == "2021-03-05"
-    # "Each [1] old share became [5] new shares": ratio_num is the new shares.
-    assert (forms["split"]["ratio_num"], forms["split"]["ratio_den"]) == ("5", "1")
-    assert forms["split"]["allotment_date"] is None, "an allotment date applies to a bonus only"
-    assert forms["back"] == {
-        "kind": "BONUS",
-        "exDate": "2021-03-01",
-        "allotmentDate": "",
-        "held": "2",
-        "received": "1",
-    }
 
 
 # ---------------------------------------------------------------------------------------

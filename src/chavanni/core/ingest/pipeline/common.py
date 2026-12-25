@@ -261,30 +261,6 @@ def _find_existing_instrument(
     return None
 
 
-def _has_active_history(
-    conn: sqlite3.Connection,
-    account_id: int,
-    instrument_id: int,
-    *,
-    exclude_openings_of: int | None = None,
-) -> bool:
-    row = conn.execute(
-        """
-        SELECT 1 FROM ledger_events le
-        WHERE le.account_id = ? AND le.instrument_id = ?
-          AND le.event_type != 'REVERSAL'
-          AND (? IS NULL OR le.event_type != 'OPENING_LOT' OR le.import_file_id IS NOT ?)
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events rev
-              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-          )
-        LIMIT 1
-        """,
-        (account_id, instrument_id, exclude_openings_of, exclude_openings_of),
-    ).fetchone()
-    return row is not None
-
-
 def _stored_dedup_keys(conn: sqlite3.Connection, account_id: int) -> set[str]:
     """Every dedup key the account has a row for, active, reversed or cancelled by a statement.
 
@@ -1295,7 +1271,6 @@ class _RunOutcome:
     captured: CapturedState | None
     inserted_event_ids: dict[int, int]
     stored_settlements: list[StoredSettlement]
-    had_broker_by_group: dict[str, bool] = dataclasses.field(default_factory=dict)
 
 
 def _is_depository_event(ev: ParsedEvent) -> bool:

@@ -12,6 +12,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
+from chavanni.core.labels import join_notes as _join_notes
 from chavanni.core.ledger.account_links import account_links, account_role
 from chavanni.core.ledger.engine import (
     connected_shares,
@@ -659,7 +660,6 @@ class TaxHarvestReport:
 class _TrialMetrics:
     valid: bool = True
     invalid_code: str | None = None
-    invalid_reason: str | None = None
     total_tax: Decimal = ZERO
     slab_gain: Decimal = ZERO
     sale_short_gain: Decimal = ZERO
@@ -667,7 +667,7 @@ class _TrialMetrics:
     sale_lt112a_gain: Decimal = ZERO
     independent: bool = True
 
-def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
+def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
     """Say what the estimated tax and the tax-free room rest on when a counted sale is not verified.
 
     One line covers every reason a counted sale is marked not verified: a guessed fund class, split
@@ -820,11 +820,6 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
     return " ".join(parts) if parts else None
 
 
-def _join_notes(*notes: str | None) -> str | None:
-    kept = [n for n in notes if n]
-    return " ".join(kept) if kept else None
-
-
 def _csv_safe(val: object) -> str:
     s = str(val if val is not None else "")
     if s and (s[0] in ("=", "+", "-", "@", "\t", "\r") or s.lstrip(" ").startswith(("=", "+", "-", "@"))):
@@ -904,14 +899,6 @@ def _section_totals_by_rate(rows: list[RealizedGainRow], fy: str) -> list[GainSe
 # See docs/tax-rules.md#loss-set-off
 LOSS_SET_OFF_RULE_STATUS = "not_verified"
 LOSS_SET_OFF_RULE_REF = "docs/tax-rules.md#loss-set-off"
-LOSS_SET_OFF_NOTE = (
-    "Not verified: the Act doesn't say which gains a loss goes against first when they are taxed at "
-    "different rates. Short-term results taxed at the same rate are netted first, and so are "
-    "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed eligible "
-    "gains first (a long-term loss can't go against short-term gains): equity LTCG (112A), then "
-    "lower rates before higher ones, and slab-rate gains last. The tax on filing may be lower "
-    "(docs/tax-rules.md#loss-set-off)."
-)
 
 def loss_set_off_note(fy: str) -> str:
     """The loss set-off note for a FY, with the right Act's section number."""
@@ -1475,6 +1462,33 @@ def realized_gains(
                 unsupported_note=NPS_TAX_NOTE,
             )
         )
+    def _incomplete_row(
+        *,
+        sell_event_id: int,
+        lot_id: int | None,
+        acc,
+        inst,
+        cls,
+        sell_date: date,
+        units: Decimal,
+        **kwargs,
+    ) -> IncompleteGainRow:
+        return IncompleteGainRow(
+            sell_event_id=sell_event_id,
+            lot_id=lot_id,
+            account_id=acc.id,
+            account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+            instrument_id=inst.id,
+            instrument_name=inst.name,
+            isin=inst.isin,
+            kind=inst.kind,
+            scheme_basis=cls.basis,
+            basis_source=cls.source,
+            sell_date=sell_date,
+            units=units,
+            **kwargs,
+        )
+
     for m in rep.closed_matches:
         if m.owner_pan != pan:
             continue
@@ -1487,6 +1501,9 @@ def realized_gains(
             continue
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
+        acc = ledger.accounts[m.account_id]
+        cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
+        basis = cls.basis
         if requires_manual_tax(inst.kind, inst.isin):
             # The app has no tax rule for custom assets or bonds: list the sale with what is
             # known, leave it out of every total and ask the person to work it out by hand.
@@ -1503,24 +1520,18 @@ def realized_gains(
             custom_note = (
                 "The app has no tax rule for custom assets or bonds; work this sale out by hand."
             )
-            acc = ledger.accounts[m.account_id]
             incomplete.append(
-                IncompleteGainRow(
+                _incomplete_row(
                     sell_event_id=m.sell_event_id,
                     lot_id=m.lot_id,
-                    account_id=m.account_id,
-                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-                    instrument_id=m.instrument_id,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    kind=inst.kind,
-                    scheme_basis=scheme_class_on(ledger, m.instrument_id, m.sell_date).basis,
-                    basis_source=scheme_class_on(ledger, m.instrument_id, m.sell_date).source,
+                    acc=acc,
+                    inst=inst,
+                    cls=cls,
+                    sell_date=m.sell_date,
+                    units=m.units,
                     split_date=m.split_date,
                     acq_date=m.acq_date if m.acquired_known else None,
-                    sell_date=m.sell_date,
                     holding_days=None,
-                    units=m.units,
                     actual_cost=custom_cost,
                     sale_consideration=custom_sale,
                     transfer_expenses=custom_fees,
@@ -1545,10 +1556,7 @@ def realized_gains(
             )
             continue
 
-        acc = ledger.accounts[m.account_id]
         in_demat = account_holds_in_demat(acc, ledger, m.instrument_id)
-        cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
-        basis = cls.basis
 
         if not m.sale_price_known:
             # A depository "market sale" debit: a taxable sale, but the statement gives no price.
@@ -1580,23 +1588,19 @@ def realized_gains(
             ) and "bonus_stripping" not in sp_rules_list:
                 sp_rules_list.append("bonus_stripping")
             sp_rule_ids = tuple(dict.fromkeys(sp_rules_list))
+            sp_cost_source = _cost_source_for_match(m, event=_origin_event(m, events_by_id))
             incomplete.append(
-                IncompleteGainRow(
+                _incomplete_row(
                     sell_event_id=m.sell_event_id,
                     lot_id=m.lot_id,
-                    account_id=m.account_id,
-                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-                    instrument_id=m.instrument_id,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    kind=inst.kind,
-                    scheme_basis=basis,
-                    basis_source=cls.source,
+                    acc=acc,
+                    inst=inst,
+                    cls=cls,
+                    sell_date=m.sell_date,
+                    units=m.units,
                     split_date=m.split_date,
                     acq_date=m.acq_date if m.acquired_known else None,
-                    sell_date=m.sell_date,
                     holding_days=None,
-                    units=m.units,
                     actual_cost=to_paisa(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None,
                     sale_consideration=None,
                     transfer_expenses=to_paisa(m.allocated_sell_fees),
@@ -1622,10 +1626,10 @@ def realized_gains(
                     bonus_stripping_pending=m.bonus_stripping_pending,
                     bonus_stripping_credit_date=m.bonus_stripping_credit_date,
                     rule_ids=sp_rule_ids,
-                    cost_source=_cost_source_for_match(m, event=_origin_event(m, events_by_id)),
+                    cost_source=sp_cost_source,
                     assumptions=_assumptions_for(
                         sp_rule_ids,
-                        _cost_source_for_match(m, event=_origin_event(m, events_by_id)),
+                        sp_cost_source,
                         (
                             "Sale price is unknown, so the gain is left out of every total.",
                             *(
@@ -1703,23 +1707,21 @@ def realized_gains(
             ) and "bonus_stripping" not in incomplete_rule_ids_list:
                 incomplete_rule_ids_list.append("bonus_stripping")
             incomplete_rule_ids = tuple(dict.fromkeys(incomplete_rule_ids_list))
+            incomplete_cost_source = _cost_source_for_match(
+                m, event=_origin_event(m, events_by_id)
+            )
             incomplete.append(
-                IncompleteGainRow(
+                _incomplete_row(
                     sell_event_id=m.sell_event_id,
                     lot_id=m.lot_id,
-                    account_id=m.account_id,
-                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-                    instrument_id=m.instrument_id,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    kind=inst.kind,
-                    scheme_basis=basis,
-                    basis_source=cls.source,
+                    acc=acc,
+                    inst=inst,
+                    cls=cls,
+                    sell_date=m.sell_date,
+                    units=m.units,
                     split_date=m.split_date,
                     acq_date=m.acq_date if m.acquired_known else None,
-                    sell_date=m.sell_date,
                     holding_days=decision_terminal.holding_days if decision_terminal else None,
-                    units=m.units,
                     actual_cost=to_paisa(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None,
                     sale_consideration=to_paisa(m.sale_amount),
                     transfer_expenses=to_paisa(m.allocated_sell_fees),
@@ -1746,10 +1748,10 @@ def realized_gains(
                     section_label=(
                         section_label(decision_terminal.section, fy) if decision_terminal else None
                     ),
-                    cost_source=_cost_source_for_match(m, event=_origin_event(m, events_by_id)),
+                    cost_source=incomplete_cost_source,
                     assumptions=_assumptions_for(
                         incomplete_rule_ids,
-                        _cost_source_for_match(m, event=_origin_event(m, events_by_id)),
+                        incomplete_cost_source,
                         (
                             "This sale is left out of every total until its cost, purchase date or sale price is known.",
                             *(
@@ -1819,23 +1821,20 @@ def realized_gains(
             in_demat=in_demat,
         )
         if decision.incomplete_reason:
+            dec_rule_ids = tuple(dict.fromkeys((*decision.rule_ids, *_transfer_rule_ids(m))))
+            dec_cost_source = _cost_source_for_match(m, event=_origin_event(m, events_by_id))
             incomplete.append(
-                IncompleteGainRow(
+                _incomplete_row(
                     sell_event_id=m.sell_event_id,
                     lot_id=m.lot_id,
-                    account_id=m.account_id,
-                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-                    instrument_id=m.instrument_id,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    kind=inst.kind,
-                    scheme_basis=basis,
-                    basis_source=cls.source,
+                    acc=acc,
+                    inst=inst,
+                    cls=cls,
+                    sell_date=m.sell_date,
+                    units=m.units,
                     split_date=m.split_date,
                     acq_date=m.acq_date,
-                    sell_date=m.sell_date,
                     holding_days=None,
-                    units=m.units,
                     actual_cost=to_paisa(actual_cost),
                     sale_consideration=to_paisa(m.sale_amount),
                     transfer_expenses=to_paisa(m.allocated_sell_fees),
@@ -1846,18 +1845,16 @@ def realized_gains(
                     reasons=(decision.incomplete_reason,),
                     note=_join_notes(decision.incomplete_note, m.bonus_stripping_note),
                     bonus_stripping_note=m.bonus_stripping_note,
-                    rule_ids=tuple(dict.fromkeys((*decision.rule_ids, *_transfer_rule_ids(m)))),
-                    cost_source=_cost_source_for_match(m, event=_origin_event(m, events_by_id)),
+                    rule_ids=dec_rule_ids,
+                    cost_source=dec_cost_source,
                     assumptions=_assumptions_for(
-                        tuple(dict.fromkeys((*decision.rule_ids, *_transfer_rule_ids(m)))),
-                        _cost_source_for_match(m, event=_origin_event(m, events_by_id)),
+                        dec_rule_ids,
+                        dec_cost_source,
                         (
                             "The sale is left out of every total until the missing SGB details are entered.",
                         ),
                     ),
-                    rule_evidence=_row_evidence(
-                        tuple(dict.fromkeys((*decision.rule_ids, *_transfer_rule_ids(m))))
-                    ),
+                    rule_evidence=_row_evidence(dec_rule_ids),
                     unsupported=decision.unsupported,
                     upper_limit=decision.upper_limit,
                     unsupported_note=decision.unsupported_note,
@@ -2028,6 +2025,8 @@ def realized_gains(
         inst = ledger.instruments[ud.instrument_id]
         if inst.kind == NPS_KIND or inst.effective_kind == NPS_KIND:
             continue
+        ud_class = scheme_class_on(ledger, ud.instrument_id, ud.date)
+        basis = ud_class.basis
         if requires_manual_tax(inst.kind, inst.isin):
             custom_sale = to_paisa(ud.sale_amount) if ud.sale_price_known else None
             custom_fees = to_paisa(ud.sell_fees) if ud.sale_price_known else ZERO
@@ -2036,21 +2035,16 @@ def realized_gains(
                 "The app has no tax rule for custom assets or bonds; work this sale out by hand."
             )
             incomplete.append(
-                IncompleteGainRow(
+                _incomplete_row(
                     sell_event_id=ud.event_id,
                     lot_id=None,
-                    account_id=ud.account_id,
-                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-                    instrument_id=ud.instrument_id,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    kind=inst.kind,
-                    scheme_basis=scheme_class_on(ledger, ud.instrument_id, ud.date).basis,
-                    basis_source=scheme_class_on(ledger, ud.instrument_id, ud.date).source,
-                    acq_date=None,
+                    acc=acc,
+                    inst=inst,
+                    cls=ud_class,
                     sell_date=ud.date,
-                    holding_days=None,
                     units=ud.units,
+                    acq_date=None,
+                    holding_days=None,
                     actual_cost=None,
                     sale_consideration=custom_sale,
                     transfer_expenses=custom_fees,
@@ -2072,8 +2066,6 @@ def realized_gains(
                 )
             )
             continue
-        ud_class = scheme_class_on(ledger, ud.instrument_id, ud.date)
-        basis = ud_class.basis
         sale_consideration: Decimal | None = None
         transfer_expenses = ZERO
         stt = ZERO
@@ -2087,21 +2079,16 @@ def realized_gains(
         if not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
         incomplete.append(
-            IncompleteGainRow(
+            _incomplete_row(
                 sell_event_id=ud.event_id,
                 lot_id=None,
-                account_id=ud.account_id,
-                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-                instrument_id=ud.instrument_id,
-                instrument_name=inst.name,
-                isin=inst.isin,
-                kind=inst.kind,
-                scheme_basis=basis,
-                basis_source=ud_class.source,
-                acq_date=None,
+                acc=acc,
+                inst=inst,
+                cls=ud_class,
                 sell_date=ud.date,
-                holding_days=None,
                 units=ud.units,
+                acq_date=None,
+                holding_days=None,
                 actual_cost=None,
                 sale_consideration=sale_consideration,
                 transfer_expenses=transfer_expenses,
@@ -2223,7 +2210,7 @@ def realized_gains(
         speculative_gain=to_paisa(speculative_gain),
         speculative_rows_count=len(speculative_all),
         guessed_class_count=sum(1 for r in rows if r.basis_source == SOURCE_GUESS),
-        estimate_note=_estimate_note(rows, fy),
+        estimate_note=_estimate_note(rows),
         estimate_leaves_out=estimate_leaves_out(omission_ids),
         exemption_order_rule_ids=exemption_order_ids,
         exemption_order_rule_evidence=rule_evidence_for(exemption_order_ids),
@@ -2438,21 +2425,9 @@ def export_schedule_112a_csv(report: GainsReport, *, for_pack: bool = False) -> 
 
 def harvest_decimal_text(value: Decimal, min_places: int) -> str:
     """Exact decimal text with at least `min_places` decimals, shared by API and MCP."""
-    if value == ZERO:
-        value = ZERO
-    text = format(value, "f")
-    sign = ""
-    if text.startswith("-"):
-        sign, text = "-", text[1:]
-    int_part, dot, frac = text.partition(".")
-    if not dot:
-        frac = ""
-    if len(frac) < min_places:
-        frac = frac.ljust(min_places, "0")
-    else:
-        trimmed = frac.rstrip("0")
-        frac = trimmed if len(trimmed) >= min_places else frac[:min_places]
-    return f"{sign}{int_part}.{frac}"
+    from chavanni.core.number_format import format_decimal_min_places
+
+    return format_decimal_min_places(value, min_places)
 
 
 def _step_for(kind: str) -> Decimal:
@@ -2511,13 +2486,6 @@ def _metrics_from_raw(
     so = _set_off(_net_same_rate_ltcg(raw), limit)
     total = to_paisa(so.tax_111a) + to_paisa(so.tax_112a) + to_paisa(so.tax_112)
     return total, so.slab_left
-
-
-def _metrics_from_rows(
-    rows: list[RealizedGainRow], limit: Decimal
-) -> tuple[Decimal, Decimal]:
-    """The app's own estimated tax and slab-rate gains left after set-off for `rows`."""
-    return _metrics_from_raw(_raw_groups(rows), limit)
 
 
 def _common_ok(before: _TrialMetrics, after: _TrialMetrics) -> bool:
@@ -2693,10 +2661,8 @@ def _trial_metrics_from_rows(
 
 
 def _make_warnings(
-    ledger: Ledger,
     instrument,
     rows: tuple[RealizedGainRow, ...],
-    sale_date: date,
     *,
     has_short_term: bool,
 ) -> tuple[HarvestWarning, ...]:
@@ -2740,7 +2706,6 @@ class _Position:
     max_units: Decimal
     step: Decimal
     breakpoints: list[Decimal]
-    total_units: Decimal
     matches_bucket: bool
     may_loss: bool = True
     may_gain: bool = True
@@ -2906,14 +2871,7 @@ class _TrialEvaluator:
             for m in rep.speculative_matches
         ):
             result = (
-                _TrialMetrics(
-                    valid=False,
-                    invalid_code="intraday_match",
-                    invalid_reason=(
-                        "A sale on this date in this account would match a same-day buy as "
-                        "speculative/intraday, so it is not a capital-gains sale."
-                    ),
-                ),
+                _TrialMetrics(valid=False, invalid_code="intraday_match"),
                 (),
             )
             self.result_cache[qty] = result
@@ -2933,16 +2891,6 @@ class _TrialEvaluator:
                     valid=False,
                     invalid_code=(
                         "unknown_order" if unknown_order else "sale_not_matched"
-                    ),
-                    invalid_reason=(
-                        "Older units with an unknown purchase date are open in the same pool, "
-                        "so a sale could take them first. Enter their purchase date and cost "
-                        "before selling the known units."
-                        if unknown_order
-                        else (
-                            "The trial sale could not be matched to known lots for the whole "
-                            "quantity, so no gain is guessed."
-                        )
                     ),
                 ),
                 (),
@@ -2964,28 +2912,14 @@ class _TrialEvaluator:
         )
         if not rows or sum((r.units for r in rows), ZERO) != qty:
             result = (
-                _TrialMetrics(
-                    valid=False,
-                    invalid_code="sale_not_matched",
-                    invalid_reason=(
-                        "The trial sale could not be matched to known lots for the whole "
-                        "quantity, so no gain is guessed."
-                    ),
-                ),
+                _TrialMetrics(valid=False, invalid_code="sale_not_matched"),
                 (),
             )
             self.result_cache[qty] = result
             return result
         if any(r.term == "EXEMPT" for r in rows):
             result = (
-                _TrialMetrics(
-                    valid=False,
-                    invalid_code="exempt_disposal",
-                    invalid_reason=(
-                        "This sale would be exempt from capital gains, so there is no taxable "
-                        "gain or loss to harvest."
-                    ),
-                ),
+                _TrialMetrics(valid=False, invalid_code="exempt_disposal"),
                 (),
             )
             self.result_cache[qty] = result
@@ -3236,7 +3170,6 @@ class _FastEvaluator:
 
 def _fast_search(
     evaluator: _FastEvaluator,
-    position: _Position,
     before: _TrialMetrics,
     mode: str,
     *,
@@ -4017,7 +3950,6 @@ def tax_harvesting(
             max_units=max_units,
             step=step,
             breakpoints=breakpoints,
-            total_units=total_units,
             matches_bucket=matches_bucket,
             may_loss=may_loss,
             may_gain=may_gain,
@@ -4031,18 +3963,14 @@ def tax_harvesting(
     trial_event_id = max((ev.id for ev in ledger.events), default=0) + 1
     rate_pct = ltcg_112a_rate(fy)
 
-    def fallback_exact(
+    def make_evaluator(
         pos: _Position,
-        before: _TrialMetrics,
-        mode: str,
-        *,
-        gain_room: Decimal | None,
         event_id: int,
         state_raw: Mapping[_Group, Decimal],
         state_metrics: _TrialMetrics,
         extra_events: list[LedgerEvent] | None,
-    ) -> tuple[Decimal, _TrialMetrics, tuple[RealizedGainRow, ...]] | None:
-        evaluator = _TrialEvaluator(
+    ) -> _TrialEvaluator:
+        return _TrialEvaluator(
             ledger=ledger,
             fy=fy,
             pan=pan,
@@ -4054,6 +3982,19 @@ def tax_harvesting(
             trial_event_id=event_id,
             extra_events=extra_events,
         )
+
+    def fallback_exact(
+        pos: _Position,
+        before: _TrialMetrics,
+        mode: str,
+        *,
+        gain_room: Decimal | None,
+        event_id: int,
+        state_raw: Mapping[_Group, Decimal],
+        state_metrics: _TrialMetrics,
+        extra_events: list[LedgerEvent] | None,
+    ) -> tuple[Decimal, _TrialMetrics, tuple[RealizedGainRow, ...]] | None:
+        evaluator = make_evaluator(pos, event_id, state_raw, state_metrics, extra_events)
         full_metrics, full_rows = evaluator.run(pos.max_units)
         if full_metrics.valid and not pos.classified:
             pos.full_rows = full_rows
@@ -4124,17 +4065,8 @@ def tax_harvesting(
                 )
             if mode == "gain" and state_headroom is not None and state_headroom <= ZERO:
                 if pos.needs_exact and not pos.classified:
-                    evaluator = _TrialEvaluator(
-                        ledger=ledger,
-                        fy=fy,
-                        pan=pan,
-                        position=pos,
-                        eval_date=eval_date,
-                        state_raw=state_raw,
-                        state_metrics=state_metrics,
-                        limit=limit,
-                        trial_event_id=event_id,
-                        extra_events=accepted_events if pos.needs_exact else None,
+                    evaluator = make_evaluator(
+                        pos, event_id, state_raw, state_metrics, accepted_events
                     )
                     full_metrics, full_rows = evaluator.run(pos.max_units)
                     if full_metrics.valid:
@@ -4160,7 +4092,6 @@ def tax_harvesting(
                 fast_eval = _FastEvaluator(pos.fast_slices, state_raw, limit, before)
                 predicted, uncertain = _fast_search(
                     fast_eval,
-                    pos,
                     before,
                     mode,
                     gain_room=state_headroom if mode == "gain" else None,
@@ -4184,17 +4115,8 @@ def tax_harvesting(
                             pos, exact_rows, state_raw, limit
                         )
                     else:
-                        evaluator = _TrialEvaluator(
-                            ledger=ledger,
-                            fy=fy,
-                            pan=pan,
-                            position=pos,
-                            eval_date=eval_date,
-                            state_raw=state_raw,
-                            state_metrics=state_metrics,
-                            limit=limit,
-                            trial_event_id=event_id,
-                            extra_events=None,
+                        evaluator = make_evaluator(
+                            pos, event_id, state_raw, state_metrics, None
                         )
                         exact_metrics, exact_rows = evaluator.run(qty_pred)
                     ok = (
@@ -4365,10 +4287,8 @@ def tax_harvesting(
             has_short = any(r.term == "STCG" for r in rows)
             warnings = list(
                 _make_warnings(
-                    ledger,
                     opt.position.instrument,
                     rows,
-                    eval_date,
                     has_short_term=has_short,
                 )
             )

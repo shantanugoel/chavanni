@@ -611,7 +611,7 @@ def _match_saved_choices(
             continue
         key = (
             diff.event.account_key,
-            incoming_fingerprint(diff.event, partner=preview_partners.get(id(diff.event))),
+            incoming_fingerprint(diff.event, partners=preview_partners.get(id(diff.event), ())),
         )
         saved = saved_conflicts.get(key)
         if saved is None:
@@ -640,7 +640,7 @@ def _match_saved_choices(
             row is not None
             and (
                 row.event.account_key,
-                incoming_fingerprint(row.event, partner=preview_partners.get(id(row.event))),
+                incoming_fingerprint(row.event, partners=preview_partners.get(id(row.event), ())),
             )
             in saved_event_keys
             for row in rows
@@ -761,7 +761,7 @@ def reread_import_preview(
             for idx, ev in enumerate(commit.statement.events):
                 event_key = (
                     ev.account_key,
-                    incoming_fingerprint(ev, partner=saved_partners.get(id(ev))),
+                    incoming_fingerprint(ev, partners=saved_partners.get(id(ev), ())),
                 )
                 saved_event_keys.add(event_key)
                 act = commit.resolutions.get(str(idx))

@@ -529,7 +529,7 @@ def capture_state(
     as_of: date,
 ) -> CapturedState:
     """Snapshot each (PAN, instrument) group and return the live state used to build it."""
-    from chavanni.core.ledger.engine import fy_bounds, indian_fy, load_ledger, replay_lots
+    from chavanni.core.ledger.engine import indian_fy, load_ledger, replay_lots
     from chavanni.core.tax.gains import realized_gains
 
     ids = sorted(
@@ -568,7 +568,6 @@ def capture_state(
     gains_by_pan_fy: dict[tuple[str, str], object] = {}
     for pan in pans:
         for fy in sorted(fy_by_pan.get(pan, ())):
-            fy_bounds(fy)
             gains_by_pan_fy[(pan, fy)] = realized_gains(ledger, fy, pan, replay=rep)
 
     resolution = ledger.link_resolution or ledger.memo.get("_link_resolution")
@@ -897,8 +896,8 @@ def select_settled_rows(
                 bad.add(rec.row_index)
         lost_keys: set[tuple[str, date]] = set()
         for sid in stored_dep_ids:
-            before_state = _match_state_tuple(base_matches.get(sid))
-            after_state = _match_state_tuple(combined_matches.get(sid))
+            before_state = _dep_match_state(base_matches.get(sid))
+            after_state = _dep_match_state(combined_matches.get(sid))
             if before_state == after_state:
                 continue
             before_alloc = _match_by_key(base_matches.get(sid))
@@ -917,7 +916,3 @@ def select_settled_rows(
             excluded |= bad
             continue
         return {rec.row_index for rec in keep}
-
-
-def _match_state_tuple(match: RowMatch | None) -> tuple[object, ...]:
-    return _dep_match_state(match)

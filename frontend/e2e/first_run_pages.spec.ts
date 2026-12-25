@@ -119,7 +119,10 @@ test("empty database: every page renders a neutral empty state", async ({ page }
   await expectNoTechnicalTerms(page);
 
   await goTab(page, "Settings");
+  await expect(page.getByRole("tab", { name: "General" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Family & PANs" })).toBeVisible();
+  await expectMainReady(page);
+  await page.getByRole("tab", { name: "Family & PANs" }).click();
   await expectMainReady(page);
   await page.getByRole("tab", { name: "Security & Secrets" }).click();
   await expectMainReady(page);
@@ -183,7 +186,8 @@ test("one PAN: every page loads and Tax selects the only person automatically", 
   await expect(saleRow).toBeVisible();
 
   await goTab(page, "Settings");
-  await expect(page.getByRole("tab", { name: "Family & PANs" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "General" })).toBeVisible();
+  await page.getByRole("tab", { name: "Family & PANs" }).click();
   await expect(page.getByRole("cell", { name: new RegExp(ONE_PAN.account) })).toBeVisible();
 });
 
@@ -230,7 +234,8 @@ test("two PANs: every page loads and Tax keeps the family picker", async ({ page
   await expectNoTechnicalTerms(page);
 
   await goTab(page, "Settings");
-  await expect(page.getByRole("tab", { name: "Family & PANs" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "General" })).toBeVisible();
+  await page.getByRole("tab", { name: "Family & PANs" }).click();
   await expect(page.getByRole("cell", { name: "Aarav (Primary)", exact: true })).toBeVisible();
   await expect(page.getByRole("cell", { name: "Meera (Spouse)", exact: true })).toBeVisible();
 });

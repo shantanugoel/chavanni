@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 ZERO = Decimal("0")
-ONE = Decimal("1")
 
 # Same-ISIN price ratios strictly outside NSE/BSE ±20% daily circuit limits so ordinary market
 # moves never trigger an inferred split or bonus.
@@ -184,12 +183,8 @@ def format_reconcile_ratio_hint(
     cmp_txt = _format_plain_decimal(computed_units)
     mult_txt = _format_multiplier(match.num, match.den)
     if match.is_forward:
-        bonus = match.bonus_ratio
-        if bonus is not None:
-            b_num, b_den = bonus
-            action_desc = f"a {match.num}:{match.den} split or {b_num}:{b_den} bonus"
-        else:
-            action_desc = f"a {match.num}:{match.den} split"
+        b_num, b_den = match.num - match.den, match.den
+        action_desc = f"a {match.num}:{match.den} split or {b_num}:{b_den} bonus"
     else:
         action_desc = f"a {match.num}:{match.den} consolidation (reverse split)"
     return (

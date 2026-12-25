@@ -79,6 +79,7 @@ from chavanni.web.routes.common import (
     get_config,
     schedule_corporate_action_catchup_if_needed,
     schedule_price_refresh_if_needed,
+    track_import,
 )
 from chavanni.web.schemas import (
     AppliedRecipeDto,
@@ -298,6 +299,59 @@ def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[st
     return public_by_internal, internal_by_public
 
 
+def _undo_decision_dtos(decisions, known: list[str]) -> list[UndoDecisionDto]:
+    return [
+        UndoDecisionDto(
+            import_file_id=d.import_file_id,
+            filename=_file_text(d.filename, known),
+            instrument=_file_text(d.instrument, known),
+            kind=d.kind,
+            what_was_done=_file_text(d.what_was_done, known),
+            if_wrong=_file_text(d.if_wrong, known),
+        )
+        for d in decisions
+    ]
+
+
+def depository_group_dtos(groups, key_fn) -> list[DepositoryGroupDto]:
+    return [
+        DepositoryGroupDto(
+            group_key=key_fn(g.group_key),
+            pan=mask_pan(g.pan) if g.pan else None,
+            instrument_key=g.instrument_key,
+            instrument_name=g.instrument_name,
+            isin=g.isin,
+            row_indices=list(g.row_indices),
+            add_units=f"{g.add_units:.4f}",
+            skip_units=f"{g.skip_units:.4f}",
+            question_kind=g.question_kind,
+            needs_answer=g.needs_answer,
+            reason=redact_text(g.reason),
+            has_broker_trades=g.has_broker_trades,
+            question_prompt=group_question_prompt(g) if g.needs_answer else None,
+            suggested_answer=g.suggested_answer,
+            add_keeps_cost=g.add_keeps_cost,
+        )
+        for g in groups
+    ]
+
+
+def settled_depository_dtos(rows, *, redact_reason: bool = False) -> list[SettledDepositoryRowDto]:
+    return [
+        SettledDepositoryRowDto(
+            event_id=r.event_id,
+            account_label=r.account_label,
+            event_type=r.event_type,
+            trade_date=r.trade_date.isoformat(),
+            quantity=f"{r.quantity:.4f}",
+            settled_quantity=f"{r.settled_quantity:.4f}",
+            remainder=f"{r.remainder:.4f}",
+            reason=redact_text(r.reason) if redact_reason else r.reason,
+        )
+        for r in rows
+    ]
+
+
 def _reread_dto(
     prev: ImportPreview,
     context: RereadContext,
@@ -313,17 +367,7 @@ def _reread_dto(
     }
     return RereadPreviewDto(
         import_file_id=context.import_file_id,
-        undo_decisions=[
-            UndoDecisionDto(
-                import_file_id=d.import_file_id,
-                filename=_file_text(d.filename, known),
-                instrument=_file_text(d.instrument, known),
-                kind=d.kind,
-                what_was_done=_file_text(d.what_was_done, known),
-                if_wrong=_file_text(d.if_wrong, known),
-            )
-            for d in context.undo_decisions
-        ],
+        undo_decisions=_undo_decision_dtos(context.undo_decisions, known),
         lost_edits=[
             LostEditDto(
                 kind=edit.kind,
@@ -474,39 +518,10 @@ def _cache_preview_response(
             )
             for d in prev.diff_events
         ],
-        depository_groups=[
-            DepositoryGroupDto(
-                group_key=public_by_internal[g.group_key],
-                pan=mask_pan(g.pan) if g.pan else None,
-                instrument_key=g.instrument_key,
-                instrument_name=g.instrument_name,
-                isin=g.isin,
-                row_indices=list(g.row_indices),
-                add_units=f"{g.add_units:.4f}",
-                skip_units=f"{g.skip_units:.4f}",
-                question_kind=g.question_kind,
-                needs_answer=g.needs_answer,
-                reason=redact_text(g.reason),
-                has_broker_trades=g.has_broker_trades,
-                question_prompt=group_question_prompt(g) if g.needs_answer else None,
-                suggested_answer=g.suggested_answer,
-                add_keeps_cost=g.add_keeps_cost,
-            )
-            for g in prev.depository_groups
-        ],
-        settled_depository=[
-            SettledDepositoryRowDto(
-                event_id=r.event_id,
-                account_label=r.account_label,
-                event_type=r.event_type,
-                trade_date=r.trade_date.isoformat(),
-                quantity=f"{r.quantity:.4f}",
-                settled_quantity=f"{r.settled_quantity:.4f}",
-                remainder=f"{r.remainder:.4f}",
-                reason=r.reason,
-            )
-            for r in prev.settled_depository
-        ],
+        depository_groups=depository_group_dtos(
+            prev.depository_groups, public_by_internal.__getitem__
+        ),
+        settled_depository=settled_depository_dtos(prev.settled_depository),
         warnings=[_file_text(w, known) for w in prev.warnings],
         used_saved_mapping=prev.used_saved_mapping,
         column_mapping=prev.column_mapping,
@@ -874,37 +889,8 @@ def _commit_preview(
     depository_answers = {
         internal_by_public[k]: v for k, v in body.depository_answers.items()
     }
-    coordinator = getattr(request.app.state, "restore_coordinator", None)
     try:
-        if coordinator is not None:
-            with coordinator.track_import():
-                if context is not None:
-                    res = commit_reread_import(
-                        conn,
-                        cfg,
-                        prev,
-                        raw,
-                        context,
-                        pan_confirmations=pan_confirmations,
-                        include_conflicts=body.include_conflicts,
-                        conflict_resolutions=body.conflict_resolutions,
-                        depository_answers=depository_answers,
-                        account_overrides=account_overrides,
-                        confirm_lost_edits=body.confirm_lost_edits,
-                    )
-                else:
-                    res = commit_import(
-                        conn,
-                        cfg,
-                        prev,
-                        raw,
-                        pan_confirmations=pan_confirmations,
-                        include_conflicts=body.include_conflicts,
-                        conflict_resolutions=body.conflict_resolutions,
-                        depository_answers=depository_answers,
-                        account_overrides=account_overrides,
-                    )
-        else:
+        with track_import(request):
             if context is not None:
                 res = commit_reread_import(
                     conn,
@@ -1062,15 +1048,5 @@ def api_reverse_import(
         import_file_id=import_file_id,
         reversed_events=res.reversed_events,
         restored_events=res.restored_events,
-        decisions=[
-            UndoDecisionDto(
-                import_file_id=d.import_file_id,
-                filename=_file_text(d.filename, known),
-                instrument=_file_text(d.instrument, known),
-                kind=d.kind,
-                what_was_done=_file_text(d.what_was_done, known),
-                if_wrong=_file_text(d.if_wrong, known),
-            )
-            for d in res.decisions
-        ],
+        decisions=_undo_decision_dtos(res.decisions, known),
     )

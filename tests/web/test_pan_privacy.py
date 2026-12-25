@@ -462,27 +462,40 @@ def _raw_asgi_get(
     return asyncio.run(call())
 
 
+@pytest.fixture(scope="module")
+def ro_apps(tmp_path_factory: pytest.TempPathFactory):
+    root = tmp_path_factory.mktemp("pan-privacy-ro")
+    client, cfg = _client(root)
+    standalone_app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    conn = connect_rw(cfg.db_path)
+    try:
+        _, _, token = create_mcp_token(conn, "test")
+    finally:
+        conn.close()
+    cookie_name = session_cookie_name(cfg)
+    cookie_header = f"{cookie_name}={client.cookies.get(cookie_name)}"
+    return {
+        "client": client,
+        "cfg": cfg,
+        "web": client.app,
+        "standalone": standalone_app,
+        "token": token,
+        "cookie": cookie_header,
+    }
+
+
 @pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
 @pytest.mark.parametrize("authenticated", [False, True], ids=["signed-out", "signed-in"])
 @pytest.mark.parametrize("method", ["GET", "HEAD", "POST", "OPTIONS"])
 def test_http_refuses_pan_query_keys_before_routing(
-    tmp_path: Path, standalone: bool, authenticated: bool, method: str
+    ro_apps, standalone: bool, authenticated: bool, method: str
 ) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
+    app = ro_apps["standalone"] if standalone else ro_apps["web"]
     credentials = {}
-    if standalone:
-        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
     if authenticated:
-        conn = connect_rw(cfg.db_path)
-        try:
-            _, _, token = create_mcp_token(conn, "test")
-        finally:
-            conn.close()
-        credentials["authorization"] = f"Bearer {token}"
+        credentials["authorization"] = f"Bearer {ro_apps['token']}"
         if not standalone:
-            name = session_cookie_name(cfg)
-            credentials["cookie"] = f"{name}={client.cookies.get(name)}"
+            credentials["cookie"] = ro_apps["cookie"]
 
     query_variants = (
         f"pan={PRIMARY}",
@@ -551,12 +564,9 @@ def _nested_percent_encode(value: str, rounds: int) -> str:
     ],
 )
 def test_http_refuses_odd_pan_like_query_keys(
-    tmp_path: Path, standalone: bool, query: str
+    ro_apps, standalone: bool, query: str
 ) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
-    if standalone:
-        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    app = ro_apps["standalone"] if standalone else ro_apps["web"]
     status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
     assert status == 400, query
     assert headers["content-type"].startswith("text/plain")
@@ -583,12 +593,9 @@ def test_http_refuses_odd_pan_like_query_keys(
     ],
 )
 def test_http_refuses_pan_shaped_query_keys_and_values(
-    tmp_path: Path, standalone: bool, query: str
+    ro_apps, standalone: bool, query: str
 ) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
-    if standalone:
-        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    app = ro_apps["standalone"] if standalone else ro_apps["web"]
     status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
     assert status == 400, query
     assert headers["cache-control"] == "no-store"
@@ -613,12 +620,9 @@ def test_http_refuses_pan_shaped_query_keys_and_values(
     ],
 )
 def test_http_refuses_pan_shaped_query_parts_in_every_decode_round(
-    tmp_path: Path, standalone: bool, query: str
+    ro_apps, standalone: bool, query: str
 ) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
-    if standalone:
-        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    app = ro_apps["standalone"] if standalone else ro_apps["web"]
     status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
     assert status == 400, query
     assert headers["content-type"].startswith("text/plain")
@@ -639,12 +643,9 @@ def test_http_refuses_pan_shaped_query_parts_in_every_decode_round(
     ],
 )
 def test_http_refuses_query_parts_past_the_decode_cap(
-    tmp_path: Path, standalone: bool, query: str
+    ro_apps, standalone: bool, query: str
 ) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
-    if standalone:
-        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    app = ro_apps["standalone"] if standalone else ro_apps["web"]
     status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
     assert status == 400, query
     assert headers["cache-control"] == "no-store"
@@ -673,11 +674,8 @@ def _random_percent_wrapped(rng: random.Random, pan: str) -> str:
 
 
 @pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
-def test_http_refuses_random_percent_wrapped_pans(tmp_path: Path, standalone: bool) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
-    if standalone:
-        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+def test_http_refuses_random_percent_wrapped_pans(ro_apps, standalone: bool) -> None:
+    app = ro_apps["standalone"] if standalone else ro_apps["web"]
     rng = random.Random(0x5EED1234)
     expected_body = b"PAN query parameters are not accepted. Use pan_id."
     for _ in range(80):
@@ -701,11 +699,8 @@ def test_http_refuses_random_percent_wrapped_pans(tmp_path: Path, standalone: bo
 
 
 @pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
-def test_http_head_refusal_has_headers_and_no_body(tmp_path: Path, standalone: bool) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
-    if standalone:
-        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+def test_http_head_refusal_has_headers_and_no_body(ro_apps, standalone: bool) -> None:
+    app = ro_apps["standalone"] if standalone else ro_apps["web"]
     query = f"pan={PRIMARY}"
     get_status, get_headers, get_body = _raw_asgi_get(app, raw_path="/", query=query, method="GET")
     head_status, head_headers, head_body = _raw_asgi_get(
@@ -720,11 +715,8 @@ def test_http_head_refusal_has_headers_and_no_body(tmp_path: Path, standalone: b
     assert "location" not in head_headers
 
 @pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
-def test_mcp_does_not_redirect_malformed_paths(tmp_path: Path, standalone: bool) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
-    if standalone:
-        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+def test_mcp_does_not_redirect_malformed_paths(ro_apps, standalone: bool) -> None:
+    app = ro_apps["standalone"] if standalone else ro_apps["web"]
     for path in ("/mcp/%0A/", "/mcp/foo%0A/"):
         status, headers, _ = _raw_asgi_get(app, raw_path=path, query="")
         assert status == 404

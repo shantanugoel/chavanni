@@ -35,7 +35,6 @@ export interface HoldingsPageProps {
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
   onDeleteEvent: (eventId: number, confirmShortfall?: boolean) => Promise<void>;
   onBulkDeleteEvents: (eventIds: number[], confirmShortfall?: boolean) => Promise<void>;
-  onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
   summary?: HoldingsSummaryResponse | null;
   accounts?: AccountDto[];
   onDataChanged?: () => Promise<void>;

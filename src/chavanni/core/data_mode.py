@@ -110,12 +110,6 @@ def write_active_mode(config: Config, mode: str) -> None:
         ) from exc
 
 
-def sample_data_dir(config: Config) -> Path:
-    if config.sample_mode:
-        return config.data_dir
-    return config.data_dir / SAMPLE_DIRNAME
-
-
 def sample_config(config: Config) -> Config:
     """The derived Config for the disposable sample data set, with its own folders and key."""
     if config.sample_mode:
@@ -131,10 +125,6 @@ def sample_config(config: Config) -> Config:
         locks_dir=sdir / "locks",
         sample_mode=True,
     )
-
-
-def is_sample_config(config: Config) -> bool:
-    return bool(config.sample_mode)
 
 
 def guard_sample_write(config: Config, path: Path) -> Path:

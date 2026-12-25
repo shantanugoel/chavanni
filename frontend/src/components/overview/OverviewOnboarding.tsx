@@ -8,12 +8,10 @@ type OverviewResponse = components["schemas"]["OverviewResponse"];
 
 export const OverviewOnboarding: React.FC<{
   data: OverviewResponse;
-  syncing: boolean;
   launchMode?: "start" | "web";
   onOpenBackups?: () => void;
   onNavigate: OverviewNavigate;
   onOpenManual: () => void;
-  onSyncAll: () => void;
   onEnterSample: () => Promise<void> | void;
 }> = ({
   data,

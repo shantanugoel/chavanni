@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import sqlite3
 from decimal import Decimal
 
@@ -121,9 +120,6 @@ from chavanni.web.schemas import (
     TaxLabelsResponse,
     TaxRuleDto,
 )
-
-log = logging.getLogger(__name__)
-
 
 instrument_router = APIRouter()
 router = APIRouter()

@@ -53,8 +53,9 @@ function ThemePreview({ theme, mode }: { theme: ThemeId; mode: ResolvedMode }) {
 }
 
 // A theme with its own components rebuilds the popover around this picker, which would drop the
-// keyboard focus. It outlives the rebuild here, so the arrow keys carry on from the chosen theme.
-let refocus = false;
+// keyboard focus. It outlives the rebuild here, keyed by picker placement so a second picker on
+// the page (Settings → General) doesn't steal focus from the top-bar menu.
+let refocusScope: string | null = null;
 
 /** Light or dark, then the theme. Every choice takes effect at once and is saved on this device. */
 export function ThemePicker({ columns = "two" }: { columns?: "two" | "wide" }) {
@@ -62,15 +63,16 @@ export function ThemePicker({ columns = "two" }: { columns?: "two" | "wide" }) {
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (failed) refocus = false;
-    if (!refocus) return;
+    if (failed) refocusScope = null;
+    if (refocusScope !== columns) return;
     // After the popover's own focus move, which happens a frame after it mounts.
     const timer = window.setTimeout(() => {
-      refocus = false;
+      if (refocusScope !== columns) return;
+      refocusScope = null;
       list.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')?.focus();
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [theme, failed]);
+  }, [theme, failed, columns]);
   return (
     <div className="flex flex-col gap-3">
       <SegmentedControl
@@ -101,7 +103,7 @@ export function ThemePicker({ columns = "two" }: { columns?: "two" | "wide" }) {
         aria-label="Theme"
         value={theme}
         onValueChange={(next) => {
-          refocus = true;
+          refocusScope = columns;
           setTheme(next as ThemeId);
         }}
         className={cx("grid grid-cols-2 gap-2", columns === "wide" && "sm:grid-cols-3 lg:grid-cols-4")}
@@ -143,6 +145,14 @@ export function ThemePicker({ columns = "two" }: { columns?: "two" | "wide" }) {
 /** The button that opens the picker, for the top bar and the sign-in screen. */
 export function ThemeMenu({ variant = "ghost", className }: { variant?: ButtonVariant; className?: string }) {
   const { theme, mode, failed } = useTheme();
+  useEffect(() => {
+    if (!refocusScope) return;
+    // Clear a pending refocus if the picker that requested it is no longer mounted when the theme settles.
+    const timer = window.setTimeout(() => {
+      refocusScope = null;
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [theme, failed]);
   const problem = failed && `${themeName(failed)} couldn't be loaded`;
   return (
     <Popover

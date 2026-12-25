@@ -24,7 +24,9 @@ from chavanni.core.ingest.accounts import (
     validate_linked_account_pans,
 )
 from chavanni.core.ingest.conflicts import (
+    active_change_partners,
     active_ledger_fingerprint,
+    active_ledger_row,
     incoming_fingerprint,
     parsed_event_partners,
 )
@@ -896,40 +898,6 @@ def _import_transaction(
         if diff.status == "conflict"
     }
 
-    def _active_partner_id(event_id: int) -> int | None:
-        row = conn.execute(
-            "SELECT detail FROM ledger_events WHERE id = ? AND event_type != 'REVERSAL' "
-            "AND NOT EXISTS (SELECT 1 FROM ledger_events rev WHERE rev.event_type = 'REVERSAL' "
-            "AND rev.related_event_id = ledger_events.id)",
-            (event_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        try:
-            detail = json.loads(str(row["detail"] or "{}"))
-        except (TypeError, ValueError):
-            return None
-        if not isinstance(detail, dict) or not detail.get("nps_scheme_change"):
-            return None
-        cid = str(detail.get("change_id") or "").strip()
-        if not cid:
-            return None
-        partners = conn.execute(
-            """
-            SELECT id FROM ledger_events
-            WHERE id != ? AND event_type != 'REVERSAL'
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events rev
-                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = ledger_events.id
-              )
-              AND json_extract(detail, '$.nps_scheme_change') = 1
-              AND json_extract(detail, '$.change_id') = ?
-            ORDER BY id
-            """,
-            (event_id, cid),
-        ).fetchall()
-        return int(partners[0]["id"]) if len(partners) == 1 else None
-
     event_partners = parsed_event_partners([d.event for d in preview.diff_events])
     diff_by_event = {id(d.event): d for d in preview.diff_events}
 
@@ -951,8 +919,30 @@ def _import_transaction(
                 out.append(int(eid))
         return out
 
-    # Equal scheme-change out rows on one day all clash with the first old out row. Match each
-    # replacement to the old row whose scheme-change partner is the one its own partner replaces.
+    def _partner_candidates(diff: DiffEvent) -> set[int]:
+        if conflict_actions.get(diff.row_index) == "replace_existing":
+            return set(_replace_candidates(diff))
+        if diff.held_event_id is not None:
+            return {int(diff.held_event_id)}
+        if diff.conflicting_event_id is not None:
+            return {int(diff.conflicting_event_id)}
+        return set()
+
+    def _same_change(event_id: int, candidates: list[set[int]]) -> bool:
+        row = active_ledger_row(conn, event_id)
+        if row is None or not candidates:
+            return False
+        partners = {int(p["id"]) for p in active_change_partners(conn, row)}
+        # Each scheme occurs once. Each partner must identify a distinct stored row.
+        hits = [partners & choices for choices in candidates]
+        return (
+            len(partners) == len(hits)
+            and all(len(hit) == 1 for hit in hits)
+            and partners == set().union(*hits)
+        )
+
+    # Equal rows on one day can clash with the same old row. Prefer the change whose
+    # other rows are the ones their counterparts replace or keep.
     replace_targets: dict[int, int] = {}
     used_targets: set[int] = set()
     for diff in preview.diff_events:
@@ -969,19 +959,11 @@ def _import_transaction(
             continue
         target = int(diff.conflicting_event_id) if diff.conflicting_event_id in candidates else candidates[0]
         if len(candidates) > 1:
-            partner_ev = event_partners.get(id(diff.event))
-            partner_diff = diff_by_event.get(id(partner_ev)) if partner_ev is not None else None
-            partner_candidates: set[int] = set()
-            if partner_diff is not None:
-                if conflict_actions.get(partner_diff.row_index) == "replace_existing":
-                    partner_candidates = set(_replace_candidates(partner_diff))
-                elif partner_diff.held_event_id is not None:
-                    partner_candidates = {int(partner_diff.held_event_id)}
-                elif partner_diff.conflicting_event_id is not None:
-                    partner_candidates = {int(partner_diff.conflicting_event_id)}
-            matched = [
-                cid for cid in candidates if _active_partner_id(cid) in partner_candidates
+            partner_candidates = [
+                _partner_candidates(diff_by_event[id(partner)])
+                for partner in event_partners.get(id(diff.event), ())
             ]
+            matched = [cid for cid in candidates if _same_change(cid, partner_candidates)]
             free = [cid for cid in candidates if cid not in used_targets]
             if matched:
                 target = next((cid for cid in matched if cid not in used_targets), matched[0])
@@ -1739,7 +1721,7 @@ def _store_skipped_conflict_decisions(
         ev = diff.event
         kind, institution, external_id = account_identities[ev.account_key]
         pan = account_pans.get(ev.account_key) or ""
-        incoming_fp = incoming_fingerprint(ev, partner=event_partners.get(id(ev)))
+        incoming_fp = incoming_fingerprint(ev, partners=event_partners.get(id(ev), ()))
         action = conflict_actions.get(diff.row_index, "skip")
         if action == "skip":
             if diff.conflicting_event_id is not None:

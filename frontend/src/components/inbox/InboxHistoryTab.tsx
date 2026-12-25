@@ -9,7 +9,6 @@ import {
   type UndoResult,
 } from "../../lib/inbox";
 import type { InboxImportState } from "../../hooks/useInboxImport";
-import { InboxErrorBanner } from "./InboxErrorBanner";
 import { sourceKindLabel } from "../../lib/sourceLabels";
 import { sourceGlyph } from "../common/marks/kinds";
 import { Mark } from "../common/marks/Mark";
@@ -81,7 +80,7 @@ export const InboxHistoryTab: React.FC<{
 
   return (
     <div className="space-y-3">
-      <InboxErrorBanner error={error} />
+      {error && <Callout tone="error" className="wrap-anywhere">{error}</Callout>}
       {undoResult && (
         <div role="status">
           <Callout tone="warning">

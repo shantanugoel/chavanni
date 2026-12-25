@@ -56,12 +56,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       <div className="space-y-5">
         <OverviewOnboarding
           data={data}
-          syncing={syncing}
           launchMode={launchMode}
           onOpenBackups={onOpenBackups}
           onNavigate={onNavigate}
           onOpenManual={onOpenManual}
-          onSyncAll={onSyncAll}
           onEnterSample={onEnterSample}
         />
         <OverviewPluginCards

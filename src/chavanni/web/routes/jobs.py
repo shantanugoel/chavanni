@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import date
 
 from fastapi import (
@@ -23,14 +22,12 @@ from chavanni.web.auth import (
 from chavanni.web.routes.common import (
     DbDep,
     get_config,
+    track_job,
 )
 from chavanni.web.schemas import (
     CorporateActionBackfillRequest,
     JobRunDto,
 )
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 
@@ -66,11 +63,7 @@ def trigger_job(job_name: str, request: Request, conn: DbDep) -> dict:
             detail="Feeds and sync jobs do not run for sample data. Sample mode makes no network requests.",
         )
     try:
-        coordinator = getattr(request.app.state, "restore_coordinator", None)
-        if coordinator is not None:
-            with coordinator.track_job():
-                res = run_job(cfg, job_name)
-        else:
+        with track_job(request):
             res = run_job(cfg, job_name)
     except HTTPException:
         raise
@@ -105,12 +98,10 @@ def backfill_corporate_actions(
             status_code=400, detail="start_date and end_date must be YYYY-MM-DD."
         ) from exc
     try:
-        coordinator = getattr(request.app.state, "restore_coordinator", None)
-        if coordinator is not None:
-            with coordinator.track_job():
-                res = run_corporate_actions_backfill_job(cfg, start_d, end_d, max_span_days=366)
-        else:
+        with track_job(request):
             res = run_corporate_actions_backfill_job(cfg, start_d, end_d, max_span_days=366)
+    except HTTPException:
+        raise
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

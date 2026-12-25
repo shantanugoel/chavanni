@@ -11,7 +11,6 @@ of the other installation are left untouched.
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import json
 import logging
 import os
@@ -25,7 +24,13 @@ from typing import TYPE_CHECKING, Any
 
 from chavanni.core.install_kind import is_in_docker, restore_command
 from chavanni.core.installation import installation_id
-from chavanni.core.permissions import PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, open_private_lock_file
+from chavanni.core.permissions import (
+    PRIVATE_DIR_MODE,
+    PRIVATE_FILE_MODE,
+    open_private_lock_file,
+)
+from chavanni.core.permissions import file_sha256 as file_sha256
+from chavanni.core.permissions import fsync_dir as fsync_dir
 
 if TYPE_CHECKING:
     from chavanni.core.config import Config
@@ -46,8 +51,6 @@ STATEMENT_TEMP_RE = re.compile(r"^\.[0-9a-f]{12}-[a-z0-9_]{8}$")
 ENCRYPTED_COPY_EXTENSION = ".chavanni-backup"
 ENCRYPTED_DAILY_RE = re.compile(r"^chavanni-(\d{4}-\d{2}-\d{2})(?:-\d+)?\.chavanni-backup$")
 ENCRYPTED_MONTHLY_RE = re.compile(r"^chavanni-(\d{4}-\d{2})(?:-\d+)?\.chavanni-backup$")
-SECOND_DAILY_BASE_RE = re.compile(r"^chavanni-(\d{4}-\d{2}-\d{2})\.db$")
-SECOND_MONTHLY_BASE_RE = re.compile(r"^chavanni-(\d{4}-\d{2})\.db$")
 ALLOWED_BACKUP_KINDS = frozenset(
     {"daily", "monthly", "pre-migration", "pre-upgrade", "pre-restore"}
 )
@@ -113,6 +116,18 @@ def marker_encryption_id(folder: Path) -> str | None:
     return str(info["encryption_id"])
 
 
+def _write_json_atomic(target: Path, payload: dict[str, object]) -> None:
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
+    try:
+        os.write(fd, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, target)
+    fsync_dir(target.parent)
+
+
 def write_marker(folder: Path, install_id: str, *, encryption_id: str | None = None) -> None:
     """Write/refresh the folder marker, saying whether copies in it are encrypted."""
     payload: dict[str, object] = {
@@ -123,16 +138,7 @@ def write_marker(folder: Path, install_id: str, *, encryption_id: str | None = N
     }
     if encryption_id is not None:
         payload["encryption_id"] = encryption_id
-    target = marker_path(folder)
-    tmp = folder / f".{MARKER_FILENAME}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
-    try:
-        os.write(fd, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, target)
-    fsync_dir(folder)
+    _write_json_atomic(marker_path(folder), payload)
 
 
 _MOUNT_IN_BOTH = (
@@ -216,14 +222,12 @@ def configure_second_backup_folder(
     `encryption_id` is the saved backup passphrase's id. A folder already marked as encrypted keeps
     its own id: if that is not the saved passphrase's, its backups ask for the passphrase again.
     """
-    from pathlib import Path as _Path
-
     if config.sample_mode:
         raise SecondBackupError("Not available with sample data.")
     text = str(value).strip()
     if not text:
         return "", None
-    path = _Path(text).expanduser()
+    path = Path(text).expanduser()
     if not path.is_absolute():
         raise SecondBackupError("The second backup folder must be an absolute path.")
     try:
@@ -264,7 +268,13 @@ def configure_second_backup_folder(
     now_id = installation_id(config)
     marker = marker_path(path)
     info = read_marker(path)
-    keep_id = marker_encryption_id(path) or encryption_id
+    existing_enc_id = (
+        str(info["encryption_id"])
+        if info is not None and info.get("format") == MARKER_FORMAT_ENCRYPTED
+        else None
+    )
+    keep_id = existing_enc_id or encryption_id
+    should_write = False
     try:
         if marker.exists() or marker.is_symlink():
             if info is None:
@@ -273,22 +283,24 @@ def configure_second_backup_folder(
                         f"{path} contains {MARKER_FILENAME}, but it is not a valid Chavanni marker. "
                         "Confirm to mark this folder for this installation."
                     )
-                write_marker(path, now_id, encryption_id=keep_id)
+                should_write = True
             elif info["installation_id"] != now_id:
                 if not confirm:
                     raise SecondBackupConfirmRequired(
                         f"{path} belongs to another Chavanni installation. Its copies will be kept. "
                         "Choose 'Use this folder for this installation' to mark it for this installation."
                     )
-                write_marker(path, now_id, encryption_id=keep_id)
-            elif keep_id != marker_encryption_id(path):
-                write_marker(path, now_id, encryption_id=keep_id)
+                should_write = True
+            elif keep_id != existing_enc_id:
+                should_write = True
         else:
             if not confirm:
                 raise SecondBackupConfirmRequired(
                     f"{path} has no Chavanni marker. Confirm to mark this folder for this installation "
                     f"(saving the setting again later also marks a new drive)."
                 )
+            should_write = True
+        if should_write:
             write_marker(path, now_id, encryption_id=keep_id)
     except OSError as exc:
         raise SecondBackupError(
@@ -323,29 +335,8 @@ def ensure_second_subdir(folder: Path, name: str, config: Config) -> Path:
     return dest
 
 
-def fsync_dir(path: Path) -> None:
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def copy_meta_path(db_path: Path) -> Path:
     return db_path.with_name(db_path.name + COPY_META_SUFFIX)
-
-
-def file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        while chunk := fh.read(1 << 20):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def write_second_copy_metadata(
@@ -372,16 +363,7 @@ def write_second_copy_metadata(
     }
     if encryption_id is not None:
         payload["encryption_id"] = encryption_id
-    meta = copy_meta_path(db_path)
-    tmp = meta.with_name(f".{meta.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PRIVATE_FILE_MODE)
-    try:
-        os.write(fd, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, meta)
-    fsync_dir(db_path.parent)
+    _write_json_atomic(copy_meta_path(db_path), payload)
 
 
 def read_second_copy_metadata(db_path: Path) -> dict[str, Any] | None:
@@ -561,20 +543,14 @@ def list_backup_files(config: Config) -> list[dict[str, object]]:
         for path in paths:
             if path.is_file() and not path.is_symlink():
                 add(path, kind)
-    pre_migration = backups_dir / "pre-migration"
-    try:
-        for path in sorted(pre_migration.glob("*.db"), reverse=True):
-            if path.is_file() and not path.is_symlink():
-                add(path, "pre-migration")
-    except OSError:
-        pass
-    pre_upgrade = backups_dir / "pre-upgrade"
-    try:
-        for path in sorted(pre_upgrade.glob("*.db"), reverse=True):
-            if path.is_file() and not path.is_symlink():
-                add(path, "pre-upgrade")
-    except OSError:
-        pass
+    for kind in ("pre-migration", "pre-upgrade"):
+        folder = backups_dir / kind
+        try:
+            for path in sorted(folder.glob("*.db"), reverse=True):
+                if path.is_file() and not path.is_symlink():
+                    add(path, kind)
+        except OSError:
+            pass
     pre_restore = backups_dir / "pre-restore"
     try:
         items = sorted(pre_restore.iterdir(), key=lambda p: p.name, reverse=True)

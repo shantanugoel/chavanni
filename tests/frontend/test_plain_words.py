@@ -22,23 +22,21 @@ from chavanni.core.tax import bonus_stripping, gains, rules
 
 ROOT = Path(__file__).resolve().parents[2]
 
+_PARITY_SCRIPT = """
+import { readFileSync } from "node:fs";
+import * as labels from "./frontend/src/lib/labels.ts";
+import { groupDigits } from "./frontend/src/lib/units.ts";
+import { plainTaxNote } from "./frontend/src/lib/tax.ts";
 
-def _browser(expression: str, value: object) -> object:
-    script = (
-        'import * as labels from "./frontend/src/lib/labels.ts";\n'
-        'import { groupDigits } from "./frontend/src/lib/units.ts";\n'
-        'import { plainTaxNote } from "./frontend/src/lib/tax.ts";\n'
-        "const value = JSON.parse(process.argv[1]);\n"
-        f"console.log(JSON.stringify({expression}));"
-    )
-    node = shutil.which("node")
-    assert node is not None, "node is required to test the frontend helpers"
-    result = subprocess.run(
-        [node, "--input-type=module", "-e", script, json.dumps(value)],
-        cwd=ROOT, capture_output=True, text=True, check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+const input = JSON.parse(readFileSync(0, "utf8"));
+console.log(JSON.stringify({
+  units: input.values.map(groupDigits),
+  accountKinds: labels.ACCOUNT_KIND_LABELS,
+  instrumentKinds: labels.INSTRUMENT_KIND_LABELS,
+  eventTypes: input.codes.map(labels.eventTypeLabel),
+  plainNotes: input.notes.map(plainTaxNote),
+}));
+"""
 
 
 def test_amounts_and_units_are_grouped_and_rounded_like_every_other_figure() -> None:
@@ -52,21 +50,9 @@ def test_amounts_and_units_are_grouped_and_rounded_like_every_other_figure() -> 
     assert format_units(D("4500"), 4) == "4,500.0000"
 
 
-def test_a_proposed_change_shows_every_digit_with_the_same_commas_as_python() -> None:
+def test_python_and_browser_agree_on_units_labels_and_plain_tax_notes() -> None:
     values = ["1234567.8912345", "-150000.5", "999", "100000", "0.00005"]
-    assert _browser("value.map(groupDigits)", values) == [format_units(D(v)) for v in values]
-
-
-def test_labels_are_the_same_in_python_and_the_browser() -> None:
-    assert _browser("labels.ACCOUNT_KIND_LABELS", None) == labels.ACCOUNT_KIND_LABELS
-    assert _browser("labels.INSTRUMENT_KIND_LABELS", None) == labels.INSTRUMENT_KIND_LABELS
     codes = ["OPENING_LOT", "SWITCH_IN_MERGER", "SGB_ISSUE", "RSU_VEST", "BUY"]
-    assert _browser("value.map(labels.eventTypeLabel)", codes) == [
-        labels.event_type_label(c) for c in codes
-    ]
-
-
-def test_no_tax_note_shows_a_file_reference() -> None:
     notes = [
         value
         for module in (rules, gains, bonus_stripping)
@@ -80,8 +66,27 @@ def test_no_tax_note_shows_a_file_reference() -> None:
         notes.append(gains.loss_set_off_note(fy))
     notes.append(bonus_stripping.bonus_cost_adjustment_note(D("1500")))
     assert sum("docs/" in n for n in notes) > 20
+
+    node = shutil.which("node")
+    assert node is not None, "node is required to test the frontend helpers"
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", _PARITY_SCRIPT],
+        cwd=ROOT,
+        input=json.dumps({"values": values, "codes": codes, "notes": notes}),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    browser = json.loads(result.stdout)
+
+    assert browser["units"] == [format_units(D(v)) for v in values]
+    assert browser["accountKinds"] == labels.ACCOUNT_KIND_LABELS
+    assert browser["instrumentKinds"] == labels.INSTRUMENT_KIND_LABELS
+    assert browser["eventTypes"] == [labels.event_type_label(c) for c in codes]
+
     plain = [labels.without_rule_refs(n) for n in notes]
-    assert _browser("value.map(plainTaxNote)", notes) == plain
+    assert browser["plainNotes"] == plain
     for note, text in zip(notes, plain, strict=True):
         assert "docs/" not in text
         assert text.count("(") == text.count(")"), note

@@ -215,37 +215,17 @@ def held_bse_only_instruments(
 
 
 def _load_bse_no_data_days(conn: sqlite3.Connection) -> set[str]:
-    row = conn.execute(
-        "SELECT value FROM app_settings WHERE key = ?", (BSE_NO_DATA_DAYS_KEY,)
-    ).fetchone()
-    if not row or not row["value"]:
-        return set()
-    try:
-        parsed = json.loads(str(row["value"]))
-    except ValueError:
-        return set()
-    return {str(d) for d in parsed if isinstance(d, str)} if isinstance(parsed, list) else set()
+    from chavanni.core.feeds.corporate_actions_nse import load_feed_date_set
+
+    return load_feed_date_set(conn, BSE_NO_DATA_DAYS_KEY)
 
 
 def _save_bse_no_data_days(
     conn: sqlite3.Connection, add_days: set[str], *, prune_before: str | None = None
 ) -> None:
-    if not add_days and prune_before is None:
-        return
-    now = datetime.now(UTC).isoformat()
-    with write_tx(conn):
-        current = _load_bse_no_data_days(conn)
-        current.update(add_days)
-        if prune_before is not None:
-            current = {d for d in current if d >= prune_before}
-        conn.execute(
-            """
-            INSERT INTO app_settings (key, value, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-            """,
-            (BSE_NO_DATA_DAYS_KEY, json.dumps(sorted(current)), now),
-        )
+    from chavanni.core.feeds.corporate_actions_nse import save_feed_date_set
+
+    save_feed_date_set(conn, BSE_NO_DATA_DAYS_KEY, add_days, prune_before=prune_before)
 
 
 def _latest_registry_by_scrip(conn: sqlite3.Connection) -> dict[str, tuple[str, str]]:
@@ -262,6 +242,84 @@ def _latest_registry_by_scrip(conn: sqlite3.Connection) -> dict[str, tuple[str, 
         if scrip not in out:
             out[scrip] = (str(r["isin"]), str(r["last_seen_date"]))
     return out
+
+
+def _upsert_bse_registry(
+    conn: sqlite3.Connection,
+    r: BseBhavcopyRow,
+    td_iso: str,
+    latest_by_scrip: dict[str, tuple[str, str]],
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO bse_scrip_registry (
+            scrip_code, isin, symbol, name, first_seen_date, last_seen_date
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(scrip_code, isin) DO UPDATE SET
+            symbol = excluded.symbol,
+            name = excluded.name,
+            first_seen_date = MIN(bse_scrip_registry.first_seen_date, excluded.first_seen_date),
+            last_seen_date = MAX(bse_scrip_registry.last_seen_date, excluded.last_seen_date)
+        """,
+        (r.scrip_code, r.isin, r.symbol, r.name, td_iso, td_iso),
+    )
+    latest_by_scrip[r.scrip_code] = (r.isin, td_iso)
+
+
+def _upsert_bse_feed_row(
+    conn: sqlite3.Connection,
+    r: BseBhavcopyRow,
+    *,
+    td_iso: str,
+    isin: str,
+    new_isin: str | None,
+    raw_purpose: str,
+    event_category: str,
+    source_file: str,
+    source_url: str,
+    now: str,
+    detail: dict[str, Any],
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO corporate_action_feed (
+            source, exchange, trade_date, ex_date, record_date,
+            symbol, series, scrip_code, isin, new_isin,
+            raw_purpose, event_category, prev_close, close_price,
+            source_file, source_url, fetched_at, detail_json
+        ) VALUES (
+            'bse_bhavcopy', 'BSE', ?, ?, NULL,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?, ?
+        )
+        ON CONFLICT(
+            source, exchange, ex_date, symbol, series,
+            COALESCE(scrip_code, ''), COALESCE(isin, ''), COALESCE(new_isin, ''), raw_purpose
+        ) DO UPDATE SET
+            prev_close = excluded.prev_close,
+            close_price = excluded.close_price,
+            fetched_at = excluded.fetched_at,
+            detail_json = excluded.detail_json
+        """,
+        (
+            td_iso,
+            td_iso,
+            r.symbol,
+            r.series,
+            r.scrip_code,
+            isin,
+            new_isin,
+            raw_purpose,
+            event_category,
+            str(r.prev_close) if r.prev_close is not None else None,
+            str(r.close_price),
+            source_file,
+            source_url,
+            now,
+            json.dumps(detail, sort_keys=True),
+        ),
+    )
 
 
 def process_bse_bhavcopy_day(
@@ -308,21 +366,7 @@ def process_bse_bhavcopy_day(
                     ),
                 )
                 prices_upserted += 1
-
-                conn.execute(
-                    """
-                    INSERT INTO bse_scrip_registry (
-                        scrip_code, isin, symbol, name, first_seen_date, last_seen_date
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(scrip_code, isin) DO UPDATE SET
-                        symbol = excluded.symbol,
-                        name = excluded.name,
-                        first_seen_date = MIN(bse_scrip_registry.first_seen_date, excluded.first_seen_date),
-                        last_seen_date = MAX(bse_scrip_registry.last_seen_date, excluded.last_seen_date)
-                    """,
-                    (r.scrip_code, r.isin, r.symbol, r.name, td_iso, td_iso),
-                )
-                latest_by_scrip[r.scrip_code] = (r.isin, td_iso)
+                _upsert_bse_registry(conn, r, td_iso, latest_by_scrip)
 
                 # Same-ISIN clean price ratio check (strictly outside ±20% daily circuit limits).
                 ratio = match_price_ratio(
@@ -336,44 +380,18 @@ def process_bse_bhavcopy_day(
                         "relative_error": str(ratio.relative_error),
                         "scrip_code": r.scrip_code,
                     }
-                    raw_purpose = f"BSE price ratio {ratio.label} (prev {r.prev_close} -> close {r.close_price})"
-                    conn.execute(
-                        """
-                        INSERT INTO corporate_action_feed (
-                            source, exchange, trade_date, ex_date, record_date,
-                            symbol, series, scrip_code, isin, new_isin,
-                            raw_purpose, event_category, prev_close, close_price,
-                            source_file, source_url, fetched_at, detail_json
-                        ) VALUES (
-                            'bse_bhavcopy', 'BSE', ?, ?, NULL,
-                            ?, ?, ?, ?, NULL,
-                            ?, 'price_ratio', ?, ?,
-                            ?, ?, ?, ?
-                        )
-                        ON CONFLICT(
-                            source, exchange, ex_date, symbol, series,
-                            COALESCE(scrip_code, ''), COALESCE(isin, ''), COALESCE(new_isin, ''), raw_purpose
-                        ) DO UPDATE SET
-                            prev_close = excluded.prev_close,
-                            close_price = excluded.close_price,
-                            fetched_at = excluded.fetched_at,
-                            detail_json = excluded.detail_json
-                        """,
-                        (
-                            td_iso,
-                            td_iso,
-                            r.symbol,
-                            r.series,
-                            r.scrip_code,
-                            r.isin,
-                            raw_purpose,
-                            str(r.prev_close) if r.prev_close is not None else None,
-                            str(r.close_price),
-                            source_file,
-                            source_url,
-                            now,
-                            json.dumps(detail, sort_keys=True),
-                        ),
+                    _upsert_bse_feed_row(
+                        conn,
+                        r,
+                        td_iso=td_iso,
+                        isin=r.isin,
+                        new_isin=None,
+                        raw_purpose=f"BSE price ratio {ratio.label} (prev {r.prev_close} -> close {r.close_price})",
+                        event_category="price_ratio",
+                        source_file=source_file,
+                        source_url=source_url,
+                        now=now,
+                        detail=detail,
                     )
                     feed_rows_upserted += 1
                 continue
@@ -391,20 +409,7 @@ def process_bse_bhavcopy_day(
 
             # Update registry to the successor ISIN so future trading days see `r.isin` as current
             # and this transition emits ONCE.
-            conn.execute(
-                """
-                INSERT INTO bse_scrip_registry (
-                    scrip_code, isin, symbol, name, first_seen_date, last_seen_date
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(scrip_code, isin) DO UPDATE SET
-                    symbol = excluded.symbol,
-                    name = excluded.name,
-                    first_seen_date = MIN(bse_scrip_registry.first_seen_date, excluded.first_seen_date),
-                    last_seen_date = MAX(bse_scrip_registry.last_seen_date, excluded.last_seen_date)
-                """,
-                (r.scrip_code, r.isin, r.symbol, r.name, td_iso, td_iso),
-            )
-            latest_by_scrip[r.scrip_code] = (r.isin, td_iso)
+            _upsert_bse_registry(conn, r, td_iso, latest_by_scrip)
 
             ratio = match_price_ratio(r.prev_close, r.close_price, corroborated_new_isin=True)
             detail = {
@@ -419,45 +424,18 @@ def process_bse_bhavcopy_day(
                 detail["ratio_den"] = ratio.den
                 detail["ratio_label"] = ratio.label
                 detail["relative_error"] = str(ratio.relative_error)
-            raw_purpose = f"BSE scrip {r.scrip_code} ISIN change {prev_isin} -> {r.isin}"
-            conn.execute(
-                """
-                INSERT INTO corporate_action_feed (
-                    source, exchange, trade_date, ex_date, record_date,
-                    symbol, series, scrip_code, isin, new_isin,
-                    raw_purpose, event_category, prev_close, close_price,
-                    source_file, source_url, fetched_at, detail_json
-                ) VALUES (
-                    'bse_bhavcopy', 'BSE', ?, ?, NULL,
-                    ?, ?, ?, ?, ?,
-                    ?, 'isin_change', ?, ?,
-                    ?, ?, ?, ?
-                )
-                ON CONFLICT(
-                    source, exchange, ex_date, symbol, series,
-                    COALESCE(scrip_code, ''), COALESCE(isin, ''), COALESCE(new_isin, ''), raw_purpose
-                ) DO UPDATE SET
-                    prev_close = excluded.prev_close,
-                    close_price = excluded.close_price,
-                    fetched_at = excluded.fetched_at,
-                    detail_json = excluded.detail_json
-                """,
-                (
-                    td_iso,
-                    td_iso,
-                    r.symbol,
-                    r.series,
-                    r.scrip_code,
-                    prev_isin,
-                    r.isin,
-                    raw_purpose,
-                    str(r.prev_close) if r.prev_close is not None else None,
-                    str(r.close_price),
-                    source_file,
-                    source_url,
-                    now,
-                    json.dumps(detail, sort_keys=True),
-                ),
+            _upsert_bse_feed_row(
+                conn,
+                r,
+                td_iso=td_iso,
+                isin=prev_isin,
+                new_isin=r.isin,
+                raw_purpose=f"BSE scrip {r.scrip_code} ISIN change {prev_isin} -> {r.isin}",
+                event_category="isin_change",
+                source_file=source_file,
+                source_url=source_url,
+                now=now,
+                detail=detail,
             )
             feed_rows_upserted += 1
 

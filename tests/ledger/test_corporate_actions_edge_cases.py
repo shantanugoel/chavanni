@@ -5,10 +5,7 @@ All PANs, names and account numbers are made up.
 
 from __future__ import annotations
 
-import json
-import shutil
 import sqlite3
-import subprocess
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -91,53 +88,6 @@ def test_meta_exposes_the_backends_allotment_lead_days(world: World) -> None:
     with world.client() as client:
         meta = client.get("/api/meta").json()
     assert meta["corporate_action_allotment_lead_days"] == 30
-
-
-def test_corporate_action_form_helpers_match_the_api_limits() -> None:
-    node = shutil.which("node")
-    assert node is not None
-    script = r"""
-import {
-  actionKindWord,
-  isEditableActionKind,
-  maxAllotmentDate,
-  unitWord,
-  formFromSaved,
-} from "./frontend/src/lib/corporateAction.ts";
-console.log(JSON.stringify({
-  demergerWord: actionKindWord("DEMERGER"),
-  demergerEditable: isEditableActionKind("DEMERGER"),
-  bonusEditable: isEditableActionKind("BONUS"),
-  maxDate: maxAllotmentDate("2026-12-18", 30),
-  shareWord: unitWord("1", true),
-  shareWords: unitWord("2", true),
-  unitWord: unitWord("1", false),
-  unitsWord: unitWord("2", false),
-  demergerFormKind: formFromSaved({
-    action_kind: "DEMERGER", ex_date: "2021-03-01", allotment_date: null,
-    ratio_num: "1", ratio_den: "1",
-  }).kind,
-}));
-"""
-    out = subprocess.run(
-        [node, "--input-type=module", "-e", script],
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    got = json.loads(out.stdout)
-    assert got == {
-        "demergerWord": "demerger",
-        "demergerEditable": True,
-        "bonusEditable": True,
-        "maxDate": "2027-01-17",
-        "shareWord": "share",
-        "shareWords": "shares",
-        "unitWord": "unit",
-        "unitsWord": "units",
-        "demergerFormKind": "DEMERGER",
-    }
 
 
 # ---------------------------------------------------------------------------------------
@@ -369,24 +319,6 @@ def test_saved_demerger_lists_effects_and_delete_names_its_kind(world: World) ->
         (ca,) = client.get(f"/api/corporate-actions?instrument_id={inst}").json()
         assert ca["action_kind"] == "DEMERGER"
         assert "72.5%" in ca["description"]
-    # The UI helper hides Edit for a kind the form cannot enter (#26) and names the delete kind.
-    node = shutil.which("node")
-    assert node is not None
-    script = r"""
-import { actionKindWord, isEditableActionKind } from "./frontend/src/lib/corporateAction.ts";
-console.log(JSON.stringify({
-  kind: actionKindWord("DEMERGER"),
-  editable: isEditableActionKind("DEMERGER"),
-}));
-"""
-    out = subprocess.run(
-        [node, "--input-type=module", "-e", script],
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert json.loads(out.stdout) == {"kind": "demerger", "editable": True}
 
 
 # ---------------------------------------------------------------------------------------

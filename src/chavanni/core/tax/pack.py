@@ -171,16 +171,6 @@ class TaxPackMissing:
     status: str
     detail: str | None = None
 
-    def as_text(self) -> str:
-        bits = [self.instrument_name]
-        if self.sell_date is not None:
-            bits.append(f"sale on {self.sell_date.isoformat()}" if self.kind == "sale" else f"interest on {self.sell_date.isoformat()}")
-        if self.units is not None:
-            bits.append(f"{self.units:.4f} units")
-        if self.amount is not None:
-            bits.append(f"₹{self.amount:.2f}")
-        return " — ".join(bits) + f": {self.what_to_enter}"
-
 
 @dataclass(frozen=True, slots=True)
 class TaxPackResult:
@@ -447,7 +437,7 @@ def _masked_label(label: str) -> str:
     return masked
 
 
-def _safe_label(label: str, pan: str) -> str:
+def _safe_label(label: str) -> str:
     """A plain-ASCII file-name part for the person's label; never the full PAN."""
     masked = _masked_label(label)
     text = masked.encode("ascii", "ignore").decode("ascii") if masked.isascii() else unicodedata.normalize(
@@ -464,7 +454,7 @@ def _safe_label(label: str, pan: str) -> str:
 def tax_pack_filename(fy: str, label: str, pan: str) -> str:
     """chavanni-tax-pack-<FY>-<safe label>-<last 4>.zip; never contains the full PAN."""
     last4 = re.sub(r"[^A-Za-z0-9]", "", pan.upper())[-4:] or "PAN"
-    safe = _safe_label(label, pan)
+    safe = _safe_label(label)
     parts = ["chavanni-tax-pack", fy]
     if safe:
         parts.append(safe)
@@ -1096,34 +1086,71 @@ def _build_dividends_by_quarter_csv(income: IncomeReport, complete: bool, missin
     )
 
 
+_INCOME_CSV_HEADER: list[str] = [
+    "PAN",
+    "FY",
+    "Row Type",
+    "Event ID",
+    "Date",
+    "Event Type",
+    "Account",
+    "Instrument",
+    "ISIN",
+    "Kind",
+    "Amount",
+    "Taxable Amount",
+    "Exempt Amount",
+    "Tax Classification",
+    "Rule Section",
+    "Rule Status",
+    "Rule IDs",
+    "Rule Evidence",
+    "Rule Version",
+    "Cost Source",
+    "Assumptions",
+    "Rule Explanation",
+    "Status",
+]
+
+
+def _income_total_row(
+    income: IncomeReport,
+    label: str,
+    value: Decimal,
+    rule_ids_text: str,
+    assumption: str,
+) -> list[object]:
+    return [
+        _text(income.pan or ""),
+        _text(income.fy),
+        "total",
+        _text(""),
+        _text(""),
+        _text(label),
+        _text(""),
+        _text(""),
+        _text(""),
+        _text(""),
+        _money(value),
+        _text(""),
+        _text(""),
+        _text(""),
+        _text(""),
+        _text(""),
+        _text(rule_ids_text),
+        _text(""),
+        _text(RULE_VERSION),
+        _text("not applicable (income)"),
+        _text(assumption),
+        _text(""),
+        _text(""),
+    ]
+
+
 def _build_other_income_csv(income: IncomeReport, complete: bool, missing_count: int) -> str:
     # A separate total row per report figure, so the file carries every total without adding here.
-    header = [
-        "PAN",
-        "FY",
-        "Row Type",
-        "Event ID",
-        "Date",
-        "Event Type",
-        "Account",
-        "Instrument",
-        "ISIN",
-        "Kind",
-        "Amount",
-        "Taxable Amount",
-        "Exempt Amount",
-        "Tax Classification",
-        "Rule Section",
-        "Rule Status",
-        "Rule IDs",
-        "Rule Evidence",
-        "Rule Version",
-        "Cost Source",
-        "Assumptions",
-        "Rule Explanation",
-        "Status",
-    ]
     base_rows, ids = _income_event_rows(income, income.events)
+    rule_ids_text = "; ".join(ids)
     totals = [
         ("Total income", income.total_income),
         ("Total taxable dividend", income.taxable_dividend),
@@ -1142,34 +1169,16 @@ def _build_other_income_csv(income: IncomeReport, complete: bool, missing_count:
     ]
     for label, value in totals:
         base_rows.append(
-            [
-                _text(income.pan or ""),
-                _text(income.fy),
-                "total",
-                _text(""),
-                _text(""),
-                _text(label),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _money(value),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text("; ".join(ids)),
-                _text(""),
-                _text(RULE_VERSION),
-                _text("not applicable (income)"),
-                _text("Sum of the events above, from the same income report."),
-                _text(""),
-                _text(""),
-            ]
+            _income_total_row(
+                income,
+                label,
+                value,
+                rule_ids_text,
+                "Sum of the events above, from the same income report.",
+            )
         )
     return _csv_text(
-        header,
+        _INCOME_CSV_HEADER,
         base_rows,
         fy=income.fy,
         complete=complete,
@@ -1180,32 +1189,8 @@ def _build_other_income_csv(income: IncomeReport, complete: bool, missing_count:
 
 def _build_interest_csv(income: IncomeReport, complete: bool, missing_count: int) -> str:
     events = [e for e in income.events if e.event_type == "INTEREST"]
-    header = [
-        "PAN",
-        "FY",
-        "Row Type",
-        "Event ID",
-        "Date",
-        "Event Type",
-        "Account",
-        "Instrument",
-        "ISIN",
-        "Kind",
-        "Amount",
-        "Taxable Amount",
-        "Exempt Amount",
-        "Tax Classification",
-        "Rule Section",
-        "Rule Status",
-        "Rule IDs",
-        "Rule Evidence",
-        "Rule Version",
-        "Cost Source",
-        "Assumptions",
-        "Rule Explanation",
-        "Status",
-    ]
     rows, ids = _income_event_rows(income, events)
+    rule_ids_text = "; ".join(ids)
     totals = [
         ("Total gross interest", income.gross_interest),
         ("Total taxable interest", income.taxable_interest),
@@ -1214,34 +1199,16 @@ def _build_interest_csv(income: IncomeReport, complete: bool, missing_count: int
     ]
     for label, value in totals:
         rows.append(
-            [
-                _text(income.pan or ""),
-                _text(income.fy),
-                "total",
-                _text(""),
-                _text(""),
-                _text(label),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _money(value),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text("; ".join(ids)),
-                _text(""),
-                _text(RULE_VERSION),
-                _text("not applicable (income)"),
-                _text("Sum of the interest events above with known amounts."),
-                _text(""),
-                _text(""),
-            ]
+            _income_total_row(
+                income,
+                label,
+                value,
+                rule_ids_text,
+                "Sum of the interest events above with known amounts.",
+            )
         )
     return _csv_text(
-        header,
+        _INCOME_CSV_HEADER,
         rows,
         fy=income.fy,
         complete=complete,
@@ -1252,61 +1219,18 @@ def _build_interest_csv(income: IncomeReport, complete: bool, missing_count: int
 
 def _build_sgb_coupons_csv(income: IncomeReport, complete: bool, missing_count: int) -> str:
     events = [e for e in income.events if e.event_type == "INTEREST" and e.kind == "sgb"]
-    header = [
-        "PAN",
-        "FY",
-        "Row Type",
-        "Event ID",
-        "Date",
-        "Event Type",
-        "Account",
-        "Instrument",
-        "ISIN",
-        "Kind",
-        "Amount",
-        "Taxable Amount",
-        "Exempt Amount",
-        "Tax Classification",
-        "Rule Section",
-        "Rule Status",
-        "Rule IDs",
-        "Rule Evidence",
-        "Rule Version",
-        "Cost Source",
-        "Assumptions",
-        "Rule Explanation",
-        "Status",
-    ]
     rows, ids = _income_event_rows(income, events)
     rows.append(
-        [
-            _text(income.pan or ""),
-            _text(income.fy),
-            "total",
-            _text(""),
-            _text(""),
-            _text("Total SGB coupon interest"),
-            _text(""),
-            _text(""),
-            _text(""),
-            _text(""),
-            _money(income.sgb_interest),
-            _text(""),
-            _text(""),
-            _text(""),
-            _text(""),
-            _text(""),
-            _text("; ".join(ids)),
-            _text(""),
-            _text(RULE_VERSION),
-            _text("not applicable (income)"),
-            _text("SGB interest is taxable; the report's sgb_interest total."),
-            _text(""),
-            _text(""),
-        ]
+        _income_total_row(
+            income,
+            "Total SGB coupon interest",
+            income.sgb_interest,
+            "; ".join(ids),
+            "SGB interest is taxable; the report's sgb_interest total.",
+        )
     )
     return _csv_text(
-        header,
+        _INCOME_CSV_HEADER,
         rows,
         fy=income.fy,
         complete=complete,
@@ -1317,32 +1241,9 @@ def _build_sgb_coupons_csv(income: IncomeReport, complete: bool, missing_count: 
 
 def _build_epf_interest_csv(income: IncomeReport, complete: bool, missing_count: int) -> str:
     events = [e for e in income.events if e.event_type == "INTEREST" and e.kind == "epf"]
-    header = [
-        "PAN",
-        "FY",
-        "Row Type",
-        "Event ID",
-        "Date",
-        "Event Type",
-        "Account",
-        "Instrument",
-        "ISIN",
-        "Kind",
-        "Amount",
-        "Taxable Amount",
-        "Exempt Amount",
-        "Tax Classification",
-        "Rule Section",
-        "Rule Status",
-        "Rule IDs",
-        "Rule Evidence",
-        "Rule Version",
-        "Cost Source",
-        "Assumptions",
-        "Rule Explanation",
-        "Status",
-    ]
     rows, ids = _income_event_rows(income, events)
+    all_rule_ids = _unique_ids([*ids, *_rule_ids_income(income, include_notes=True)])
+    rule_ids_text = "; ".join(all_rule_ids)
     totals = [
         ("Total EPF taxable interest", income.epf_taxable_interest),
         ("Total EPF exempt interest", income.epf_exempt_interest),
@@ -1350,39 +1251,21 @@ def _build_epf_interest_csv(income: IncomeReport, complete: bool, missing_count:
     ]
     for label, value in totals:
         rows.append(
-            [
-                _text(income.pan or ""),
-                _text(income.fy),
-                "total",
-                _text(""),
-                _text(""),
-                _text(label),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _money(value),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text(""),
-                _text("; ".join(_unique_ids([*ids, *_rule_ids_income(income, include_notes=True)]))),
-                _text(""),
-                _text(RULE_VERSION),
-                _text("not applicable (income)"),
-                _text("From the income report's EPF totals; unknown stays unknown."),
-                _text(""),
-                _text(""),
-            ]
+            _income_total_row(
+                income,
+                label,
+                value,
+                rule_ids_text,
+                "From the income report's EPF totals; unknown stays unknown.",
+            )
         )
     return _csv_text(
-        header,
+        _INCOME_CSV_HEADER,
         rows,
         fy=income.fy,
         complete=complete,
         missing_count=missing_count,
-        rule_ids=_unique_ids([*ids, *_rule_ids_income(income, include_notes=True)]),
+        rule_ids=all_rule_ids,
     )
 
 
@@ -1500,7 +1383,7 @@ def _build_accounts_csv(ledger: Ledger, pan: str, fy: str, complete: bool, missi
     )
 
 
-def _build_rules_csv(ledger: Ledger, gains: GainsReport, income: IncomeReport, complete: bool, missing_count: int) -> str:
+def _build_rules_csv(gains: GainsReport, income: IncomeReport, complete: bool, missing_count: int) -> str:
     header = [
         "Rule ID",
         "Section 1961",
@@ -1549,7 +1432,6 @@ def _build_rules_csv(ledger: Ledger, gains: GainsReport, income: IncomeReport, c
 
 
 def _build_tax_totals_csv(
-    ledger: Ledger,
     gains: GainsReport,
     income: IncomeReport,
     display: dict[str, Decimal | None],
@@ -2504,9 +2386,9 @@ def build_tax_pack(
     files[ACCOUNTS_AND_STATEMENTS_CSV] = _build_accounts_csv(
         ledger, pan, fy, complete, missing_count
     )
-    files[RULES_CSV] = _build_rules_csv(ledger, gains, income, complete, missing_count)
+    files[RULES_CSV] = _build_rules_csv(gains, income, complete, missing_count)
     files[TAX_TOTALS_CSV] = _build_tax_totals_csv(
-        ledger, gains, income, display, complete, missing_count
+        gains, income, display, complete, missing_count
     )
 
     buf = io.BytesIO()

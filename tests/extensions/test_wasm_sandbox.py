@@ -135,17 +135,17 @@ def test_minimal_env_secret_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("fuel_limit", "expected_error_kinds"),
+    ("fuel_limit", "wall_timeout_seconds", "expected_error_kinds"),
     [
-        pytest.param(10_000, ("fuel_exhausted",), id="fuel-metering"),
-        # On a busy runner the wall deadline can fire before the production budget runs out.
-        pytest.param(DEFAULT_FUEL_LIMIT, ("fuel_exhausted", "timeout"), id="production-limits"),
+        pytest.param(10_000, 10.0, ("fuel_exhausted",), id="fuel-metering"),
+        # Verify the wall deadline contains an infinite loop before the production fuel budget runs out.
+        pytest.param(DEFAULT_FUEL_LIMIT, 1.0, ("fuel_exhausted", "timeout"), id="wall-timeout"),
     ],
 )
 def test_hostile_infinite_loop_is_contained(
-    fuel_limit: int, expected_error_kinds: tuple[str, ...]
+    fuel_limit: int, wall_timeout_seconds: float, expected_error_kinds: tuple[str, ...]
 ) -> None:
-    """Check fuel metering and containment with the production limits."""
+    """Check fuel metering and wall-timeout containment."""
     wat = """
     (module
       (memory (export "memory") 1)
@@ -163,6 +163,7 @@ def test_hostile_infinite_loop_is_contained(
             wasm_bytes=wasm,
             input_payload={"schema_version": 1, "run_date": "2026-06-15", "settings": {}, "views": {}},
             fuel_limit=fuel_limit,
+            wall_timeout_seconds=wall_timeout_seconds,
         )
     assert exc_info.value.error_kind in expected_error_kinds
 
@@ -346,7 +347,7 @@ def test_waiting_for_another_plugin_is_not_counted_as_running_time() -> None:
       (func (export "_start") (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 16)))))
     """
     wasm = _wat_to_wasm_in_subprocess(prints_an_empty_object)
-    held = 1.5
+    held = 0.4
     wasm_runner._WASM_CHILD_LOCK.acquire()
     timer = threading.Timer(held, wasm_runner._WASM_CHILD_LOCK.release)
     timer.start()

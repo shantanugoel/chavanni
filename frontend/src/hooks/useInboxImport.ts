@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import importCsvTemplate from "../assets/chavanni_import_template.csv?raw";
 import { ApiError } from "../lib/api";
+import { downloadBlob } from "../lib/download";
 import { maskPanText } from "../lib/pan";
 import {
   PAN_PATTERN,
@@ -19,57 +20,27 @@ import {
   type UnknownFileDetail,
 } from "../lib/inbox";
 
-function recipeAmbiguousFromError(err: unknown): RecipeAmbiguousDetail | null {
+function apiErrorDetail<T>(err: unknown, code: string): T | null {
   if (!(err instanceof ApiError)) return null;
   const detail = err.detail;
-  if (
-    detail &&
-    typeof detail === "object" &&
-    (detail as { code?: string }).code === "recipe_ambiguous"
-  ) {
-    return detail as RecipeAmbiguousDetail;
+  if (detail && typeof detail === "object" && (detail as { code?: unknown }).code === code) {
+    return detail as T;
   }
   return null;
 }
 
-function unknownFileFromError(err: unknown): UnknownFileDetail | null {
-  if (!(err instanceof ApiError)) return null;
-  const detail = err.detail;
-  if (
-    detail &&
-    typeof detail === "object" &&
-    (detail as { code?: string }).code === "unknown_file"
-  ) {
-    return detail as UnknownFileDetail;
-  }
-  return null;
-}
-
-function mappingOfferFromError(err: unknown): ColumnMappingSuggestedDetail | null {
-  if (!(err instanceof ApiError)) return null;
-  const detail = err.detail;
-  if (
-    detail &&
-    typeof detail === "object" &&
-    (detail as { code?: string }).code === "column_mapping_suggested"
-  ) {
-    return detail as ColumnMappingSuggestedDetail;
-  }
-  return null;
-}
-
-function previewOutdatedFromError(err: unknown): boolean {
-  if (!(err instanceof ApiError)) return false;
-  const detail = err.detail;
-  return !!detail && typeof detail === "object" && (detail as { code?: string }).code === "preview_outdated";
-}
+const recipeAmbiguousFromError = (err: unknown) =>
+  apiErrorDetail<RecipeAmbiguousDetail>(err, "recipe_ambiguous");
+const unknownFileFromError = (err: unknown) =>
+  apiErrorDetail<UnknownFileDetail>(err, "unknown_file");
+const mappingOfferFromError = (err: unknown) =>
+  apiErrorDetail<ColumnMappingSuggestedDetail>(err, "column_mapping_suggested");
+const previewOutdatedFromError = (err: unknown) =>
+  apiErrorDetail<unknown>(err, "preview_outdated") !== null;
 
 function ownerConflictFromError(err: unknown): { accountKey: string | null; message: string } | null {
-  if (!(err instanceof ApiError)) return null;
-  const detail = err.detail;
-  if (!detail || typeof detail !== "object") return null;
-  const d = detail as { code?: unknown; account_key?: unknown; message?: unknown };
-  if (d.code !== "owner_conflict" || typeof d.message !== "string") return null;
+  const d = apiErrorDetail<{ account_key?: unknown; message?: unknown }>(err, "owner_conflict");
+  if (!d || typeof d.message !== "string") return null;
   return {
     accountKey: typeof d.account_key === "string" ? d.account_key : null,
     message: d.message,
@@ -1880,12 +1851,7 @@ export function useInboxImport({
 
   const downloadCsvTemplate = () => {
     const blob = new Blob([importCsvTemplate], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "chavanni_import_template.csv";
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, "chavanni_import_template.csv");
   };
 
   const mergedAccounts = (() => {
@@ -1986,7 +1952,6 @@ export function useInboxImport({
 
   return {
     files,
-    setFiles,
     dragActive,
     setDragActive,
     fileInputRef,
@@ -1996,20 +1961,17 @@ export function useInboxImport({
     setSourceKind: updateSourceKind,
     stepText,
     batchItems,
-    setBatchItems,
     expandedIds,
     setExpandedIds,
     diffFilter,
     setDiffFilter,
     panMap,
-    setPanMap,
     accountErrors,
     customPanAccounts,
     setCustomPanAccounts,
     revealedPanInputs,
     setRevealedPanInputs,
     accountOverrides,
-    setAccountOverrides,
     commitResult,
     manualCommits,
     dismissManualCommit,
@@ -2020,7 +1982,6 @@ export function useInboxImport({
     committing,
     previewReady,
     refreshPending,
-    previewStateVersion,
     hasOutdatedPreview,
     commitBlockedReason,
     error,

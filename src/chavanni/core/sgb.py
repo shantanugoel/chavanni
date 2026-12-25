@@ -12,7 +12,6 @@ accrued coupon since the last half-yearly coupon date is taken out of the close.
 
 from __future__ import annotations
 
-import calendar
 import csv
 import io
 from collections.abc import Mapping
@@ -21,6 +20,8 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from importlib.resources import files
+
+from chavanni.core.clock import add_months
 
 ZERO = Decimal("0")
 # Exchange-published prices for SGBs are dirty (they include accrued coupon); a user-typed price
@@ -202,16 +203,6 @@ def effective_sgb_details(
         coupon_pct=user["coupon_pct"],
         has_user_details=bool(user["has_user_details"]),
     )
-
-
-def add_months(value: date, months: int) -> date:
-    """Calendar month addition clamping the day to the target month's last day."""
-
-    total = value.year * 12 + (value.month - 1) + months
-    year, month_index = divmod(total, 12)
-    month = month_index + 1
-    last_day = calendar.monthrange(year, month)[1]
-    return date(year, month, min(value.day, last_day))
 
 
 def sgb_accrued_interest(details: SgbDetails, on_date: date) -> Decimal:

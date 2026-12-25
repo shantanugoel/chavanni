@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, Download, FileText, RefreshCw } from "../ui/
 import React, { useCallback, useState } from "react";
 import type { components } from "../../api/schema";
 import { apiFetch, apiJson, dataModeHeaders } from "../../lib/api";
+import { downloadBlob, filenameFromDisposition } from "../../lib/download";
 import { Button, Card } from "../ui";
 
 type DiagnosticsResponse = components["schemas"]["DiagnosticsResponse"];
@@ -56,17 +57,11 @@ export const DiagnosticsCard: React.FC = () => {
         throw new Error(detail);
       }
       const blob = await res.blob();
-      const filename =
-        res.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ||
-        "chavanni-diagnostics.txt";
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      const filename = filenameFromDisposition(
+        res.headers.get("Content-Disposition"),
+        "chavanni-diagnostics.txt"
+      );
+      downloadBlob(blob, filename);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not download diagnostics");
     } finally {

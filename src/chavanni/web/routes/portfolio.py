@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
-import logging
 import re
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
@@ -30,6 +30,7 @@ from chavanni.core.ingest.accounts import normalize_account_name
 from chavanni.core.ingest.instrument_kind import kind_for_isin
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ledger import corporate_actions as corp_actions
+from chavanni.core.ledger.account_links import broker_link_fields
 from chavanni.core.ledger.cash import (
     FIXED_DEPOSIT_KIND,
     is_summary_deposit,
@@ -134,9 +135,7 @@ from chavanni.web.auth import (
 )
 from chavanni.web.presenters import (
     _corporate_action_dtos,
-    _display_event_amount,
     _event_dto,
-    _event_quality,
     _holding_dto,
     _lot_figures,
     _pan_id_for,
@@ -147,7 +146,6 @@ from chavanni.web.presenters import (
     _sgb_details_dto,
     _sold_out_holding,
     _staleness_limits,
-    _statement_fields,
     _units_text,
     _unmatched_sale_dto,
     _validate_note_key,
@@ -162,9 +160,7 @@ from chavanni.web.routes.common import (
     table_stamp,
 )
 from chavanni.web.schemas import (
-    AccountDematChoiceDto,
     AccountDto,
-    AccountFolioLinkDto,
     BonusCreditPrefillDto,
     BulkDeleteEventsRequest,
     BulkDeleteEventsResponse,
@@ -201,9 +197,6 @@ from chavanni.web.schemas import (
     UnmatchedSaleDto,
     _check_sqlite_id,
 )
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 actions_router = APIRouter()
@@ -321,9 +314,14 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
             register_known_pran(r["external_id"])
     accounts = []
     for r in account_rows:
-        model = ledger.accounts.get(int(r["id"]))
-        link_info = links.info(int(r["id"])) if model is not None else None
+        account_id = int(r["id"])
+        model = ledger.accounts.get(account_id)
         broker = model is not None and account_role(model) == "broker"
+        link_fields = (
+            broker_link_fields(ledger, links, account_id)
+            if broker
+            else {"stored_link_outside_demat": False}
+        )
         accounts.append(
             AccountDto(
                 id=r["id"],
@@ -334,62 +332,7 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                 ),
                 owner_pan=r["owner_pan"],
                 status=r["status"],
-                settles_into_account_id=link_info.demat_id if broker and link_info else None,
-                settles_into_label=(
-                    "A demat that isn't in Chavanni"
-                    if broker and link_info and link_info.source == "outside"
-                    else links.label(link_info.demat_id)
-                    if broker and link_info and link_info.demat_id is not None
-                    else None
-                ),
-                settles_into_source=link_info.source if broker and link_info else None,
-                demat_choices=[
-                    AccountDematChoiceDto(account_id=a_id, label=links.label(a_id))
-                    for a_id in (links.holder_demats(int(r["id"])) if broker else ())
-                ],
-                stored_link_account_id=(
-                    ledger.account_links.get(int(r["id"])) if broker else None
-                ),
-                stored_link_outside_demat=bool(
-                    broker
-                    and int(r["id"]) in ledger.account_links
-                    and ledger.account_links[int(r["id"])] is None
-                ),
-                proven_link_account_id=(
-                    links.proven_demat(int(r["id"])) if broker else None
-                ),
-                proven_link_label=(
-                    links.label(proven)
-                    if broker and (proven := links.proven_demat(int(r["id"]))) is not None
-                    else None
-                ),
-                folio_links=[
-                    AccountFolioLinkDto(
-                        instrument_id=iid,
-                        instrument_name=(
-                            ledger.instruments[iid].name
-                            if iid in ledger.instruments
-                            else str(iid)
-                        ),
-                        folio_choices=[
-                            AccountDematChoiceDto(account_id=fid, label=links.label(fid))
-                            for fid in folio_ids
-                        ],
-                        settles_into_folio_account_id=links.folio_of(int(r["id"]), iid),
-                        settles_into_folio_label=(
-                            links.label(active)
-                            if (active := links.folio_of(int(r["id"]), iid)) is not None
-                            else None
-                        ),
-                        stored_folio_account_id=links.stored_folio(int(r["id"]), iid),
-                        separate_units=links.folio_separate(int(r["id"]), iid),
-                        blocked=links.folio_choice_blocked(int(r["id"]), iid),
-                        blocked_reason=links.folio_choice_block_reason(int(r["id"]), iid),
-                    )
-                    for iid, folio_ids in (
-                        links.folio_pairs(int(r["id"])) if broker else ()
-                    )
-                ],
+                **link_fields,
             )
         )
     today = today_ist()
@@ -884,25 +827,7 @@ def get_holding_detail(
             acc = ledger.accounts[ev.account_id]
             if pan and acc.owner_pan != pan:
                 continue
-            evs_out.append(
-                RecentEventDto(
-                    id=ev.id,
-                    trade_date=ev.trade_date.isoformat(),
-                    event_type=ev.event_type,
-                    instrument_id=instrument_id,
-                    instrument_name=h.name,
-                    account_id=acc.id,
-                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-                    owner_pan=acc.owner_pan,
-                    quantity=format_event_decimal(ev.quantity, 4),
-                    price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(_display_event_amount(ev), 2),
-                    fees=format_event_decimal(ev.fees, 2),
-                    source_kind=ev.source_kind,
-                    **_event_quality(ledger, ev),
-                    **_statement_fields(ev),
-                )
-            )
+            evs_out.append(_event_dto(ledger, ev))
 
         px_hist = [
             PricePointDto(
@@ -1266,27 +1191,7 @@ def get_events(
         out: list[RecentEventDto] = []
         for ev in reversed(_events_in_scope(ledger, pan, bucket)):
             ev = ledger.settlement_remainders.get(ev.id, ev)
-            acc = ledger.accounts[ev.account_id]
-            inst = ledger.instruments[ev.instrument_id]
-            out.append(
-                RecentEventDto(
-                    id=ev.id,
-                    trade_date=ev.trade_date.isoformat(),
-                    event_type=ev.event_type,
-                    instrument_id=inst.id,
-                    instrument_name=inst.name,
-                    account_id=acc.id,
-                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
-                    owner_pan=acc.owner_pan,
-                    quantity=format_event_decimal(ev.quantity, 4),
-                    price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(_display_event_amount(ev), 2),
-                    fees=format_event_decimal(ev.fees, 2),
-                    source_kind=ev.source_kind,
-                    **_event_quality(ledger, ev),
-                    **_statement_fields(ev),
-                )
-            )
+            out.append(_event_dto(ledger, ev))
             if len(out) >= limit:
                 break
         return out
@@ -2012,6 +1917,44 @@ def list_corporate_actions(
     )
 
 
+@contextlib.contextmanager
+def _corporate_action_errors():
+    try:
+        yield
+    except SaveKeyConflict as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except corp_actions.CorporateActionNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except corp_actions.CorporateActionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except corp_actions.CorporateActionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _require_new_company_isin(row: sqlite3.Row, payload: dict) -> None:
+    if (
+        row["action_kind"] in ("MERGER", "DEMERGER")
+        and row["new_instrument_id"] is not None
+        and payload.get("new_instrument_id") is None
+        and not str(payload.get("new_isin") or "").strip()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="The new company needs an ISIN. An edit can't clear it; delete this action "
+            "and add it again.",
+        )
+    if (
+        row["action_kind"] == "ISIN_CHANGE"
+        and not str(payload.get("new_isin") or "").strip()
+        and payload.get("new_instrument_id") is None
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="An ISIN change needs the new ISIN. An edit can't clear it; delete this "
+            "action and add it again.",
+        )
+
+
 @actions_router.post("/api/corporate-actions", response_model=CorporateActionSavedResponse, tags=["portfolio"])
 def add_corporate_action(
     body: CorporateActionRequest, request: Request, conn: DbDep
@@ -2026,7 +1969,7 @@ def add_corporate_action(
     draft = dataclasses.replace(
         _draft_from(body), save_key=save_key, save_fingerprint=save_fp
     )
-    try:
+    with _corporate_action_errors():
         with write_tx(conn):
             existing = find_action_row(conn, save_key, save_fp or "")
             if existing is not None:
@@ -2034,14 +1977,6 @@ def add_corporate_action(
                     raise HTTPException(status_code=409, detail=SAVE_GONE_MESSAGE)
                 return CorporateActionSavedResponse(id=int(existing["id"]), status="saved")
             new_id = corp_actions.create_action(conn, draft)
-    except SaveKeyConflict as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except corp_actions.CorporateActionNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except corp_actions.CorporateActionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except corp_actions.CorporateActionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return CorporateActionSavedResponse(id=new_id, status="saved")
 
 
@@ -2073,27 +2008,7 @@ def update_corporate_action(
     if row is None or row["retired_at"] is not None:
         raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
     merged_body = body.model_dump()
-    if (
-        row["action_kind"] in ("MERGER", "DEMERGER")
-        and row["new_instrument_id"] is not None
-        and merged_body.get("new_instrument_id") is None
-        and not str(merged_body.get("new_isin") or "").strip()
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="The new company needs an ISIN. An edit can't clear it; delete this action "
-            "and add it again.",
-        )
-    if (
-        row["action_kind"] == "ISIN_CHANGE"
-        and not str(merged_body.get("new_isin") or "").strip()
-        and merged_body.get("new_instrument_id") is None
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="An ISIN change needs the new ISIN. An edit can't clear it; delete this "
-            "action and add it again.",
-        )
+    _require_new_company_isin(row, merged_body)
     _keep_unchanged_new_company(conn, row, merged_body)
     merged_body.pop("save_key", None)
     draft = dataclasses.replace(
@@ -2107,15 +2022,9 @@ def update_corporate_action(
         save_key=save_key,
         save_fingerprint=save_fp,
     )
-    try:
+    with _corporate_action_errors():
         with write_tx(conn):
             new_id = corp_actions.edit_action(conn, action_id, draft)
-    except corp_actions.CorporateActionNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except corp_actions.CorporateActionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except corp_actions.CorporateActionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return CorporateActionSavedResponse(id=new_id, status="saved")
 
 
@@ -2129,12 +2038,8 @@ def remove_corporate_action(
 ) -> CorporateActionSavedResponse:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
-    try:
+    with _corporate_action_errors():
         corp_actions.delete_action(conn, action_id)
-    except corp_actions.CorporateActionNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except corp_actions.CorporateActionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return CorporateActionSavedResponse(id=action_id, status="deleted")
 
 
@@ -2184,32 +2089,12 @@ def preview_corporate_action(
         payload = body.model_dump()
         if from_target:
             payload["instrument_id"] = old_source
-        if (
-            old["action_kind"] in ("MERGER", "DEMERGER")
-            and old["new_instrument_id"] is not None
-            and payload.get("new_instrument_id") is None
-            and not str(payload.get("new_isin") or "").strip()
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="The new company needs an ISIN. An edit can't clear it; delete this "
-                "action and add it again.",
-            )
-        if (
-            old["action_kind"] == "ISIN_CHANGE"
-            and not str(payload.get("new_isin") or "").strip()
-            and payload.get("new_instrument_id") is None
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="An ISIN change needs the new ISIN. An edit can't clear it; delete this "
-                "action and add it again.",
-            )
+        _require_new_company_isin(old, payload)
         _keep_unchanged_new_company(conn, old, payload)
         body = CorporateActionPreviewRequest(**payload)
     draft = _draft_from(body)
     as_of = ledger_cache.get().as_of
-    try:
+    with _corporate_action_errors():
         conn.execute("BEGIN IMMEDIATE")
         try:
             before_ledger = load_ledger(conn, as_of=as_of)
@@ -2228,12 +2113,6 @@ def preview_corporate_action(
             )
         finally:
             conn.execute("ROLLBACK")
-    except corp_actions.CorporateActionNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except corp_actions.CorporateActionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except corp_actions.CorporateActionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _preview_dto(result)
 
 
@@ -2254,7 +2133,7 @@ def preview_corporate_action_delete(
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
     as_of = ledger_cache.get().as_of
-    try:
+    with _corporate_action_errors():
         conn.execute("BEGIN IMMEDIATE")
         try:
             before_ledger = load_ledger(conn, as_of=as_of)
@@ -2270,10 +2149,6 @@ def preview_corporate_action_delete(
             )
         finally:
             conn.execute("ROLLBACK")
-    except corp_actions.CorporateActionNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except corp_actions.CorporateActionError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _preview_dto(result)
 
 

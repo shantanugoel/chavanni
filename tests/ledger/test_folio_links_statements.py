@@ -782,3 +782,35 @@ def test_the_latest_answer_counts_when_an_isin_change_joins_two_answers(tmp_path
     assert sum((lot.remaining_units for lot in restored), D(0)) == D("100")
     copy.close()
     w.conn.close()
+
+
+def test_possibly_same_demat_broker_folio_follows_folio_link(tmp_path: Path) -> None:
+    from chavanni.core.ledger.account_links import account_links
+    from tests.ledger.test_folio_links_choices import _world_three_accounts
+
+    w, broker, _other_broker, folio, inst = _world_three_accounts(tmp_path)
+    owner_pan = w.conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (folio,)).fetchone()[
+        "owner_pan"
+    ]
+    other_folio = w.account(owner_pan, "99999999/01")
+    with write_tx(w.conn):
+        w.conn.execute(
+            "UPDATE accounts SET kind = 'mf_folio', institution = 'Test AMC' WHERE id = ?",
+            (other_folio,),
+        )
+    isin = w.conn.execute("SELECT isin FROM instruments WHERE id = ?", (inst,)).fetchone()["isin"]
+
+    links = account_links(load_ledger(w.conn))
+    assert not links.possibly_same_demat(
+        broker, folio, instrument_kind="mutual_fund", instrument_isin=isin, instrument_id=inst
+    )
+
+    set_account_link(w.conn, broker, folio, instrument_id=inst)
+    linked = account_links(load_ledger(w.conn))
+    assert linked.possibly_same_demat(
+        broker, folio, instrument_kind="mutual_fund", instrument_isin=isin, instrument_id=inst
+    )
+    assert not linked.possibly_same_demat(
+        broker, other_folio, instrument_kind="mutual_fund", instrument_isin=isin, instrument_id=inst
+    )
+    w.conn.close()

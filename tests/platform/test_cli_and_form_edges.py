@@ -30,7 +30,7 @@ from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.mutations import remove_instrument_events
 from chavanni.core.tax.gains import realized_gains
 from chavanni.core.tax.rules import rules_for
-from chavanni.web.app import _single_web_process_lock
+from chavanni.web.runtime_state import WebProcessLock
 from tests.support.corporate_action_world import PAN_B, World
 
 PAN = ig.PAN
@@ -541,7 +541,9 @@ def test_second_web_process_has_clean_message_not_traceback(
     tmp_path, monkeypatch, capsys
 ) -> None:
     cfg = _env(tmp_path, monkeypatch)
-    with _single_web_process_lock(cfg):
+    lock = WebProcessLock.acquire(cfg)
+    assert lock is not None
+    with lock:
         with pytest.raises(SystemExit) as excinfo:
             cli_main(["web", "--port", "8799"])
         assert excinfo.value.code == 1

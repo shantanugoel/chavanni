@@ -1169,13 +1169,6 @@ def test_permanent_footer_is_shown_in_web_csv_and_mcp(tmp_path: Path) -> None:
     assert mh["rules_disclaimer"] == expected
 
 
-def test_frontend_footer_has_no_hardcoded_date() -> None:
-    source = (ROOT / "frontend" / "src" / "pages" / "TaxPage.tsx").read_text(encoding="utf-8")
-    assert "Estimate only. Known gaps" not in source
-    assert "2026-12-18" not in source
-    assert "rules_disclaimer" in source
-
-
 def test_same_day_and_undated_unverified_rows_show_in_estimate_note_and_csv(tmp_path: Path) -> None:
     cases = [
         ("same-day-buy-sell-beside-old-holding", "same-day"),

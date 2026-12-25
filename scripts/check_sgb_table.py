@@ -60,10 +60,6 @@ def _isin_ok(isin: str) -> bool:
     return total % 10 == 0
 
 
-def _date(text: str, fmt: str) -> date:
-    return date.fromisoformat(text) if fmt == "iso" else datetime.strptime(text, fmt).date()
-
-
 def _pdf_text(path: Path) -> str:
     raw = path.read_bytes()
     if raw.startswith(b"%PDF"):

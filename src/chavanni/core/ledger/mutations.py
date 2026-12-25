@@ -310,21 +310,21 @@ def delete_events_detailed(
     with write_tx(conn):
         placeholders = ",".join("?" for _ in clean_ids)
         expanded_rows, change_ids = _expanded_change_deletion(conn, clean_ids)
+        requested_rows = conn.execute(
+            f"""
+            SELECT le.* FROM ledger_events le
+            WHERE le.id IN ({placeholders})
+              AND le.event_type != 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+            ORDER BY le.id ASC
+            """,
+            tuple(clean_ids),
+        ).fetchall()
         if expanded_rows:
             selected_ids = {int(r["id"]) for r in expanded_rows}
-            requested_rows = conn.execute(
-                f"""
-                SELECT le.* FROM ledger_events le
-                WHERE le.id IN ({placeholders})
-                  AND le.event_type != 'REVERSAL'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                ORDER BY le.id ASC
-                """,
-                tuple(clean_ids),
-            ).fetchall()
             rows = list(expanded_rows)
             for r in requested_rows:
                 if int(r["id"]) not in selected_ids:
@@ -332,19 +332,7 @@ def delete_events_detailed(
                     selected_ids.add(int(r["id"]))
             rows.sort(key=lambda r: int(r["id"]))
         else:
-            rows = conn.execute(
-                f"""
-                SELECT le.* FROM ledger_events le
-                WHERE le.id IN ({placeholders})
-                  AND le.event_type != 'REVERSAL'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                ORDER BY le.id ASC
-                """,
-                tuple(clean_ids),
-            ).fetchall()
+            rows = requested_rows
             if not rows:
                 return [], []
         instrument_ids = sorted({int(r["instrument_id"]) for r in rows})
@@ -574,21 +562,9 @@ def format_event_decimal(value: Decimal, min_places: int) -> str:
     Sending back the value the API returned is therefore numerically equal to the stored value
     (a no-op edit), including derived 8-decimal prices.
     """
-    if value == ZERO:
-        value = ZERO
-    text = format(value, "f")
-    sign = ""
-    if text.startswith("-"):
-        sign, text = "-", text[1:]
-    int_part, dot, frac = text.partition(".")
-    if not dot:
-        frac = ""
-    if len(frac) < min_places:
-        frac = frac.ljust(min_places, "0")
-    else:
-        trimmed = frac.rstrip("0")
-        frac = trimmed if len(trimmed) >= min_places else frac[:min_places]
-    return f"{sign}{int_part}.{frac}"
+    from chavanni.core.number_format import format_decimal_min_places
+
+    return format_decimal_min_places(value, min_places)
 
 
 def _buy_sell_tolerance(qty_d: Decimal, px_d: Decimal) -> Decimal:
@@ -606,7 +582,7 @@ def _buy_sell_tolerance(qty_d: Decimal, px_d: Decimal) -> Decimal:
         )
 
 
-def _parse_plain_decimal(
+def parse_event_decimal(
     fld_name: str, value: object, *, stored: Decimal | None = None
 ) -> Decimal:
     """Parse a user-entered quantity, price, amount or fee as a bounded plain ASCII decimal.
@@ -658,18 +634,6 @@ def _parse_plain_decimal(
     if val_d == ZERO:
         val_d = ZERO
     return val_d
-
-
-def parse_event_decimal(
-    fld_name: str, value: object, *, stored: Decimal | None = None
-) -> Decimal:
-    """Parse one user-entered event number with the shared strict plain-decimal rules."""
-    return _parse_plain_decimal(fld_name, value, stored=stored)
-
-
-def check_event_decimal_bounds(fld_name: str, value: Decimal) -> Decimal:
-    """Apply the shared integer/decimal digit limits to a derived number."""
-    return _check_decimal_bounds(fld_name, value)
 
 
 def parse_event_date(value: object, *, field_name: str = "trade_date") -> date:
@@ -980,7 +944,8 @@ def raise_new_shortfalls(
         raise ShortfallRequiredError(shortfalls, verb=verb, confirm_word=confirm_word)
 
 
-def _check_decimal_bounds(fld_name: str, value: Decimal) -> Decimal:
+def check_event_decimal_bounds(fld_name: str, value: Decimal) -> Decimal:
+    """Apply the shared integer/decimal digit limits to a derived number."""
     if value == ZERO:
         return ZERO
     text = format(value, "f").lstrip("-")
@@ -1007,7 +972,7 @@ def _limit_decimal_places(fld_name: str, value: Decimal, places: int) -> Decimal
         raise ValueError(f"Could not calculate the {fld_name} from the numbers given.") from exc
     if value == ZERO:
         value = ZERO
-    return _check_decimal_bounds(fld_name, value)
+    return check_event_decimal_bounds(fld_name, value)
 
 
 def _derive_price(amt_d: Decimal, qty_d: Decimal) -> Decimal:
@@ -1021,7 +986,7 @@ def _derive_price(amt_d: Decimal, qty_d: Decimal) -> Decimal:
         ) from exc
     if px_d == ZERO:
         px_d = ZERO
-    return _check_decimal_bounds("price", px_d)
+    return check_event_decimal_bounds("price", px_d)
 
 
 def _parse_strict_date(value: object, field: str) -> date:
@@ -1223,7 +1188,7 @@ def edit_event(
                 return True
             try:
                 stored_val = Decimal(stored_text)
-                return _parse_plain_decimal(label, given, stored=stored_val) == stored_val
+                return parse_event_decimal(label, given, stored=stored_val) == stored_val
             except (ValueError, InvalidOperation):
                 return False
 
@@ -1342,7 +1307,7 @@ def edit_event(
     def _effective(fld_name: str, given: str | None, stored: Decimal) -> tuple[Decimal, bool]:
         if given is None:
             return stored, False
-        parsed = _parse_plain_decimal(fld_name, given, stored=stored)
+        parsed = parse_event_decimal(fld_name, given, stored=stored)
         if parsed == stored:
             # Numerically equal counts as not sent: no derivation, and no-op if nothing else changes.
             return stored, False
@@ -1595,13 +1560,13 @@ def edit_event(
     new_epf_values: dict[str, str] = {}
     new_epf_opening_values: dict[str, str] = {}
 
-    def _merged_epf_text(sent: str | None, key: str) -> str | None:
+    def _merged_detail_text(sent: str | None, key: str) -> str | None:
         if sent is not None:
             return _optional_amount_text(sent)
         old_v = old_detail.get(key)
         return None if old_v is None else str(old_v)
 
-    def _epf_value_changed(key: str, new_values: dict[str, str]) -> bool:
+    def _detail_value_changed(key: str, new_values: dict[str, str]) -> bool:
         old_v = old_detail.get(key)
         new_v = new_values.get(key)
         if old_v is None and new_v is None:
@@ -1619,11 +1584,11 @@ def edit_event(
             event_type=ev_type,
             instrument_kind=instrument_kind,
             total=amt_d,
-            employee_amount=_merged_epf_text(employee_amount, EPF_EMPLOYEE_KEY),
-            employer_amount=_merged_epf_text(employer_amount, EPF_EMPLOYER_KEY),
+            employee_amount=_merged_detail_text(employee_amount, EPF_EMPLOYEE_KEY),
+            employer_amount=_merged_detail_text(employer_amount, EPF_EMPLOYER_KEY),
         )
         for key in (EPF_EMPLOYEE_KEY, EPF_EMPLOYER_KEY):
-            if _epf_value_changed(key, new_epf_values):
+            if _detail_value_changed(key, new_epf_values):
                 epf_detail_changed = True
     elif instrument_kind != "nps":
         if _optional_amount_text(employee_amount) is not None or _optional_amount_text(employer_amount) is not None:
@@ -1643,9 +1608,9 @@ def edit_event(
             instrument_kind=instrument_kind,
             total=amt_d,
             trade_date=trade_d,
-            taxable_corpus=_merged_epf_text(taxable_corpus, EPF_TAXABLE_CORPUS_KEY),
+            taxable_corpus=_merged_detail_text(taxable_corpus, EPF_TAXABLE_CORPUS_KEY),
         )
-        if _epf_value_changed(EPF_TAXABLE_CORPUS_KEY, new_epf_opening_values):
+        if _detail_value_changed(EPF_TAXABLE_CORPUS_KEY, new_epf_opening_values):
             epf_detail_changed = True
     elif instrument_kind != "nps":
         if _optional_amount_text(taxable_corpus) is not None:
@@ -1669,31 +1634,16 @@ def edit_event(
     if is_nps_contribution:
         from chavanni.core.nps import validate_nps_contribution_amounts
 
-        def _merged_nps_text(sent: str | None, key: str) -> str | None:
-            if sent is not None:
-                return _optional_amount_text(sent)
-            old_v = old_detail.get(key)
-            return None if old_v is None else str(old_v)
-
         new_nps_values = validate_nps_contribution_amounts(
             event_type=ev_type,
             total=amt_d,
-            employee_amount=_merged_nps_text(employee_amount, "employee_amount"),
-            employer_amount=_merged_nps_text(employer_amount, "employer_amount"),
-            voluntary_amount=_merged_nps_text(voluntary_amount, "voluntary_amount"),
+            employee_amount=_merged_detail_text(employee_amount, "employee_amount"),
+            employer_amount=_merged_detail_text(employer_amount, "employer_amount"),
+            voluntary_amount=_merged_detail_text(voluntary_amount, "voluntary_amount"),
         )
         for key in ("employee_amount", "employer_amount", "voluntary_amount"):
-            old_v = old_detail.get(key)
-            new_v = new_nps_values.get(key)
-            if old_v is None and new_v is None:
-                continue
-            if old_v is not None and new_v is not None:
-                try:
-                    if Decimal(str(old_v)) == Decimal(str(new_v)):
-                        continue
-                except InvalidOperation:
-                    pass
-            nps_detail_changed = True
+            if _detail_value_changed(key, new_nps_values):
+                nps_detail_changed = True
     elif instrument_kind == "nps" and (
         _optional_amount_text(employee_amount) is not None
         or _optional_amount_text(employer_amount) is not None

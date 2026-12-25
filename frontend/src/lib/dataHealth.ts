@@ -117,14 +117,3 @@ export function createLatestOnly<T>(onValue: (value: T) => void): LatestOnly<T> 
     },
   };
 }
-
-export function healthItemValueUnknownText(): string {
-  return "Value not known";
-}
-
-export function coveragePeriodLabel(period: { start: string | null; end: string | null }): string {
-  if (period.start && period.end) return `${period.start} – ${period.end}`;
-  if (period.end) return `Up to ${period.end}`;
-  if (period.start) return `From ${period.start}`;
-  return "Dates not stated";
-}

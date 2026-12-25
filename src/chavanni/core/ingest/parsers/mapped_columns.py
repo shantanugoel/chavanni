@@ -744,6 +744,13 @@ def _suggest_field(name: str) -> str:
         t in ("trade", "txn", "transaction", "order", "ref", "reference") for t in tokens
     ):
         return "transaction_id"
+    # "Unit Price" or "NAV per share" is a price. Plural "Units" and "Shares" stay a quantity.
+    if (
+        token_set & {"unit", "share"}
+        and token_set & {"price", "rate", "nav"}
+        and not token_set.intersection(COLUMN_HINTS["fees"])
+    ):
+        return "price"
     if ("buy" in token_set or "purchase" in token_set) and token_set & _QTY_WORDS:
         return "buy_quantity"
     if ("sell" in token_set or "sale" in token_set or "redemption" in token_set) and (

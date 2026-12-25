@@ -26,54 +26,49 @@ def _ledger_version(ctx) -> str:
         return ""
 
 
-def _review_queue_status(ctx) -> tuple[int, str]:
-    try:
-        from chavanni.core.db.connect import connect_ro
-        from chavanni.core.review_queue import queue_status
-
-        conn = connect_ro(ctx.config.db_path)
-        try:
-            return queue_status(conn)
-        finally:
-            conn.close()
-    except (OSError, sqlite3.Error):
-        return 0, ""
-
-
-def _alerts_status(ctx) -> tuple[int, int, str]:
+def _poll_status(ctx) -> tuple[int, str, int, int, str, str]:
+    pending_count, queue_ver = 0, ""
+    active_alerts, other_alerts, alerts_ver = 0, 0, ""
+    plugins_ver = ""
     try:
         from chavanni.core.alerts import alerts_status
         from chavanni.core.db.connect import connect_ro
-
-        conn = connect_ro(ctx.config.db_path)
-        try:
-            return alerts_status(conn)
-        finally:
-            conn.close()
-    except (OSError, sqlite3.Error):
-        return 0, 0, ""
-
-
-def _plugins_version(ctx) -> str:
-    try:
-        from chavanni.core.db.connect import connect_ro
         from chavanni.core.extensions.plugins import plugins_version
+        from chavanni.core.review_queue import queue_status
 
         conn = connect_ro(ctx.config.db_path)
-        try:
-            return plugins_version(conn)
-        finally:
-            conn.close()
     except (OSError, sqlite3.Error):
-        return ""
+        return pending_count, queue_ver, active_alerts, other_alerts, alerts_ver, plugins_ver
+    try:
+        try:
+            pending_count, queue_ver = queue_status(conn)
+        except (OSError, sqlite3.Error):
+            pass
+        try:
+            active_alerts, other_alerts, alerts_ver = alerts_status(conn)
+        except (OSError, sqlite3.Error):
+            pass
+        try:
+            plugins_ver = plugins_version(conn)
+        except (OSError, sqlite3.Error):
+            pass
+    finally:
+        conn.close()
+    return pending_count, queue_ver, active_alerts, other_alerts, alerts_ver, plugins_ver
 
 
 def _response(controller: DataModeController) -> DataModeResponse:
     ctx = controller.pin()
     try:
         mode = ctx.mode
-        pending_count, queue_ver = _review_queue_status(ctx)
-        active_alerts, other_alerts, alerts_ver = _alerts_status(ctx)
+        (
+            pending_count,
+            queue_ver,
+            active_alerts,
+            other_alerts,
+            alerts_ver,
+            plugins_ver,
+        ) = _poll_status(ctx)
         return DataModeResponse(
             data_mode=mode,
             sample_database_path=(
@@ -85,7 +80,7 @@ def _response(controller: DataModeController) -> DataModeResponse:
             active_alert_count=active_alerts,
             other_alert_count=other_alerts,
             alerts_version=alerts_ver,
-            plugins_version=_plugins_version(ctx),
+            plugins_version=plugins_ver,
             page_build=page_build(),
         )
     finally:

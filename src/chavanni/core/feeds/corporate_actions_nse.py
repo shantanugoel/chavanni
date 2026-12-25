@@ -40,8 +40,6 @@ MAX_BACKFILL_SPAN_DAYS = 366
 NO_DATA_DAYS_KEY = "feed_state_nse_ca_no_data_days"
 # A new name when a change here keeps rows that were dropped before, so recent files are read again.
 COVERED_DAYS_KEY = "feed_state_nse_ca_covered_days_2"
-EMPTY_RETRIES_KEY = "feed_state_nse_ca_empty_retries"
-EMPTY_MAX_ATTEMPTS = 3
 
 # Equity / ETF / SME series to keep; debt/bond/block series are ignored.
 ALLOWED_EQUITY_SERIES = frozenset({"EQ", "BE", "BZ", "SM", "ST"})
@@ -540,7 +538,7 @@ def _resolve_and_store_bc_rows(
     return {"rows_upserted": upserted, "rows_resolved": resolved_count}
 
 
-def _load_date_set(conn: sqlite3.Connection, key: str) -> set[str]:
+def load_feed_date_set(conn: sqlite3.Connection, key: str) -> set[str]:
     row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
     if not row or not row["value"]:
         return set()
@@ -551,7 +549,7 @@ def _load_date_set(conn: sqlite3.Connection, key: str) -> set[str]:
     return {str(d) for d in parsed if isinstance(d, str)} if isinstance(parsed, list) else set()
 
 
-def _save_date_set(
+def save_feed_date_set(
     conn: sqlite3.Connection,
     key: str,
     add_days: set[str],
@@ -562,7 +560,7 @@ def _save_date_set(
         return
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
-        current = _load_date_set(conn, key)
+        current = load_feed_date_set(conn, key)
         current.update(add_days)
         if prune_before is not None:
             current = {d for d in current if d >= prune_before}
@@ -574,6 +572,47 @@ def _save_date_set(
             """,
             (key, json.dumps(sorted(current)), now),
         )
+
+
+def _fetch_and_ingest_pr_day(
+    conn: sqlite3.Connection,
+    client: httpx.Client,
+    day: date,
+    *,
+    record_404_as_holiday: bool,
+    no_data: set[str],
+    added_no_data: set[str],
+    added_covered: set[str],
+    errors: list[str],
+) -> tuple[int | None, bool]:
+    """Fetch and ingest one PR weekday; return `(rows_upserted_or_None, reached_ingest)`."""
+    key = day.isoformat()
+    try:
+        resp = _fetch_pr_zip_day(client, day)
+    except httpx.HTTPError as exc:
+        errors.append(f"{key}: {type(exc).__name__}")
+        return None, False
+    if resp.status_code == 404:
+        if record_404_as_holiday:
+            added_no_data.add(key)
+            no_data.add(key)
+        return None, False
+    if resp.status_code != 200:
+        errors.append(f"{key}: HTTP {resp.status_code}")
+        return None, False
+    try:
+        day_bhav, _ = _fetch_bundle_bhavcopy(client, day)
+        day_res = ingest_nse_pr_zip_bytes(
+            conn,
+            trade_date=day,
+            pr_zip_bytes=resp.content,
+            bhavcopy_rows=day_bhav,
+        )
+    except ValueError as exc:
+        errors.append(f"{key}: {exc}")
+        return None, True
+    added_covered.add(key)
+    return int(day_res["rows_upserted"]), True
 
 
 def ingest_nse_pr_zip_bytes(
@@ -625,7 +664,6 @@ def sync_nse_corporate_actions(
     latest_date: date | None = None
     latest_zip: bytes | None = None
     latest_url: str = ""
-    http_errors: list[str] = []
 
     try:
         for delta in range(max_lookback_days + 1):
@@ -636,7 +674,6 @@ def sync_nse_corporate_actions(
             if resp.status_code == 404:
                 continue
             if resp.status_code != 200:
-                http_errors.append(f"{d.isoformat()}: HTTP {resp.status_code}")
                 raise RuntimeError(
                     f"NSE PR corporate-action download failed for {d.isoformat()} "
                     f"(HTTP {resp.status_code})."
@@ -659,8 +696,8 @@ def sync_nse_corporate_actions(
         # Gap-fill recent weekdays strictly BEFORE latest_date FIRST (strictly oldest-first),
         # then ingest latest_date LAST so prior_feed ISIN-transition detection on ex_date sees
         # ex_date - 1 before ex_date!
-        no_data = _load_date_set(conn, NO_DATA_DAYS_KEY)
-        covered = _load_date_set(conn, COVERED_DAYS_KEY)
+        no_data = load_feed_date_set(conn, NO_DATA_DAYS_KEY)
+        covered = load_feed_date_set(conn, COVERED_DAYS_KEY)
         added_no_data: set[str] = set()
         added_covered: set[str] = {latest_date.isoformat()}
         gaps_filled: list[str] = []
@@ -675,32 +712,20 @@ def sync_nse_corporate_actions(
             key = day.isoformat()
             if day.weekday() >= 5 or key in no_data or key in covered:
                 continue
-            try:
-                resp = _fetch_pr_zip_day(client, day)
-            except httpx.HTTPError as exc:
-                gap_errors.append(f"{key}: {type(exc).__name__}")
-                continue
-            if resp.status_code == 404:
-                # Strictly before latest_date: safe to record as a market holiday.
-                added_no_data.add(key)
-                no_data.add(key)
-                continue
-            if resp.status_code != 200:
-                gap_errors.append(f"{key}: HTTP {resp.status_code}")
-                continue
-            try:
-                day_bhav, _ = _fetch_bundle_bhavcopy(client, day)
-                day_res = ingest_nse_pr_zip_bytes(
-                    conn,
-                    trade_date=day,
-                    pr_zip_bytes=resp.content,
-                    bhavcopy_rows=day_bhav,
-                )
-                total_rows_upserted += int(day_res["rows_upserted"])
-                added_covered.add(key)
+            # Strictly before latest_date: safe to record a 404 as a market holiday.
+            upserted, _ = _fetch_and_ingest_pr_day(
+                conn,
+                client,
+                day,
+                record_404_as_holiday=True,
+                no_data=no_data,
+                added_no_data=added_no_data,
+                added_covered=added_covered,
+                errors=gap_errors,
+            )
+            if upserted is not None:
+                total_rows_upserted += upserted
                 gaps_filled.append(key)
-            except ValueError as exc:
-                gap_errors.append(f"{key}: {exc}")
 
         # Ingest latest_date last (after all prior gap days) so ISIN transitions resolve cleanly.
         latest_bhav, bhav_err = _fetch_bundle_bhavcopy(client, latest_date)
@@ -714,8 +739,8 @@ def sync_nse_corporate_actions(
         total_rows_upserted += int(latest_res["rows_upserted"])
 
         prune_before = (latest_date - timedelta(days=max(gap_fill_days, 366))).isoformat()
-        _save_date_set(conn, NO_DATA_DAYS_KEY, added_no_data, prune_before=prune_before)
-        _save_date_set(conn, COVERED_DAYS_KEY, added_covered, prune_before=prune_before)
+        save_feed_date_set(conn, NO_DATA_DAYS_KEY, added_no_data, prune_before=prune_before)
+        save_feed_date_set(conn, COVERED_DAYS_KEY, added_covered, prune_before=prune_before)
 
         return {
             "data_date": latest_date.isoformat(),
@@ -758,8 +783,8 @@ def backfill_nse_corporate_actions(
             f"Backfill span exceeds {max_span_days} days; split into smaller date ranges."
         )
 
-    no_data = _load_date_set(conn, NO_DATA_DAYS_KEY)
-    covered = _load_date_set(conn, COVERED_DAYS_KEY)
+    no_data = load_feed_date_set(conn, NO_DATA_DAYS_KEY)
+    covered = load_feed_date_set(conn, COVERED_DAYS_KEY)
     added_no_data: set[str] = set()
     added_covered: set[str] = set()
 
@@ -779,40 +804,27 @@ def backfill_nse_corporate_actions(
             if day.weekday() >= 5 or key in no_data or key in covered:
                 days_skipped += 1
                 continue
-            try:
-                resp = _fetch_pr_zip_day(client, day)
-            except httpx.HTTPError as exc:
-                errors.append(f"{key}: {type(exc).__name__}")
-                continue
-            if resp.status_code == 404:
-                if day < today:
-                    added_no_data.add(key)
-                    no_data.add(key)
-                continue
-            if resp.status_code != 200:
-                errors.append(f"{key}: HTTP {resp.status_code}")
-                continue
-            try:
-                day_bhav, _ = _fetch_bundle_bhavcopy(client, day)
-                res = ingest_nse_pr_zip_bytes(
-                    conn,
-                    trade_date=day,
-                    pr_zip_bytes=resp.content,
-                    bhavcopy_rows=day_bhav,
-                )
+            upserted, reached_ingest = _fetch_and_ingest_pr_day(
+                conn,
+                client,
+                day,
+                record_404_as_holiday=(day < today),
+                no_data=no_data,
+                added_no_data=added_no_data,
+                added_covered=added_covered,
+                errors=errors,
+            )
+            if upserted is not None:
                 days_fetched += 1
-                rows_upserted += int(res["rows_upserted"])
-                added_covered.add(key)
-            except ValueError as exc:
-                errors.append(f"{key}: {exc}")
-            if delay_seconds > 0:
+                rows_upserted += upserted
+            if reached_ingest and delay_seconds > 0:
                 time.sleep(delay_seconds)
     finally:
         if own_client:
             client.close()
 
-    _save_date_set(conn, NO_DATA_DAYS_KEY, added_no_data)
-    _save_date_set(conn, COVERED_DAYS_KEY, added_covered)
+    save_feed_date_set(conn, NO_DATA_DAYS_KEY, added_no_data)
+    save_feed_date_set(conn, COVERED_DAYS_KEY, added_covered)
 
     return {
         "backfill": True,

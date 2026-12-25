@@ -88,7 +88,7 @@ def valid_isin(isin: str | None) -> str | None:
 
 
 def isin_security_kind(isin: str | None) -> str:
-    """Classify an ISIN: share | trust | fund_unit | not_share | foreign | missing."""
+    """Classify an ISIN: share | trust | not_share | foreign | missing."""
     code = valid_isin(isin)
     if code is None:
         return "missing"
@@ -106,17 +106,6 @@ def isin_security_kind(isin: str | None) -> str:
 
 def _section_says_equity(section: str) -> bool:
     return bool(_EQUITY_SECTION_RE.search(section or ""))
-
-
-def _section_says_non_share(section: str) -> bool:
-    text = (section or "").strip()
-    if not text:
-        return False
-    if _section_says_equity(text):
-        return False
-    if _MIXED_SECURITIES_ETF_RE.search(text):
-        return False
-    return bool(_NON_SHARE_RE.search(text))
 
 
 def classify_listed_row(
@@ -137,7 +126,7 @@ def classify_listed_row(
         return "share"
     if kind == "trust":
         return "trust"
-    if kind in ("not_share", "fund_unit"):
+    if kind == "not_share":
         return "not_share"
     if _FUND_INDUSTRY_RE.search(industry or ""):
         return "not_share"

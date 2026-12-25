@@ -15,16 +15,17 @@ from fastapi.testclient import TestClient
 from chavanni.core.backup_folders import (
     marker_path,
     read_marker,
+    write_second_copy_metadata,
 )
 from chavanni.core.config import Config
 from chavanni.core.db import full_backup as fb
+from chavanni.core.db.atomic_restore import recover_restore_journal
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.full_backup import (
     FULL_BACKUP_MAGIC,
     PassphraseError,
     create_full_backup_bytes,
     create_full_backup_file,
-    recover_restore_journal,
     restore_full_backup,
 )
 from chavanni.core.db.migrate import migrate
@@ -537,7 +538,7 @@ def test_other_installation_folder_refused_and_copies_never_overwritten_or_prune
         path = b_daily / f"chavanni-2024-01-{i + 1:02d}.db"
         path.write_bytes(b"old")
         # Only files with our metadata list count as ours; write metadata like the app does.
-        fb.write_second_copy_metadata(path, fb.installation_id(cfg_b), "daily")
+        write_second_copy_metadata(path, fb.installation_id(cfg_b), "daily")
     res_b3 = run_job(cfg_b, "backup")
     assert res_b3.summary["second_backup"]["status"] == "ok"
     assert foreign_old.exists() and foreign_old2.exists() and foreign_today.exists()

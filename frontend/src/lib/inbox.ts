@@ -3,11 +3,9 @@ import type { components } from "../api/schema";
 export type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 export type ImportFileDto = components["schemas"]["ImportFileDto"];
 export type UndoDecisionDto = components["schemas"]["UndoDecisionDto"];
-export type JobRunDto = components["schemas"]["JobRunDto"];
 export type PanDto = components["schemas"]["PanDto"];
 export type AccountDto = components["schemas"]["AccountDto"];
 export type FreshnessChipDto = components["schemas"]["FreshnessChipDto"];
-export type ScheduledJobDto = components["schemas"]["ScheduledJobDto"];
 export type ColumnMappingPlan = components["schemas"]["ColumnMappingPlanDto"];
 export type SavedColumnMapping = components["schemas"]["SavedColumnMappingDto"];
 export type AppliedRecipe = components["schemas"]["AppliedRecipeDto"];
@@ -63,32 +61,6 @@ export interface LostEditDetail {
   instrument: string;
   account: string;
   message: string;
-}
-
-export interface HoldingChangeDetail {
-  person: string;
-  account: string;
-  name: string;
-  units_before: string;
-  units_after: string;
-}
-
-export interface RereadDetail {
-  import_file_id: number;
-  undo_decisions: UndoDecisionDto[];
-  lost_edits: LostEditDetail[];
-  holding_changes: HoldingChangeDetail[];
-  nothing_changes: boolean;
-  unanswered: boolean;
-  starting_pan_confirmations: Record<string, string>;
-  starting_account_overrides: Record<string, number>;
-  starting_conflict_resolutions: Record<string, string>;
-  starting_depository_answers: Record<string, string>;
-}
-
-export interface CommitBlockedDetail {
-  message: string;
-  missing: string[];
 }
 
 export interface UndoResult {
@@ -232,30 +204,6 @@ export function fileId(f: File): string {
   return `${f.name}:${f.size}:${f.lastModified}`;
 }
 
-export const JOB_LIST: Array<{ name: string; label: string; onDemand?: boolean }> = [
-  { name: "sync-nav", label: "AMFI Daily NAVs (NAVAll.txt)" },
-  { name: "sync-bhavcopy", label: "NSE UDiFF CM Bhavcopy" },
-  { name: "sync-corporate-actions", label: "Corporate actions (NSE & BSE)" },
-  {
-    name: "sync-equity-metadata",
-    label: "NSE Stock Sector & Market Cap",
-    onDemand: true,
-  },
-  {
-    name: "sync-historical-nav",
-    label: "Bulk Historical MF NAVs + 2018 FMV",
-    onDemand: true,
-  },
-  {
-    name: "sync-historical-equity",
-    label: "Historical Stock & ETF Prices",
-    onDemand: true,
-  },
-  { name: "sync-mf-portfolios", label: "MF Monthly Holdings (Look-through)" },
-  { name: "sync-benchmark", label: "Nifty 50 Benchmark Index" },
-  { name: "backup", label: "Daily database backup & check" },
-];
-
 /** Whether previewed files still wait for a decision in Import. */
 export function hasUnfinishedPreview(items: BatchItem[]): boolean {
   return items.some((it) => !it.commitResult && !it.preview?.already_imported);
@@ -273,10 +221,8 @@ export type DiffFilter =
 
 export interface InboxPageProps {
   imports: ImportFileDto[];
-  jobs: JobRunDto[];
   pans: PanDto[];
   accounts: AccountDto[];
-  scheduledJobs?: ScheduledJobDto[];
   staleChips?: FreshnessChipDto[];
   activeSubTab?: InboxSubTab;
   pendingReviewCount?: number;
@@ -293,7 +239,6 @@ export interface InboxPageProps {
   unfinishedRef?: { current: boolean };
   /** The same, told when the page is in view. */
   onUnfinishedChange?: (unfinished: boolean) => void;
-  onNavigateSettings?: () => void;
   onPreview: (formData: FormData) => Promise<ImportPreviewResponse>;
   onRereadImport: (importId: number, formData: FormData) => Promise<ImportPreviewResponse>;
   onCommit: (

@@ -46,7 +46,3 @@ def installation_id(config: object) -> str:
         os.close(fd)
     os.replace(tmp, path)
     return value
-
-
-def is_valid_installation_id(value: object) -> bool:
-    return isinstance(value, str) and bool(_ID_RE.match(value))

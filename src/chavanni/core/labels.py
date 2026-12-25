@@ -52,3 +52,15 @@ def without_rule_refs(text: str) -> str:
     text = re.sub(r"\s*\(docs/[^)]+\)", "", text)
     text = re.sub(r"(?:;| —) docs/[^)]+(?=\))", "", text)
     return re.sub(r"\s*See docs/\S+?\.(?=\s|$)", "", text).strip()
+
+
+def join_notes(*notes: str | None) -> str | None:
+    """Join non-empty prose notes with a single space, preserving order and duplicates."""
+    kept = [n for n in notes if n]
+    return " ".join(kept) if kept else None
+
+
+def join_unique_notes(*notes: str | None) -> str | None:
+    """Join distinct non-empty prose notes with a single space, preserving first-seen order."""
+    kept = list(dict.fromkeys(n for n in notes if n))
+    return " ".join(kept) if kept else None

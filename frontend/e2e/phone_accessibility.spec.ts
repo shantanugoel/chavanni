@@ -14,9 +14,25 @@ let emptyServer: AppServer;
 let edgeServer: AppServer;
 
 test.beforeAll(async () => {
-  defaultServer = await startServer({ dataset: "default" });
-  emptyServer = await startServer({ dataset: "empty" });
-  edgeServer = await startServer({ dataset: "edge" });
+  const results = await Promise.allSettled([
+    startServer({ dataset: "default" }),
+    startServer({ dataset: "empty" }),
+    startServer({ dataset: "edge" }),
+  ]);
+  const rejected = results.find(
+    (r): r is PromiseRejectedResult => r.status === "rejected"
+  );
+  if (rejected) {
+    await Promise.allSettled(
+      results
+        .filter((r): r is PromiseFulfilledResult<AppServer> => r.status === "fulfilled")
+        .map((r) => disposeServer(r.value))
+    );
+    throw rejected.reason;
+  }
+  [defaultServer, emptyServer, edgeServer] = results.map(
+    (r) => (r as PromiseFulfilledResult<AppServer>).value
+  );
 });
 
 test.afterAll(async () => {
@@ -58,7 +74,7 @@ async function waitLoaded(page: Page, path: string): Promise<void> {
   } else if (path === "/tax") {
     await expect(page.getByRole("heading", { name: "Tax & Schedule 112A" })).toBeVisible();
   } else if (path === "/settings") {
-    await expect(page.getByRole("heading", { name: "Add or rename family PAN" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Theme" })).toBeVisible();
   }
 }
 
@@ -138,6 +154,7 @@ function groups(server: AppServer, taxPerson?: string): Array<GroupDef & { base:
       tabId: "settings",
       label: "Settings",
       tabs: [
+        { label: "general", button: /^General$/ },
         { label: "family", button: /^Family & PANs/ },
         { label: "sync", button: /^Sync & Backups/ },
         { label: "extensions", button: /^Extensions$/ },
@@ -369,6 +386,13 @@ test("axe: every page and tab in light and dark has no serious or critical findi
     for (const theme of ["light", "dark"] as const) {
       await ensureTheme(page, theme);
       await addAxeFailures(page, `${group.label} @1280 ${theme}`, failures);
+      if (group.path === "/settings") {
+        await clickFast(page.getByRole("tab", { name: /^Family & PANs/ }).first());
+        await page.waitForTimeout(30);
+        await addAxeFailures(page, `${group.label} family @1280 ${theme}`, failures);
+        await clickFast(page.getByRole("tab", { name: /^General$/ }).first());
+        await page.waitForTimeout(30);
+      }
     }
   }
   expect(failures, failures.join("\n")).toEqual([]);

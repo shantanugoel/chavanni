@@ -49,6 +49,7 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.ledger.quality import (
+    event_facts_with_replay,
     holding_quality,
     instrument_fmv_2018_applicable,
     realized_row_quality,
@@ -318,7 +319,7 @@ def test_partial_transfer_across_several_lots_matches_the_same_history_in_one_ac
     two = build(True)
     one = build(False)
     matches = match_own_transfers(two)
-    assert matches.out_to_in and matches.in_to_out
+    assert matches.out_to_in and matches.in_to_outs
     rep_two = replay_lots(two)
     rep_one = replay_lots(one)
     # The moved lots carry the original dates, costs, fees and rule ids into A2.
@@ -865,6 +866,39 @@ def test_merger_matching_requires_mutual_funds_and_merger_words() -> None:
     )).out_to_in
 
 
+def test_depository_credit_matched_as_both_own_transfer_and_merger() -> None:
+    b = LedgerBook()
+    receiver = b.account("A1", institution="CDSL")
+    sender = b.account("A2", institution="CDSL")
+    old = b.instrument("mutual_fund", "Old Scheme", "INF000T00001")
+    new = b.instrument("mutual_fund", "New Scheme", "INF000T00002")
+    b.event("BUY", "2019-01-01", "100", "10000", acc=receiver, inst=old)
+    b.event("BUY", "2020-01-01", "200", "6000", acc=sender, inst=new)
+    merger = b.event(
+        "TRANSFER_OUT", "2025-06-15", "100", "0", acc=receiver, inst=old,
+        detail={"merger": True}, source="cdsl_dpc9",
+    )
+    own = b.event("TRANSFER_OUT", "2025-06-15", "200", "0", acc=sender, inst=new)
+    credit = b.event(
+        "TRANSFER_IN", "2025-06-16", "200", "0", acc=receiver, inst=new,
+        detail={"cdsl_depository_txn": True, "narration": "Units merged"}, source="cdsl_dpc9",
+    )
+    ledger = b.ledger()
+    assert match_own_transfers(ledger).out_to_in == {own: credit}
+    assert match_fund_mergers(ledger).out_to_in == {merger: credit}
+    replay = replay_lots(ledger)
+    (lot,) = replay.open_lots
+    assert (lot.remaining_units, lot.remaining_cost, lot.acq_date) == (
+        D("200"), D("6000"), _d("2020-01-01")
+    )
+    assert "fund_scheme_merger" in lot.transfer_rule_ids
+    assert [(m.out_event_id, m.cost_known) for m in replay.matched_moves] == [
+        (merger, False), (own, True)
+    ]
+    facts = event_facts_with_replay(ledger, ledger.events[-1], replay)
+    assert facts.cost_known and facts.acquired_known
+
+
 def test_unrelated_credit_or_statement_holding_does_not_take_merged_cost() -> None:
     # Review A finding 2 / B finding 2: unrelated F3/company/credit stays its own cost/unknown.
     b = LedgerBook()
@@ -1047,7 +1081,7 @@ def test_cas_closing_balance_on_the_merger_day_does_not_steal_the_match() -> Non
     b.snapshot(f, new, "2025-06-15", "200")
     ledger = b.ledger()
     matches = match_fund_mergers(ledger)
-    assert matches.in_to_out == {in_id: 2}
+    assert matches.in_to_outs == {in_id: (2,)}
     rep = replay_lots(ledger)
     new_lots = [lot for lot in rep.open_lots if lot.instrument_id == new]
     assert len(new_lots) == 1

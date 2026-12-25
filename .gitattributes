@@ -1,0 +1,4 @@
+# Parallel branches routinely append bullets under [Unreleased]; keep both sides on local merge/rebase.
+# Note: union merge applies to the whole file, so conflicting edits to the same existing line or
+# heading keep both variants — review `git diff CHANGELOG.md` after merging or rebasing.
+CHANGELOG.md merge=union

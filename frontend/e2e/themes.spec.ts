@@ -82,9 +82,11 @@ for (const theme of ["passbook", "graphite", "contrast", "quartz", "glaze", "lim
   test(`${theme} shows the hand cursor over everything that can be pressed`, async ({ page }) => {
     await openWith(page, theme, "light", "/#holdings");
     await expect(page.locator("html")).toHaveAttribute("data-look", theme);
-    for (const place of ["/#holdings", "/#settings?tab=system"]) {
+    for (const place of ["/#holdings", "/#settings?tab=general", "/#settings?tab=system"]) {
       await page.goto(`${server.url}${place}`);
-      await expect(page.locator("main").getByRole(place === "/#holdings" ? "tab" : "switch").first()).toBeVisible();
+      const readyRole =
+        place === "/#holdings" ? "tab" : place === "/#settings?tab=general" ? "radio" : "switch";
+      await expect(page.locator("main").getByRole(readyRole).first()).toBeVisible();
       // A dropdown's trigger keeps the arrow, as a desktop menu does.
       const wrong = await page
         .locator('button:not([role="combobox"]), [role="switch"], [role="checkbox"]')
@@ -121,7 +123,7 @@ for (const [theme, name] of [["quartz", "Quartz"], ["glaze", "Glaze"], ["lime", 
     const failures: string[] = [];
     for (const mode of ["light", "dark"]) {
       await page.evaluate((m) => localStorage.setItem("chavanni_theme", m), mode);
-      for (const place of ["/#settings?tab=family", "/#settings?tab=system", "/#holdings"]) {
+      for (const place of ["/#settings?tab=general", "/#settings?tab=family", "/#settings?tab=system", "/#holdings"]) {
         await page.goto(`${server.url}${place}`);
         await page.reload();
         await expect(page.locator("html")).toHaveAttribute("data-theme", mode);
@@ -175,3 +177,82 @@ for (const [theme, name] of [["quartz", "Quartz"], ["glaze", "Glaze"], ["lime", 
     expect(turnedOff).toBe(false);
   });
 }
+
+for (const theme of ["passbook", "quartz", "glaze", "lime", "sodium"]) {
+  test(`${theme}: what blocks an import is readable beside the commit button`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await openWith(page, theme, "light", "/inbox");
+    // A theme that arrives after the file is chosen waits for the next visit, and Passbook would be tested instead.
+    if (theme !== "passbook") await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "tradebook-RM4730.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(
+        "symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time\n" +
+          "RELIANCE,INE002A01018,2025-09-10,NSE,EQ,EQ,buy,false,3,1000.00,T1,1,2025-09-10T10:00:00\n"
+      ),
+    });
+    await page.getByRole("button", { name: /^Preview/ }).first().click();
+    const failures: string[] = [];
+    const blockers = page.getByRole("alert").filter({ hasText: "ZERODHA-RM4730" });
+    for (const width of [1440, 1024, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await expect(blockers).toBeVisible();
+      const box = (await blockers.boundingBox())!;
+      expect(box.width, `${width}px wide window`).toBeGreaterThan(250);
+      expect(box.height, `${width}px wide window`).toBeLessThan(160);
+      // Inside the page's 16px gutter, so it doesn't stick out of its card on a phone.
+      expect(box.x + box.width, `${width}px wide window`).toBeLessThan(width - 16);
+      await addOverflowFailures(page, `${theme} import preview at ${width}px`, failures);
+    }
+    expect(failures).toEqual([]);
+  });
+}
+
+test("Settings General picks a theme, keeps focus on the chosen radio, and survives reload", async ({
+  page,
+}) => {
+  await openWith(page, "passbook", "light", "/#settings");
+  await expect(page.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
+  const quartz = page.locator("main").getByRole("radio", { name: /^Quartz/ });
+  await quartz.click();
+  await expect(page.locator("html")).toHaveClass(/quartz/);
+  await expect(quartz).toBeFocused();
+
+  // Kit themes keep the space-y-4 gap between the Settings tab bar and the content below it.
+  const tabGap = await page.getByRole("tablist", { name: "Settings sections" }).evaluate((list) => {
+    const tabsRoot = list.parentElement!;
+    const content = tabsRoot.nextElementSibling as HTMLElement;
+    return content.getBoundingClientRect().top - tabsRoot.getBoundingClientRect().bottom;
+  });
+  expect(tabGap).toBeGreaterThanOrEqual(12);
+
+  // Opening the top-bar Theme menu on General and switching themes keeps focus in the menu.
+  await page.getByRole("button", { name: /^Theme:/ }).click();
+  const dialog = page.getByRole("dialog");
+  const graphite = dialog.getByRole("radio", { name: /^Graphite/ });
+  await graphite.click();
+  await expect(page.locator("html")).toHaveAttribute("data-look", "graphite");
+  await expect(graphite).toBeFocused();
+  await page.keyboard.press("Escape");
+
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-look", "graphite");
+  await expect(page.locator("main").getByRole("radio", { name: /^Graphite/ })).toBeChecked();
+
+  // Pressing g s from another Settings tab resets to General.
+  await page.goto(`${server.url}/#settings?tab=mcp`);
+  await expect(page.getByRole("tab", { name: "Connected apps & AI" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.type("gs", { delay: 60 });
+  await expect(page.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
+
+  // On a phone width, opening the last Settings tab scrolls it into view in both our tabs and Lime.
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const look of ["graphite", "lime"]) {
+    await page.evaluate((id) => localStorage.setItem("chavanni_look", id), look);
+    await page.goto(`${server.url}/#settings?tab=mcp`);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-look", look);
+    await expect(page.getByRole("tab", { name: "Connected apps & AI" })).toBeInViewport({ ratio: 0.9 });
+  }
+});

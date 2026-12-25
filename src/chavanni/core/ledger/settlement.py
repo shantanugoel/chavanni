@@ -727,10 +727,6 @@ def default_lot_key(day: date, lot_id: int) -> tuple[object, ...]:
     )
 
 
-def depository_row_hash(ev: LedgerEvent, acc: Account) -> str:
-    return event_content_hash(ev, acc)
-
-
 def depository_order_key(ev: LedgerEvent, acc: Account) -> tuple[object, ...]:
     """Content order for same-day depository rows (issue #14).
 
@@ -751,7 +747,7 @@ def depository_order_key(ev: LedgerEvent, acc: Account) -> tuple[object, ...]:
         not bool(ev.detail.get(ACQUIRED_ON_KEY)),
         account_order_key(acc),
         str(ev.detail.get("settlement_id") or ""),
-        depository_row_hash(ev, acc),
+        event_content_hash(ev, acc),
     )
 
 

@@ -2,6 +2,7 @@ import { Download, Lock, ShieldCheck, Upload } from "../ui/icons";
 import React, { useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { apiFetch, dataModeHeaders } from "../../lib/api";
+import { downloadBlob, filenameFromDisposition } from "../../lib/download";
 import { Button, Callout, Card, Field, Input } from "../ui";
 import { RestoreConfirmDialog } from "./RestoreConfirmDialog";
 
@@ -69,17 +70,11 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({
         throw new Error(detail);
       }
       const blob = await res.blob();
-      const filename =
-        res.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ||
-        "chavanni-full.chavanni-backup";
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      const filename = filenameFromDisposition(
+        res.headers.get("Content-Disposition"),
+        "chavanni-full.chavanni-backup"
+      );
+      downloadBlob(blob, filename);
       setPassphrase("");
       setConfirm("");
       setMessage("Encrypted full backup downloaded. Keep its passphrase somewhere safe.");

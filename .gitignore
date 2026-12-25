@@ -14,6 +14,8 @@ plugins/*/node_modules/
 plugins/*/target/
 .pnpm-store/
 src/chavanni/web/static/
+src/chavanni/web/.static-*
+.chavanni-worktree-bootstrapping
 
 *.db
 *.db-wal

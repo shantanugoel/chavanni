@@ -496,6 +496,17 @@ export const InboxReviewTab: React.FC<{
     (o) => o.status === "stale" && !excludedSet.has(o.index)
   ).length;
 
+  const applyExcludedIndices = (nextSet: Set<number>) => {
+    const nextChoices: Record<string, unknown> = {
+      ...ownerChoices,
+      excluded_indices: Array.from(nextSet).sort((a, b) => a - b),
+      confirm_shortfall: false,
+      confirmed_shortfalls_signature: "",
+    };
+    setOwnerChoices(nextChoices);
+    void refreshPreview(nextChoices);
+  };
+
   const toggleOpIndex = (op: ReviewChangeSetOpEffectDto) => {
     if (!detail || detail.state !== "pending") return;
     const nextSet = new Set(excludedSet);
@@ -515,14 +526,7 @@ export const InboxReviewTab: React.FC<{
         nextSet.delete(idx);
       }
     }
-    const nextChoices: Record<string, unknown> = {
-      ...ownerChoices,
-      excluded_indices: Array.from(nextSet).sort((a, b) => a - b),
-      confirm_shortfall: false,
-      confirmed_shortfalls_signature: "",
-    };
-    setOwnerChoices(nextChoices);
-    void refreshPreview(nextChoices);
+    applyExcludedIndices(nextSet);
   };
 
   const untickAllStaleRows = () => {
@@ -540,14 +544,7 @@ export const InboxReviewTab: React.FC<{
         }
       }
     }
-    const nextChoices: Record<string, unknown> = {
-      ...ownerChoices,
-      excluded_indices: Array.from(nextSet).sort((a, b) => a - b),
-      confirm_shortfall: false,
-      confirmed_shortfalls_signature: "",
-    };
-    setOwnerChoices(nextChoices);
-    void refreshPreview(nextChoices);
+    applyExcludedIndices(nextSet);
   };
 
   const panConfirmations =

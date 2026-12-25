@@ -109,17 +109,7 @@ def _matched_moves_for(ledger: Ledger, cutoff: date | None = None):
     return tuple(moves)
 
 
-def _known_move_event_ids(ledger: Ledger, cutoff: date | None = None) -> set[int]:
-    """Both event ids of matched moves that carried known cost for all their units."""
-    out: set[int] = set()
-    for mv in _matched_moves_for(ledger, cutoff):
-        if mv.cost_known:
-            out.add(mv.out_event_id)
-            out.add(mv.in_event_id)
-    return out
-
-
-def _suppressed_share_credit_ids(ledger: Ledger, replay: ReplayResult | None) -> set[int]:
+def _suppressed_share_credit_ids(replay: ReplayResult | None) -> set[int]:
     """Statement credits of a new company that its merger/demerger action already explains."""
     if replay is None:
         return set()
@@ -646,7 +636,7 @@ def _scope_return_reasons(
                 if instrument_ok(ev.instrument_id) and account_ok(ev):
                     nps_partial_instruments.add(ev.instrument_id)
 
-    suppressed_share_credits = _suppressed_share_credit_ids(ledger, replay)
+    suppressed_share_credits = _suppressed_share_credit_ids(replay)
     uncertain_merged = _uncertain_merged_holdings(ledger, cutoff, moves, pan=pan)
     base: dict[int, set[str]] = defaultdict(set)
     if gift_match is not None:
@@ -1067,7 +1057,7 @@ def portfolio_cashflows(
 
     source = ledger.events if instrument_id is None else events_for_instrument(ledger, instrument_id)
     rep_for_credits = _replay_for(ledger, cutoff)
-    suppressed_credits = _suppressed_share_credit_ids(ledger, rep_for_credits)
+    suppressed_credits = _suppressed_share_credit_ids(rep_for_credits)
     gift_match = family_gift_match(ledger, cutoff) if pan is None else None
     gift_inside = gift_match.inside_units if gift_match is not None else {}
     gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
@@ -1382,7 +1372,7 @@ def twr_and_series(
         ):
             known_move_by_event[mv.out_event_id] = mv
             known_move_by_event[mv.in_event_id] = mv
-    suppressed_share_credits = _suppressed_share_credit_ids(ledger, twr_rep)
+    suppressed_share_credits = _suppressed_share_credit_ids(twr_rep)
     gift_match = family_gift_match(ledger, end) if pan is None else None
     gift_inside = gift_match.inside_units if gift_match is not None else {}
     gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()

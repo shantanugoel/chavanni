@@ -75,16 +75,6 @@ SECRET_SLACK_URL = "alert_webhook.slack_url"
 SECRET_CUSTOM_URL = "alert_webhook.custom_url"
 SECRET_CUSTOM_AUTH_HEADER = "alert_webhook.custom_auth_header"
 
-ALL_WEBHOOK_SECRET_KEYS: tuple[str, ...] = (
-    SECRET_TELEGRAM_BOT_TOKEN,
-    SECRET_NTFY_TOPIC,
-    SECRET_NTFY_TOKEN,
-    SECRET_DISCORD_URL,
-    SECRET_SLACK_URL,
-    SECRET_CUSTOM_URL,
-    SECRET_CUSTOM_AUTH_HEADER,
-)
-
 _SOURCE_RE = re.compile(r"^(builtin:[a-z0-9_]+|plugin:[a-z0-9._-]+)$")
 _TELEGRAM_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]{20,}$")
 _TELEGRAM_CHAT_ID_RE = re.compile(r"^(-?\d+|@[A-Za-z0-9_]{5,})$")
@@ -433,6 +423,19 @@ def _walk_template_ast(node: Any, values: Mapping[str, str] | None, depth: int) 
     raise AlertValidationError("Unsupported value type in body template.")
 
 
+def _parse_json_template(template: str) -> Any:
+    try:
+        return json.loads(
+            template,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_nonfinite,
+        )
+    except RecursionError as exc:
+        raise AlertValidationError("Body template is too deeply nested.") from exc
+    except ValueError as exc:
+        raise AlertValidationError("Body template must be valid JSON.") from exc
+
+
 def validate_custom_template(template: str | None, content_type: str) -> str | None:
     """Validate a custom webhook body template at save time."""
     if template is None or not template.strip():
@@ -445,16 +448,7 @@ def validate_custom_template(template: str | None, content_type: str) -> str | N
         raise AlertValidationError("Body template contains invalid Unicode characters.") from exc
 
     if content_type == "application/json":
-        try:
-            ast = json.loads(
-                template,
-                object_pairs_hook=_reject_duplicate_keys,
-                parse_constant=_reject_nonfinite,
-            )
-        except RecursionError as exc:
-            raise AlertValidationError("Body template is too deeply nested.") from exc
-        except ValueError as exc:
-            raise AlertValidationError("Body template must be valid JSON.") from exc
+        ast = _parse_json_template(template)
         _walk_template_ast(ast, None, 0)
         return template
 
@@ -481,16 +475,7 @@ def render_custom_template(
         else:
             rendered = f"{title}\n\n{body}".encode()
     elif content_type == "application/json":
-        try:
-            ast = json.loads(
-                template,
-                object_pairs_hook=_reject_duplicate_keys,
-                parse_constant=_reject_nonfinite,
-            )
-        except RecursionError as exc:
-            raise AlertValidationError("Body template is too deeply nested.") from exc
-        except ValueError as exc:
-            raise AlertValidationError("Body template must be valid JSON.") from exc
+        ast = _parse_json_template(template)
         substituted = _walk_template_ast(ast, values, 0)
         rendered = json.dumps(substituted, ensure_ascii=False, allow_nan=False).encode("utf-8")
     elif content_type == "text/plain":
@@ -983,77 +968,40 @@ def ingest_alerts(
                 skipped_dismissed += 1
                 continue
 
+            extra_set = ""
+            should_enqueue = False
             if state == "snoozed":
                 until_dt = _parse_iso_utc(existing["snoozed_until"])
-                if until_dt is not None and until_dt > now_dt:
-                    conn.execute(
-                        """
-                        UPDATE alerts
-                        SET severity = ?, title = ?, body = ?, link = ?, figure_unknown = ?,
-                            last_seen_at = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (item.severity, title, body, link, fig_unk, now_iso, now_iso, alert_id),
-                    )
-                    updated += 1
-                    continue
-                # Snooze expired and condition still holds -> wake to active & enqueue delivery.
-                conn.execute(
-                    """
-                    UPDATE alerts
-                    SET state = 'active', snoozed_until = NULL,
-                        severity = ?, title = ?, body = ?, link = ?, figure_unknown = ?,
-                        last_seen_at = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (item.severity, title, body, link, fig_unk, now_iso, now_iso, alert_id),
-                )
-                reopened += 1
-                if _enqueue_delivery_tx(
-                    conn,
-                    alert_id=alert_id,
-                    severity=item.severity,
-                    sample_mode=suppress_delivery or item.inbox_only,
-                    webhook_row=webhook_row,
-                    now_iso=now_iso,
-                ):
-                    enqueued += 1
-                continue
+                if until_dt is None or until_dt <= now_dt:
+                    # Snooze expired and condition still holds -> wake to active & enqueue delivery.
+                    extra_set = "state = 'active', snoozed_until = NULL, "
+                    should_enqueue = True
+            elif state == "resolved":
+                extra_set = "state = 'active', resolved_at = NULL, dismissed_at = NULL, "
+                should_enqueue = True
 
-            if state == "resolved":
-                conn.execute(
-                    """
-                    UPDATE alerts
-                    SET state = 'active', resolved_at = NULL, dismissed_at = NULL,
-                        severity = ?, title = ?, body = ?, link = ?, figure_unknown = ?,
-                        last_seen_at = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (item.severity, title, body, link, fig_unk, now_iso, now_iso, alert_id),
-                )
-                reopened += 1
-                if _enqueue_delivery_tx(
-                    conn,
-                    alert_id=alert_id,
-                    severity=item.severity,
-                    sample_mode=suppress_delivery or item.inbox_only,
-                    webhook_row=webhook_row,
-                    now_iso=now_iso,
-                ):
-                    enqueued += 1
-                continue
-
-            # Existing active: update content in place, do NOT enqueue duplicate delivery.
             conn.execute(
-                """
+                f"""
                 UPDATE alerts
-                SET severity = ?, title = ?, body = ?, link = ?, figure_unknown = ?,
+                SET {extra_set}severity = ?, title = ?, body = ?, link = ?, figure_unknown = ?,
                     last_seen_at = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (item.severity, title, body, link, fig_unk, now_iso, now_iso, alert_id),
             )
-            updated += 1
+            if should_enqueue:
+                reopened += 1
+                if _enqueue_delivery_tx(
+                    conn,
+                    alert_id=alert_id,
+                    severity=item.severity,
+                    sample_mode=suppress_delivery or item.inbox_only,
+                    webhook_row=webhook_row,
+                    now_iso=now_iso,
+                ):
+                    enqueued += 1
+            else:
+                updated += 1
 
     return IngestAlertsResult(
         created=created,
@@ -1135,6 +1083,19 @@ def close_plugin_alerts(
             _resolve_alert_tx(conn, int(row["id"]), now_iso)
 
 
+def _cancel_pending_deliveries_tx(
+    conn: sqlite3.Connection, alert_id: int, now_iso: str
+) -> None:
+    conn.execute(
+        """
+        UPDATE alert_deliveries
+        SET status = 'cancelled', next_attempt_at = NULL, updated_at = ?
+        WHERE alert_id = ? AND status = 'pending'
+        """,
+        (now_iso, alert_id),
+    )
+
+
 def _resolve_alert_tx(conn: sqlite3.Connection, alert_id: int, now_iso: str) -> None:
     conn.execute(
         """
@@ -1145,14 +1106,7 @@ def _resolve_alert_tx(conn: sqlite3.Connection, alert_id: int, now_iso: str) -> 
         """,
         (now_iso, now_iso, alert_id),
     )
-    conn.execute(
-        """
-        UPDATE alert_deliveries
-        SET status = 'cancelled', next_attempt_at = NULL, updated_at = ?
-        WHERE alert_id = ? AND status = 'pending'
-        """,
-        (now_iso, alert_id),
-    )
+    _cancel_pending_deliveries_tx(conn, alert_id, now_iso)
 
 
 def review_item_alert_key(item_id: int) -> str:
@@ -1185,14 +1139,7 @@ def dismiss_alert(conn: sqlite3.Connection, alert_id: int) -> dict[str, Any] | N
             """,
             (now_iso, now_iso, alert_id),
         )
-        conn.execute(
-            """
-            UPDATE alert_deliveries
-            SET status = 'cancelled', next_attempt_at = NULL, updated_at = ?
-            WHERE alert_id = ? AND status = 'pending'
-            """,
-            (now_iso, alert_id),
-        )
+        _cancel_pending_deliveries_tx(conn, alert_id, now_iso)
     return get_alert(conn, alert_id)
 
 

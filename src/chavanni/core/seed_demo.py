@@ -237,6 +237,21 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         # Synced Nifty prices are on another scale, so none may stay beside the demo's.
         conn.execute("DELETE FROM prices WHERE instrument_id = ?", (inst_ids["NIFTY50"],))
 
+        def _insert_price(key: str, d: date, px: Decimal, prev_factor: Decimal) -> None:
+            prev = (px * prev_factor).quantize(Decimal("0.01"))
+            src = (
+                "protean_nps_nav"
+                if key in nps_keys
+                else ("amfi_nav" if key in mf_keys else (TRI_SOURCE if key == "NIFTY50" else "nse_bhavcopy"))
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO prices (instrument_id, as_of, source, price, prev_close, currency)
+                VALUES (?, ?, ?, ?, ?, 'INR')
+                """,
+                (inst_ids[key], d.isoformat(), src, str(px), str(prev)),
+            )
+
         # A price every 10 days, on a straight line between the monthly ones, so
         # time-weighted returns never have to use one that is weeks old.
         for step in range(37 * 3 + 1):
@@ -248,36 +263,12 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                 px = monthly_price(key, m_idx)
                 if third:
                     px += ((monthly_price(key, m_idx + 1) - px) * third / 3).quantize(Decimal("0.01"))
-                prev = (px * Decimal("0.994")).quantize(Decimal("0.01"))
-                src = (
-                    "protean_nps_nav"
-                    if key in nps_keys
-                    else ("amfi_nav" if key in mf_keys else (TRI_SOURCE if key == "NIFTY50" else "nse_bhavcopy"))
-                )
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO prices (instrument_id, as_of, source, price, prev_close, currency)
-                    VALUES (?, ?, ?, ?, ?, 'INR')
-                    """,
-                    (inst_ids[key], d.isoformat(), src, str(px), str(prev)),
-                )
+                _insert_price(key, d, px, Decimal("0.994"))
         # Ensure exact latest price on today
         for key, cur_px in latest_px.items():
             if key in ("EPF", "PPF"):
                 continue
-            prev = (cur_px * Decimal("0.992")).quantize(Decimal("0.01"))
-            src = (
-                "protean_nps_nav"
-                if key in nps_keys
-                else ("amfi_nav" if key in mf_keys else (TRI_SOURCE if key == "NIFTY50" else "nse_bhavcopy"))
-            )
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO prices (instrument_id, as_of, source, price, prev_close, currency)
-                VALUES (?, ?, ?, ?, ?, 'INR')
-                """,
-                (inst_ids[key], today.isoformat(), src, str(cur_px), str(prev)),
-            )
+            _insert_price(key, today, cur_px, Decimal("0.992"))
 
         # Import file records for Freshness chips & Reconcile
         floor = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ledger_events").fetchone()[0]

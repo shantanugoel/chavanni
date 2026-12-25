@@ -1,13 +1,19 @@
-import { Database, Lock, Network, Puzzle, Users } from "../components/ui/icons";
-import React, { useEffect, useState } from "react";
+import { Database, Lock, Network, Puzzle, Sliders, Users } from "../components/ui/icons";
+import React, { useEffect, useRef, useState } from "react";
 import type { components } from "../api/schema";
 import { ResultMessage } from "../components/common/ResultMessage";
 import { SettingsExtensionsTab } from "../components/settings/SettingsExtensionsTab";
 import { SettingsFamilyTab } from "../components/settings/SettingsFamilyTab";
+import { SettingsGeneralTab } from "../components/settings/SettingsGeneralTab";
 import { SettingsMcpTab, type McpPreset } from "../components/settings/SettingsMcpTab";
 import { SettingsSecurityTab } from "../components/settings/SettingsSecurityTab";
 import { SettingsSystemTab } from "../components/settings/SettingsSystemTab";
 import { Callout, Tabs } from "../components/ui";
+import { DEFAULT_SETTINGS_TAB, type SettingsSubTab } from "../lib/settingsTabs";
+import {
+  prepareCreationOptions,
+  serializeAttestationCredential,
+} from "../lib/webauthn";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
@@ -35,9 +41,9 @@ export interface SettingsPageProps {
   dataMode?: "real" | "sample";
   launchMode?: "start" | "web";
   currentRpId?: string | null;
-  /** Open a specific tab when arriving from a Quality fix link. */
-  initialSubTab?: "family" | "system" | "extensions" | "security" | "mcp";
-  onChangeSubTab?: (tab: "family" | "system" | "extensions" | "security" | "mcp") => void;
+  /** Open a specific tab when arriving from a Quality fix link or URL hash. */
+  initialSubTab?: SettingsSubTab;
+  onChangeSubTab?: (tab: SettingsSubTab) => void;
   /** Scroll to and focus one account's link choice when arriving from Quality. */
   initialAccountId?: number | null;
   /** Focus the fund folio selector for this mutual fund when arriving from Quality. */
@@ -87,26 +93,6 @@ export interface SettingsPageProps {
   onRefresh: () => Promise<void>;
 }
 
-function bufferToBase64url(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let str = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    str += String.fromCharCode(bytes[i]);
-  }
-  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function base64urlToBuffer(b64u: string): ArrayBuffer {
-  const pad = b64u.length % 4 === 0 ? "" : "=".repeat(4 - (b64u.length % 4));
-  const b64 = b64u.replace(/-/g, "+").replace(/_/g, "/") + pad;
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
-
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacy,
   dataMode = "real",
@@ -147,9 +133,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onRestored,
   onRefresh,
 }) => {
-  const [subTab, setSubTab] = useState<"family" | "system" | "extensions" | "security" | "mcp">(
-    initialSubTab ?? "family"
+  const [uncontrolledTab, setUncontrolledTab] = useState<SettingsSubTab>(
+    initialSubTab ?? DEFAULT_SETTINGS_TAB
   );
+  const subTab: SettingsSubTab = onChangeSubTab
+    ? (initialSubTab ?? DEFAULT_SETTINGS_TAB)
+    : uncontrolledTab;
+  const setSubTab = (next: SettingsSubTab) => {
+    if (!onChangeSubTab) setUncontrolledTab(next);
+    onChangeSubTab?.(next);
+  };
   const [tokenLabel, setTokenLabel] = useState("Remote Claude / Cursor");
   const [createdToken, setCreatedToken] = useState<McpTokenCreatedResponse | null>(null);
   // "" = never expires; otherwise a number of days. New tokens expire after 1 year (365 days) unless changed.
@@ -190,8 +183,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (initialSubTab) setSubTab(initialSubTab);
-  }, [initialSubTab]);
+    if (!onChangeSubTab) {
+      setUncontrolledTab(initialSubTab ?? DEFAULT_SETTINGS_TAB);
+    }
+  }, [initialSubTab, onChangeSubTab]);
+
+  const prevSubTabRef = useRef<SettingsSubTab>(subTab);
+  useEffect(() => {
+    if (prevSubTabRef.current === subTab) return;
+    prevSubTabRef.current = subTab;
+    setErrMsg(null);
+    setStatusMsg(null);
+    setConfirmRevokeId(null);
+    setConfirmPasskeyId(null);
+    setConfirmSecretName(null);
+    setCopiedKey(null);
+    setCopyFailedKey(null);
+  }, [subTab]);
 
   useEffect(() => {
     if (summary?.preferences) {
@@ -232,35 +240,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       if (!optRes.ok)
         throw new Error((await optRes.json()).detail || "Failed to start passkey registration");
       const { challenge_id, options } = await optRes.json();
-      const publicKey: PublicKeyCredentialCreationOptions = {
-        ...options,
-        challenge: base64urlToBuffer(options.challenge),
-        user: { ...options.user, id: base64urlToBuffer(options.user.id) },
-        excludeCredentials: (options.excludeCredentials || []).map(
-          (c: { id: string; type: PublicKeyCredentialType }) => ({
-            ...c,
-            id: base64urlToBuffer(c.id),
-          })
-        ),
-      };
+      const publicKey = prepareCreationOptions(options);
       const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null;
       if (!cred) throw new Error("Passkey creation cancelled.");
-      const resp = cred.response as AuthenticatorAttestationResponse;
       const verRes = await fetch("/api/auth/register/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           challenge_id,
           label: passkeyLabel || "Passkey",
-          credential: {
-            id: cred.id,
-            rawId: bufferToBase64url(cred.rawId),
-            type: cred.type,
-            response: {
-              attestationObject: bufferToBase64url(resp.attestationObject),
-              clientDataJSON: bufferToBase64url(resp.clientDataJSON),
-            },
-          },
+          credential: serializeAttestationCredential(cred),
         }),
       });
       if (!verRes.ok) {
@@ -334,17 +323,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         value={subTab}
         onValueChange={(id) => {
           setSubTab(id);
-          onChangeSubTab?.(id);
-          setErrMsg(null);
-          setStatusMsg(null);
-          setConfirmRevokeId(null);
-          setConfirmPasskeyId(null);
-          setConfirmSecretName(null);
-          setCopiedKey(null);
-          setCopyFailedKey(null);
         }}
         items={(
           [
+            ["general", "General", Sliders],
             ["family", "Family & PANs", Users],
             ["system", "Sync & Backups", Database],
             ["extensions", "Extensions", Puzzle],
@@ -366,7 +348,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <Callout tone="info">
           You are viewing sample data settings. Family members, preferences, secrets and backups on
           this page belong only to the disposable sample database. Sign-in, passkeys, sessions,
-          recovery keys and MCP always use your real installation and are unchanged.
+          recovery keys and MCP always use your real installation and are unchanged. Theme is saved
+          in this browser and applies to both.
         </Callout>
       )}
 
@@ -379,6 +362,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <ResultMessage tone="error" onDismiss={() => setErrMsg(null)}>
           {errMsg}
         </ResultMessage>
+      )}
+
+      {subTab === "general" && (
+        <SettingsGeneralTab
+          summary={summary}
+          onResetNotes={onResetNotes}
+          setErrMsg={setErrMsg}
+          setStatusMsg={setStatusMsg}
+        />
       )}
 
       {subTab === "family" && (
@@ -417,7 +409,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onRestoreIgnoredInstrument={onRestoreIgnoredInstrument}
           onRunBackup={onRunBackup}
           onRefresh={onRefresh}
-          onResetNotes={onResetNotes}
           onRestored={onRestored}
           setErrMsg={setErrMsg}
           setStatusMsg={setStatusMsg}
@@ -433,7 +424,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           onRunJob={onRunJob}
           onOpenMcpTab={() => {
             setSubTab("mcp");
-            onChangeSubTab?.("mcp");
           }}
           onRefresh={onRefresh}
           setErrMsg={setErrMsg}

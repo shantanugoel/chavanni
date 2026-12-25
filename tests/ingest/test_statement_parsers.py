@@ -1375,14 +1375,10 @@ def test_parse_trade_time_collapses_whitespace_and_ignores_overlong_text():
     assert parse("a" * 100 + " 09:30") is None
     assert parse("x" * 200 + ":") is None
     # 300 spaces in a damaged cell does not make the parser quadratic.
-    started = time.perf_counter()
+    started = time.process_time()
     for _ in range(200):
         assert parse("10-01-2024" + " " * 300 + "x:") is None
-    assert time.perf_counter() - started < 0.5
-
-
-def test_pooled_instrument_kinds_is_gone():
-    assert not hasattr(settlement, "POOLED_INSTRUMENT_KINDS")
+    assert time.process_time() - started < 2.0
 
 
 BO = "1208160012345678"

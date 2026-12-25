@@ -2,18 +2,8 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
-
 from chavanni.core.ledger.models import ONE, ZERO, Ledger, ReplayResult
-
-
-def _plain(value: Decimal) -> str:
-    if value == ZERO:
-        return "0"
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
+from chavanni.core.number_format import plain_decimal as _plain
 
 
 def share_action_statement_notes(ledger: Ledger, replay: ReplayResult) -> list[str]:

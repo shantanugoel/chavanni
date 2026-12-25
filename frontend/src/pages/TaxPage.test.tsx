@@ -104,6 +104,13 @@ describe("TaxPage split-year exemption-order note", () => {
     expect(screen.queryByTestId("exemption-order-exemption")).toBeNull();
     expect(screen.queryByTestId("exemption-order-estimated-tax")).toBeNull();
   });
+
+  it("renders the rules disclaimer from the API response", () => {
+    renderPage(false, undefined, {
+      rules_disclaimer: "Estimate, not tax advice. Checked on 2099-01-01.",
+    });
+    expect(screen.getByText("Estimate, not tax advice. Checked on 2099-01-01.")).toBeTruthy();
+  });
 });
 
 describe("TaxPage exemption left", () => {

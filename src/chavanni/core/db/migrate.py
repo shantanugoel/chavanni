@@ -535,11 +535,9 @@ def _pre_migration_backup(
 
 
 def _file_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        while chunk := fh.read(1 << 20):
-            h.update(chunk)
-    return h.hexdigest()
+    from chavanni.core.permissions import file_sha256
+
+    return file_sha256(path)
 
 
 def _identical_pre_migration_copy(

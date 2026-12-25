@@ -207,6 +207,13 @@ _HOST_PATHS = [
 ]
 
 
+@pytest.fixture(scope="module")
+def ro_start_app(tmp_path_factory: pytest.TempPathFactory):
+    cfg = _cfg(tmp_path_factory.mktemp("start-host-ro"))
+    app, _ = _start_app(cfg, port=8765)
+    return cfg, app
+
+
 @pytest.mark.parametrize(("method", "path", "body", "extra"), _HOST_PATHS)
 @pytest.mark.parametrize(
     "host_headers",
@@ -230,15 +237,14 @@ _HOST_PATHS = [
     ],
 )
 def test_outermost_allowed_host_refuses_every_wrong_host_with_security_headers(
-    tmp_path: Path,
+    ro_start_app,
     method: str,
     path: str,
     body: bytes,
     extra: list[tuple[str, str]],
     host_headers: list[tuple[str, str]],
 ) -> None:
-    cfg = _cfg(tmp_path)
-    app, _ = _start_app(cfg, port=8765)
+    cfg, app = ro_start_app
     status, headers, payload = _asgi_call(
         app, method, path, headers=[*host_headers, *extra], body=body
     )
@@ -263,10 +269,9 @@ def test_outermost_allowed_host_refuses_every_wrong_host_with_security_headers(
     ],
 )
 def test_exact_allowed_host_is_not_refused(
-    tmp_path: Path, method: str, path: str, body: bytes, extra: list[tuple[str, str]]
+    ro_start_app, method: str, path: str, body: bytes, extra: list[tuple[str, str]]
 ) -> None:
-    cfg = _cfg(tmp_path)
-    app, _ = _start_app(cfg, port=8765)
+    _cfg_ro, app = ro_start_app
     status, headers, _payload = _asgi_call(
         app,
         method,
@@ -289,9 +294,9 @@ def test_exact_allowed_host_is_not_refused(
         ("evil.com:8765", False),
     ],
 )
-def test_connected_apps_may_use_the_ip_address(tmp_path: Path, path: str, host: str, allowed: bool) -> None:
+def test_connected_apps_may_use_the_ip_address(ro_start_app, path: str, host: str, allowed: bool) -> None:
     """Some Linux desktops can't find chavanni.localhost outside the browser."""
-    app, _ = _start_app(_cfg(tmp_path), port=8765)
+    _cfg_ro, app = ro_start_app
     status, _headers, payload = _asgi_call(app, "GET", path, headers=[("host", host)], body=b"")
     assert (payload != b"Host not allowed.") is allowed
     assert status == (401 if allowed else 403)

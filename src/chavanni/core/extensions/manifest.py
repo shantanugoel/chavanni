@@ -493,26 +493,22 @@ class ParsedPluginArchive:
 
 def _read_zip_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
     try:
-        return _read_bounded(zf, info, max_bytes)
+        with zf.open(info, "r") as fh:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ManifestError(
+                        f"Archive member '{info.filename}' exceeds maximum decompressed size ({max_bytes:,} bytes)."
+                    )
+                chunks.append(chunk)
+            return b"".join(chunks)
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
         raise ManifestError(f"'{info.filename}' in the ZIP is damaged. Make the ZIP again.") from exc
-
-
-def _read_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
-    with zf.open(info, "r") as fh:
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = fh.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ManifestError(
-                    f"Archive member '{info.filename}' exceeds maximum decompressed size ({max_bytes:,} bytes)."
-                )
-            chunks.append(chunk)
-        return b"".join(chunks)
 
 
 def parse_plugin_zip(

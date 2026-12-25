@@ -855,11 +855,3 @@ def test_nps_dividend_and_interest_are_refused(tmp_path: Path) -> None:
             headers=ORIGIN,
         )
         assert r.status_code == 400, (ev_type, r.text)
-
-
-def test_nps_panel_is_split_into_small_files() -> None:
-    root = Path(__file__).resolve().parents[2]
-    files = list((root / "frontend" / "src" / "components" / "nps").glob("*.ts*"))
-    assert len(files) >= 5
-    for path in files:
-        assert len(path.read_text(encoding="utf-8").splitlines()) <= 400, (path.name, len(path.read_text(encoding="utf-8").splitlines()))

@@ -23,7 +23,6 @@ from chavanni.core.ingest.models import (
 from chavanni.core.ingest.parsers.mapped import MappingQuestionsError
 from chavanni.core.ingest.parsers.standard_statement import parse_standard_statement_dict
 from chavanni.core.ingest.pipeline.common import (
-    group_question_prompt,
     pan_confirmation_required,
     pan_required_message,
 )
@@ -46,7 +45,7 @@ from chavanni.core.review_queue import (
     reopen_review_item,
     undo_review_item,
 )
-from chavanni.core.secrets import mask_pan, mask_pran
+from chavanni.core.secrets import mask_pran
 from chavanni.web.auth import require_full_session
 from chavanni.web.presenters import _s
 from chavanni.web.routes.common import (
@@ -55,8 +54,8 @@ from chavanni.web.routes.common import (
     get_config,
     schedule_price_refresh_if_needed,
 )
+from chavanni.web.routes.imports import depository_group_dtos, settled_depository_dtos
 from chavanni.web.schemas import (
-    DepositoryGroupDto,
     ReviewApproveRequest,
     ReviewChangeSetPreviewDto,
     ReviewItemDetailDto,
@@ -67,7 +66,6 @@ from chavanni.web.schemas import (
     ReviewStatementDiffEventDto,
     ReviewStatementPreviewDto,
     ReviewStatementUnconfirmedAccountDto,
-    SettledDepositoryRowDto,
 )
 
 router = APIRouter()
@@ -85,6 +83,38 @@ def needs_columns_matched(exc: Exception) -> bool:
     return isinstance(
         exc, (ColumnMappingSuggestedError, MappingQuestionsError, RecipeAmbiguousError)
     )
+
+
+def _review_action_error(
+    exc: Exception, *, allow_corporate_action: bool = False
+) -> JSONResponse:
+    if isinstance(exc, ReviewItemNotFoundError):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, PasswordRequiredError):
+        return JSONResponse(
+            status_code=400,
+            content={"detail": str(exc), "code": "password_required"},
+        )
+    if isinstance(exc, ReviewConflictError):
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(exc), "code": exc.code},
+        )
+    bad_types: tuple[type[Exception], ...] = (
+        ReviewQueueError,
+        IngestionError,
+        ChangeSetValidationError,
+    )
+    if allow_corporate_action:
+        bad_types += (CorporateActionError, CorporateActionNotFound, CorporateActionConflict)
+    if isinstance(exc, bad_types):
+        if needs_columns_matched(exc):
+            return JSONResponse(
+                status_code=400,
+                content={"detail": COLUMNS_MESSAGE, "code": "column_mapping_required"},
+            )
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raise exc
 
 
 def _data_mode_gen(ctx: DataContextDep) -> str:
@@ -285,25 +315,8 @@ def api_preview_review_item(
             password=body.password,
             data_mode_generation=_data_mode_gen(ctx),
         )
-    except ReviewItemNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except PasswordRequiredError as exc:
-        return JSONResponse(
-            status_code=400,
-            content={"detail": str(exc), "code": "password_required"},
-        )
-    except ReviewConflictError as exc:
-        return JSONResponse(
-            status_code=409,
-            content={"detail": str(exc), "code": exc.code},
-        )
-    except (ReviewQueueError, IngestionError, ChangeSetValidationError) as exc:
-        if needs_columns_matched(exc):
-            return JSONResponse(
-                status_code=400,
-                content={"detail": COLUMNS_MESSAGE, "code": "column_mapping_required"},
-            )
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        return _review_action_error(exc)
 
     stmt_dto: ReviewStatementPreviewDto | None = None
     cs_dto: ReviewChangeSetPreviewDto | None = None
@@ -368,39 +381,13 @@ def api_preview_review_item(
                 )
                 for d in prev.diff_events
             ],
-            depository_groups=[
-                DepositoryGroupDto(
-                    group_key=grp_int_to_opq.get(g.group_key, opaque_group_key(g.group_key)),
-                    pan=mask_pan(g.pan) if g.pan else None,
-                    instrument_key=g.instrument_key,
-                    instrument_name=g.instrument_name,
-                    isin=g.isin,
-                    row_indices=list(g.row_indices),
-                    add_units=f"{g.add_units:.4f}",
-                    skip_units=f"{g.skip_units:.4f}",
-                    question_kind=g.question_kind,
-                    needs_answer=g.needs_answer,
-                    reason=redact_text(g.reason),
-                    has_broker_trades=g.has_broker_trades,
-                    question_prompt=group_question_prompt(g) if g.needs_answer else None,
-                    suggested_answer=g.suggested_answer,
-                    add_keeps_cost=g.add_keeps_cost,
-                )
-                for g in prev.depository_groups
-            ],
-            settled_depository=[
-                SettledDepositoryRowDto(
-                    event_id=st.event_id,
-                    account_label=st.account_label,
-                    event_type=st.event_type,
-                    trade_date=st.trade_date.isoformat(),
-                    quantity=f"{st.quantity:.4f}",
-                    settled_quantity=f"{st.settled_quantity:.4f}",
-                    remainder=f"{st.remainder:.4f}",
-                    reason=redact_text(st.reason),
-                )
-                for st in prev.settled_depository
-            ],
+            depository_groups=depository_group_dtos(
+                prev.depository_groups,
+                lambda k: grp_int_to_opq.get(k, opaque_group_key(k)),
+            ),
+            settled_depository=settled_depository_dtos(
+                prev.settled_depository, redact_reason=True
+            ),
             auto_apply_reasons=list(res.get("auto_apply_reasons") or []),
             warnings=list(prev.warnings),
         )
@@ -454,32 +441,8 @@ def api_approve_review_item(
             password=body.password,
             data_mode_generation=_data_mode_gen(ctx),
         )
-    except ReviewItemNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except PasswordRequiredError as exc:
-        return JSONResponse(
-            status_code=400,
-            content={"detail": str(exc), "code": "password_required"},
-        )
-    except ReviewConflictError as exc:
-        return JSONResponse(
-            status_code=409,
-            content={"detail": str(exc), "code": exc.code},
-        )
-    except (
-        ReviewQueueError,
-        IngestionError,
-        ChangeSetValidationError,
-        CorporateActionError,
-        CorporateActionNotFound,
-        CorporateActionConflict,
-    ) as exc:
-        if needs_columns_matched(exc):
-            return JSONResponse(
-                status_code=400,
-                content={"detail": COLUMNS_MESSAGE, "code": "column_mapping_required"},
-            )
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        return _review_action_error(exc, allow_corporate_action=True)
     schedule_price_refresh_if_needed(cfg, conn)
     return ReviewItemDetailDto(**_mask_detail_choices(conn, item_id, data))
 

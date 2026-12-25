@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
+from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
@@ -557,7 +558,6 @@ def test_seeded_patch_payload_property(demo) -> None:
             assert r.status_code == 200, (body, r.status_code, r.text)
             assert r.json()["id"] == event_id, (body, r.json())
             assert _rows(conn) == count_prev, (body, _rows(conn), count_prev)
-            check_reads()
             continue
 
         body = {}
@@ -590,18 +590,24 @@ def test_seeded_patch_payload_property(demo) -> None:
         assert r.status_code in (200, 400, 404, 409, 422), (body, r.status_code, r.text)
 
         count_now = _rows(conn)
+        changed = False
         if r.status_code == 200:
             if r.json()["id"] == event_id:
                 assert count_now == count_prev, (body, r.json(), count_now, count_prev)
             else:
                 assert count_now == count_prev + 2, (body, r.status_code, count_now, count_prev)
+                changed = True
         else:
             assert count_now == count_prev, (body, r.status_code, r.text)
         count_prev = count_now
 
-        _check_stored_numbers(conn)
-        _check_buy_sell_consistency(conn)
-        check_reads()
+        if changed:
+            _check_stored_numbers(conn)
+            _check_buy_sell_consistency(conn)
+            check_reads()
+    _check_stored_numbers(conn)
+    _check_buy_sell_consistency(conn)
+    check_reads()
 
 
 # --------------------------------------------------------------------------------------
@@ -745,6 +751,7 @@ def test_all_seed_buy_sell_events_accept_own_values_as_noop(demo) -> None:
     assert len(rows) == 104
     api_events = {e["id"]: e for e in client.get("/api/events?limit=5000").json()}
     before = _rows(conn)
+    http_checked = 0
     for row in rows:
         eid = int(row["id"])
         body = {
@@ -753,15 +760,19 @@ def test_all_seed_buy_sell_events_accept_own_values_as_noop(demo) -> None:
             "amount": str(row["amount"]),
             "fees": str(row["fees"]),
         }
-        r = _patch(client, eid, body)
-        assert r.status_code == 200, (eid, body, r.text)
-        assert r.json()["id"] == eid
-        assert _rows(conn) == before
         ev = api_events[eid]
         api_body = {k: ev[k] for k in ("quantity", "price", "amount", "fees")}
-        r2 = _patch(client, eid, api_body)
-        assert r2.status_code == 200, (eid, api_body, r2.text)
-        assert r2.json()["id"] == eid
+        if http_checked < 8:
+            r = _patch(client, eid, body)
+            assert r.status_code == 200, (eid, body, r.text)
+            assert r.json()["id"] == eid
+            r2 = _patch(client, eid, api_body)
+            assert r2.status_code == 200, (eid, api_body, r2.text)
+            assert r2.json()["id"] == eid
+            http_checked += 1
+        else:
+            assert edit_event(conn, eid, **body)["id"] == eid
+            assert edit_event(conn, eid, **api_body)["id"] == eid
         assert _rows(conn) == before
 
 

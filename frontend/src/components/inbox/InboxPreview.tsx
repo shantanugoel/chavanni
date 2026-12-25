@@ -127,11 +127,12 @@ export const InboxPreview: React.FC<{
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-start justify-end gap-3">
+                <div className="flex min-w-0 flex-wrap items-start justify-end gap-3">
                   {missingPoints.length > 0 && (
-                    <div role="alert" className="max-w-90">
+                    // A set width: some themes' callouts are size containers, which shrink to nothing without one.
+                    <div role="alert" className="w-90 max-w-full">
                       <Callout tone="warning" title="Before you can commit:">
-                      <ul className="list-disc pl-4 space-y-0.5 text-sm">
+                      <ul className="list-disc pl-4 space-y-0.5 text-sm wrap-anywhere">
                         {missingPoints.map((point, idx) => (
                           <li
                             key={idx}

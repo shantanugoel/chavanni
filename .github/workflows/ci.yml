@@ -18,36 +18,50 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A pull request that touches only docs gets the short `docs` job. Pushes to main and releases
-  # always run everything: GitHub drops a queued main run when a newer push arrives, so a docs push
-  # could otherwise replace the only full run of the code before it.
+  # A pull request that touches only docs gets the short `docs` job. Test-only PRs skip the
+  # redundant Docker rebuild because Dockerfile ignores tests/ via .dockerignore. Pushes to main
+  # and releases always run everything: GitHub drops a queued main run when a newer push arrives,
+  # so a docs push could otherwise replace the only full run of the code before it.
   changes:
     name: What changed
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       full: ${{ steps.diff.outputs.full }}
+      docker: ${{ steps.diff.outputs.docker }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2 # the pull request's merge commit and its parents
 
-      - name: Choose the full or the docs-only checks
+      - name: Choose which checks to run
         id: diff
         run: |
           set -euo pipefail
           full=true
+          docker=true
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             # --no-renames lists both sides of a move, so moving code into docs/ still counts as code.
             files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
             printf '%s\n' "$files"
+            # README.md and THIRD_PARTY_NOTICES.md are build inputs (Dockerfile / Vite), not docs-only.
             docs='^(docs/.*|[^/]+\.md|\.github/ISSUE_TEMPLATE/.*|\.github/pull_request_template\.md)$'
-            if [ -n "$files" ] && ! grep -qvE "$docs" <<<"$files"; then
+            build_md='^(README|THIRD_PARTY_NOTICES)\.md$'
+            if [ -n "$files" ] && ! grep -qE "$build_md" <<<"$files" && ! grep -qvE "$docs" <<<"$files"; then
               full=false
+              docker=false
+            else
+              # Files ignored by .dockerignore and unrelated to fresh-install-docker do not change
+              # the Docker image or its smoke check.
+              non_docker='^(docs/.*|tests/.*|frontend/e2e/.*|frontend/src/.*\.test\.[^/]+|frontend/src/test/.*|apps/.*|desktop/.*|deploy/.*|plugins/.*|\.github/ISSUE_TEMPLATE/.*|\.github/pull_request_template\.md|\.gitattributes|CHANGELOG\.md|CONTRIBUTING\.md|AGENTS\.md|CLAUDE\.md|SECURITY\.md|LICENSE)$'
+              if [ -n "$files" ] && ! grep -qvE "$non_docker" <<<"$files"; then
+                docker=false
+              fi
             fi
           fi
           echo "full=$full" | tee -a "$GITHUB_OUTPUT"
+          echo "docker=$docker" | tee -a "$GITHUB_OUTPUT"
 
   docs:
     name: Docs only
@@ -61,7 +75,7 @@ jobs:
       - run: ./scripts/check.sh docs
 
   static:
-    name: Lint, types and components
+    name: Lint, types, components and direct install
     needs: changes
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
@@ -73,30 +87,98 @@ jobs:
           frontend: "true"
       - run: ./scripts/check.sh static
 
-  # Business dates are IST whatever the server zone, so the tests run in both.
+      # Reuses the freshly installed environment and frontend build from `check.sh static`
+      # instead of booting a separate runner just to repeat setup and `pnpm build`.
+      - name: Direct install — migrate, start, sign in and load sample data
+        run: |
+          export CHAVANNI_DATA_DIR="$RUNNER_TEMP/chavanni-data"
+          export CHAVANNI_CONFIG_DIR="$RUNNER_TEMP/chavanni-config"
+          uv run chavanni migrate --yes
+          SESSION="$(uv run chavanni auth create-session --id | tail -n 1)"
+          CHAVANNI_COOKIE_SECURE=0 uv run chavanni web --host 127.0.0.1 --port 8765 >"$RUNNER_TEMP/web.log" 2>&1 &
+          WEB_PID=$!
+          trap 'kill "$WEB_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 300); do
+            curl -sf http://localhost:8765/api/health >/dev/null && break
+            sleep 0.2
+          done
+          curl -sf http://localhost:8765/api/health >/dev/null
+          python3 scripts/check_fresh_install.py http://localhost:8765 "$SESSION"
+
+          # A lost computer: only the second folder and the passphrase are left.
+          export CHAVANNI_TEST_PASSPHRASE="made-up passphrase for this check"
+          FOLDER="$RUNNER_TEMP/second-folder"
+          mkdir "$FOLDER"
+          python3 scripts/check_encrypted_backup.py http://localhost:8765 "$SESSION" "$FOLDER"
+          uv run chavanni run backup
+          test -z "$(find "$FOLDER" -name '*.db')"
+          export CHAVANNI_DATA_DIR="$RUNNER_TEMP/new-data" CHAVANNI_CONFIG_DIR="$RUNNER_TEMP/new-config"
+          echo "$CHAVANNI_TEST_PASSPHRASE" | uv run chavanni restore "$FOLDER"/daily/*.chavanni-backup
+          uv run chavanni pans | grep "Restored from the folder"
+          kill "$WEB_PID"
+          wait "$WEB_PID" || true
+
+  # Business dates are IST whatever the server zone. Ruff DTZ rules forbid date.today() and naive
+  # datetime.now() across src/ on every run; UTC runs the full suite (sharded 1/2 + 2/2) + all
+  # speed tests on every event. Asia/Kolkata runs the full suite on main/releases and the clock,
+  # core, feeds, MCP, web API and column-mapping subset on pull requests.
   python:
-    name: Python tests (${{ matrix.tz }})
+    name: Python tests (${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        tz: [UTC, Asia/Kolkata]
+        include:
+          - label: "UTC, 1/2"
+            tz: UTC
+            shard: "1/2"
+            skip_speed: "0"
+          - label: "UTC, 2/2"
+            tz: UTC
+            shard: "2/2"
+            skip_speed: "1"
+          - label: "Asia/Kolkata"
+            tz: Asia/Kolkata
+            shard: ""
+            skip_speed: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - run: ./scripts/check.sh python
+      - name: Run Python tests
         env:
           TZ: ${{ matrix.tz }}
+          CHAVANNI_PYTEST_SHARD: ${{ matrix.shard }}
+          CHAVANNI_SKIP_SPEED_TESTS: ${{ matrix.skip_speed }}
+        run: |
+          if [ "${{ matrix.tz }}" = "Asia/Kolkata" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
+            ./scripts/check.sh python \
+              tests/platform \
+              tests/core \
+              tests/feeds \
+              tests/mcp \
+              tests/web \
+              tests/ingest/test_column_mapping.py
+          else
+            ./scripts/check.sh python
+          fi
 
   browser:
-    name: Browser tests
+    name: Browser tests (${{ matrix.shard }}, ${{ matrix.tz }})
     needs: changes
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: "1/2"
+            tz: UTC
+          - shard: "2/2"
+            tz: Asia/Kolkata
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -115,97 +197,53 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: pnpm --dir frontend exec playwright install chromium
 
-      - run: ./scripts/check.sh browser
+      - name: Run browser tests
+        env:
+          TZ: ${{ matrix.tz }}
+          PLAYWRIGHT_WORKERS: "3"
+        run: |
+          shm_dir=""
+          cleanup() {
+            if [ -n "$shm_dir" ]; then
+              rm -rf "$shm_dir"
+            fi
+          }
+          trap cleanup EXIT
+          if [ -d /dev/shm ] && [ -w /dev/shm ]; then
+            shm_free_mb="$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')"
+            case "$shm_free_mb" in
+              ''|*[!0-9]*) shm_free_mb=0 ;;
+            esac
+            if [ "$shm_free_mb" -ge 1024 ]; then
+              shm_dir="$(mktemp -d /dev/shm/chavanni-e2e.XXXXXX)"
+              export TMPDIR="$shm_dir"
+            fi
+          fi
+          ./scripts/check.sh browser --shard=${{ matrix.shard }}
 
-  fresh-install:
-    name: Fresh clone (${{ matrix.install }})
+  fresh-install-docker:
+    name: Fresh clone (docker)
     needs: changes
-    if: needs.changes.outputs.full == 'true'
+    if: needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        install: [direct, docker]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up uv and Python 3.12
-        if: matrix.install == 'direct'
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          version: "0.13.15"
-          python-version: "3.12"
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-
-      - name: Set up pnpm
-        if: matrix.install == 'direct'
-        uses: pnpm/action-setup@v6
-        with:
-          version: 12.29.0
-
-      - name: Set up Node
-        if: matrix.install == 'direct'
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-
-      - name: Direct install — dependencies and build
-        if: matrix.install == 'direct'
-        run: |
-          uv sync --locked --python 3.12
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir frontend build
-
-      - name: Direct install — migrate, start, sign in and load sample data
-        if: matrix.install == 'direct'
-        run: |
-          export CHAVANNI_DATA_DIR="$RUNNER_TEMP/chavanni-data"
-          export CHAVANNI_CONFIG_DIR="$RUNNER_TEMP/chavanni-config"
-          uv run chavanni migrate --yes
-          SESSION="$(uv run chavanni auth create-session --id | tail -n 1)"
-          CHAVANNI_COOKIE_SECURE=0 uv run chavanni web --host 127.0.0.1 --port 8765 >"$RUNNER_TEMP/web.log" 2>&1 &
-          WEB_PID=$!
-          trap 'kill "$WEB_PID" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 60); do
-            curl -sf http://localhost:8765/api/health >/dev/null && break
-            sleep 1
-          done
-          curl -sf http://localhost:8765/api/health >/dev/null
-          python3 scripts/check_fresh_install.py http://localhost:8765 "$SESSION"
-
-          # A lost computer: only the second folder and the passphrase are left.
-          export CHAVANNI_TEST_PASSPHRASE="made-up passphrase for this check"
-          FOLDER="$RUNNER_TEMP/second-folder"
-          mkdir "$FOLDER"
-          python3 scripts/check_encrypted_backup.py http://localhost:8765 "$SESSION" "$FOLDER"
-          uv run chavanni run backup
-          test -z "$(find "$FOLDER" -name '*.db')"
-          export CHAVANNI_DATA_DIR="$RUNNER_TEMP/new-data" CHAVANNI_CONFIG_DIR="$RUNNER_TEMP/new-config"
-          echo "$CHAVANNI_TEST_PASSPHRASE" | uv run chavanni restore "$FOLDER"/daily/*.chavanni-backup
-          uv run chavanni pans | grep "Restored from the folder"
-          kill "$WEB_PID"
-          wait "$WEB_PID" || true
-
       - name: Set up Docker Buildx
-        if: matrix.install == 'docker'
         uses: docker/setup-buildx-action@v3
 
+      # PRs read the warm cache from main without spending ~70s uploading intermediate build layers.
       - name: Docker install — build image with cached layers
-        if: matrix.install == 'docker'
         uses: docker/build-push-action@v6
         with:
           context: .
           load: true
           tags: chavanni:local
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
       - name: Docker install — start, sign in and load sample data
-        if: matrix.install == 'docker'
         env:
           CHAVANNI_HOST_DATA_DIR: ${{ runner.temp }}/chavanni-data
           CHAVANNI_HOST_CONFIG_DIR: ${{ runner.temp }}/chavanni-config
@@ -235,11 +273,11 @@ jobs:
           }
           trap cleanup EXIT
           docker compose up -d --no-build web
-          for _ in $(seq 1 90); do
+          for _ in $(seq 1 450); do
             if curl -sf http://localhost:8765/api/health >/dev/null; then
               break
             fi
-            sleep 1
+            sleep 0.2
           done
           curl -sf http://localhost:8765/api/health >/dev/null
           SESSION="$(docker compose exec -T web chavanni auth create-session --id | tail -n 1)"
@@ -262,7 +300,7 @@ jobs:
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, docs, static, python, browser, fresh-install]
+    needs: [changes, docs, static, python, browser, fresh-install-docker]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -273,8 +311,20 @@ jobs:
           jq 'map_values(.result)' <<<"$NEEDS"
           jq -e '
             .changes.outputs.full as $full
+            | .changes.outputs.docker as $docker
             | .changes.result == "success"
               and ($full == "true" or $full == "false")
-              and ((if $full == "true" then del(.changes, .docs) else {docs} end)
-                   | all(.[]; .result == "success"))
+              and ($docker == "true" or $docker == "false")
+              and (
+                if $full == "false" then
+                  $docker == "false"
+                  and .docs.result == "success"
+                  and ."fresh-install-docker".result == "skipped"
+                else
+                  .static.result == "success"
+                  and .python.result == "success"
+                  and .browser.result == "success"
+                  and (if $docker == "true" then ."fresh-install-docker".result == "success" else ."fresh-install-docker".result == "skipped" end)
+                end
+              )
           ' <<<"$NEEDS" >/dev/null

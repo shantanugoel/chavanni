@@ -56,6 +56,7 @@ from chavanni.core.ingest.pipeline.undo import reverse_import_in_transaction
 from chavanni.core.ledger.cache import instruments_fingerprint, ledger_fingerprint
 from chavanni.core.ledger.mutations import ShortfallRequiredError, _expanded_change_deletion
 from chavanni.core.log_redaction import redact_text_keep_example
+from chavanni.core.pans import pans_for_ids
 from chavanni.core.statement_files import (
     drop_inbox_file,
     empty_write_ahead_log,
@@ -265,19 +266,8 @@ def enqueue_statement(
 
         # Silently record out-of-scope PAN for the owner without rejecting or disclosing to token!
         out_of_scope_pan = False
-        if allowed_pan_ids is not None:
-            marks = ",".join("?" for _ in allowed_pan_ids)
-            allowed_pans = (
-                {
-                    str(r["pan"]).upper()
-                    for r in conn.execute(
-                        f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-                        tuple(allowed_pan_ids),
-                    ).fetchall()
-                }
-                if allowed_pan_ids
-                else set()
-            )
+        allowed_pans = pans_for_ids(conn, allowed_pan_ids)
+        if allowed_pans is not None:
             for acc in parsed.accounts:
                 if acc.detected_pan and acc.detected_pan.upper() not in allowed_pans:
                     out_of_scope_pan = True
@@ -400,14 +390,7 @@ def _check_accounts_pan_scope(
         return False
     if not allowed_pan_ids:
         return bool(accounts)
-    marks = ",".join("?" for _ in allowed_pan_ids)
-    allowed_pans = {
-        str(r["pan"]).upper()
-        for r in conn.execute(
-            f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-            tuple(allowed_pan_ids),
-        ).fetchall()
-    }
+    allowed_pans = pans_for_ids(conn, allowed_pan_ids) or set()
     for acc in accounts:
         if acc.detected_pan and acc.detected_pan.upper() not in allowed_pans:
             return True
@@ -506,19 +489,7 @@ def evaluate_cas_auto_apply(
         reasons.append("no_accounts")
 
     known_pans = {str(r["pan"]).upper() for r in conn.execute("SELECT pan FROM pans").fetchall()}
-    allowed_pans: set[str] | None = None
-    if allowed_pan_ids is not None:
-        if allowed_pan_ids:
-            marks = ",".join("?" for _ in allowed_pan_ids)
-            allowed_pans = {
-                str(r["pan"]).upper()
-                for r in conn.execute(
-                    f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-                    tuple(allowed_pan_ids),
-                ).fetchall()
-            }
-        else:
-            allowed_pans = set()
+    allowed_pans = pans_for_ids(conn, allowed_pan_ids)
 
     for acc in preview.accounts:
         acc_id = preview.existing_account_ids.get(acc.account_key)
@@ -1565,19 +1536,7 @@ def enqueue_transaction_change_set(
         if existing is not None:
             return existing
 
-        allowed_pans: set[str] | None = None
-        if allowed_pan_ids is not None:
-            if allowed_pan_ids:
-                marks = ",".join("?" for _ in allowed_pan_ids)
-                allowed_pans = {
-                    str(r["pan"]).upper()
-                    for r in conn.execute(
-                        f"SELECT pan FROM pans WHERE pan_id IN ({marks})",
-                        tuple(allowed_pan_ids),
-                    ).fetchall()
-                }
-            else:
-                allowed_pans = set()
+        allowed_pans = pans_for_ids(conn, allowed_pan_ids)
 
         # Zero-oracle PAN authorization: verify EVERY requested event_id BEFORE NPS expansion.
         active_rows_by_id: dict[int, sqlite3.Row] = {}
@@ -1974,33 +1933,20 @@ def _build_statement_preview(
     *,
     preparsed: tuple[ParsedStatement, bytes, str, bool, str | None] | None = None,
 ) -> tuple[ImportPreview, bytes]:
+    unlocked_by_saved = False
+    secret_name: str | None = None
     if preparsed is not None:
         parsed, raw_bytes, filename, unlocked_by_saved, secret_name = preparsed
-        pan_conf = owner_choices.get("pan_confirmations") or None
-        acc_over = owner_choices.get("account_overrides") or None
-        preview = preview_statement(
-            conn,
-            parsed,
-            hashlib.sha256(raw_bytes).hexdigest(),
-            filename,
-            pan_confirmations=pan_conf,
-            account_overrides=acc_over,
-        )
-        if unlocked_by_saved and secret_name:
-            preview.unlocked_by_saved_secret = True
-            note = f"Unlocked using saved secret '{secret_name}'."
-            preview.warnings.append(note)
-            preview.info_notes.append(note)
-        return preview, raw_bytes
+    else:
+        transcribed = bool(payload.get("transcribed_by_agent", True))
+        statement = dict(payload["statement"])
+        if transcribed:
+            # Embed provenance into the stored statement bytes so Re-read preserves it natively.
+            statement["transcribed_by_agent"] = True
+        raw_bytes = _canonical_json(statement).encode("utf-8")
+        filename = str(payload.get("filename") or "agent-statement.statement-v1.json")
+        parsed = parse_standard_statement_dict(statement, transcribed_by_agent=transcribed)
 
-    transcribed = bool(payload.get("transcribed_by_agent", True))
-    statement = dict(payload["statement"])
-    if transcribed:
-        # Embed provenance into the stored statement bytes so Re-read preserves it natively.
-        statement["transcribed_by_agent"] = True
-    raw_bytes = _canonical_json(statement).encode("utf-8")
-    filename = str(payload.get("filename") or "agent-statement.statement-v1.json")
-    parsed = parse_standard_statement_dict(statement, transcribed_by_agent=transcribed)
     pan_conf = owner_choices.get("pan_confirmations") or None
     acc_over = owner_choices.get("account_overrides") or None
     preview = preview_statement(
@@ -2011,6 +1957,11 @@ def _build_statement_preview(
         pan_confirmations=pan_conf,
         account_overrides=acc_over,
     )
+    if unlocked_by_saved and secret_name:
+        preview.unlocked_by_saved_secret = True
+        note = f"Unlocked using saved secret '{secret_name}'."
+        preview.warnings.append(note)
+        preview.info_notes.append(note)
     return preview, raw_bytes
 
 

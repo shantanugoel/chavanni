@@ -312,32 +312,25 @@ def _inspect(staged: Path, source: Path) -> int:
     return version
 
 
-def _finish_running_jobs(staged: Path) -> None:
+def _finish_running_jobs(conn: sqlite3.Connection, now: str) -> None:
     """Mark jobs that were still running when a backup was taken as interrupted by the restore.
 
     A backup taken while the backup job (or any other job) was running contains its `running`
     row with no finish time. Restoring that copy must not leave the job looking alive.
     """
-    conn = sqlite3.connect(str(staged), isolation_level=None)
-    try:
-        now = datetime.now(UTC).isoformat()
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            """
-            UPDATE job_runs
-            SET status = 'failed',
-                finished_at = ?,
-                error = CASE
-                    WHEN error IS NULL OR trim(error) = '' THEN 'Interrupted by restore'
-                    ELSE error
-                END
-            WHERE status = 'running'
-            """,
-            (now,),
-        )
-        conn.execute("COMMIT")
-    finally:
-        conn.close()
+    conn.execute(
+        """
+        UPDATE job_runs
+        SET status = 'failed',
+            finished_at = ?,
+            error = CASE
+                WHEN error IS NULL OR trim(error) = '' THEN 'Interrupted by restore'
+                ELSE error
+            END
+        WHERE status = 'running'
+        """,
+        (now,),
+    )
 
 
 def _pause_mcp_tokens(conn: sqlite3.Connection, now: str) -> None:
@@ -433,7 +426,6 @@ def finalize_staged_database(
     alert webhooks and user-installed WASM plugins, clears cached plugin cards, and when `post_stage_hook` is provided, runs it inside a
     single IMMEDIATE transaction on the staged database.
     """
-    _finish_running_jobs(staged)
     conn = sqlite3.connect(str(staged), isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
@@ -441,6 +433,7 @@ def finalize_staged_database(
         conn.execute("BEGIN IMMEDIATE")
         try:
             now = datetime.now(UTC).isoformat()
+            _finish_running_jobs(conn, now)
             _pause_mcp_tokens(conn, now)
             _pause_alert_webhook(conn, now)
             _pause_user_plugins_and_clear_cards(conn, now)

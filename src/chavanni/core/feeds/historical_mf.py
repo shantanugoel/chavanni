@@ -93,6 +93,29 @@ def _extract_amfi_code(info: object) -> str | None:
     return None
 
 
+def parse_mfapi_nav_rows(payload: dict) -> list[tuple[str, Decimal]]:
+    """Parse mfapi.in JSON payload into valid positive ``(iso_date, nav_decimal)`` pairs."""
+    raw_data = payload.get("data")
+    if not isinstance(raw_data, list) or not raw_data:
+        return []
+    out: list[tuple[str, Decimal]] = []
+    for entry in raw_data:
+        if not isinstance(entry, dict):
+            continue
+        d_raw = str(entry.get("date") or "").strip()
+        nav_raw = str(entry.get("nav") or "").strip()
+        if not d_raw or not nav_raw:
+            continue
+        try:
+            d_iso = datetime.strptime(d_raw, "%d-%m-%Y").date().isoformat()
+            nav_val = Decimal(nav_raw)
+        except (ValueError, InvalidOperation):
+            continue
+        if nav_val.is_finite() and nav_val > Decimal("0"):
+            out.append((d_iso, nav_val))
+    return out
+
+
 def _sync_from_mfapi(
     conn: sqlite3.Connection,
     client: httpx.Client,
@@ -113,26 +136,13 @@ def _sync_from_mfapi(
                 if resp.status_code == 429 or 500 <= resp.status_code < 600:
                     errored_ids.append(inst_id)
                 continue
-            raw_data = resp.json().get("data")
-            if not isinstance(raw_data, list) or not raw_data:
+            parsed_navs = parse_mfapi_nav_rows(resp.json())
+            if not parsed_navs:
                 remaining[code] = inst_id
                 continue
             batch: list[tuple[int, str, str]] = []
-            for entry in raw_data:
-                if not isinstance(entry, dict):
-                    continue
-                d_raw = str(entry.get("date") or "").strip()
-                nav_raw = str(entry.get("nav") or "").strip()
-                if not d_raw or not nav_raw:
-                    continue
-                try:
-                    d_iso = datetime.strptime(d_raw, "%d-%m-%Y").date().isoformat()
-                    nav_val = Decimal(nav_raw)
-                except (ValueError, InvalidOperation):
-                    continue
+            for d_iso, nav_val in parsed_navs:
                 if scheme_cutoff and d_iso < scheme_cutoff:
-                    continue
-                if not nav_val.is_finite() or nav_val <= Decimal("0"):
                     continue
                 if (inst_id, d_iso) in existing_amfi_dates:
                     continue

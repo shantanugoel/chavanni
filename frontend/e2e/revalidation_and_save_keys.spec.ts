@@ -41,7 +41,7 @@ test("opening every page normally shows no alert", async ({ page }) => {
     ["/inbox", async () => { await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible(); }],
     ["/reconcile", async () => { await expect(page.locator("main h1").first()).toBeVisible(); }],
     ["/overlap", async () => { await expect(page.getByRole("heading", { name: "Look-through", exact: true })).toBeVisible(); }],
-    ["/settings", async () => { await expect(page.getByRole("heading", { name: "Add or rename family PAN" })).toBeVisible(); }],
+    ["/settings", async () => { await expect(page.getByRole("heading", { name: "Theme" })).toBeVisible(); }],
   ];
   for (const [path, ready] of pages) {
     await page.goto(`${server.url}${path}`);

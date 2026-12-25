@@ -421,20 +421,6 @@ def sync_nse_bhavcopy(
     }
 
 
-_NAME_STOPWORDS = frozenset(
-    {"ltd", "limited", "the", "co", "company", "india", "inc", "plc", "corp", "corporation"}
-)
-
-
-def _name_tokens(value: str | None) -> set[str]:
-    text = (value or "").replace("-", " ").replace("_", " ")
-    return {
-        token
-        for token in "".join(ch.lower() if ch.isalnum() else " " for ch in text).split()
-        if token not in _NAME_STOPWORDS
-    }
-
-
 def _normalize_ticker(value: str | None) -> str:
     text = (value or "").strip().upper()
     for suffix in ("-EQ", "-BE", ".NS", ".BO"):
@@ -540,21 +526,18 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
             return False
         return any(full == held_name for held_name, _hr in held_names)
 
-    def record_candidate(r: BhavcopyRow, inst_id: int | None) -> None:
-        if inst_id is not None and inst_id in in_use_ids:
+    def record_candidate(r: BhavcopyRow, inst_id: int) -> None:
+        if inst_id in in_use_ids:
             return
-        if inst_id is not None:
-            try:
-                if set(instrument_group_ids(conn, int(inst_id))) & held_group_ids:
-                    return
-            except Exception:
-                pass
+        try:
+            if set(instrument_group_ids(conn, inst_id)) & held_group_ids:
+                return
+        except Exception:
+            pass
         code = r.isin.strip().upper()
         if not code or code in held_isins:
             return
         if not feed_name_fits(r.symbol):
-            return
-        if inst_id is None:
             return
         conn.execute(
             """

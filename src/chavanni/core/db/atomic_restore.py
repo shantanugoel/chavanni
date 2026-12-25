@@ -584,7 +584,6 @@ def _is_committed(config: Config) -> bool:
 
 
 def _journal_document(
-    config: Config,
     rid: str,
     stage_dir: str,
     *,
@@ -709,7 +708,6 @@ def install_state_atomically(
         bundle_tmp_name = f".tmp-chavanni-pre-restore-{stamp}-{rid}" if bundle_planned else None
         bundle_final_name = f"chavanni-pre-restore-{stamp}-{rid}" if bundle_planned else None
         journal = _journal_document(
-            config,
             rid,
             stage_dir_name,
             state="preparing",
@@ -901,7 +899,7 @@ def install_state_atomically(
         )
 
 
-def read_bundle_state(bundle_dir: Path, label: str) -> StateToInstall:
+def read_bundle_state(bundle_dir: Path) -> StateToInstall:
     """Read a pre-restore bundle folder (database, key, config and statements) into memory."""
     if not bundle_dir.is_dir():
         raise RestoreError(f"Restore bundle {bundle_dir} is not a folder. Nothing was changed.")
@@ -962,7 +960,7 @@ def restore_bundle_atomically(
     post_stage_hook: Callable[[sqlite3.Connection], None] | None = None,
     _step_hook: Callable[[str], None] | None = None,
 ) -> AtomicRestoreResult:
-    state = read_bundle_state(source, str(source))
+    state = read_bundle_state(source)
     return install_state_atomically(
         config,
         state,

@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import math
 import sqlite3
-from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from datetime import timedelta
+from decimal import Decimal
 
 import httpx
 
 from chavanni.core.benchmark import PRICE_INDEX_SOURCE, TRI_SOURCE
-from chavanni.core.clock import IST, today_ist
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
-from chavanni.core.feeds.historical_equity import HEADERS
+from chavanni.core.feeds.historical_equity import HEADERS, iter_yahoo_chart_closes
+from chavanni.core.feeds.historical_mf import parse_mfapi_nav_rows
 
 MFAPI_NIFTY50_URL = "https://api.mfapi.in/mf/120716"  # UTI Nifty 50 Index Fund - Direct Growth (TRI proxy)
 NIFTY_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?range=10y&interval=1d"
@@ -24,43 +24,19 @@ TRI_KEEP_DAYS = 7
 
 def _parse_benchmark_payload(payload: dict) -> tuple[list[tuple[str, str]], str]:
     """Parse either mfapi.in MF NAV JSON or Yahoo chart JSON into [(iso_date, price_str), ...]."""
-    raw_data = payload.get("data")
-    if isinstance(raw_data, list) and raw_data:
-        rows: list[tuple[str, str]] = []
-        for entry in raw_data:
-            if not isinstance(entry, dict):
-                continue
-            d_raw = str(entry.get("date") or "").strip()
-            nav_raw = str(entry.get("nav") or "").strip()
-            if not d_raw or not nav_raw:
-                continue
-            try:
-                parsed_d = datetime.strptime(d_raw, "%d-%m-%Y").date().isoformat()
-                px = Decimal(nav_raw)
-            except (ValueError, InvalidOperation):
-                continue
-            if px.is_finite() and px > Decimal("0"):
-                rows.append((parsed_d, str(px.quantize(Decimal("0.0001")))))
-        if rows:
-            return rows, TRI_SOURCE
+    mfapi_rows = [
+        (d_iso, str(px.quantize(Decimal("0.0001"))))
+        for d_iso, px in parse_mfapi_nav_rows(payload)
+    ]
+    if mfapi_rows:
+        return mfapi_rows, TRI_SOURCE
 
     result = (payload.get("chart") or {}).get("result") or []
     if result:
-        timestamps = result[0].get("timestamp") or []
-        closes = ((result[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
-        y_rows: list[tuple[str, str]] = []
-        for ts, close in zip(timestamps, closes, strict=False):
-            if ts is None or close is None:
-                continue
-            try:
-                close_f = float(close)
-            except (TypeError, ValueError):
-                continue
-            if not math.isfinite(close_f) or close_f <= 0:
-                continue
-            d = datetime.fromtimestamp(int(ts), tz=IST).date().isoformat()
-            px = Decimal(str(round(close_f, 2)))
-            y_rows.append((d, str(px)))
+        y_rows = [
+            (d.isoformat(), str(Decimal(str(round(close_f, 2)))))
+            for d, close_f in iter_yahoo_chart_closes(result[0])
+        ]
         if y_rows:
             return y_rows, PRICE_INDEX_SOURCE
 

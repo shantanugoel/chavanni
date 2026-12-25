@@ -256,9 +256,6 @@ class _BaseAnalysis:
 def overlap(
     a: list[MfHoldingRow],
     b: list[MfHoldingRow],
-    *,
-    a_is_equity: bool = True,
-    b_is_equity: bool = True,
 ) -> tuple[Decimal, int]:
     """SEBI Feb-2026 mutual fund overlap formula: Σ min(wA_i, wB_i), company shares only."""
     with localcontext() as ctx:
@@ -268,13 +265,13 @@ def overlap(
         wa: dict[str, Decimal] = defaultdict(Decimal)
         for r in a:
             isin = _valid_isin(r.holding_isin)
-            if not isin or _classify_disclosure_row(r, fund_is_equity=a_is_equity) != "share":
+            if not isin or _classify_disclosure_row(r) != "share":
                 continue
             wa[isin] += r.weight
         wb: dict[str, Decimal] = defaultdict(Decimal)
         for r in b:
             isin = _valid_isin(r.holding_isin)
-            if not isin or _classify_disclosure_row(r, fund_is_equity=b_is_equity) != "share":
+            if not isin or _classify_disclosure_row(r) != "share":
                 continue
             wb[isin] += r.weight
         common = set(wa.keys()) & set(wb.keys())
@@ -518,17 +515,13 @@ def equity_market_cap_eligibility(
     return eligible, unpriced
 
 
-def _classify_disclosure_row(row: MfHoldingRow, *, fund_is_equity: bool = True) -> str:
+def _classify_disclosure_row(row: MfHoldingRow) -> str:
     """Return 'share', 'trust', 'not_share' or 'unidentified' for one listed disclosure row."""
     if row.is_hedged:
         return "not_share"
     return classify_listed_row(
         row.holding_isin, row.holding_name, row.asset_type, row.weight, industry=row.sector
     )
-
-
-def _disclosure_row_kind(row: MfHoldingRow, *, fund_is_equity: bool = True) -> str:
-    return _classify_disclosure_row(row, fund_is_equity=fund_is_equity)
 
 
 def _month_end(month: str) -> date | None:
@@ -933,9 +926,7 @@ def _analyze_base(
         for idx, row in enumerate(ordered_rows):
             if row.weight == ZERO:
                 continue
-            row_kind = _classify_disclosure_row(
-                row, fund_is_equity=(asset_class == "equity")
-            )
+            row_kind = _classify_disclosure_row(row)
             if row_kind == "share":
                 valid_isin = _lookthrough_isin(ledger, row.holding_isin)
                 raw_isin = (row.holding_isin or "").strip().upper() or None
@@ -1489,8 +1480,6 @@ def _compute_look_through(
             pct, cnt = overlap(
                 mf_latest_rows[a.instrument_id],
                 mf_latest_rows[b.instrument_id],
-                a_is_equity=(a.asset_class == "equity"),
-                b_is_equity=(b.asset_class == "equity"),
             )
             overlap_matrix.append(
                 OverlapCell(

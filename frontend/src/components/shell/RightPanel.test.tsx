@@ -53,7 +53,9 @@ describe("RightPanel with typed text", () => {
     open(form);
     const leave = vi.fn();
     await userEvent.clear(screen.getByLabelText("Units"));
-    act(() => leavePanel(leave));
+    await act(async () => {
+      leavePanel(leave);
+    });
     expect(leave).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(leave).toHaveBeenCalledOnce();

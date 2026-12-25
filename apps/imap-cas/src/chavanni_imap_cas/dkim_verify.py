@@ -72,6 +72,22 @@ def extract_single_from_mailbox(raw_bytes: bytes) -> tuple[str | None, str | Non
     return addr, domain.rstrip("."), None
 
 
+def _parse_allowlist_rule(raw_rule: str) -> tuple[str, str] | None:
+    """Parse one allowlist rule into ``('subdomain' | 'domain' | 'mailbox', value)``."""
+    rule = raw_rule.strip().lower().rstrip(".")
+    if not rule:
+        return None
+    if rule.startswith("@*.") or rule.startswith("*."):
+        base = rule.lstrip("@")[2:]
+        return ("subdomain", base) if base else None
+    if rule.startswith("@"):
+        base = rule[1:]
+        return ("domain", base) if base else None
+    if "@" in rule:
+        return ("mailbox", rule)
+    return ("domain", rule)
+
+
 def sender_matches_allowlist(
     from_address: str,
     from_domain: str,
@@ -89,23 +105,16 @@ def sender_matches_allowlist(
     addr = from_address.strip().lower()
     dom = from_domain.strip().lower().rstrip(".")
     for raw_rule in allowed_senders:
-        rule = raw_rule.strip().lower().rstrip(".")
-        if not rule:
+        parsed = _parse_allowlist_rule(raw_rule)
+        if parsed is None:
             continue
-        if rule.startswith("@*.") or rule.startswith("*."):
-            base = rule.lstrip("@")[2:]
-            if base and (dom == base or dom.endswith("." + base)):
-                return True, True
-        elif rule.startswith("@"):
-            base = rule[1:]
-            if base and dom == base:
-                return True, False
-        elif "@" in rule:
-            if addr == rule:
-                return True, False
-        else:
-            if dom == rule:
-                return True, False
+        kind, value = parsed
+        if kind == "subdomain" and _domain_within_base(dom, value):
+            return True, True
+        if kind == "domain" and dom == value:
+            return True, False
+        if kind == "mailbox" and addr == value:
+            return True, False
     return False, False
 
 
@@ -133,26 +142,22 @@ def _allowlist_authorizes_signing_domain(
     if not fdom or not sdom:
         return False
     for raw_rule in allowed_senders:
-        rule = raw_rule.strip().lower().rstrip(".")
-        if not rule:
+        parsed = _parse_allowlist_rule(raw_rule)
+        if parsed is None:
             continue
-        if rule.startswith("@*.") or rule.startswith("*."):
-            base = rule.lstrip("@")[2:]
+        kind, value = parsed
+        if kind == "subdomain":
             if (
-                _domain_within_base(fdom, base)
-                and _domain_within_base(sdom, base)
+                _domain_within_base(fdom, value)
+                and _domain_within_base(sdom, value)
                 and (fdom == sdom or fdom.endswith("." + sdom))
             ):
                 return True
-        elif rule.startswith("@"):
-            base = rule[1:]
-            if base and fdom == base and sdom == fdom:
+        elif kind == "domain":
+            if fdom == value and sdom == fdom:
                 return True
-        elif "@" in rule:
-            if addr == rule and sdom == fdom:
-                return True
-        else:
-            if fdom == rule and sdom == fdom:
+        elif kind == "mailbox":
+            if addr == value and sdom == fdom:
                 return True
     return False
 

@@ -67,12 +67,6 @@ def _table(headers: list[str], rows: list[list[object]]) -> list[str]:
     return lines
 
 
-def _facts_text(value: object) -> str:
-    if not isinstance(value, dict) or not value:
-        return "—"
-    return "; ".join(f"`{k}`={json.dumps(v, ensure_ascii=False)}" for k, v in sorted(value.items()))
-
-
 def _row_headers(rows: list[dict]) -> list[str]:
     base = [
         "sale",
@@ -137,7 +131,7 @@ def _present(items: list[dict], keys: tuple[str, ...]) -> list[str]:
 def _facts_cell(value: object) -> str:
     if not isinstance(value, dict) or not value:
         return ""
-    return _facts_text(value)
+    return "; ".join(f"`{k}`={json.dumps(v, ensure_ascii=False)}" for k, v in sorted(value.items()))
 
 
 def render_case(case: dict, headings: dict[str, str]) -> list[str]:
@@ -155,7 +149,7 @@ def render_case(case: dict, headings: dict[str, str]) -> list[str]:
         lines.append("**People:** " + ", ".join(f"{p.get('name', '')} (`{p['pan']}`)" for p in people))
         lines.append("")
 
-    def add_table(title: str, keys: tuple[str, ...], rows: list[dict], formatters: dict | None = None) -> None:
+    def add_table(title: str, keys: tuple[str, ...], rows: list[dict]) -> None:
         if not rows:
             return
         cols = _present(rows, keys)
@@ -164,12 +158,7 @@ def render_case(case: dict, headings: dict[str, str]) -> list[str]:
             out = []
             for col in cols:
                 value = row.get(col)
-                if col == "facts":
-                    out.append(_facts_cell(value))
-                elif formatters and col in formatters:
-                    out.append(formatters[col](value))
-                else:
-                    out.append(value)
+                out.append(_facts_cell(value) if col == "facts" else value)
             formatted.append(out)
         lines.append(f"**{title}:**")
         lines.append("")

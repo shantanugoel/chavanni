@@ -1,5 +1,5 @@
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { cx } from "./cx";
 import { themed } from "./themed";
 
@@ -22,12 +22,31 @@ export interface TabsProps<V extends string> {
   children?: ReactNode;
 }
 
+/** Scrolls a horizontally overflowing tablist just enough to show its active tab. */
+export function scrollActiveTabIntoView(list: HTMLElement | null): void {
+  if (!list || list.scrollWidth <= list.clientWidth) return;
+  const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+  if (!active) return;
+  const listRect = list.getBoundingClientRect();
+  const activeRect = active.getBoundingClientRect();
+  if (activeRect.left < listRect.left) {
+    list.scrollLeft += activeRect.left - listRect.left;
+  } else if (activeRect.right > listRect.right) {
+    list.scrollLeft += activeRect.right - listRect.right;
+  }
+}
+
 /*
  * Views of one page (Positions, Open lots, Ledger events). The chosen view is marked with ink
  * and a rule underneath, not a filled block, so the page's one primary button stays
  * the loudest thing on screen. Arrow keys move between views.
  */
 function OwnTabs<V extends string>({ value, onValueChange, items, label, className, children }: TabsProps<V>) {
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    scrollActiveTabIntoView(listRef.current);
+  }, [value]);
+
   return (
     <BaseTabs.Root
       value={value}
@@ -36,6 +55,7 @@ function OwnTabs<V extends string>({ value, onValueChange, items, label, classNa
       className={cx("min-w-0 max-w-full", className)}
     >
       <BaseTabs.List
+        ref={listRef}
         aria-label={label}
         className="cv-more-sideways relative flex max-w-full items-end gap-1 overflow-x-auto border-b border-rule [scrollbar-width:none]"
       >

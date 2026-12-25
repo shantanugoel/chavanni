@@ -9,7 +9,6 @@ type RecentEventDto = components["schemas"]["RecentEventDto"];
 
 interface CostEntryFormProps {
   event: RecentEventDto;
-  privacy: boolean;
   busy: boolean;
   onSubmit: (payload: EventEditPayload) => Promise<void>;
   onCancel: () => void;

@@ -89,7 +89,7 @@ async function expectNoRupeeAmounts(page: Page) {
 }
 
 test("signs in with a CLI session and shows Overview", async ({ page, appServer }) => {
-  await signInWithCreateSession(appServer, page.context());
+  await signInWithCreateSession(appServer, page.context(), { fresh: true });
   await page.goto(appServer.url);
   await expect(page.getByText("Invested Capital")).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
@@ -312,10 +312,12 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   await page.keyboard.type("Made Up Broker");
   const kind = page.getByLabel("What kind of holdings are in this file?");
   await kind.focus();
+  await expect(kind).toBeFocused();
   await page.keyboard.type("Shares");
   await expect(kind).toHaveText("Shares or ETFs");
   const dateOrder = page.getByLabel("How are dates written in this file?");
   await dateOrder.focus();
+  await expect(dateOrder).toBeFocused();
   await page.keyboard.type("Day");
   await expect(dateOrder).toHaveText(/^Day/);
 

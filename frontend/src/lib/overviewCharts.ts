@@ -135,6 +135,7 @@ export function buildSectorBarOption(
     return {
       tooltip: {
         trigger: "axis" as const,
+        confine: true,
         backgroundColor: tokens.surfaceRaised,
         borderColor: tokens.rule,
         textStyle: { color: tokens.ink, fontSize: 12 },
@@ -154,9 +155,14 @@ export function buildSectorBarOption(
       },
       yAxis: {
         type: "category" as const,
-        data: rows.map((s) => truncLabel(s.label, 20)),
+        // Full names here, so the tooltip can find the sector's amount. Only the axis text is cut.
+        data: rows.map((s) => s.label),
         axisLine: { lineStyle: { color: tokens.rule } },
-        axisLabel: { color: tokens.ink, fontSize: 11 },
+        axisLabel: {
+          color: tokens.ink,
+          fontSize: 11,
+          formatter: (name: string) => truncLabel(name, 20),
+        },
       },
       series: [
         {

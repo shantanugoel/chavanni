@@ -382,7 +382,6 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 <CostEntryForm
                   key={ev.id}
                   event={ev}
-                  privacy={privacy}
                   busy={mutBusy}
                   onCancel={() => {
                     setMutErr(null);

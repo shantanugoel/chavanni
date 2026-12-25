@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 import sqlite3
 from collections import defaultdict
@@ -16,6 +15,7 @@ from fastapi import (
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.config import Config
+from chavanni.core.labels import join_notes as _join_notes
 from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
     fy_bounds,
@@ -52,7 +52,9 @@ from chavanni.core.ledger.quality import (
     statement_balance_note,
     statement_display_amount,
 )
+from chavanni.core.nps import nps_details_payload
 from chavanni.core.pans import pan_for_id, pan_ids
+from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.rounding import to_paisa
 from chavanni.core.settings import (
     effective_staleness_days,
@@ -82,8 +84,6 @@ from chavanni.web.schemas import (
     TwrPointDto,
     UnmatchedSaleDto,
 )
-
-log = logging.getLogger(__name__)
 
 PAN_SHAPED_RE = re.compile(r"[A-Za-z]{5}[0-9]{4}[A-Za-z]")
 
@@ -340,11 +340,6 @@ def _pan_file_part(conn: sqlite3.Connection, pan: str | None) -> str:
     return label
 
 
-def _join_notes(*notes: str | None) -> str | None:
-    kept = [n for n in notes if n]
-    return " ".join(kept) if kept else None
-
-
 def _s(v: Decimal | None, places: int = 2) -> str | None:
     if v is None:
         return None
@@ -354,13 +349,6 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
         return f"{v:.1f}"
     # Money on every screen uses the same paisa rounding as tax and holdings.
     return f"{to_paisa(v):.2f}"
-
-
-def _pan_id_for(ledger: Ledger, pan: str | None) -> str | None:
-    if not pan:
-        return None
-    info = ledger.pans.get(pan)
-    return info.pan_id if info and info.pan_id else None
 
 
 def _owner_pan_id(ledger: Ledger, owner_pans) -> str | None:
@@ -633,21 +621,8 @@ def _sgb_details_for_instrument(inst) -> SgbDetailsDto | None:
 
 def nps_details_dto(inst) -> NpsDetailsDto | None:
     """NPS scheme details and tax note, or None for another kind."""
-    if inst is None or inst.kind != "nps":
-        return None
-    from chavanni.core.nps import NPS_TAX_NOTE, nps_details_for_instrument
-
-    details = nps_details_for_instrument(inst)
-    if details is None:
-        return None
-    return NpsDetailsDto(
-        scheme_code=details.scheme_code,
-        pension_fund_manager=details.pension_fund_manager,
-        asset_class=details.asset_class,
-        tier=details.tier,
-        locked=details.locked,
-        tax_note=NPS_TAX_NOTE,
-    )
+    payload = nps_details_payload(inst)
+    return NpsDetailsDto(**payload) if payload is not None else None
 
 
 def _holding_dto(
@@ -830,6 +805,22 @@ def freshness_chip_dtos(chips: list[FreshnessChipData]) -> list[FreshnessChipDto
     ]
 
 
+def _overview_holding_dto(h) -> OverviewHoldingDto:
+    return OverviewHoldingDto(
+        instrument_id=h.instrument_id,
+        name=h.name,
+        kind=h.kind,
+        market_value=h.market_value,
+        cost_basis=h.cost_basis,
+        weight_pct=h.weight_pct,
+        unrealized_gain=h.unrealized_gain,
+        unrealized_gain_pct=h.unrealized_gain_pct,
+        day_change=h.day_change,
+        day_change_pct=h.day_change_pct,
+        pending_bonus_note=h.pending_bonus_note,
+    )
+
+
 def overview_response(data, ledger: Ledger) -> OverviewResponse:
     """Build the Overview response DTO from the core calculation result."""
     from chavanni.core.analytics.overview import OverviewData
@@ -910,54 +901,9 @@ def overview_response(data, ledger: Ledger) -> OverviewResponse:
             BreakdownSliceDto(label=s.label, value=s.value, pct=s.pct)
             for s in data.sector_mix
         ],
-        top_holdings=[
-            OverviewHoldingDto(
-                instrument_id=h.instrument_id,
-                name=h.name,
-                kind=h.kind,
-                market_value=h.market_value,
-                cost_basis=h.cost_basis,
-                weight_pct=h.weight_pct,
-                unrealized_gain=h.unrealized_gain,
-                unrealized_gain_pct=h.unrealized_gain_pct,
-                day_change=h.day_change,
-                day_change_pct=h.day_change_pct,
-                pending_bonus_note=h.pending_bonus_note,
-            )
-            for h in data.top_holdings
-        ],
-        top_gainers=[
-            OverviewHoldingDto(
-                instrument_id=h.instrument_id,
-                name=h.name,
-                kind=h.kind,
-                market_value=h.market_value,
-                cost_basis=h.cost_basis,
-                weight_pct=h.weight_pct,
-                unrealized_gain=h.unrealized_gain,
-                unrealized_gain_pct=h.unrealized_gain_pct,
-                day_change=h.day_change,
-                day_change_pct=h.day_change_pct,
-                pending_bonus_note=h.pending_bonus_note,
-            )
-            for h in data.top_gainers
-        ],
-        top_losers=[
-            OverviewHoldingDto(
-                instrument_id=h.instrument_id,
-                name=h.name,
-                kind=h.kind,
-                market_value=h.market_value,
-                cost_basis=h.cost_basis,
-                weight_pct=h.weight_pct,
-                unrealized_gain=h.unrealized_gain,
-                unrealized_gain_pct=h.unrealized_gain_pct,
-                day_change=h.day_change,
-                day_change_pct=h.day_change_pct,
-                pending_bonus_note=h.pending_bonus_note,
-            )
-            for h in data.top_losers
-        ],
+        top_holdings=[_overview_holding_dto(h) for h in data.top_holdings],
+        top_gainers=[_overview_holding_dto(h) for h in data.top_gainers],
+        top_losers=[_overview_holding_dto(h) for h in data.top_losers],
         monthly_cashflows=[
             MonthlyCashflowDto(
                 month_key=m.month_key,

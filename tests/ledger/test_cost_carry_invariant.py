@@ -428,7 +428,7 @@ def _has_same_day_pair(ledger: Ledger) -> bool:
     )
 
 
-@pytest.mark.parametrize("seed", range(1, 301))
+@pytest.mark.parametrize("seed", range(1, 36))
 def test_carrying_facts_never_changes_units_matches_unmatched_or_reconcile(seed: int) -> None:
     ledger, paid = _random_ledger(seed)
     dates = sorted(

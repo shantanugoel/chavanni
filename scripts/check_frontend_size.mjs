@@ -9,11 +9,12 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 
 const FIRST_PAGE_SOURCES = ["src/pages/AuthScreen.tsx", "src/pages/OverviewPage.tsx"];
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const STATIC_DIR = path.resolve(process.argv[2] || path.join(ROOT, "src/chavanni/web/static"));
 const LIMIT_BYTES = 250 * 1024;
 const indexFile = path.join(STATIC_DIR, "index.html");
@@ -77,7 +78,6 @@ while (queue.length > 0) {
 }
 
 if (counted.size === 0) fail("index.html does not reference any JavaScript entry");
-if (initialFiles.size === 0) fail("index.html has no script or modulepreload links");
 
 let total = 0;
 const details = [];

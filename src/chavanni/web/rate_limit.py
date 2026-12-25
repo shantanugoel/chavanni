@@ -181,13 +181,6 @@ def reserve_attempt(request: Request, action: str) -> None:
         _raise_limited(wait)
 
 
-def refuse_if_limited(request: Request, action: str) -> None:
-    """Raise `429` with `Retry-After` while the caller (or everyone) is in a wait."""
-    wait = auth_limits(request).retry_after(action, client_address(request))
-    if wait:
-        _raise_limited(wait)
-
-
 def _describe(seconds: int) -> str:
     if seconds < 90:
         return f"{seconds} seconds"

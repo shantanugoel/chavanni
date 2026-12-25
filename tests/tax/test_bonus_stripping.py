@@ -1245,32 +1245,6 @@ def test_moved_bonus_lot_with_an_existing_adjustment_mentions_it_on_the_sale_row
     assert "not carried across the transfer" in row.rule_note
 
 
-def test_frontend_holdings_totals_use_the_same_cost_for_the_percentage() -> None:
-    import json
-    import shutil
-    import subprocess
-
-    node = shutil.which("node")
-    assert node is not None
-    script = r"""
-import { holdingTotals } from "./frontend/src/lib/holdingsTotals.ts";
-const out = holdingTotals([
-  { cost_basis: "12000.00", tax_cost_basis: "16000.00", market_value: "16800.00", unrealized_gain: "800.00" },
-]);
-console.log(JSON.stringify(out));
-"""
-    result = subprocess.run(
-        [node, "--input-type=module", "-e", script],
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    got = json.loads(result.stdout)
-    assert got["gain"] == 800
-    assert got["gainPct"] == 5
-
-
 # ---------------------------------------------------------------------------------------
 # Fix check of PR #123 at 691e2e4: moves between accounts, certainty, unknown price, order
 # ---------------------------------------------------------------------------------------

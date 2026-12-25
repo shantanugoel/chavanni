@@ -10,11 +10,14 @@ const apiUrl = process.env.CHAVANNI_API_URL?.trim();
 const apiPort = process.env.CHAVANNI_API_PORT?.trim();
 const apiTarget =
   apiUrl || (apiPort ? `http://127.0.0.1:${apiPort}` : "http://127.0.0.1:8765");
+const staticOutDir =
+  process.env.CHAVANNI_STATIC_OUT_DIR?.trim() ||
+  path.resolve(__dirname, "../src/chavanni/web/static");
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), themeBoot(), thirdPartyNotices(), pageBuild()],
   build: {
-    outDir: path.resolve(__dirname, "../src/chavanni/web/static"),
+    outDir: staticOutDir,
     emptyOutDir: true,
     manifest: true,
     chunkSizeWarningLimit: 1200,

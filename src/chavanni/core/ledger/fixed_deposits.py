@@ -125,8 +125,6 @@ def summary_terms(row: Mapping[str, str], *, as_of: date) -> dict[str, str]:
     for key in ("principal", "projected_maturity_value"):
         if value := row.get(key):
             parsed = parse_event_decimal(key, value)
-            if parsed < 0:
-                raise ValueError(f"{key} must be zero or greater.")
             terms[key] = format(parsed.normalize(), "f")
     return terms
 

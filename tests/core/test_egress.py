@@ -198,16 +198,23 @@ def test_mixed_public_and_private_dns_answer_rejected(monkeypatch):
 
 
 def test_slow_dns_lookup_bounded_by_timeout(monkeypatch):
+    import threading
+
+    release = threading.Event()
+
     def slow_getaddrinfo(*_a, **_kw):
-        time.sleep(0.6)
+        release.wait(timeout=5.0)
         return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))]
 
     monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
     v = parse_and_validate_egress_url("https://slowdns.example.test/hook")
     t0 = time.monotonic()
-    with pytest.raises(SafeEgressTimeoutError):
-        resolve_and_validate_addresses(v, allow_local_address=False, timeout_s=0.15)
-    assert time.monotonic() - t0 < 0.5
+    try:
+        with pytest.raises(SafeEgressTimeoutError):
+            resolve_and_validate_addresses(v, allow_local_address=False, timeout_s=0.1)
+        assert time.monotonic() - t0 < 2.0
+    finally:
+        release.set()
 
 
 def test_real_tls_sni_cert_verification_redirect_and_debug_log_suppression(

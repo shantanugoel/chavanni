@@ -14,6 +14,9 @@ if (!fs.existsSync(chromiumPath)) {
   );
 }
 
+const parsedWorkers = Number.parseInt(process.env.PLAYWRIGHT_WORKERS ?? "", 10);
+const workers = Number.isFinite(parsedWorkers) && parsedWorkers > 0 ? parsedWorkers : 2;
+
 export default defineConfig({
   testDir: "./e2e",
   // Each run gets its own trace folder so two runs in one checkout do not overwrite each other.
@@ -21,7 +24,7 @@ export default defineConfig({
   fullyParallel: false,
   // Each spec file starts its own servers on free ports in its own temporary folders, so two
   // files can run side by side safely and keep CI time down.
-  workers: 2,
+  workers,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   reporter: [["list"]],

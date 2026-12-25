@@ -12,7 +12,6 @@ import json
 import logging
 import os
 import re
-import secrets
 import shutil
 import signal
 import socket
@@ -50,16 +49,16 @@ from chavanni.web.auth import (
 from chavanni.web.routes import spa
 from chavanni.web.runtime_state import (
     WEB_LOCK_FILENAME,
+    CrossHostOwnerError,
+    RuntimeClaimError,
     RuntimeHeartbeat,
     RuntimeRecord,
     WebProcessLock,
-    detect_live_cross_host_owner,
+    claim_runtime_session,
+    clear_stale_runtime_record,
     instance_id_hash,
     read_runtime_record,
     remove_runtime_record,
-    remove_stale_runtime_record,
-    runtime_record_path,
-    write_runtime_record,
     write_runtime_record_if_owner,
 )
 
@@ -667,63 +666,28 @@ def _run_start_command_inner(
     heartbeat: RuntimeHeartbeat | None = None
     sockets: list[socket.socket] = []
     try:
-        rt_path = runtime_record_path(cfg)
         try:
-            snap_stat: os.stat_result | None = os.lstat(rt_path)
-        except FileNotFoundError:
-            snap_stat = None
-        existing = read_runtime_record(cfg)
-        if existing is not None and detect_live_cross_host_owner(cfg, existing):
+            clear_stale_runtime_record(cfg)
+            initial_record, heartbeat = claim_runtime_session(
+                cfg,
+                mode="start",
+                host=LOCAL_START_HOST,
+                port=port or DEFAULT_START_PORT,
+                version=build_version(),
+                on_tick=lambda: sweep_handoff_files(cfg.locks_dir, max_age_seconds=90.0),
+                owner_log=log,
+            )
+        except CrossHostOwnerError as exc:
             raise StartError(
                 "Chavanni appears to be running on this data folder from another host/container "
-                f"({existing.hostname}, mode={existing.mode}). Stop it before running "
+                f"({exc.record.hostname}, mode={exc.record.mode}). Stop it before running "
                 "`chavanni start`."
-            )
-        if existing is not None or snap_stat is not None:
-            if not remove_stale_runtime_record(
-                cfg,
-                snap_stat,
-                existing.instance_id if existing is not None else None,
-            ):
-                raise StartError(
-                    "Another Chavanni process just claimed this data folder. Try again in a moment."
-                )
-
-        instance_id = secrets.token_hex(16)
-        now_iso = datetime.now(UTC).isoformat()
-        initial_record = RuntimeRecord(
-            mode="start",
-            status="starting",
-            pid=os.getpid(),
-            host=LOCAL_START_HOST,
-            port=port or DEFAULT_START_PORT,
-            hostname=socket.gethostname(),
-            started_at=now_iso,
-            updated_at=now_iso,
-            instance_id=instance_id,
-            version=build_version(),
-        )
-        try:
-            write_runtime_record(cfg, initial_record, exclusive=True)
-        except FileExistsError as exc:
+            ) from None
+        except RuntimeClaimError as exc:
             raise StartError(
                 "Another Chavanni process just claimed this data folder. Try again in a moment."
             ) from exc
-
-        def _on_ownership_lost() -> None:
-            log.critical(
-                "Runtime record %s was claimed by another Chavanni instance; shutting down.",
-                rt_path,
-            )
-            os.kill(os.getpid(), signal.SIGTERM)
-
-        heartbeat = RuntimeHeartbeat(
-            cfg,
-            initial_record,
-            on_tick=lambda: sweep_handoff_files(cfg.locks_dir, max_age_seconds=90.0),
-            on_ownership_lost=_on_ownership_lost,
-        )
-        heartbeat.start()
+        instance_id = initial_record.instance_id
 
         emitter.emit(
             {

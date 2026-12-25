@@ -103,7 +103,13 @@ from chavanni.core.ledger.fixed_deposits import (
 )
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
-from chavanni.core.ledger.models import Ledger, MatchedMove, ReplayResult, is_etf_instrument
+from chavanni.core.ledger.models import (
+    Ledger,
+    MatchedMove,
+    ReplayResult,
+    is_etf_instrument,
+    moves_by_credit,
+)
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
@@ -1007,7 +1013,7 @@ def preview_statement(
         if inst_row is None or is_opening_only or ev.detail.get("cdsl_depository_txn"):
             continue
         linked_dup = _linked_isin_duplicate_row(
-            ev, acc_id, inst_group, int(inst_row["id"]) if inst_row is not None else None
+            ev, acc_id, inst_group, int(inst_row["id"])
         )
         if linked_dup is not None:
             linked_duplicate_rows[row_idx] = int(linked_dup["id"])
@@ -1051,10 +1057,6 @@ def preview_statement(
                 ev.event_type,
                 abs(ev.quantity),
                 abs(ev.amount),
-                bool(
-                    ev.detail.get("opening_balance_only")
-                    or ev.detail.get("demat_opening_balance")
-                ),
             )
             other_rows = cross_source_conflict_cache.get(cross_key)
             if other_rows is None:
@@ -1088,7 +1090,7 @@ def preview_statement(
             for row_idx in clash_rows:
                 ev = parsed.events[row_idx]
                 fp_by_row[
-                    incoming_fingerprint(ev, partner=event_partners.get(id(ev)))
+                    incoming_fingerprint(ev, partners=event_partners.get(id(ev), ()))
                 ].append(row_idx)
             ledger_fps: dict[int, str | None] = {}
             fixed_stored: set[int] = set()
@@ -1311,7 +1313,7 @@ def preview_statement(
                 conn,
                 pan=decision_pan,
                 account_identity=decision_identity,
-                incoming_fp=incoming_fingerprint(ev, partner=event_partners.get(id(ev))),
+                incoming_fp=incoming_fingerprint(ev, partners=event_partners.get(id(ev), ())),
                 clashing_ids=checked_ids,
             ):
                 skipped_before_flag = True
@@ -1771,7 +1773,7 @@ def _preview_depository_groups(
                 replays[id(ledger_obj)] = (ledger_obj, replay_lots(ledger_obj))
             return replays[id(ledger_obj)][1]
 
-        moves_in: dict[int, MatchedMove] | None = None
+        moves_in: dict[int, list[MatchedMove]] | None = None
 
         def _recorded_cost_source(event_ids: list[int | None]) -> str | None:
             """The own accounts whose recorded transfers out give every credit its cost, if they do."""
@@ -1780,17 +1782,20 @@ def _preview_depository_groups(
             if ledger_after is None or not event_ids:
                 return None
             if moves_in is None:
-                moves_in = {m.in_event_id: m for m in _replay_of(ledger_after).matched_moves}
+                moves_in = moves_by_credit(_replay_of(ledger_after).matched_moves)
             sources: list[str] = []
             events = {ev.id: ev for ev in ledger_after.events}
             for event_id in event_ids:
-                move = moves_in.get(event_id) if event_id is not None else None
-                if move is None or not move.cost_known:
+                moves = moves_in.get(event_id) if event_id is not None else None
+                if not moves:
                     return None
-                acc = ledger_after.accounts[events[move.out_event_id].account_id]
-                label = format_account_label(acc.institution, acc.external_id, acc.kind)
-                if label not in sources:
-                    sources.append(label)
+                for move in moves:
+                    if not move.cost_known:
+                        return None
+                    acc = ledger_after.accounts[events[move.out_event_id].account_id]
+                    label = format_account_label(acc.institution, acc.external_id, acc.kind)
+                    if label not in sources:
+                        sources.append(label)
             return ", ".join(sources)
 
         groups_by_key: dict[str, DepositoryGroupPreview] = {}
@@ -2231,6 +2236,35 @@ def _preview_depository_groups(
             conn.execute("ROLLBACK")
 
 
+def _run_with_saved_pdf_passwords(
+    conn: sqlite3.Connection,
+    config: Config,
+    raw_bytes: bytes,
+    filename: str,
+    password: str | None,
+    fn,
+):
+    """Run ``fn(pw)`` and, on PasswordRequiredError for a PDF without a password, retry cas_password* secrets."""
+    try:
+        return fn(password), None
+    except PasswordRequiredError as first_exc:
+        if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
+            raise
+        secret_names = [n for n in list_secret_names(conn) if n.startswith("cas_password")]
+        for sname in secret_names:
+            try:
+                cand_pw = get_secret(conn, config, sname)
+            except Exception:
+                cand_pw = None
+            if not cand_pw:
+                continue
+            try:
+                return fn(cand_pw), sname
+            except PasswordRequiredError:
+                continue
+        raise first_exc
+
+
 def preview_import_with_auto_unlock(
     conn: sqlite3.Connection,
     config: Config,
@@ -2248,12 +2282,17 @@ def preview_import_with_auto_unlock(
     fd_instrument_pins: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Run preview_import, automatically trying saved cas_password* secrets on PasswordRequiredError."""
-    try:
-        return preview_import(
+    prev, unlocked_name = _run_with_saved_pdf_passwords(
+        conn,
+        config,
+        raw_bytes,
+        filename,
+        password,
+        lambda pw: preview_import(
             conn,
             raw_bytes,
             filename,
-            password=password,
+            password=pw,
             source_kind=source_kind,
             force_reparse=force_reparse,
             pan_confirmations=pan_confirmations,
@@ -2262,41 +2301,14 @@ def preview_import_with_auto_unlock(
             recipe_id=recipe_id,
             account_pins=account_pins,
             fd_instrument_pins=fd_instrument_pins,
-        )
-    except PasswordRequiredError as first_exc:
-        if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
-            raise
-        secret_names = [n for n in list_secret_names(conn) if n.startswith("cas_password")]
-        for sname in secret_names:
-            try:
-                cand_pw = get_secret(conn, config, sname)
-            except Exception:
-                cand_pw = None
-            if not cand_pw:
-                continue
-            try:
-                prev_unlocked = preview_import(
-                    conn,
-                    raw_bytes,
-                    filename,
-                    password=cand_pw,
-                    source_kind=source_kind,
-                    force_reparse=force_reparse,
-                    pan_confirmations=pan_confirmations,
-                    account_overrides=account_overrides,
-                    mapping=mapping,
-                    recipe_id=recipe_id,
-                    account_pins=account_pins,
-                    fd_instrument_pins=fd_instrument_pins,
-                )
-                prev_unlocked.unlocked_by_saved_secret = True
-                unlock_note = f"Unlocked using saved secret '{sname}'."
-                prev_unlocked.warnings.append(unlock_note)
-                prev_unlocked.info_notes.append(unlock_note)
-                return prev_unlocked
-            except PasswordRequiredError:
-                continue
-        raise first_exc
+        ),
+    )
+    if unlocked_name is not None:
+        prev.unlocked_by_saved_secret = True
+        unlock_note = f"Unlocked using saved secret '{unlocked_name}'."
+        prev.warnings.append(unlock_note)
+        prev.info_notes.append(unlock_note)
+    return prev
 
 
 def parse_import_with_auto_unlock(
@@ -2315,41 +2327,22 @@ def parse_import_with_auto_unlock(
     Preserves `detect_and_parse` field-length validation and returns
     `(parsed, unlocked_by_saved_secret, unlocked_secret_name)`.
     """
-    try:
-        parsed = detect_and_parse(
+    parsed, unlocked_name = _run_with_saved_pdf_passwords(
+        conn,
+        config,
+        raw_bytes,
+        filename,
+        password,
+        lambda pw: detect_and_parse(
             raw_bytes,
             filename,
-            password=password,
+            password=pw,
             source_kind=source_kind,
             mapping=mapping,
             recipe_id=recipe_id,
             conn=conn,
-        )
-        return parsed, False, None
-    except PasswordRequiredError as first_exc:
-        if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
-            raise
-        secret_names = [n for n in list_secret_names(conn) if n.startswith("cas_password")]
-        for sname in secret_names:
-            try:
-                cand_pw = get_secret(conn, config, sname)
-            except Exception:
-                cand_pw = None
-            if not cand_pw:
-                continue
-            try:
-                parsed = detect_and_parse(
-                    raw_bytes,
-                    filename,
-                    password=cand_pw,
-                    source_kind=source_kind,
-                    mapping=mapping,
-                    recipe_id=recipe_id,
-                    conn=conn,
-                )
-                return parsed, True, sname
-            except PasswordRequiredError:
-                continue
-        raise first_exc
+        ),
+    )
+    return parsed, unlocked_name is not None, unlocked_name
 
 

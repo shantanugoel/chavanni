@@ -90,6 +90,12 @@ const DEEPER: Array<{ path: string; label: string; sub: string; keywords: string
     keywords: "undo reverse imports reread",
   },
   {
+    path: "/settings?tab=general",
+    label: "General",
+    sub: "Settings: theme and dismissed notes",
+    keywords: "appearance look snoozed",
+  },
+  {
     path: "/settings?tab=family",
     label: "Family & PANs",
     sub: "Settings: people, accounts and linked folios",
@@ -99,7 +105,7 @@ const DEEPER: Array<{ path: string; label: string; sub: string; keywords: string
     path: "/settings?tab=system",
     label: "Sync & Backups",
     sub: "Settings: feeds, schedule, backup, restore and diagnostics",
-    keywords: "sync jobs job theme passphrase encrypted ignored instruments logs database",
+    keywords: "sync jobs job passphrase encrypted ignored instruments logs database",
   },
   {
     path: "/settings?tab=extensions",
@@ -274,7 +280,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "nav-settings",
         section: "Navigate",
         label: "Settings",
-        sub: "Family, sync, backups, extensions, security & connected apps",
+        sub: "General, family, sync, backups, extensions, security & connected apps",
         shortcut: "g s",
         icon: Settings,
         onSelect: () => onNavigate("/settings"),

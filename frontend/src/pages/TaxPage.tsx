@@ -2,6 +2,7 @@ import { Download } from "../components/ui/icons";
 import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
 import { apiFetch } from "../lib/api";
+import { downloadBlob, filenameFromDisposition } from "../lib/download";
 import { InfoTip } from "../components/common/InfoTip";
 import { PanText } from "../components/common/PanText";
 import { QualityBadge } from "../components/common/QualityBadge";
@@ -152,17 +153,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         throw new Error(message);
       }
       const blob = await response.blob();
-      const disposition = response.headers.get("Content-Disposition") || "";
-      const match = /filename="([^"]+)"/.exec(disposition);
-      const filename = match?.[1] || `chavanni-tax-pack-${selectedFy}.zip`;
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      const filename = filenameFromDisposition(
+        response.headers.get("Content-Disposition"),
+        `chavanni-tax-pack-${selectedFy}.zip`
+      );
+      downloadBlob(blob, filename);
     } catch (error) {
       const message =
         error instanceof Error && error.message

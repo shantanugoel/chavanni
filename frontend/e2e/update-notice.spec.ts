@@ -1,5 +1,25 @@
-import { expect, signInWithCreateSession, test } from "./fixtures";
+import {
+  disposeServer,
+  expect,
+  signInWithCreateSession,
+  startServer,
+  test,
+  type AppServer,
+} from "./fixtures";
 import { addAxeFailures } from "./uiChecks";
+
+let server: AppServer;
+test.beforeAll(async () => {
+  server = await startServer({ dataset: "two_pan" });
+});
+test.afterAll(async () => {
+  if (!server) return;
+  try {
+    server.assertNoOutside("during the update-notice tests");
+  } finally {
+    await disposeServer(server);
+  }
+});
 
 const LINKS = {
   version: "9.8.7",
@@ -22,13 +42,13 @@ const INSTALLS = [
 ];
 
 for (const update of INSTALLS) {
-  test(`the update steps for ${update.kind} fit a phone and are accessible`, async ({ page, context, appServer }) => {
+  test(`the update steps for ${update.kind} fit a phone and are accessible`, async ({ page, context }) => {
     await page.route("**/api/update", (route) =>
       route.fulfill({ json: { current_version: "0.5.0", checking: false, update } })
     );
     await page.setViewportSize({ width: 360, height: 740 });
-    await signInWithCreateSession(appServer, context);
-    await page.goto(`${appServer.url}/#overview`);
+    await signInWithCreateSession(server, context);
+    await page.goto(`${server.url}/#overview`);
     await page.getByRole("button", { name: "How to update" }).click();
     await expect(page.getByRole("dialog")).toContainText("9.8.7");
 

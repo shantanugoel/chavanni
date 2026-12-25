@@ -68,23 +68,67 @@ class NextMigration:
         return path
 
 
-@pytest.fixture(autouse=True)
-def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Optionally select one deterministic shard when CHAVANNI_PYTEST_SHARD=index/total is set."""
+    spec = os.environ.get("CHAVANNI_PYTEST_SHARD", "").strip()
+    if not spec:
+        return
+    parts = spec.split("/")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise pytest.UsageError(
+            f"Invalid CHAVANNI_PYTEST_SHARD={spec!r}; expected '<1-based index>/<total>'."
+        )
+    shard_index, shard_total = int(parts[0]), int(parts[1])
+    if not (1 <= shard_index <= shard_total):
+        raise pytest.UsageError(
+            f"Invalid CHAVANNI_PYTEST_SHARD={spec!r}; index must be in 1..{shard_total}."
+        )
+    if shard_total == 1:
+        return
+    # Run after pytest's -m/-k filtering (trylast) and round-robin across collected order so heavy
+    # files and parametrized families split evenly while xdist workers agree on item ordering.
+    selected: list[pytest.Item] = []
+    deselected: list[pytest.Item] = []
+    for i, item in enumerate(items):
+        if i % shard_total == shard_index - 1:
+            selected.append(item)
+        else:
+            deselected.append(item)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_network() -> Iterator[None]:
     """Tests never reach the network: only an explicit MockTransport may answer a request."""
     import httpx
 
     def _blocked(self, request):  # noqa: ANN001, ANN002
         raise httpx.ConnectError("Network access is disabled in tests.", request=request)
 
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _blocked)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(httpx.HTTPTransport, "handle_request", _blocked)
+        yield
 
 
-@pytest.fixture(autouse=True)
-def _no_sign_in_file_in_the_real_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """On a computer with snaps, `chavanni start` writes its sign-in file to the home folder."""
+@pytest.fixture(scope="session", autouse=True)
+def _no_sign_in_file_in_the_real_home(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """On a computer with snaps, `chavanni start` writes its sign-in file to the home folder.
+
+    Session-scoped so module-scoped TestClient teardowns (which call `sweep_handoff_files`)
+    never touch the real home directory either.
+    """
     from chavanni.web import auth
 
-    monkeypatch.setattr(auth, "SNAP_APPS_DIR", tmp_path / "no-snaps")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(auth, "SNAP_APPS_DIR", tmp_path_factory.mktemp("auth") / "no-snaps")
+        yield
 
 
 @pytest.fixture(autouse=True)

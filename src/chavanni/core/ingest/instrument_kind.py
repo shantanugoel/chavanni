@@ -103,16 +103,11 @@ def instrument_kind_for_row(
                 return "", "is an ordinary mutual fund, not a share or ETF"
             # Shares, trusts (REIT/InvIT), bonds/debentures and foreign ISINs follow the
             # Zerodha tradebook's fallback rule: a listed share entry.
-            security_kind = isin_security_kind(code)
-            if security_kind in ("share", "trust", "not_share", "foreign"):
-                return "equity", None
             return "equity", None
         if existing_kind == "mutual_fund":
             return "", "is an ordinary mutual fund, not a share or ETF"
-        if etf or existing_kind == "etf":
+        if etf:
             return "etf", None
-        if existing_kind == "sgb":
-            return "sgb", None
         return "equity", None
 
     # A mapped file always passes one of the two kinds above; fall back like Zerodha.

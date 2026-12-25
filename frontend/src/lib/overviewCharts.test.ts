@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ChartTokens } from "../charts/theme";
-import { buildHeroChartOption, buildMonthlyCashflowOption } from "./overviewCharts";
+import {
+  buildHeroChartOption,
+  buildMonthlyCashflowOption,
+  buildSectorBarOption,
+} from "./overviewCharts";
 import type { components } from "../api/schema";
 
 type Month = components["schemas"]["MonthlyCashflowDto"];
@@ -65,5 +69,20 @@ describe("buildHeroChartOption", () => {
     // ECharts reads a plain date as local midnight.
     const midnight = new Date(2024, 5, 30).getTime();
     expect(option.xAxis.axisPointer.label.formatter({ value: midnight })).toBe("30 Jun 2024");
+  });
+});
+
+describe("buildSectorBarOption", () => {
+  it("shortens a long sector name on the axis and keeps its name and amount in the tooltip", () => {
+    const mix = [{ label: "Information Technology", value: "250000.00", pct: "62.5" }];
+    const option = buildSectorBarOption(mix, false)(tokens) as unknown as {
+      tooltip: { formatter: (p: { name: string; value: number }[]) => string };
+      yAxis: { data: string[]; axisLabel: { formatter: (name: string) => string } };
+    };
+    const [name] = option.yAxis.data;
+    expect(option.tooltip.formatter([{ name, value: 62.5 }])).toBe(
+      "<strong>Information Technology</strong><br/>62.5% (₹2.50 L)"
+    );
+    expect(option.yAxis.axisLabel.formatter(name)).toBe("Information Technol…");
   });
 });

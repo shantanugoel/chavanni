@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 from fastapi import (
     APIRouter,
 )
@@ -11,9 +9,6 @@ from fastapi import (
 from chavanni.web.schemas import (
     HealthResponse,
 )
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 

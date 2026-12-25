@@ -40,10 +40,6 @@ class PluginContractError(ValueError):
     """Raised when a plugin output violates plugin-contract-v1 or manifest permissions."""
 
 
-def load_contract_schema() -> dict[str, Any]:
-    return json.loads(CONTRACT_SCHEMA_PATH.read_text(encoding="utf-8"))
-
-
 def _clean_str(value: Any, *, field: str, min_len: int, max_len: int) -> str:
     if not isinstance(value, str):
         raise PluginContractError(f"Field '{field}' must be a string.")

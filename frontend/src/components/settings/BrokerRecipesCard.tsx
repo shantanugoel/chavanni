@@ -2,8 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Trash2, Upload } from "../ui/icons";
 import { apiJson } from "../../lib/api";
 import type { BrokerRecipeDto } from "../../lib/inbox";
-import { ToggleSwitch } from "../common/ToggleSwitch";
-import { Badge, Button, Card, ConfirmDialog } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, Switch } from "../ui";
 import type { Tone } from "../ui";
 
 function statusLabel(status: string): string {
@@ -209,11 +208,11 @@ export const BrokerRecipesCard: React.FC<{ onMessage?: (message: string) => void
                     {recipe.kind === "mutual_fund" ? "Mutual funds" : "Shares / ETFs"}
                   </td>
                   <td>
-                    <ToggleSwitch
+                    <Switch
                       checked={recipe.enabled}
                       disabled={busyIds.has(recipe.id)}
-                      ariaLabel={`Enable ${recipe.name}`}
-                      onChange={(next) => void toggleRecipe(recipe, next)}
+                      aria-label={`Enable ${recipe.name}`}
+                      onCheckedChange={(next) => void toggleRecipe(recipe, next)}
                     />
                   </td>
                   <td>

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
+import shutil
 import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.models import IngestionError
@@ -36,6 +40,7 @@ from chavanni.core.review_queue import (
     undo_review_item,
 )
 from chavanni.core.settings import get_app_settings, set_app_settings
+from chavanni.web.app import create_app
 from chavanni.web.auth import session_cookie_name
 from tests.core.test_auto_apply_cas import CAS_PW, _build_month_pdf, _setup_known_folio_env
 from tests.support.mfcentral_pdf_builder import SyntheticTxn
@@ -43,6 +48,7 @@ from tests.support.mfcentral_pdf_builder import SyntheticTxn
 KEEP = "keep_statements_enabled"
 
 
+@functools.lru_cache(maxsize=1)
 def _february() -> bytes:
     return _build_month_pdf(
         opening="100.000",
@@ -62,15 +68,48 @@ def _february() -> bytes:
     )
 
 
+@pytest.fixture(scope="module")
+def _january_template(tmp_path_factory: pytest.TempPathFactory):
+    """Build and import January's encrypted CAS once per module, then copy its folders per test."""
+    root = tmp_path_factory.mktemp("statement-retention-template")
+    base = _setup_known_folio_env(root)
+    base["conn"].execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    base["conn"].close()
+    return {
+        "root": root,
+        "sess": base["sess"],
+        "ids": base["ids"],
+        "tid_auto": base["tid_auto"],
+        "tok_auto": base["tok_auto"],
+        "tid_manual": base["tid_manual"],
+        "tok_manual": base["tok_manual"],
+    }
+
+
 @pytest.fixture
-def env(tmp_path: Path):
+def env(tmp_path: Path, _january_template):
     """A portfolio with January's statement imported and kept."""
-    env = _setup_known_folio_env(tmp_path)
-    env["client"].cookies.set(session_cookie_name(env["cfg"]), env["sess"].session_id)
-    env["january"] = {p.name for p in env["cfg"].imports_dir.iterdir()}
+    shutil.copytree(_january_template["root"] / "data", tmp_path / "data")
+    shutil.copytree(_january_template["root"] / "cfg", tmp_path / "cfg")
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    conn = connect_rw(cfg.db_path)
+    client = TestClient(create_app(cfg))
+    client.cookies.set(session_cookie_name(cfg), _january_template["sess"].session_id)
+    env = {
+        "cfg": cfg,
+        "conn": conn,
+        "client": client,
+        "sess": _january_template["sess"],
+        "ids": _january_template["ids"],
+        "tid_auto": _january_template["tid_auto"],
+        "tok_auto": _january_template["tok_auto"],
+        "tid_manual": _january_template["tid_manual"],
+        "tok_manual": _january_template["tok_manual"],
+        "january": {p.name for p in cfg.imports_dir.iterdir()},
+    }
     assert len(env["january"]) == 1
     yield env
-    env["conn"].close()
+    conn.close()
 
 
 def _saved(env) -> set[str]:

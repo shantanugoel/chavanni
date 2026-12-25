@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -71,19 +72,18 @@ def _change_id(ev: ParsedEvent) -> str:
     return str(detail.get("change_id") or "").strip()
 
 
-def parsed_event_partners(events: list[ParsedEvent]) -> dict[int, ParsedEvent]:
-    """Map id(event) -> the other row of its NPS scheme change (when exactly one partner)."""
+def parsed_event_partners(events: list[ParsedEvent]) -> dict[int, tuple[ParsedEvent, ...]]:
+    """Map each NPS scheme change row to all the other rows of that change."""
     groups: dict[str, list[ParsedEvent]] = {}
     for ev in events:
         cid = _change_id(ev)
         if cid:
             groups.setdefault(cid, []).append(ev)
-    partners: dict[int, ParsedEvent] = {}
-    for group in groups.values():
-        if len(group) == 2:
-            partners[id(group[0])] = group[1]
-            partners[id(group[1])] = group[0]
-    return partners
+    return {
+        id(ev): tuple(other for other in group if other is not ev)
+        for group in groups.values()
+        for ev in group
+    }
 
 
 def _incoming_partner_payload(partner: ParsedEvent) -> dict[str, str]:
@@ -102,25 +102,32 @@ def _ledger_partner_payload(row: sqlite3.Row) -> dict[str, str]:
     }
 
 
-def incoming_fingerprint(ev: ParsedEvent, *, partner: ParsedEvent | None = None) -> str:
+def _fingerprint(payload: dict[str, Any], partners: list[dict[str, str]]) -> str:
+    if len(partners) == 1:
+        # Existing saved conflict decisions use the singular key and an object, not a list.
+        payload["partner"] = partners[0]
+    elif partners:
+        payload["partners"] = sorted(partners, key=lambda row: sorted(row.items()))
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def incoming_fingerprint(ev: ParsedEvent, *, partners: Sequence[ParsedEvent] = ()) -> str:
     """Fingerprint of one incoming row: changes when any economic field or detail changes.
 
-    For an NPS scheme change, the other row's content is part of the fingerprint instead of the
-    random change_id, so a swapped pairing is not mistaken for the same row.
+    Include the other rows' content instead of the random change_id, so a swapped
+    partner is not mistaken for the same change.
     """
     payload = {
         "instrument_key": (ev.instrument_key or "").strip().upper(),
         "occurrence_index": int(ev.occurrence_index),
         **event_fields(ev),
     }
-    if partner is not None:
-        payload["partner"] = _incoming_partner_payload(partner)
-    return hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    return _fingerprint(payload, [_incoming_partner_payload(p) for p in partners])
 
 
-def ledger_fingerprint(row: sqlite3.Row, *, partner: sqlite3.Row | None = None) -> str:
+def ledger_fingerprint(row: sqlite3.Row, *, partners: Sequence[sqlite3.Row] = ()) -> str:
     """Fingerprint of one active ledger row (content, owner, origin)."""
     payload = {
         "instrument_id": int(row["instrument_id"]),
@@ -128,11 +135,7 @@ def ledger_fingerprint(row: sqlite3.Row, *, partner: sqlite3.Row | None = None) 
         "origin": row["origin"],
         **ledger_fields(row),
     }
-    if partner is not None:
-        payload["partner"] = _ledger_partner_payload(partner)
-    return hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    return _fingerprint(payload, [_ledger_partner_payload(p) for p in partners])
 
 
 def active_ledger_row(conn: sqlite3.Connection, event_id: int) -> sqlite3.Row | None:
@@ -149,17 +152,17 @@ def active_ledger_row(conn: sqlite3.Connection, event_id: int) -> sqlite3.Row | 
     ).fetchone()
 
 
-def _active_change_partner(conn: sqlite3.Connection, row: sqlite3.Row) -> sqlite3.Row | None:
+def active_change_partners(conn: sqlite3.Connection, row: sqlite3.Row) -> list[sqlite3.Row]:
     try:
         detail = json.loads(str(row["detail"] or "{}"))
     except (json.JSONDecodeError, TypeError):
-        return None
+        return []
     if not isinstance(detail, dict) or not detail.get("nps_scheme_change"):
-        return None
+        return []
     cid = str(detail.get("change_id") or "").strip()
     if not cid:
-        return None
-    others = conn.execute(
+        return []
+    return conn.execute(
         """
         SELECT le.* FROM ledger_events le
         WHERE le.id != ?
@@ -174,14 +177,13 @@ def _active_change_partner(conn: sqlite3.Connection, row: sqlite3.Row) -> sqlite
         """,
         (int(row["id"]), cid),
     ).fetchall()
-    return others[0] if len(others) == 1 else None
 
 
 def active_ledger_fingerprint(conn: sqlite3.Connection, event_id: int) -> tuple[str, str | None] | None:
     row = active_ledger_row(conn, event_id)
     if row is None:
         return None
-    return ledger_fingerprint(row, partner=_active_change_partner(conn, row)), row["origin"]
+    return ledger_fingerprint(row, partners=active_change_partners(conn, row)), row["origin"]
 
 
 def event_matches_ledger_row(
@@ -200,6 +202,7 @@ def event_matches_ledger_row(
 
 
 __all__ = [
+    "active_change_partners",
     "active_ledger_fingerprint",
     "active_ledger_row",
     "event_fields",

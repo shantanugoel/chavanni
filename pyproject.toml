@@ -55,8 +55,12 @@ line-length = 100
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+# DTZ002-006, DTZ011-012 statically enforce core/clock.py (no date.today() or naive datetime.now()).
+select = ["E", "F", "I", "UP", "B", "DTZ002", "DTZ003", "DTZ004", "DTZ005", "DTZ006", "DTZ011", "DTZ012"]
 ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["DTZ002", "DTZ003", "DTZ004", "DTZ005", "DTZ006", "DTZ011", "DTZ012"]
 
 [tool.hatch.metadata]
 allow-direct-references = true

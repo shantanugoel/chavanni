@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import date
 
 from fastapi import (
@@ -31,9 +30,6 @@ from chavanni.web.routes.common import (
 from chavanni.web.schemas import (
     LookThroughResponse,
 )
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 

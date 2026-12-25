@@ -11,6 +11,7 @@ Tests pin the clock by monkeypatching `chavanni.core.clock.now_utc`; every helpe
 
 from __future__ import annotations
 
+import calendar
 from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
@@ -43,8 +44,21 @@ def to_ist_date(ts: str | datetime) -> date:
     return dt.astimezone(IST).date()
 
 
-def current_fy_label() -> str:
-    """Indian financial year (e.g. '2026-27') containing today's IST business date."""
-    d = today_ist()
+def indian_fy(d: date) -> str:
+    """Return Indian FY string e.g. '2026-27' for a date."""
     start = d.year if d.month >= 4 else d.year - 1
     return f"{start}-{(start + 1) % 100:02d}"
+
+
+def add_months(d: date, months: int) -> date:
+    """Add calendar months clamping day to target month's last day."""
+    total = d.year * 12 + (d.month - 1) + months
+    year, month_index = divmod(total, 12)
+    month = month_index + 1
+    last_day = calendar.monthrange(year, month)[1]
+    return date(year, month, min(d.day, last_day))
+
+
+def current_fy_label() -> str:
+    """Indian financial year (e.g. '2026-27') containing today's IST business date."""
+    return indian_fy(today_ist())

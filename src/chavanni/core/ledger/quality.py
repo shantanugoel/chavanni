@@ -22,11 +22,15 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
 from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND
 from chavanni.core.ledger.fmv_2018 import unverified_rule_note
 from chavanni.core.number_format import format_inr, format_units
+
+if TYPE_CHECKING:
+    from chavanni.core.ledger.models import MatchedMove
 
 COST_UNKNOWN = "cost_unknown"
 PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
@@ -286,7 +290,6 @@ def entered_units_mismatch_note(
     )
 TRANSFER_NOTE = "Units transferred in: the statement does not say what they cost or when they were bought."
 MERGER_NOTE = "Fund merger units: the outgoing scheme could not be linked, so the cost and purchase date are unknown."
-USER_NOTE = "Cost or purchase date entered by you."
 UNMATCHED_SALE_NOTE = (
     "No earlier purchase on record — an earlier statement may be missing."
 )
@@ -329,7 +332,6 @@ def left_out_note(reasons: Collection[str]) -> str | None:
     return f"Left out of returns: {'; '.join(labels)}." if labels else None
 
 
-_BONUS_RE = re.compile(r"\bbonus\b", re.IGNORECASE)
 _OPENING_MARKERS = ("demat_opening_balance", "opening_balance_only", "summary_cas")
 
 
@@ -550,7 +552,6 @@ INCOMPLETE = "incomplete"
 
 # The four states in the order used in the API documentation. "Worst" for a total is the highest
 # severity: exact < estimated < incomplete < unknown.
-STATES = (EXACT, ESTIMATED, UNKNOWN, INCOMPLETE)
 STATE_LABELS = {
     EXACT: "Exact",
     ESTIMATED: "Estimated",
@@ -1327,7 +1328,6 @@ def _figure_note(
     *,
     empty: bool,
     empty_note: str | None,
-    figure_known: bool,
     groups: Sequence[QualityGroup] = (),
 ) -> str:
     if empty:
@@ -1401,7 +1401,7 @@ def build_quality(
                 break
     if note is None:
         note = _figure_note(
-            figure, state, merged, empty=empty, empty_note=None, figure_known=figure_known
+            figure, state, merged, empty=empty, empty_note=None
         )
     return Quality(
         state=state,
@@ -1556,7 +1556,6 @@ def figure_quality(
         merged,
         empty=False,
         empty_note=empty_note,
-        figure_known=figure_known,
         groups=groups,
     )
     if not figure_known and not merged and empty_note:
@@ -1846,8 +1845,8 @@ def fmv_2018_split_label(ledger, instrument_id: int) -> str | None:
     return f"{word} on {first.ex_date.day} {first.ex_date:%b %Y}"
 
 
-def _matched_move_map(ledger, replay=None) -> dict[int, tuple[object, str]]:
-    """Map event id -> (matched move, "out" | "in"), cached in the ledger memo."""
+def _matched_move_map(ledger, replay=None) -> dict[int, list[MatchedMove]]:
+    """Index each debit and all the sources of each credit, cached in the ledger memo."""
     key = ("quality_matched_moves", ledger.as_of)
     state = ledger.memo.get(key)
     if replay is not None:
@@ -1864,10 +1863,11 @@ def _matched_move_map(ledger, replay=None) -> dict[int, tuple[object, str]]:
             from chavanni.core.ledger.engine import replay_lots
 
             moves = replay_lots(ledger).matched_moves
-    mapping: dict[int, tuple[object, str]] = {}
+    from chavanni.core.ledger.models import moves_by_credit
+
+    mapping = moves_by_credit(moves)
     for mv in moves:
-        mapping[mv.in_event_id] = (mv, "in")
-        mapping[mv.out_event_id] = (mv, "out")
+        mapping[mv.out_event_id] = [mv]
     ledger.memo[key] = (moves, mapping)
     return mapping
 
@@ -1895,16 +1895,14 @@ def event_facts_with_replay(ledger, ev, replay=None) -> AcquisitionFacts:
         return facts
     if ev.event_type not in ("TRANSFER_IN", "SWITCH_IN_MERGER") and not detail.get("nps_scheme_change"):
         return facts
-    info = _matched_move_map(ledger, replay).get(ev.id)
-    if not info:
+    moves = _matched_move_map(ledger, replay).get(ev.id)
+    if not moves or any(
+        mv.in_event_id != ev.id or mv.kind not in ("own_transfer", "fund_merger", "nps_scheme_change")
+        for mv in moves
+    ):
         return facts
-    mv, side = info
-    if side != "in" or mv.kind not in ("own_transfer", "fund_merger", "nps_scheme_change"):
-        return facts
-    cost_known = facts.cost_known or bool(mv.cost_known)
-    acquired_known = facts.acquired_known or bool(
-        getattr(mv, "acquired_known", False)
-    )
+    cost_known = facts.cost_known or all(mv.cost_known for mv in moves)
+    acquired_known = facts.acquired_known or all(mv.acquired_known for mv in moves)
     if cost_known == facts.cost_known and acquired_known == facts.acquired_known:
         return facts
     return AcquisitionFacts(
@@ -1987,27 +1985,15 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
     from chavanni.core.ledger.settlement import is_market_sale
 
     detail = ev.detail if isinstance(ev.detail, dict) else {}
-    info = None
-    if (
-        detail.get("nps_scheme_change")
-        or ev.event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER")
-        or (
-            ev.event_type == "TRANSFER_OUT"
-            and ev.amount == _ZERO
-            and not detail.get("merger")
-        )
-    ):
-        info = _matched_move_map(ledger, replay).get(ev.id)
     reasons: list[QualityReason] = []
     if detail.get("nps_scheme_change"):
         # A scheme change row is never edited directly.  Its quality follows the replay: known
         # when the source lots carried cost and dates, otherwise one cause on the outgoing row
         # pointing at the old scheme, never a refused edit link.
-        if info is not None:
-            mv, side = info
+        for mv in _matched_move_map(ledger, replay).get(ev.id, ()):
             if (
                 mv.kind == "nps_scheme_change"
-                and side == "out"
+                and mv.out_event_id == ev.id
                 and not (mv.cost_known and mv.acquired_known)
             ):
                 cause = _nps_change_cause_reason(ledger, ev, mv, replay)
@@ -2028,11 +2014,9 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
     elif is_market_sale(ev.event_type, detail):
         reasons.append(make_reason(SALE_PRICE_UNKNOWN))
     elif ev.event_type == "TRANSFER_OUT" and ev.amount == _ZERO and not detail.get("merger") and not detail.get("nps_charge"):
-        if not (
-            info is not None
-            and info[0].kind in ("own_transfer", "nps_scheme_change")
-            and info[0].cost_known
-            and getattr(info[0], "acquired_known", False)
+        if not any(
+            mv.kind in ("own_transfer", "nps_scheme_change") and mv.cost_known and mv.acquired_known
+            for mv in _matched_move_map(ledger, replay).get(ev.id, ())
         ):
             reasons.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
     inst = ledger.instruments.get(ev.instrument_id)
@@ -2399,17 +2383,6 @@ def _event_reason_breakdown_for_instrument(
             ledger, rep if rep is not None else replay_lots(ledger), pan=pan, bucket=bucket
         )
     return breakdowns.get(instrument_id, {})
-
-def _reconcile_mismatches_for(reconcile_rows, instrument_id: int, pan: str | None = None) -> list:
-    rows = [
-        r
-        for r in reconcile_rows or ()
-        if getattr(r, "instrument_id", None) == instrument_id
-        and getattr(r, "status", None) == "mismatch"
-    ]
-    if pan:
-        rows = [r for r in rows if getattr(r, "owner_pan", None) in (pan, None)]
-    return rows
 
 
 def reconcile_row_quality(
@@ -3109,7 +3082,6 @@ def gains_report_quality(
         merged,
         empty=False,
         empty_note=None,
-        figure_known=figure_known,
         groups=groups,
     )
     return Quality(
@@ -3120,57 +3092,6 @@ def gains_report_quality(
         link_path=link_path,
         link_label=link_label,
         groups=groups,
-    )
-
-
-def harvest_candidate_quality(
-    ledger,
-    cand,
-    *,
-    pan_id: str | None = None,
-    staleness_days: Mapping[str, int] | None = None,
-    classification_guessed: bool = False,
-) -> Quality:
-    reasons: list[QualityReason] = []
-    value = getattr(cand, "market_value", None)
-    guessed = classification_guessed or _is_guessed(cand)
-    rule_note, bonus_note = _split_notes(cand)
-    price_date = getattr(cand, "price_date", None)
-    if price_date is not None and price_is_stale(
-        getattr(cand, "kind", None), price_date, ledger.as_of, staleness_days=staleness_days
-    ):
-        reasons.append(make_reason(PRICE_STALE, value=value))
-    if guessed:
-        reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value, detail=rule_note))
-    elif rule_note:
-        reasons.append(
-            make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
-        )
-    if bonus_note:
-        _add_bonus_stripping(reasons, {bonus_note}, value=value)
-    if fmv_2018_missing(
-        ledger,
-        cand.instrument_id,
-        getattr(cand, "acq_date", None),
-        getattr(cand, "split_date", None),
-        fmv_2018_per_unit=getattr(cand, "fmv_2018_per_unit", None),
-        fmv_2018_carried=getattr(cand, "fmv_2018_carried", False),
-        fmv_2018_source_instrument_id=getattr(
-            cand, "fmv_2018_source_instrument_id", None
-        ),
-    ):
-        reasons.append(
-            make_reason(
-                FMV_2018_MISSING,
-                value=value,
-                link_path=fmv_2018_fix_link(
-                    getattr(cand, "fmv_2018_source_instrument_id", None) or cand.instrument_id
-                ),
-            )
-        )
-    return build_quality(
-        reasons,
-        pan_id=pan_id,
     )
 
 
@@ -3332,7 +3253,6 @@ def returns_quality(
         filtered,
         empty=False,
         empty_note=None,
-        figure_known=figure_known,
     )
     if figure_known and filtered and all(
         r.code

@@ -1,4 +1,5 @@
 import type { NavTab } from "../components/shell/AppShell";
+import type { SettingsSubTab } from "./settingsTabs";
 import { shortAmount } from "./shortMoney";
 
 export const PERIODS = ["1M", "6M", "1Y", "5Y", "FY", "CY", "ALL"];
@@ -9,7 +10,7 @@ export type OverviewNavigate = (
     panId?: string;
     instrumentId?: number;
     inboxTab?: "review" | "upload" | "history";
-    settingsTab?: "family" | "system" | "extensions" | "security" | "mcp";
+    settingsTab?: SettingsSubTab;
     inboxJob?: string | null;
   }
 ) => void;

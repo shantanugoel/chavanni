@@ -59,6 +59,24 @@ def _yahoo_splits(entry: dict) -> dict[date, float]:
     return splits
 
 
+def iter_yahoo_chart_closes(entry: dict) -> list[tuple[date, float]]:
+    """Extract valid positive ``(ist_date, close_float)`` pairs from one Yahoo chart result entry."""
+    timestamps = entry.get("timestamp") or []
+    closes = ((entry.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    out: list[tuple[date, float]] = []
+    for ts, close in zip(timestamps, closes, strict=False):
+        if ts is None or close is None:
+            continue
+        try:
+            close_f = float(close)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(close_f) or close_f <= 0:
+            continue
+        out.append((datetime.fromtimestamp(int(ts), tz=IST).date(), close_f))
+    return out
+
+
 def _parse_yahoo_chart(
     payload: dict, recorded_splits: Mapping[date, float]
 ) -> tuple[list[tuple[date, Decimal]], list[date]]:
@@ -71,24 +89,13 @@ def _parse_yahoo_chart(
     if not result:
         return [], []
     entry = result[0]
-    timestamps = entry.get("timestamp") or []
-    closes = ((entry.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
     splits = {
         day: max(factor, recorded_splits.get(day, 0.0))
         for day, factor in _yahoo_splits(entry).items()
     }
 
     out_by_date: dict[date, Decimal] = {}
-    for ts, close in zip(timestamps, closes, strict=False):
-        if ts is None or close is None:
-            continue
-        try:
-            close_f = float(close)
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(close_f) or close_f <= 0:
-            continue
-        d = datetime.fromtimestamp(int(ts), tz=IST).date()
+    for d, close_f in iter_yahoo_chart_closes(entry):
         # Reverse Yahoo's backward split adjustment so prices match pre-split units in FIFO replay
         unadj = close_f
         for ex_d, factor in splits.items():

@@ -39,26 +39,6 @@ _MAX_ENTRIES = 4
 _MAX_DERIVED = 128
 T = TypeVar("T")
 
-# Exactly the tables load_ledger() reads. Keep sorted for a stable fingerprint.
-RESULT_TABLES: tuple[str, ...] = (
-    "accounts",
-    "account_links",
-    "corporate_actions",
-    "import_file_coverage",
-    "import_files",
-    "instruments",
-    "instrument_links",
-    "ledger_events",
-    "mf_portfolio_holdings",
-    "nav_2018_01_31",
-    "pans",
-    "prices",
-    "scheme_classification",
-    "skipped_conflicts",
-    "statement_snapshots",
-    "statement_account_lists",
-)
-
 
 def _hash_query(
     h: Any, conn: sqlite3.Connection, table: str, sql: str, params: tuple[object, ...]

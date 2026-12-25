@@ -69,7 +69,8 @@ for dates and amounts, which Quartz, Glaze, Lime and Sodium set in their text fa
 - **Spacing** is a 4px grid: `p-2` is 8px and `gap-3` is 12px. Half steps (`p-1.5`, 6px) are for tight controls only. In CSS, write `calc(var(--spacing) * 3)`. The top bar's height is `--spacing-header` (52px), so panels use `top-header` and `h-header`.
 - **Corners** are named by what they round: `rounded-control` (buttons), `rounded-field`, `rounded-card`, `rounded-box`, `rounded-popup`, `rounded-item`, `rounded-badge`. The theme sets each one. `rounded-full` is only for dots and progress bars.
 - **Depth:** the page is flat. Only things that float get a shadow: `shadow-raised` for a lifted card or panel, `shadow-overlay` for popups and dialogs. Rules drawn as inset shadows, which add no width, are tokens too: `shadow-ring` (a pressed segment), `shadow-mark` (the selected row's accent bar), `shadow-edge` (a sticky column's edge), and `shadow-thumb` for the switch knob.
-- **Motion:** 120ms for hover and press, 160ms for small reveals, 220ms for panels (`--cv-duration-*`), with `ease-out`. Only opacity, transform, colour and borders animate. Numbers never animate. Under reduced motion everything is instant.
+- **Money:** lists and summaries use `<Money short>`: three figures and a unit, such as ₹28.4 L or ₹4.60 Cr. Thousands take two decimals (₹5.50 K), and anything below a thousand is printed in full. Pointing at it shows the exact rupees, and so does a tap where the tap has nothing else to do. Screen readers always get the exact amount. Use the full figure where someone checks or files a number: the ledger, tax, Reconcile, approvals, a holding's own page, "Show as table", and any price per unit.
+- **Motion:** 120ms for hover and press, 160ms for small reveals, 220ms for panels (`--cv-duration-*`), with `ease-out`. Only opacity, transform, colour and borders animate. The icons in `components/common/marks` are the exception: each acts out its word in one second, a cause and then its result (something drops into the bag, and the bag fills). It plays once, when what it says has just changed or its row is pointed at or focused. A shake, hop or wobble of the whole icon says nothing, so none is used. Each is a line in the theme's own ink with nothing behind it, and gold for what is yours: the money, or your part of something. A shape fills only while it moves. An icon in small print is `plain`: no gold, and the colour of the words. The asset mix chart has its own colours, so its legend shows a thin bar of each colour beside the icon. Pointing at an icon, or tapping it on a phone, opens a tooltip with one line about what it means (`tips.ts`, drawn by `QuickTip`). Pass `tip` when the row knows more, such as a limit in days. Numbers never animate. Under reduced motion everything is instant.
 - **Motion presets** say what moves and take their timing from those tokens. Use one in place of `transition-*`, `duration-*` and `ease-*` classes:
 
   | Preset | Moves | Time | For |
@@ -99,7 +100,7 @@ The last four aren't recolours. Their buttons, fields, menus and dialogs are the
 - `systems/kit.tsx` maps our component props to a system's parts. Each `systems/<name>/kit.tsx` says only where that system differs.
 - `systems/<name>/icons.tsx` gives the system's own icon for each icon we use. Import icons from `components/ui/icons`, never from a package.
 - `systems/<name>/app.css` covers what isn't a component: page titles, ledger tables, the side rail. It uses only that system's tokens.
-- The other files in those folders are copied by `scripts/vendor-systems.py`. Don't edit them by hand.
+- The other files in those folders are copied by `frontend/scripts/vendor-systems.py`. Don't edit them by hand.
 - A kit loads only when its theme is chosen, from the same server as the rest of the app. If the download fails, the theme in use stays, and the Theme button and the picker say which one couldn't be loaded. If the saved theme fails when the app opens, the app uses Passbook and tries the saved one again on the next visit.
 - Changing to or from a kit rebuilds the controls on the page. When the change isn't the person's own choice (a slow download, or another browser tab), it waits for the next visit if something was typed on the page (`theme/store.ts`).
 
@@ -109,7 +110,7 @@ The last four aren't recolours. Their buttons, fields, menus and dialogs are the
 2. Import it in `styles/theme.css`, and add its id, name and a few words to `THEMES` in `theme/themes.ts`. The picker, the command palette and the gallery read that list.
 3. Look at the gallery and at a holdings page, light and dark, on a desktop and a phone.
 
-That is all a theme needs if our components suit it. To use a system's own components, also add it to `scripts/vendor-systems.py`, write its `kit.tsx`, `icons.tsx` and `app.css`, and add a loader in `systems/index.ts`. Credit the source in `THIRD_PARTY_NOTICES.md`.
+That is all a theme needs if our components suit it. To use a system's own components, also add it to `frontend/scripts/vendor-systems.py`, write its `kit.tsx`, `icons.tsx` and `app.css`, and add a loader in `systems/index.ts`. Credit the source in `THIRD_PARTY_NOTICES.md`.
 
 ## Components
 

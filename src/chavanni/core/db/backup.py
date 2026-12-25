@@ -11,6 +11,7 @@ from pathlib import Path
 
 from chavanni.core.db.connect import read_schema_version
 from chavanni.core.permissions import ensure_private_dir, private_database_files
+from chavanni.core.permissions import fsync_dir as fsync_dir
 
 # How long a backup waits for another connection's lock before giving up. Python's
 # Connection.backup() would otherwise retry forever while the database stays locked.
@@ -32,20 +33,6 @@ def integrity_problems(conn: sqlite3.Connection, *, limit: int = 5) -> list[str]
     """Return `PRAGMA integrity_check` messages, or an empty list when the database is ok."""
     rows = [str(r[0]) for r in conn.execute(f"PRAGMA integrity_check({int(limit)})").fetchall()]
     return [] if rows == ["ok"] else rows
-
-
-def fsync_dir(path: Path) -> None:
-    """Flush a directory entry change (rename/unlink) to disk where the platform allows it."""
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
 
 
 def run_backup(

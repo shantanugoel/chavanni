@@ -47,7 +47,6 @@ class LinkResolution:
 
     canonical: dict[int, int]
     groups: dict[int, tuple[int, ...]]
-    edges: dict[int, int]
 
     def survivor(self, instrument_id: int) -> int:
         return self.canonical.get(int(instrument_id), int(instrument_id))
@@ -79,7 +78,6 @@ def link_resolution(conn: sqlite3.Connection) -> LinkResolution:
     nodes: set[int] = set(edges) | set(edges.values())
     # Include isolated nodes that appear in instrument rows only when needed; canonical() adds self.
     canonical: dict[int, int] = {}
-    groups_members: dict[int, list[int]] = defaultdict(list)
     for node in sorted(nodes):
         current = node
         seen: set[int] = set()
@@ -91,7 +89,6 @@ def link_resolution(conn: sqlite3.Connection) -> LinkResolution:
             # let the replay refuse the circle with a message (never crash a read).
             current = min(seen)
         canonical[node] = current
-        groups_members[current].append(node)
     # A cycle member whose walk landed on min(seen) must all map to that same node.
     for node in list(canonical):
         target = canonical[node]
@@ -107,7 +104,7 @@ def link_resolution(conn: sqlite3.Connection) -> LinkResolution:
     for node in nodes2:
         canonical.setdefault(node, node)
         groups.setdefault(node, (node,))
-    return LinkResolution(canonical=canonical, groups=groups, edges=edges)
+    return LinkResolution(canonical=canonical, groups=groups)
 
 
 def link_closes_share_action_circle(
@@ -268,13 +265,6 @@ def isin_map(conn: sqlite3.Connection) -> dict[str, sqlite3.Row]:
         if inst is not None:
             out[code] = inst
     return out
-
-
-def instruments_with_isin(conn: sqlite3.Connection, isin: str) -> list[int]:
-    row = resolve_isin_row(conn, isin)
-    if row is None:
-        return []
-    return list(instrument_group_ids(conn, int(row["id"])))
 
 
 def would_close_link_circle(conn: sqlite3.Connection, old_id: int, new_id: int) -> bool:

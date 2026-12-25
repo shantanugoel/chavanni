@@ -42,6 +42,10 @@ describe("quick jump", () => {
     ["plugin", "/settings?tab=extensions"],
     ["broker recipe", "/settings?tab=extensions"],
     ["token", "/settings?tab=mcp"],
+    ["general", "/settings?tab=general"],
+    ["theme", "/settings?tab=general"],
+    ["margin notes", "/overview"],
+    ["restore", "/settings?tab=system"],
     ["backup restore", "/settings?tab=system"],
   ])("%s, then Enter, opens %s", async (words, path) => {
     const { onNavigate, field } = open();

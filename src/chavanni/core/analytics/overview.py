@@ -63,6 +63,7 @@ from chavanni.core.ledger.quality import (
     returns_quality,
 )
 from chavanni.core.log_redaction import redact_text
+from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.pans import pan_ids
 from chavanni.core.rounding import to_paisa
 from chavanni.core.settings import effective_staleness_days, source_staleness_limit
@@ -203,13 +204,6 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
     if places == 1:
         return f"{v:.1f}"
     return f"{to_paisa(v):.2f}"
-
-
-def _pan_id_for(ledger: Ledger, pan: str | None) -> str | None:
-    if not pan:
-        return None
-    info = ledger.pans.get(pan)
-    return info.pan_id if info and info.pan_id else None
 
 
 def _owner_pan_id(ledger: Ledger, owner_pans) -> str | None:

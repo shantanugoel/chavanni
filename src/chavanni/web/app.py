@@ -12,7 +12,7 @@ import sqlite3
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from fastapi import (
     FastAPI,
@@ -63,7 +63,6 @@ from chavanni.web.routes import (
     updates,
 )
 from chavanni.web.routes.ext import plain_validation_text
-from chavanni.web.runtime_state import WEB_LOCK_FILENAME as WEB_LOCK_FILENAME
 from chavanni.web.runtime_state import (
     RuntimeHeartbeat,
     RuntimeRecord,
@@ -77,6 +76,7 @@ from chavanni.web.security_headers import (
     SecurityHeadersMiddleware,
     add_security_headers,
     internal_error_response,
+    send_response_for_scope,
 )
 
 log = logging.getLogger(__name__)
@@ -119,33 +119,9 @@ class AllowedHostMiddleware:
                     },
                 )
                 response.raw_headers = add_security_headers(list(response.raw_headers), path)
-                if scope.get("method") == "HEAD":
-                    async def send_headers_only(message: dict[str, Any]) -> None:
-                        if message["type"] == "http.response.body":
-                            message = {**message, "body": b""}
-                        await send(message)
-
-                    await response(scope, receive, send_headers_only)
-                else:
-                    await response(scope, receive, send)
+                await send_response_for_scope(response, scope, receive, send)
                 return
         await self.app(scope, receive, send)
-
-
-@contextlib.contextmanager
-def _single_web_process_lock(cfg: Config):
-    """Refuse a second web server on the same data folder (the rate limits are in memory)."""
-    lock = WebProcessLock.acquire(cfg)
-    if lock is None:
-        raise RuntimeError(
-            "Another Chavanni web server is already using this data folder. Run only one web "
-            "server process per data folder: the recovery-key and bootstrap-token rate limits "
-            "are kept in memory, so separate workers would not share them."
-        )
-    try:
-        yield lock
-    finally:
-        lock.release()
 
 
 def _tighten_data_permissions(cfg: Config) -> None:
@@ -495,10 +471,7 @@ def create_app(
     app.add_middleware(RestoreGateMiddleware, coordinator=restore_coordinator)
     # Added after other app middlewares so every response gets the headers, including static files,
     # the mounted /mcp app, restore gate 503s and refusals from the request-limits middleware.
-    app.add_middleware(
-        SecurityHeadersMiddleware,
-        config_getter=lambda: config_holder.current,
-    )
+    app.add_middleware(SecurityHeadersMiddleware)
     if expected_host:
         # Added LAST so it is outermost, before even SecurityHeadersMiddleware (its own 403
         # responses still attach security headers via add_security_headers).

@@ -103,12 +103,9 @@ function state(batchItems: BatchItem[], panMap: Record<string, string> = {}): In
     totalCommitCount: 1,
     handleCommit: () => {},
     repreviewWithPanMap: () => Promise.resolve(),
-    setAccountOverrides: () => {},
     setAnswers: () => {},
-    setBatchItems: () => {},
     setDiffFilter: () => {},
     setExpandedIds: () => {},
-    setPanMap: () => {},
     choosePanForAccounts: () => ({}),
     setCustomPanAccounts: () => {},
     setRevealedPanInputs: () => {},
@@ -452,7 +449,9 @@ describe("InboxPreview account owners", () => {
       pan_required_message: null,
     };
     const asha = preview({
-      unconfirmed_accounts: [{ ...base, external_id: "HOME-1", detected_pan: "ABCDE1234F" }],
+      unconfirmed_accounts: [
+        { ...base, account_key: "demat:Manual:HOME-1@ABCDE1234F", external_id: "HOME-1", detected_pan: "ABCDE1234F" },
+      ],
     });
     const ravi = preview({
       filename: "ravi.csv",
@@ -463,6 +462,8 @@ describe("InboxPreview account owners", () => {
     const b = item(ravi);
     b.id = "b";
     const s = state([a, b], {
+      "demat:Manual:HOME-1@ABCDE1234F|ABCDE1234F": "ABCDE1234F",
+      "demat:Manual:HOME-1@ABCDE1234F": "ABCDE1234F",
       "demat:Manual:ACC-1@ABCDE1234F|ABCDE1234F": "ABCDE1234F",
       "demat:Manual:ACC-1@ABCDE1234F": "ABCDE1234F",
     });

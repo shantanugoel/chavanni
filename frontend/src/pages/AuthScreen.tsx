@@ -11,6 +11,12 @@ import React, { useEffect, useState } from "react";
 import { BrandMark } from "../components/common/BrandMark";
 import { ThemeMenu } from "../components/common/ThemePicker";
 import { Badge, Button, Callout, Card, Checkbox, Field, Input, SegmentedControl } from "../components/ui";
+import {
+  prepareCreationOptions,
+  prepareRequestOptions,
+  serializeAssertionCredential,
+  serializeAttestationCredential,
+} from "../lib/webauthn";
 
 const CLI_TAB_ITEMS = [
   { value: "local", label: "Local CLI" },
@@ -43,26 +49,6 @@ async function readErrorDetail(res: Response, fallback: string): Promise<string>
     // Non-JSON response (e.g. proxy 502 HTML)
   }
   return `${fallback} (${res.status})`;
-}
-
-function bufferToBase64url(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let str = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    str += String.fromCharCode(bytes[i]);
-  }
-  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-}
-
-function base64urlToBuffer(b64u: string): ArrayBuffer {
-  const pad = b64u.length % 4 === 0 ? "" : "=".repeat(4 - (b64u.length % 4));
-  const b64 = b64u.replace(/-/g, "+").replace(/_/g, "/") + pad;
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes.buffer;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
@@ -149,36 +135,16 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         throw new Error(await readErrorDetail(optRes, "Failed to get passkey options"));
       const { challenge_id, options } = await optRes.json();
 
-      const publicKey: PublicKeyCredentialRequestOptions = {
-        ...options,
-        challenge: base64urlToBuffer(options.challenge),
-        allowCredentials: (options.allowCredentials || []).map(
-          (c: { id: string; type: PublicKeyCredentialType }) => ({
-            ...c,
-            id: base64urlToBuffer(c.id),
-          })
-        ),
-      };
+      const publicKey = prepareRequestOptions(options);
       const cred = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null;
       if (!cred) throw new Error("Passkey prompt cancelled.");
-      const resp = cred.response as AuthenticatorAssertionResponse;
 
       const verRes = await fetch("/api/auth/login/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           challenge_id,
-          credential: {
-            id: cred.id,
-            rawId: bufferToBase64url(cred.rawId),
-            type: cred.type,
-            response: {
-              authenticatorData: bufferToBase64url(resp.authenticatorData),
-              clientDataJSON: bufferToBase64url(resp.clientDataJSON),
-              signature: bufferToBase64url(resp.signature),
-              userHandle: resp.userHandle ? bufferToBase64url(resp.userHandle) : null,
-            },
-          },
+          credential: serializeAssertionCredential(cred),
         }),
       });
       if (!verRes.ok) throw new Error(await readErrorDetail(verRes, "Passkey verification failed"));
@@ -204,23 +170,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       if (!optRes.ok) throw new Error(await readErrorDetail(optRes, "Bootstrap token rejected"));
       const { challenge_id, options } = await optRes.json();
 
-      const publicKey: PublicKeyCredentialCreationOptions = {
-        ...options,
-        challenge: base64urlToBuffer(options.challenge),
-        user: {
-          ...options.user,
-          id: base64urlToBuffer(options.user.id),
-        },
-        excludeCredentials: (options.excludeCredentials || []).map(
-          (c: { id: string; type: PublicKeyCredentialType }) => ({
-            ...c,
-            id: base64urlToBuffer(c.id),
-          })
-        ),
-      };
+      const publicKey = prepareCreationOptions(options);
       const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null;
       if (!cred) throw new Error("Passkey registration cancelled.");
-      const resp = cred.response as AuthenticatorAttestationResponse;
 
       const verRes = await fetch("/api/auth/register/verify", {
         method: "POST",
@@ -229,16 +181,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           challenge_id,
           bootstrap_token: bootstrapToken || null,
           label: "Primary Passkey",
-          credential: {
-            id: cred.id,
-            rawId: bufferToBase64url(cred.rawId),
-            type: cred.type,
-            response: {
-              attestationObject: bufferToBase64url(resp.attestationObject),
-              clientDataJSON: bufferToBase64url(resp.clientDataJSON),
-              transports: resp.getTransports ? resp.getTransports() : [],
-            },
-          },
+          credential: serializeAttestationCredential(cred, { includeTransports: true }),
         }),
       });
       if (!verRes.ok)

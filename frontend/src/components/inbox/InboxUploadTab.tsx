@@ -1,7 +1,6 @@
 import { BookOpen, ChevronDown, ChevronRight, Download, Upload, X } from "../ui/icons";
 import React, { useEffect, useRef, useState } from "react";
 import { ContributeRecipeModal } from "./ContributeRecipeModal";
-import { InboxErrorBanner } from "./InboxErrorBanner";
 import { InboxPreview } from "./InboxPreview";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import {
@@ -324,7 +323,7 @@ export const InboxUploadTab: React.FC<{
             )}
           </Card>
 
-          <InboxErrorBanner error={error} />
+          {error && <Callout tone="error" className="wrap-anywhere">{error}</Callout>}
 
           {commitResult && (
             <div ref={commitResultRef} role="status" tabIndex={-1}>

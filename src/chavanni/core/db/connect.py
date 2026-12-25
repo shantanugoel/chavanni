@@ -139,14 +139,11 @@ def _execute_read[T](
         conn.close()
 
 
-def _primary_error_code(exc: sqlite3.Error) -> int:
-    code = getattr(exc, "sqlite_errorcode", None)
-    return int(code) & 0xFF if code is not None else 0
-
-
 def _is_readonly_folder_error(exc: sqlite3.Error) -> bool:
     """Whether plain read-only SQLite failed because its data folder cannot be written."""
-    return _primary_error_code(exc) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN)
+    from chavanni.core.permissions import primary_sqlite_code
+
+    return primary_sqlite_code(exc) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN)
 
 
 def _is_hot_journal_error(exc: sqlite3.Error) -> bool:

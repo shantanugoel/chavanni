@@ -31,7 +31,7 @@ from chavanni.core.ledger.quality import (
     PRICE_MISSING,
     PRICE_STALE,
     build_quality,
-    harvest_candidate_quality,
+    harvest_suggestion_quality,
     holding_quality,
     incomplete_row_quality,
     lot_quality,
@@ -517,15 +517,14 @@ def test_classification_guessed_code_is_estimated_and_worst_order_respected(tmp_
         scheme_basis_source="guess",
     )
     assert any(r.code == CLASSIFICATION_GUESSED for r in incomplete_row_quality(incomplete).reasons)
-    cand = SimpleNamespace(
+    suggestion = SimpleNamespace(
         instrument_id=inst.id,
-        market_value=Decimal("1200"),
-        acq_date=date(2025, 1, 10),
-        rule_note="Not verified: fund class guessed.",
+        sale_amount=Decimal("1200"),
+        rule_notes=("Not verified: fund class guessed.",),
         scheme_basis_source="guess",
     )
-    cq = harvest_candidate_quality(ledger, cand)
-    assert [r.code for r in cq.reasons] == [CLASSIFICATION_GUESSED]
+    sq = harvest_suggestion_quality(ledger, suggestion)
+    assert [r.code for r in sq.reasons] == [CLASSIFICATION_GUESSED]
     conn.close()
 
 

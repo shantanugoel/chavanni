@@ -1690,20 +1690,20 @@ def _evaluate(
                     )
                     continue
             instrument = rec["instrument"]
+            if len(sample_rows) < 5:
+                sample_rows.append(
+                    {
+                        "date": _format_date_sample(rec["trade_date"]),
+                        "event_type": "Buy" if event_type == "BUY" else "Sell",
+                        "name": instrument.name,
+                        "quantity": _plain_dec(qty),
+                        "price": _plain_dec(price_final),
+                        "amount": _money_text(amount_final),
+                        "fees": _money_text(fees_total),
+                        "stt": _money_text(stt_value) if stt_value != 0 else None,
+                    }
+                )
             if rec.get("provisional"):
-                if len(sample_rows) < 5:
-                    sample_rows.append(
-                        {
-                            "date": _format_date_sample(rec["trade_date"]),
-                            "event_type": "Buy" if event_type == "BUY" else "Sell",
-                            "name": instrument.name,
-                            "quantity": _plain_dec(qty),
-                            "price": _plain_dec(price_final),
-                            "amount": _money_text(amount_final),
-                            "fees": _money_text(fees_total),
-                            "stt": _money_text(stt_value) if stt_value != 0 else None,
-                        }
-                    )
                 continue
             detail: dict[str, Any] = {}
             if stt_value != 0:
@@ -1736,19 +1736,6 @@ def _evaluate(
                 description=f"Mapped {event_type} {instrument.name}",
             )
             events.append(event)
-            if len(sample_rows) < 5:
-                sample_rows.append(
-                    {
-                        "date": _format_date_sample(rec["trade_date"]),
-                        "event_type": "Buy" if event_type == "BUY" else "Sell",
-                        "name": instrument.name,
-                        "quantity": _plain_dec(qty),
-                        "price": _plain_dec(price_final),
-                        "amount": _money_text(amount_final),
-                        "fees": _money_text(fees_total),
-                        "stt": _money_text(stt_value) if stt_value != 0 else None,
-                    }
-                )
 
     # Left-out summaries and warnings.
     left_out: list[dict[str, Any]] = [

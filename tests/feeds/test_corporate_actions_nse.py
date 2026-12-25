@@ -240,6 +240,45 @@ def test_backfill_does_not_overwrite_daily_data_date(tmp_path: Path) -> None:
         conn.close()
 
 
+def test_backfill_pauses_after_bad_archive_but_not_after_404_or_http_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = _db(tmp_path)
+    sleeps: list[float] = []
+    monkeypatch.setattr("chavanni.core.feeds.corporate_actions_nse.time.sleep", sleeps.append)
+    try:
+        # 2026-12-01 (Tue): 200 with corrupt zip (ValueError) -> must sleep
+        # 2026-12-02 (Wed): 404 -> no sleep
+        # 2026-12-03 (Thu): 500 -> no sleep
+        # 2026-12-04 (Fri): 200 valid zip -> must sleep
+        pr_ok = _make_pr_zip(
+            "bc041226.csv",
+            "SERIES,SYMBOL,RECORD_DT,EX_DT,PURPOSE\nEQ,OKCO,2026-12-04,2026-12-04,BONUS 1:1\n",
+        )
+
+        def _handler(req: httpx.Request) -> httpx.Response:
+            url = str(req.url)
+            if "PR011226.zip" in url:
+                return httpx.Response(200, content=b"not a zip file")
+            if "PR021226.zip" in url:
+                return httpx.Response(404)
+            if "PR031226.zip" in url:
+                return httpx.Response(500)
+            if "PR041226.zip" in url:
+                return httpx.Response(200, content=pr_ok)
+            return httpx.Response(404)
+
+        client = httpx.Client(transport=httpx.MockTransport(_handler))
+        bf = backfill_nse_corporate_actions(
+            conn, date(2026, 12, 1), date(2026, 12, 4), http=client, delay_seconds=0.25
+        )
+        assert bf["days_fetched"] == 1
+        assert len(bf["errors"]) == 2
+        assert sleeps == [0.25, 0.25]
+    finally:
+        conn.close()
+
+
 def test_non_ex_date_bhavcopy_prices_not_stored_and_oldest_first_gap_fill_detects_isin_transition(
     tmp_path: Path,
 ) -> None:

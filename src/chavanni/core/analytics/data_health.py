@@ -11,6 +11,7 @@ All PANs, accounts, names and statements in tests are made up.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -85,6 +86,7 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_text
+from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.secrets import mask_pan, master_key_path
 from chavanni.core.settings import (
     effective_staleness_days,
@@ -182,13 +184,6 @@ def _source_label(source_kind: str) -> str:
     return source_kind.replace("_", " ").strip().title() or source_kind
 
 
-def _pan_id_for(ledger: Ledger, pan: str | None) -> str | None:
-    if not pan:
-        return None
-    info = ledger.pans.get(pan)
-    return info.pan_id if info and info.pan_id else None
-
-
 def _people_key(ledger: Ledger, pans: Iterable[str | None]) -> str:
     """Opaque person id(s) for item keys; never a raw PAN."""
     ids = sorted({pid for p in pans if (pid := _pan_id_for(ledger, p))})
@@ -224,10 +219,6 @@ def statement_source_limit_days(
     if source_kind.startswith("cas_") or source_kind in ("zerodha_tradebook", "cdsl_dpc9"):
         return source_staleness_limit(source_kind, limits)
     return None
-
-
-def _limits_from_settings(conn: sqlite3.Connection, cfg: Config) -> dict[str, int]:
-    return effective_staleness_days(conn, cfg)
 
 
 def _link(
@@ -1113,7 +1104,6 @@ def _isin_link_suggestion_items(
     holdings,
     *,
     pan: str | None,
-    bucket: str | None,
     pan_id: str | None,
     limits: Mapping[str, int],
     today: date,
@@ -1548,7 +1538,7 @@ def build_data_health(
 ) -> dict[str, Any]:
     """Build the complete Data Health payload shared by the Web API and MCP."""
     today = today or today_ist()
-    limits = dict(limits) if limits is not None else _limits_from_settings(conn, cfg)
+    limits = dict(limits) if limits is not None else effective_staleness_days(conn, cfg)
     if pan_id is None and pan:
         info = ledger.pans.get(pan)
         pan_id = info.pan_id if info and info.pan_id else None
@@ -1750,31 +1740,19 @@ def build_data_health(
             tax_person = _pan_id_for(ledger, target_pan) or _people_key(ledger, [target_pan])
             for fy in (current_fy, previous_fy):
                 report = realized_gains(ledger, fy, target_pan, replay=rep)
-                for row in report.rows:
+                sale_rows = itertools.chain(
+                    ((row, True) for row in report.rows),
+                    ((row, False) for row in report.incomplete_rows),
+                )
+                for row, is_realized in sale_rows:
                     inst = ledger.instruments.get(row.instrument_id)
                     if inst is None or not inst.matches_bucket(bucket):
                         continue
-                    qrow = realized_row_quality(ledger, row, pan_id=tax_person)
-                    person_key = holding_person_by_inst.get(row.instrument_id, tax_person)
-                    for reason in qrow.reasons:
-                        add_reason(
-                            reason,
-                            subject=inst.name,
-                            instrument_id=row.instrument_id,
-                            person_key=person_key,
-                            category=(
-                                "holding"
-                                if row.instrument_id in holding_ids
-                                else "tax"
-                            ),
-                            source="sale",
-                            ref=row.sell_event_id,
-                        )
-                for row in report.incomplete_rows:
-                    inst = ledger.instruments.get(row.instrument_id)
-                    if inst is None or not inst.matches_bucket(bucket):
-                        continue
-                    qrow = incomplete_row_quality(row, pan_id=tax_person)
+                    qrow = (
+                        realized_row_quality(ledger, row, pan_id=tax_person)
+                        if is_realized
+                        else incomplete_row_quality(row, pan_id=tax_person)
+                    )
                     person_key = holding_person_by_inst.get(row.instrument_id, tax_person)
                     for reason in qrow.reasons:
                         add_reason(
@@ -2224,7 +2202,6 @@ def build_data_health(
                 conn,
                 holdings,
                 pan=pan,
-                bucket=bucket,
                 pan_id=pan_id,
                 limits=limits,
                 today=today,

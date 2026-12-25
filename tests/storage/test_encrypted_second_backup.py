@@ -42,6 +42,12 @@ ENCRYPTION = "/api/settings/second-backup/encryption"
 PLAIN_COPIES = "/api/settings/second-backup/plain-copies"
 
 
+@pytest.fixture(autouse=True)
+def _fast_scrypt_in_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use a fast scrypt work factor here; production SCRYPT_N is verified in test_full_backup.py."""
+    monkeypatch.setattr(fb, "SCRYPT_N", 2**10)
+
+
 class Install:
     """One Chavanni installation, driven through the same API and jobs its users have."""
 

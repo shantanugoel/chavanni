@@ -814,6 +814,8 @@ def test_one_demat_two_brokers_is_unknown_and_outside_choice_answers_it(tmp_path
             assert row["settles_into_label"] == "A demat that isn't in Chavanni"
             assert row["stored_link_account_id"] is None
             assert row["stored_link_outside_demat"] is True
+            non_broker = next(a for a in meta["accounts"] if a["kind"] == "demat")
+            assert non_broker["stored_link_outside_demat"] is False
             # With Groww outside and Zerodha outside as well, figures are main's verified ones.
             r = client.put(
                 f"/api/settings/accounts/{z}/link",

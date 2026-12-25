@@ -20,7 +20,7 @@ import re
 import sqlite3
 import unicodedata
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
@@ -61,6 +61,7 @@ from chavanni.core.ledger.models import (
     ReplayResult,
     effective_instrument_kind,
 )
+from chavanni.core.number_format import plain_decimal as plain
 from chavanni.core.tax.bonus_stripping import statement_bonus_difference_notes
 
 # The kinds the replay applies (issue #26).
@@ -132,16 +133,6 @@ class ActionDraft:
     new_name: str | None = None
     save_key: str | None = None
     save_fingerprint: str | None = None
-
-
-def plain(value: Decimal) -> str:
-    """A Decimal as exact plain digits without trailing zeros or an exponent."""
-    if value == ZERO:
-        return "0"
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text if text not in ("-0", "") else "0"
 
 
 def _format_decimal(value: Decimal, places: int) -> str:
@@ -284,36 +275,30 @@ _SHARE_ONLY_VALUES = frozenset(
 )
 
 
-def _refuse_non_share_consideration(value: object, field: str) -> None:
+_NON_SHARE_CONSIDERATION_MSG = (
+    "A merger paid with cash or other consideration is not supported. Only a merger "
+    "paid in shares of an Indian company can be recorded."
+)
+
+
+def _refuse_non_share_consideration(value: object) -> None:
     """A merger paid only in shares: any cash or other consideration is refused."""
     if value is None:
         return
     if isinstance(value, bool):
         if value:
-            raise CorporateActionError(
-                "A merger paid with cash or other consideration is not supported. Only a merger "
-                "paid in shares of an Indian company can be recorded."
-            )
+            raise CorporateActionError(_NON_SHARE_CONSIDERATION_MSG)
         return
     if isinstance(value, (int, float, Decimal)):
         try:
             if Decimal(str(value)) != ZERO:
-                raise CorporateActionError(
-                    "A merger paid with cash or other consideration is not supported. Only a "
-                    "merger paid in shares of an Indian company can be recorded."
-                )
+                raise CorporateActionError(_NON_SHARE_CONSIDERATION_MSG)
         except InvalidOperation as exc:
-            raise CorporateActionError(
-                "A merger paid with cash or other consideration is not supported. Only a merger "
-                "paid in shares of an Indian company can be recorded."
-            ) from exc
+            raise CorporateActionError(_NON_SHARE_CONSIDERATION_MSG) from exc
         return
     text = str(value).strip().lower()
     if text not in _SHARE_ONLY_VALUES:
-        raise CorporateActionError(
-            "A merger paid with cash or other consideration is not supported. Only a merger paid "
-            "in shares of an Indian company can be recorded."
-        )
+        raise CorporateActionError(_NON_SHARE_CONSIDERATION_MSG)
 
 
 def parse_draft(
@@ -340,9 +325,9 @@ def parse_draft(
         raise CorporateActionError(
             f"Unsupported corporate action kind. Use one of: {', '.join(SUPPORTED_KINDS)}."
         )
-    _refuse_non_share_consideration(cash_consideration, "cash_consideration")
-    _refuse_non_share_consideration(other_consideration, "other_consideration")
-    _refuse_non_share_consideration(consideration, "consideration")
+    _refuse_non_share_consideration(cash_consideration)
+    _refuse_non_share_consideration(other_consideration)
+    _refuse_non_share_consideration(consideration)
     today = clock.today_ist()
     ex = _parse_date(ex_date, "ex-date")
     if ex < EARLIEST_DATE:
@@ -612,7 +597,7 @@ def _link_delete_blockers(
     return [row for row in rows if _action_root_id(conn, int(row["id"])) > link_root]
 
 
-def _link_delete_refusal(conn: sqlite3.Connection, blockers: list[sqlite3.Row]) -> str:
+def _link_delete_refusal(blockers: list[sqlite3.Row]) -> str:
     parts: list[str] = []
     for row in blockers:
         draft = draft_of_row(row)
@@ -1145,12 +1130,6 @@ def _clash_error(draft: ActionDraft) -> CorporateActionConflict:
     )
 
 
-def check_no_clash(conn: sqlite3.Connection, draft: ActionDraft, *, ignoring_id: int | None) -> None:
-    """Raise `CorporateActionConflict` when saving `draft` would duplicate a live action."""
-    if _live_clash(conn, draft, ignoring_id=ignoring_id):
-        raise _clash_error(draft)
-
-
 def bonus_date_note(ex_date: date, allotment_date: date | None) -> str:
     """Says which date a bonus's new shares are counted from."""
     if allotment_date is not None:
@@ -1193,24 +1172,6 @@ def _action_from_draft(
         source=MANUAL_SOURCE,
         allotment_date=draft.allotment_date,
         new_instrument_id=draft.new_instrument_id,
-    )
-
-
-def _replay_actions(
-    ledger: Ledger,
-    instrument_id: int,
-    actions: list[CorporateAction],
-    *,
-    as_of: date | None = None,
-    extra_instrument_ids: Sequence[int] = (),
-) -> ReplayResult:
-    """The engine's own replay of one instrument with `actions`, including statement balances again."""
-    return replay_with_actions(
-        ledger,
-        instrument_id,
-        actions,
-        as_of=as_of,
-        extra_instrument_ids=extra_instrument_ids,
     )
 
 
@@ -1275,12 +1236,12 @@ def _validate_draft_units(
     saved = list(ledger.corporate_actions.get(source_iid, []))
     kept = [ca for ca in saved if ca.id != replacing_id]
     new_id = max((ca.id for ca in saved), default=0) + 1
-    rep = _replay_actions(
+    rep = replay_with_actions(
         ledger,
         source_iid,
         kept + [_action_from_draft(draft, new_id, source_iid)],
     )
-    _check_units_limit(_replay_actions(ledger, source_iid, saved), rep)
+    _check_units_limit(replay_with_actions(ledger, source_iid, saved), rep)
 
 
 def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
@@ -1591,7 +1552,7 @@ def delete_action(conn: sqlite3.Connection, action_id: int) -> None:
             if link is not None:
                 blockers = _link_delete_blockers(conn, link)
                 if blockers:
-                    raise CorporateActionError(_link_delete_refusal(conn, blockers))
+                    raise CorporateActionError(_link_delete_refusal(blockers))
                 _undo_link(conn, link, now)
         conn.execute(
             "UPDATE corporate_actions SET retired_at = ?, retired_reason = 'deleted' WHERE id = ?",
@@ -1735,7 +1696,7 @@ def _state(lots: list[OpenLot]) -> AccountState:
 def _replay_one_instrument(
     ledger: Ledger, instrument_id: int, actions: list[CorporateAction]
 ) -> tuple[dict[int, list[OpenLot]], list[BonusEffect]]:
-    rep = _replay_actions(ledger, instrument_id, actions)
+    rep = replay_with_actions(ledger, instrument_id, actions)
     return (
         _lots_by_account(rep, instrument_id),
         [e for e in rep.corporate_action_effects if e.instrument_id == instrument_id],
@@ -1778,17 +1739,6 @@ def _company_stats(
         return units, ZERO, None
     cost = sum((lot.cost_with_fees for lot in lots), ZERO)
     return units, cost, (cost / units)
-
-
-def _identity_from_draft(
-    ledger: Ledger, iid: int, draft: ActionDraft
-) -> tuple[str, str | None]:
-    inst = ledger.instruments.get(iid)
-    if inst is not None:
-        return inst.name, inst.isin
-    if iid < 0:
-        return (draft.new_name or draft.new_isin or "New company"), draft.new_isin
-    return (draft.new_name or draft.new_isin or "New company"), draft.new_isin
 
 
 def _final_company_after_mergers(ledger: Ledger, instrument_id: int) -> int:

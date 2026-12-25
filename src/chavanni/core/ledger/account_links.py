@@ -35,23 +35,11 @@ LINK_UNVERIFIED_HOLDING_REASON = (
     "This holding's cost may depend on shares from another demat. "
     "Choose the demat of {broker} in Settings."
 )
-OUTSIDE_DEMAT_LABEL = "A demat that isn't in Chavanni"
 
 
 def account_role(acc: Account) -> str:
     """Demat statement account, broker, numbered folio or folio without a number."""
-    if acc.kind == "mf_folio":
-        return "unnumbered_folio" if is_unnumbered_folio(acc.external_id) else "numbered_folio"
-    if acc.kind == "broker":
-        return "broker"
-    if acc.kind == "demat":
-        inst = (acc.institution or "").strip().upper()
-        if inst in ("CDSL", "NSDL"):
-            return "demat"
-        return "broker"
-    if acc.kind == "nps":
-        return "nps"
-    return "broker"
+    return account_role_of_fields(acc.kind, acc.institution, acc.external_id)
 
 
 def account_role_of_fields(kind: str, institution: str | None, external_id: str | None = None) -> str:
@@ -714,16 +702,6 @@ class AccountLinks:
             instrument_kind, instrument_isin
         ):
             return False
-        if instrument_kind == "mutual_fund" and roles in (
-            {"broker", "numbered_folio"},
-            {"broker", "unnumbered_folio"},
-        ):
-            broker_acc = first if account_role(first) == "broker" else second
-            folio_acc = second if broker_acc is first else first
-            return (
-                instrument_id is not None
-                and self.folio_of(broker_acc.id, instrument_id) == folio_acc.id
-            )
         if (
             not first.owner_pan
             or first.owner_pan != second.owner_pan
@@ -746,33 +724,6 @@ class AccountLinks:
             return set(info.possible_demats)
 
         return bool(possible(first) & possible(second))
-
-    def broker_for_unverified_sale(self, account_id: int) -> int | None:
-        """The unlinked broker whose demat choice can affect a sale in `account_id`."""
-        acc = self.ledger.accounts.get(account_id)
-        if acc is None or not acc.owner_pan:
-            return None
-        if account_role(acc) == "broker":
-            info = self.info(account_id)
-            if info.unknown:
-                return account_id
-        # A sale in a demat (or a linked broker) may be using an unlinked broker of the same person
-        # that could settle into this account.
-        for other in sorted(self.ledger.accounts.values(), key=_account_key):
-            if (
-                other.id != account_id
-                and _live(other)
-                and account_role(other) == "broker"
-                and other.owner_pan == acc.owner_pan
-                and self.info(other.id).unknown
-                and acc.id in self.info(other.id).possible_demats
-            ):
-                return other.id
-        if account_role(acc) == "broker":
-            info = self.info(account_id)
-            if info.demat_id is None and info.possible_demats:
-                return account_id
-        return None
 
     def reason_for(self, broker_id: int) -> str:
         cached = self._reasons.get(broker_id)
@@ -830,6 +781,55 @@ def account_links(
         ledger.memo[key] = links
         return links
     return AccountLinks(ledger, forced)
+
+
+def broker_link_fields(ledger: Ledger, links: AccountLinks, account_id: int) -> dict[str, object]:
+    """Build the broker-to-demat and per-fund folio link fields for an account."""
+    link_info = links.info(account_id)
+    proven = links.proven_demat(account_id)
+    return {
+        "settles_into_account_id": link_info.demat_id,
+        "settles_into_label": (
+            "A demat that isn't in Chavanni"
+            if link_info.source == "outside"
+            else links.label(link_info.demat_id)
+            if link_info.demat_id is not None
+            else None
+        ),
+        "settles_into_source": link_info.source,
+        "demat_choices": [
+            {"account_id": cid, "label": links.label(cid)}
+            for cid in links.holder_demats(account_id)
+        ],
+        "stored_link_account_id": ledger.account_links.get(account_id),
+        "stored_link_outside_demat": bool(
+            account_id in ledger.account_links and ledger.account_links[account_id] is None
+        ),
+        "proven_link_account_id": proven,
+        "proven_link_label": links.label(proven) if proven is not None else None,
+        "folio_links": [
+            {
+                "instrument_id": iid,
+                "instrument_name": (
+                    ledger.instruments[iid].name if iid in ledger.instruments else str(iid)
+                ),
+                "folio_choices": [
+                    {"account_id": fid, "label": links.label(fid)} for fid in folio_ids
+                ],
+                "settles_into_folio_account_id": links.folio_of(account_id, iid),
+                "settles_into_folio_label": (
+                    links.label(active)
+                    if (active := links.folio_of(account_id, iid)) is not None
+                    else None
+                ),
+                "stored_folio_account_id": links.stored_folio(account_id, iid),
+                "separate_units": links.folio_separate(account_id, iid),
+                "blocked": links.folio_choice_blocked(account_id, iid),
+                "blocked_reason": links.folio_choice_block_reason(account_id, iid),
+            }
+            for iid, folio_ids in links.folio_pairs(account_id)
+        ],
+    }
 
 
 def set_account_link(
@@ -1000,10 +1000,6 @@ class LinkReplayPlan:
     """The possible demat choices to replay for unknown broker links, per holding group."""
 
     groups: tuple[ShareLinkGroup, ...]
-
-    @property
-    def needs_plan(self) -> bool:
-        return bool(self.groups)
 
 
 _DISPOSAL_TYPES = frozenset(

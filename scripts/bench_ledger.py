@@ -142,6 +142,7 @@ def main() -> None:
     os.environ["CHAVANNI_CONFIG_DIR"] = str(tmp / "config")
     os.environ["CHAVANNI_COOKIE_SECURE"] = "0"
     from chavanni.core.analytics.returns import twr_and_series
+    from chavanni.core.clock import today_ist
     from chavanni.core.config import Config
     from chavanni.core.db.connect import connect_rw
     from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
@@ -204,7 +205,7 @@ def main() -> None:
     t = time.perf_counter()
     compute_holdings(ledger, rep)
     print(f"compute_holdings  {time.perf_counter() - t:7.3f}s")
-    today = date.today()
+    today = today_ist()
     for label, start in (("1Y", today - timedelta(days=365)), ("ALL", date(1990, 1, 1))):
         t = time.perf_counter()
         res = twr_and_series(ledger, start, today)

@@ -853,15 +853,15 @@ def clear_interrupted_job_runs(conn: sqlite3.Connection, config: Config) -> int:
     return cleared
 
 
-def run_job(config: Config, job_name: str) -> JobResult:
-    """Execute a registered job under non-blocking flock and record job_runs row."""
-    if job_name not in JOBS:
-        raise KeyError(f"Unknown job '{job_name}'. Available: {', '.join(sorted(JOBS))}")
-    if config.sample_mode and job_name not in ("backup", "run-plugins"):
-        raise RuntimeError(
-            "Feeds and sync jobs do not run for sample data; sample mode makes no network requests."
-        )
-
+def _execute_locked_job(
+    config: Config,
+    job_name: str,
+    runner: Callable[[sqlite3.Connection], dict[str, object]],
+    *,
+    clear_stale_running: bool = False,
+    delete_row_on_busy: bool = False,
+) -> JobResult:
+    """Execute `runner` under `<job_name>.lock` and record its `job_runs` row."""
     config.ensure_dirs()
     lock_path: Path = config.locks_dir / f"{job_name}.lock"
     lock_fh = open_private_lock_file(lock_path, "w")
@@ -875,15 +875,16 @@ def run_job(config: Config, job_name: str) -> JobResult:
         started_at = datetime.now(UTC).isoformat()
         try:
             with write_tx(conn):
-                conn.execute(
-                    """
-                    UPDATE job_runs
-                    SET status = 'failed', finished_at = ?,
-                        error = 'Interrupted before this run'
-                    WHERE job_name = ? AND status = 'running'
-                    """,
-                    (started_at, job_name),
-                )
+                if clear_stale_running:
+                    conn.execute(
+                        """
+                        UPDATE job_runs
+                        SET status = 'failed', finished_at = ?,
+                            error = 'Interrupted before this run'
+                        WHERE job_name = ? AND status = 'running'
+                        """,
+                        (started_at, job_name),
+                    )
                 cur = conn.execute(
                     """
                     INSERT INTO job_runs (job_name, status, started_at)
@@ -895,13 +896,14 @@ def run_job(config: Config, job_name: str) -> JobResult:
 
             try:
                 try:
-                    summary = JOBS[job_name](conn, config)
+                    summary = runner(conn)
                 except JobAlreadyRunning:
-                    # A job this one starts first is busy in another process, so nothing ran here.
-                    if conn.in_transaction:
-                        conn.rollback()
-                    with write_tx(conn):
-                        conn.execute("DELETE FROM job_runs WHERE id = ?", (run_id,))
+                    if delete_row_on_busy:
+                        # A job this one starts first is busy in another process, so nothing ran here.
+                        if conn.in_transaction:
+                            conn.rollback()
+                        with write_tx(conn):
+                            conn.execute("DELETE FROM job_runs WHERE id = ?", (run_id,))
                     raise
                 finished_at = datetime.now(UTC).isoformat()
                 with write_tx(conn):
@@ -945,6 +947,23 @@ def run_job(config: Config, job_name: str) -> JobResult:
         lock_fh.close()
 
 
+def run_job(config: Config, job_name: str) -> JobResult:
+    """Execute a registered job under non-blocking flock and record job_runs row."""
+    if job_name not in JOBS:
+        raise KeyError(f"Unknown job '{job_name}'. Available: {', '.join(sorted(JOBS))}")
+    if config.sample_mode and job_name not in ("backup", "run-plugins"):
+        raise RuntimeError(
+            "Feeds and sync jobs do not run for sample data; sample mode makes no network requests."
+        )
+    return _execute_locked_job(
+        config,
+        job_name,
+        lambda conn: JOBS[job_name](conn, config),
+        clear_stale_running=True,
+        delete_row_on_busy=True,
+    )
+
+
 def run_corporate_actions_backfill_job(
     config: Config,
     start_date: date,
@@ -960,73 +979,14 @@ def run_corporate_actions_backfill_job(
         )
     from chavanni.core.feeds.corporate_actions_sync import run_corporate_actions_backfill
 
-    job_name = "sync-corporate-actions"
-    config.ensure_dirs()
-    lock_path: Path = config.locks_dir / f"{job_name}.lock"
-    lock_fh = open_private_lock_file(lock_path, "w")
-    try:
-        try:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise JobAlreadyRunning(f"Job '{job_name}' is already running.") from exc
-
-        conn = connect_rw(config.db_path)
-        started_at = datetime.now(UTC).isoformat()
-        try:
-            with write_tx(conn):
-                cur = conn.execute(
-                    """
-                    INSERT INTO job_runs (job_name, status, started_at)
-                    VALUES (?, 'running', ?)
-                    """,
-                    (job_name, started_at),
-                )
-                run_id = int(cur.lastrowid)
-            try:
-                summary = run_corporate_actions_backfill(
-                    conn,
-                    start_date,
-                    end_date,
-                    delay_seconds=delay_seconds,
-                    max_span_days=max_span_days,
-                )
-                finished_at = datetime.now(UTC).isoformat()
-                with write_tx(conn):
-                    conn.execute(
-                        """
-                        UPDATE job_runs
-                        SET status = 'ok', finished_at = ?, summary = ?
-                        WHERE id = ?
-                        """,
-                        (finished_at, json.dumps(summary), run_id),
-                    )
-                return JobResult(job_name=job_name, status="ok", summary=summary)
-            except Exception as exc:
-                if conn.in_transaction:
-                    conn.rollback()
-                finished_at = datetime.now(UTC).isoformat()
-                err_msg = f"{type(exc).__name__}: {exc}"
-                partial_summary = getattr(exc, "partial_summary", None)
-                try:
-                    with write_tx(conn):
-                        conn.execute(
-                            """
-                            UPDATE job_runs
-                            SET status = 'failed', finished_at = ?, error = ?, summary = COALESCE(?, summary)
-                            WHERE id = ?
-                            """,
-                            (
-                                finished_at,
-                                err_msg,
-                                json.dumps(partial_summary) if isinstance(partial_summary, dict) else None,
-                                run_id,
-                            ),
-                        )
-                except Exception:
-                    pass
-                raise
-        finally:
-            conn.close()
-    finally:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
-        lock_fh.close()
+    return _execute_locked_job(
+        config,
+        "sync-corporate-actions",
+        lambda conn: run_corporate_actions_backfill(
+            conn,
+            start_date,
+            end_date,
+            delay_seconds=delay_seconds,
+            max_span_days=max_span_days,
+        ),
+    )

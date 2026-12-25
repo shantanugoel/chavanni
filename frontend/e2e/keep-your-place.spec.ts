@@ -15,7 +15,7 @@ const positions = (page: Page) => page.getByRole("tab", { name: /Positions \(/ }
 /** Signs out every other browser, as Settings → Security does. */
 async function signOutOthers(server: AppServer, browser: Browser) {
   const context = await browser.newContext();
-  await signInWithCreateSession(server, context);
+  await signInWithCreateSession(server, context, { fresh: true });
   const res = await context.request.post(`${server.url}/api/settings/sessions/sign-out-others`, {
     headers: { Origin: server.url },
   });
@@ -64,7 +64,7 @@ test("signing in again after the session ended keeps a typed transaction and an 
   await signOutOthers(appServer, browser);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(signedOut).toBeVisible();
-  await signInWithCreateSession(appServer, page.context());
+  await signInWithCreateSession(appServer, page.context(), { fresh: true });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(signedOut).toHaveCount(0);
   await expect(fees).toHaveValue("7.77");
@@ -81,7 +81,6 @@ test("an open dialog doesn't cover the sign-in screen, and is still there afterw
   const dialog = page.getByRole("alertdialog", { name: "Delete all saved statements?" });
   // Each of these themes has its own kind of dialog.
   for (const look of ["passbook", "quartz", "glaze", "lime", "sodium"]) {
-    await signInWithCreateSession(appServer, page.context());
     await page.evaluate((id) => localStorage.setItem("chavanni_look", id), look);
     await page.reload();
     await page.getByRole("button", { name: "Delete saved statements" }).click();
@@ -92,7 +91,7 @@ test("an open dialog doesn't cover the sign-in screen, and is still there afterw
     await expect(dialog).toBeHidden();
     await page.getByRole("button", { name: /^Theme/ }).click();
     await expect(page.getByRole("radio", { name: "High contrast" })).toBeInViewport();
-    await signInWithCreateSession(appServer, page.context());
+    await signInWithCreateSession(appServer, page.context(), { fresh: true });
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(signedOut).toHaveCount(0);
     await dialog.getByRole("button", { name: "Cancel" }).click();

@@ -99,6 +99,27 @@ def _write_cache_atomic(cache_path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def _build_update_result(
+    latest_tuple: tuple[int, int, int],
+    *,
+    current_version: str,
+    checked_at: str,
+    error: str | None = None,
+) -> dict[str, Any]:
+    latest_version = f"{latest_tuple[0]}.{latest_tuple[1]}.{latest_tuple[2]}"
+    current_tuple = parse_semver(current_version)
+    update_available = bool(current_tuple is not None and latest_tuple > current_tuple)
+    return {
+        "current_version": current_version,
+        "latest_version": latest_version,
+        "update_available": update_available,
+        "release_url": release_url_for_tag(latest_version),
+        "checked_at": checked_at,
+        "disabled": False,
+        "error": error,
+    }
+
+
 def _result_from_cached(
     cached: dict[str, Any],
     *,
@@ -112,18 +133,9 @@ def _result_from_cached(
     latest_tuple = parse_semver(latest_raw)
     if latest_tuple is None:
         return None
-    latest_version = f"{latest_tuple[0]}.{latest_tuple[1]}.{latest_tuple[2]}"
-    current_tuple = parse_semver(current_version)
-    update_available = bool(current_tuple is not None and latest_tuple > current_tuple)
-    return {
-        "current_version": current_version,
-        "latest_version": latest_version,
-        "update_available": update_available,
-        "release_url": release_url_for_tag(latest_version),
-        "checked_at": checked_at,
-        "disabled": False,
-        "error": error,
-    }
+    return _build_update_result(
+        latest_tuple, current_version=current_version, checked_at=checked_at, error=error
+    )
 
 
 def _cache_age_seconds(checked_at: object, now: datetime) -> float | None:
@@ -215,19 +227,9 @@ def check_for_update(
         latest_tuple = parse_semver(tag_name)
         if latest_tuple is None:
             raise ValueError(f"Unsupported release tag format: {tag_name!r}")
-        latest_version = f"{latest_tuple[0]}.{latest_tuple[1]}.{latest_tuple[2]}"
-        current_tuple = parse_semver(current_version)
-        update_available = bool(current_tuple is not None and latest_tuple > current_tuple)
-        release_url = release_url_for_tag(latest_version)
-        result: dict[str, Any] = {
-            "current_version": current_version,
-            "latest_version": latest_version,
-            "update_available": update_available,
-            "release_url": release_url,
-            "checked_at": checked_at,
-            "disabled": False,
-            "error": None,
-        }
+        result = _build_update_result(
+            latest_tuple, current_version=current_version, checked_at=checked_at
+        )
         cache_entry = {**result, "cached_for_version": current_version}
         with contextlib.suppress(OSError):
             _write_cache_atomic(cache_path, cache_entry)

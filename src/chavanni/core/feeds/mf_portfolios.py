@@ -80,31 +80,6 @@ _COMPOUND_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("franklin templeton", "franklin"),
 )
 
-_NON_EQUITY_HINTS = (
-    "debt",
-    "bond",
-    "ncd",
-    "debenture",
-    "money market",
-    "cash",
-    "treps",
-    "repo",
-    "gilt",
-    "g-sec",
-    "gsec",
-    "sdl",
-    "commercial paper",
-    "certificate of deposit",
-    "treasury bill",
-    "t-bill",
-    "mutual fund",
-    "reit",
-    "invit",
-    "net current",
-    "reverse repo",
-    "fixed deposit",
-)
-
 
 def _normalize_month(raw_val: object) -> str | None:
     s = str(raw_val or "").strip()

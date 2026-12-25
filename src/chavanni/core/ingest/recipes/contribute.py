@@ -91,10 +91,6 @@ _DATE_STYLE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _ALLOWED_DELIMITERS = frozenset({",", ";", "\t"})
-_ALLOWED_GROUPINGS = frozenset({"none", "indian", "western"})
-_ALLOWED_CURRENCY_PREFIXES = frozenset({"", "₹", "₹ ", "Rs.", "Rs. ", "INR "})
-_ALLOWED_CURRENCY_SUFFIXES = frozenset({"", " INR"})
-_ALLOWED_NEGATIVE_STYLES = frozenset({"minus", "parens"})
 
 
 class ContributionUnsafeError(IngestionError):
@@ -143,7 +139,6 @@ class GeneratedContribution:
     recipe_toml: str
     sample_filename: str
     sample_mime_type: str
-    sample_bytes: bytes
     sample_base64: str
     sample_preview_text: str
     issue_url: str = GITHUB_RECIPE_ISSUE_URL
@@ -969,7 +964,6 @@ def generate_contribution(
         recipe_toml=recipe_toml,
         sample_filename=sample_filename,
         sample_mime_type=sample_mime,
-        sample_bytes=sample_bytes,
         sample_base64=base64.b64encode(sample_bytes).decode("ascii"),
         sample_preview_text=preview_text,
         issue_url=GITHUB_RECIPE_ISSUE_URL,

@@ -19,7 +19,7 @@ from chavanni.core.ledger.engine import indian_fy, replay_lots, scheme_class_on
 from chavanni.core.ledger.isin_history import canonical_instrument_id, instrument_group_ids
 from chavanni.core.ledger.models import Ledger, SchemeClassRow
 from chavanni.core.tax.fund_class import BASES, SOURCE_USER
-from chavanni.core.tax.gains import GainsReport, RealizedGainRow, realized_gains
+from chavanni.core.tax.gains import RealizedGainRow, realized_gains
 from chavanni.core.tax.rules import SPECIFIED_FUND_NEW_DEFINITION_FROM
 
 ALWAYS_FROM = date(1990, 1, 1)
@@ -149,10 +149,6 @@ class OverridePreview:
     other_changed_sales: int = 0
 
 
-def _estimated(rep: GainsReport) -> Decimal:
-    return rep.estimated_total_tax
-
-
 def _key(r: RealizedGainRow) -> tuple[int, int]:
     return (r.sell_event_id, r.lot_id)
 
@@ -241,8 +237,8 @@ def preview_override(
                     pan=sale_pan,
                     fy=fy,
                     changed_sales=changed_here,
-                    estimated_tax_before=_estimated(now),
-                    estimated_tax_after=_estimated(then),
+                    estimated_tax_before=now.estimated_total_tax,
+                    estimated_tax_after=then.estimated_total_tax,
                     slab_gain_before=now.stcg_slab_gain,
                     slab_gain_after=then.stcg_slab_gain,
                 )

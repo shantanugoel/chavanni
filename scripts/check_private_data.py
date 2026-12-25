@@ -107,10 +107,11 @@ def load_extra_patterns(paths: list[Path]) -> list[re.Pattern[str]]:
     return out
 
 
-def tracked_files(root: Path) -> list[str]:
-    res = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=True
-    )
+def tracked_files(root: Path, *, include_untracked: bool = False) -> list[str]:
+    cmd = ["git", "-C", str(root), "ls-files", "-z"]
+    if include_untracked:
+        cmd.extend(["--cached", "--others", "--exclude-standard"])
+    res = subprocess.run(cmd, capture_output=True, check=True)
     return [p for p in res.stdout.decode("utf-8").split("\0") if p]
 
 
@@ -148,17 +149,25 @@ def scan_text(
     return found
 
 
-def scan(root: Path, allow: Allowlist, extra: list[re.Pattern[str]]) -> list[Finding]:
+def scan(
+    root: Path,
+    allow: Allowlist,
+    extra: list[re.Pattern[str]],
+    *,
+    include_untracked: bool = False,
+) -> list[Finding]:
     findings: list[Finding] = []
-    for rel in tracked_files(root):
+    for rel in tracked_files(root, include_untracked=include_untracked):
         if any(fnmatch.fnmatch(rel, g) for g in allow.skips):
             continue
         path = root / rel
-        if not path.is_file():
-            continue  # deleted in the working tree but still in the index
-        data = path.read_bytes()
-        if b"\0" in data[:8192]:
-            continue  # binary
+        if path.is_symlink() or not path.is_file():
+            continue  # symlink or deleted in the working tree while still in the index
+        with path.open("rb") as fh:
+            head = fh.read(8192)
+            if b"\0" in head:
+                continue  # binary
+            data = head + fh.read()
         findings.extend(scan_text(rel, data.decode("utf-8", errors="replace"), allow, extra))
     return findings
 
@@ -168,18 +177,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--allowlist", type=Path, default=None)
     parser.add_argument("--extra-patterns", type=Path, action="append", default=[])
+    parser.add_argument(
+        "--include-untracked",
+        action="store_true",
+        help="Also scan untracked non-gitignored files (useful before staging new files).",
+    )
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
     allow = load_allowlist(args.allowlist or root / DEFAULT_ALLOWLIST)
     extra = load_extra_patterns([*args.extra_patterns, _git_info_patterns(root)])
-    findings = scan(root, allow, extra)
+    findings = scan(root, allow, extra, include_untracked=args.include_untracked)
+    scope = "tracked and untracked files" if args.include_untracked else "tracked files"
     if not findings:
-        print("Privacy scan: no PANs, home-folder paths or private hostnames in tracked files.")
+        print(f"Privacy scan: no PANs, home-folder paths or private hostnames in {scope}.")
         return 0
-    print("Privacy scan found personal-looking data in tracked files (values masked):")
+    print(f"Privacy scan found personal-looking data in {scope} (values masked):")
     for f in findings:
         print(f"  {f.path}:{f.line}: {f.kind} {f.masked}")
+    if any(f.kind == "PAN" for f in findings) and allow.pans:
+        examples = ", ".join(sorted(allow.pans)[:4])
+        print(f"Use an allow-listed sample PAN in tests/fixtures (for example: {examples}).")
     print(
         "Replace it with a placeholder. Made-up sample PANs and public hosts go in "
         f"{DEFAULT_ALLOWLIST}; a single line can end with '{ALLOW_MARKER}'."

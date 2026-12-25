@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 from fastapi import (
     APIRouter,
     Query,
@@ -36,9 +34,6 @@ from chavanni.web.schemas import (
     ReconcileAccountPartDto,
     ReconcileRowDto,
 )
-
-log = logging.getLogger(__name__)
-
 
 router = APIRouter()
 

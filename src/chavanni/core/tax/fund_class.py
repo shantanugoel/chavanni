@@ -47,7 +47,6 @@ SOURCE_USER = "user"
 SOURCE_AMFI = "amfi"
 SOURCE_GUESS = "guess"
 SOURCE_KIND = "kind"
-SOURCES = (SOURCE_USER, SOURCE_AMFI, SOURCE_GUESS, SOURCE_KIND)
 
 GUESSED_NOTE = (
     "Not verified: this fund's tax class is a guess, and Chavanni uses the class with more tax. "
@@ -762,7 +761,7 @@ _NO_CATEGORY_NOTE = (
 )
 
 
-def _by_name_only(name: _Name) -> FundClass:
+def _by_name_only() -> FundClass:
     """No AMFI category to start from: the class with the most tax, always a guess, shown as not verified.
 
     A name may make a guess stricter but never milder, and a specified fund already has the most tax in
@@ -819,5 +818,5 @@ def automatic_class(
     parsed = _Name(name, ticker)
     resolver = _HEADINGS.get(heading_key(category, sub_category))
     if resolver is None:
-        return _by_name_only(parsed)
+        return _by_name_only()
     return resolver(parsed)

@@ -19,7 +19,6 @@ from typing import Any
 
 SAVE_KEY_FIELD = "save_key"
 SAVE_FINGERPRINT_FIELD = "save_fingerprint"
-SAVE_META_FIELDS = (SAVE_KEY_FIELD, SAVE_FINGERPRINT_FIELD)
 # Confirmations after a warning do not change what is saved, so a retry with or without them is
 # the same entry (issue #167 review: "Record anyway" after a lost answer).
 SAVE_CONFIRMATION_FIELDS = frozenset({"confirm_shortfall", "confirm_shared_folio"})
@@ -163,7 +162,6 @@ __all__ = [
     "SAVE_FINGERPRINT_FIELD",
     "SAVE_GONE_MESSAGE",
     "SAVE_KEY_FIELD",
-    "SAVE_META_FIELDS",
     "SaveKeyConflict",
     "SaveKeyGone",
     "clean_save_key",

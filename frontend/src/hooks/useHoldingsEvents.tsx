@@ -28,6 +28,10 @@ function alreadyCounted(ev: RecentEventDto): boolean {
 
 type EvFilter = "all" | "buys" | "sells" | "income" | "other";
 
+const BUY_EVENT_TYPES = new Set(["BUY", "SWITCH_IN", "OPENING_LOT", "SGB_ISSUE", "RSU_VEST"]);
+const SELL_EVENT_TYPES = new Set(["SELL", "SWITCH_OUT", "REDEMPTION"]);
+const INCOME_EVENT_TYPES = new Set(["DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"]);
+
 export function useHoldingsEvents({
   events,
   subTab,
@@ -118,10 +122,10 @@ export function useHoldingsEvents({
     if (evFilter === "all") return events;
     return events.filter((e) => {
       const t = e.event_type.toUpperCase();
-      if (evFilter === "buys") return t === "BUY" || t === "SWITCH_IN" || t === "OPENING_LOT" || t === "SGB_ISSUE" || t === "RSU_VEST";
-      if (evFilter === "sells") return t === "SELL" || t === "SWITCH_OUT" || t === "REDEMPTION";
-      if (evFilter === "income") return t === "DIVIDEND" || t === "DIVIDEND_REINVEST" || t === "INTEREST";
-      return !["BUY", "SWITCH_IN", "OPENING_LOT", "SGB_ISSUE", "RSU_VEST", "SELL", "SWITCH_OUT", "REDEMPTION", "DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"].includes(t);
+      if (evFilter === "buys") return BUY_EVENT_TYPES.has(t);
+      if (evFilter === "sells") return SELL_EVENT_TYPES.has(t);
+      if (evFilter === "income") return INCOME_EVENT_TYPES.has(t);
+      return !BUY_EVENT_TYPES.has(t) && !SELL_EVENT_TYPES.has(t) && !INCOME_EVENT_TYPES.has(t);
     });
   }, [events, evFilter]);
 
@@ -322,7 +326,7 @@ export function useHoldingsEvents({
         },
       },
     ],
-    [privacy, selectedEventIds, confirmDeleteEvId, actionBusy, onDeleteEvent, sharedLabels]
+    [privacy, selectedEventIds, sharedLabels]
   );
 
   const editHint = editingEv

@@ -317,6 +317,25 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     raw_events: list[tuple[str, str, str, date, Decimal, Decimal, str, dict[str, Any]]] = []
     warnings: list[str] = []
 
+    def _record_txn(
+        boid: str,
+        isin: str,
+        name: str,
+        ev_type: str,
+        t_date: date,
+        qty: Decimal,
+        price: Decimal,
+        drcr: str,
+        narration: str,
+        unclear: bool,
+    ) -> None:
+        _ensure_instrument(instruments, isin, name)
+        prev_cs = cov_start_by_bo.get(boid)
+        if prev_cs is None or t_date < prev_cs:
+            cov_start_by_bo[boid] = t_date
+        desc, detail = _dpc9_detail(drcr, name, narration, unclear=unclear)
+        raw_events.append((boid, isin, ev_type, t_date, qty, price, desc, detail))
+
     lines = text.splitlines()
     for line_no, raw_line in enumerate(lines, start=1):
         line = raw_line.strip()
@@ -414,24 +433,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 elif cur_isin and not cur_share_bad:
                     parsed_txn = _parse_dpc9_positional_fields(parts, cur_isin, cur_name)
                 if parsed_txn is not None:
-                    isin, name, ev_type, t_date, qty, price, drcr, narration, unclear = parsed_txn
-                    _ensure_instrument(instruments, isin, name)
-                    prev_cs = cov_start_by_bo.get(cur_bo_id)
-                    if prev_cs is None or t_date < prev_cs:
-                        cov_start_by_bo[cur_bo_id] = t_date
-                    desc, detail = _dpc9_detail(drcr, name, narration, unclear=unclear)
-                    raw_events.append(
-                        (
-                            cur_bo_id,
-                            isin,
-                            ev_type,
-                            t_date,
-                            qty,
-                            price,
-                            desc,
-                            detail,
-                        )
-                    )
+                    _record_txn(cur_bo_id, *parsed_txn)
                 elif has_isin:
                     warnings.append(f"Line {line_no}: skipped unparseable DPC9 04 transaction row.")
                 elif cur_share_bad or cur_isin is None:
@@ -463,53 +465,20 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 qty = abs(qty_dec)
                 price = abs(_dec(parts[6]) or Decimal("0")) if len(parts) >= 7 and parts[6] else Decimal("0")
                 ev_type = "TRANSFER_IN" if drcr in ("CR", "IN", "C", "BUY") else "TRANSFER_OUT"
-                _ensure_instrument(instruments, isin, name)
-                prev_cs = cov_start_by_bo.get(cur_bo_id)
-                if prev_cs is None or t_date < prev_cs:
-                    cov_start_by_bo[cur_bo_id] = t_date
                 extra_texts = [
                     p.strip()
                     for p in parts[7:]
                     if p.strip() and _dec(p) is None
                 ]
                 narration, unclear = _remark_from(extra_texts, name)
-                desc, detail = _dpc9_detail(drcr, name, narration, unclear=unclear)
-                raw_events.append(
-                    (
-                        cur_bo_id,
-                        isin,
-                        ev_type,
-                        t_date,
-                        qty,
-                        price,
-                        desc,
-                        detail,
-                    )
-                )
+                _record_txn(cur_bo_id, isin, name, ev_type, t_date, qty, price, drcr, narration, unclear)
             else:
                 has_isin = any(ISIN_RE.match(p.upper()) for p in parts)
                 parsed_txn = (
                     _parse_dpc9_hybrid_fields(parts, cur_name) if has_isin else None
                 )
                 if parsed_txn is not None:
-                    isin, name, ev_type, t_date, qty, price, drcr, narration, unclear = parsed_txn
-                    _ensure_instrument(instruments, isin, name)
-                    prev_cs = cov_start_by_bo.get(cur_bo_id)
-                    if prev_cs is None or t_date < prev_cs:
-                        cov_start_by_bo[cur_bo_id] = t_date
-                    desc, detail = _dpc9_detail(drcr, name, narration, unclear=unclear)
-                    raw_events.append(
-                        (
-                            cur_bo_id,
-                            isin,
-                            ev_type,
-                            t_date,
-                            qty,
-                            price,
-                            desc,
-                            detail,
-                        )
-                    )
+                    _record_txn(cur_bo_id, *parsed_txn)
                 elif has_isin:
                     warnings.append(f"Line {line_no}: skipped unparseable DPC9 05 transaction row.")
         elif rec == "07" and len(parts) >= 4:

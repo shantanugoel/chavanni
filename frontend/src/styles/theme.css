@@ -158,12 +158,6 @@
     transition: border-color var(--cv-duration-fast) var(--ease-out);
   }
 
-  .cv-surface-subtle {
-    background-color: var(--cv-surface-sunken);
-    border: 1px solid var(--cv-rule);
-    border-radius: var(--cv-radius-box);
-  }
-
   .cv-kbd {
     display: inline-flex;
     align-items: center;

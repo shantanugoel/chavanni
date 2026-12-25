@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import calendar
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
+from chavanni.core.clock import add_months as add_months
+from chavanni.core.clock import indian_fy
+from chavanni.core.labels import join_notes as _join_notes
 from chavanni.core.number_format import format_inr
 from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import SgbDetails
@@ -121,7 +123,6 @@ RULES_DISCLAIMER = TAX_FOOTER
 # the 10% and 12.5% sides, not about any one sale.  It is attached to the exemption and estimated
 # tax figures only when both sides have net gains left after losses and the exemption runs out.
 EXEMPTION_ORDER_RULE_ID = "ltcg_112a_exemption_order_fy2024_25"
-EXEMPTION_ORDER_RULE_REF = "docs/tax-rules.md#section-112a-exemption"
 EXEMPTION_ORDER_NOTE = (
     "Not verified: the law does not say whether the \u20b91,25,000 exemption for FY 2024-25 is set "
     "against the 10% (before 23 July 2024) gains or the 12.5% gains first. Chavanni sets it "
@@ -774,21 +775,6 @@ def _fy_start_year(fy: str) -> int:
     return start
 
 
-def _fy_for_date(d: date) -> str:
-    start = d.year if d.month >= 4 else d.year - 1
-    return f"{start}-{(start + 1) % 100:02d}"
-
-
-def add_months(d: date, months: int) -> date:
-    """Add calendar months clamping day to target month's end (for Sec 2(42A) holding period)."""
-    # See docs/tax-rules.md#holding-periods
-    total_months = (d.year * 12 + (d.month - 1)) + months
-    year, month_idx = divmod(total_months, 12)
-    month = month_idx + 1
-    last_day = calendar.monthrange(year, month)[1]
-    return date(year, month, min(d.day, last_day))
-
-
 @dataclass(frozen=True, slots=True)
 class TaxRuleDecision:
     rule_version: str
@@ -930,7 +916,7 @@ def split_term_unknown_note(split_date: date) -> str:
 
 
 def guessed_loss_long_note(sell_date: date) -> str:
-    section = section_label("112", _fy_for_date(sell_date)) or "section 112"
+    section = section_label("112", indian_fy(sell_date)) or "section 112"
     return (
         "Not verified: this fund's tax class is a guess. A loss or break-even on units held more than "
         f"12 months is counted as a long-term capital loss under {section}, not a short-term loss, "
@@ -950,11 +936,6 @@ def guessed_term_unknown_note() -> str:
         "whether it is sold at a gain or a loss, which is unknown without a price and a known cost "
         "(docs/tax-rules.md#fund-classifier)."
     )
-
-
-def _join_notes(*notes: str | None) -> str | None:
-    kept = [n for n in notes if n]
-    return " ".join(kept) if kept else None
 
 
 _DEMAT_NUMBER_RE = re.compile(r"^(?:\d{16}|IN\d{14})$")
@@ -1022,27 +1003,6 @@ def _is_listed(
         # A real depository number or a CDSL/NSDL row proves the bond is held in demat.
         return in_demat is True
     return False
-
-
-def _holding_rule_id(
-    *,
-    kind: str,
-    listed: bool,
-    listed_unit: bool,
-    long_term: bool,
-    post_budget_24: bool,
-    split_date: date | None,
-    gain: bool | None,
-) -> str:
-    if split_date is not None and gain is not None:
-        return "holding_split_gain" if gain else "holding_split_loss"
-    if kind == "sgb":
-        return "holding_sgb_listed" if listed else "holding_sgb_not_listed"
-    if listed_unit:
-        return "holding_listed_unit_from_2024" if post_budget_24 else "holding_listed_unit_pre_2024"
-    if listed or (kind in ("equity", "etf") and long_term):
-        return "holding_12m"
-    return "holding_unlisted_from_2024" if post_budget_24 else "holding_unlisted_pre_2024"
 
 
 def _exemption_rule_id(sell_date: date) -> str:

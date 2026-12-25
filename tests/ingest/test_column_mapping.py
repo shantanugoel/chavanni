@@ -167,6 +167,10 @@ def test_share_broker_csv_layout_import_figures_undo_and_dedup(tmp_path: Path) -
         "stt",
         "transaction_id",
     ]
+    # A price per unit or share is still a price, not a second quantity.
+    for heading in ("Unit Price", "NAV per unit", "Purchase rate per share"):
+        renamed = plan_file(conn, BROKER_CSV.replace("Rate", heading).encode(), "broker.csv")
+        assert [c["field"] for c in renamed["columns"]] == [c["field"] for c in plan["columns"]]
     assert plan["questions"]["date_order"]["needed"] is False
     assert plan["questions"]["date_order"]["value"] == "dmy"
     # Both known type words are suggested.
@@ -977,10 +981,10 @@ def test_huge_heading_is_safe_and_does_not_store_row_contents(tmp_path: Path) ->
     stored = conn.execute("SELECT mapping_json FROM column_mappings").fetchone()[0]
     assert "secret value" not in stored
     assert "2026-04-10" not in stored
-    assert "MADEUP" not in stored or "MADEUP" in stored  # instrument key may be MADEUP
     conn.close()
 
 
+@pytest.mark.speed
 def test_20000_rows_take_no_more_time_per_row_than_a_small_file(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
@@ -1888,6 +1892,7 @@ def test_xlsx_unpacked_size_and_row_limits_are_refused_before_reading(tmp_path: 
     conn.close()
 
 
+@pytest.mark.speed
 def test_name_lookup_uses_one_index_for_many_names(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     with write_tx(conn):
@@ -1903,11 +1908,11 @@ def test_name_lookup_uses_one_index_for_many_names(tmp_path: Path) -> None:
     for i in range(20):
         lines.append(f"2026-04-10,Unknown Very Long Fund Name {i},Purchase,1,10")
     raw = ("\n".join(lines) + "\n").encode()
-    start = time.monotonic()
+    start = time.process_time()
     plan = plan_file(conn, raw, "many-names.csv")
-    elapsed = time.monotonic() - start
+    elapsed = time.process_time() - start
     assert len(plan["questions"]["instruments"]) == 20
-    assert elapsed < 1.2, f"name lookup took {elapsed:.2f}s"
+    assert elapsed < 2.0, f"name lookup took {elapsed:.2f}s"
     conn.close()
 
 

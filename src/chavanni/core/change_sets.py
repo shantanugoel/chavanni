@@ -162,7 +162,6 @@ _DECIMAL_CHANGE_FIELDS = frozenset(
 _ALLOWED_TXN_EDIT_KEYS = frozenset({"op", "event_id", "expected", "changes", "reason"})
 _ALLOWED_TXN_DELETE_KEYS = frozenset({"op", "event_id", "expected", "reason"})
 
-_STRICT_DECIMAL_KEYS = frozenset({"ratio_num", "ratio_den", "retained_cost_pct", "new_cost_pct"})
 _ALLOWED_CA_OP_KEYS = frozenset(
     {
         "op",
@@ -1645,6 +1644,33 @@ def _shortfalls_signature(shortfalls: Sequence[Mapping[str, Any]]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def _apply_edit_changes(
+    conn: sqlite3.Connection,
+    eid: int,
+    changes: Mapping[str, Any],
+    *,
+    action_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return edit_event(
+        conn,
+        eid,
+        event_type=changes.get("event_type"),
+        trade_date=changes.get("trade_date"),
+        quantity=changes.get("quantity"),
+        price=changes.get("price"),
+        amount=changes.get("amount"),
+        fees=changes.get("fees"),
+        cost_known=changes.get("cost_known"),
+        acquired_on=changes.get("acquired_on"),
+        employee_amount=changes.get("employee_amount"),
+        employer_amount=changes.get("employer_amount"),
+        voluntary_amount=changes.get("voluntary_amount"),
+        taxable_corpus=changes.get("taxable_corpus"),
+        confirm_shortfall=True,
+        action_metadata=action_metadata,
+    )
+
+
 def _preview_transaction_change_set(
     conn: sqlite3.Connection,
     ops: Sequence[Mapping[str, Any]],
@@ -1799,23 +1825,7 @@ def _preview_transaction_change_set(
                     changes = op["changes"]
                     if "trade_date" in changes:
                         touched_fys.add(indian_fy(date.fromisoformat(str(changes["trade_date"]))))
-                    res = edit_event(
-                        conn,
-                        eid,
-                        event_type=changes.get("event_type"),
-                        trade_date=changes.get("trade_date"),
-                        quantity=changes.get("quantity"),
-                        price=changes.get("price"),
-                        amount=changes.get("amount"),
-                        fees=changes.get("fees"),
-                        cost_known=changes.get("cost_known"),
-                        acquired_on=changes.get("acquired_on"),
-                        employee_amount=changes.get("employee_amount"),
-                        employer_amount=changes.get("employer_amount"),
-                        voluntary_amount=changes.get("voluntary_amount"),
-                        taxable_corpus=changes.get("taxable_corpus"),
-                        confirm_shortfall=True,
-                    )
+                    res = _apply_edit_changes(conn, eid, changes)
                     new_id = int(res["id"])
                     if new_id == eid:
                         msg = "No-op edit: proposed values match the current transaction."
@@ -2243,23 +2253,8 @@ def _apply_transaction_change_set(
         if op["op"] == "transaction_edit":
             changes = op["changes"]
             try:
-                res = edit_event(
-                    conn,
-                    eid,
-                    event_type=changes.get("event_type"),
-                    trade_date=changes.get("trade_date"),
-                    quantity=changes.get("quantity"),
-                    price=changes.get("price"),
-                    amount=changes.get("amount"),
-                    fees=changes.get("fees"),
-                    cost_known=changes.get("cost_known"),
-                    acquired_on=changes.get("acquired_on"),
-                    employee_amount=changes.get("employee_amount"),
-                    employer_amount=changes.get("employer_amount"),
-                    voluntary_amount=changes.get("voluntary_amount"),
-                    taxable_corpus=changes.get("taxable_corpus"),
-                    confirm_shortfall=True,
-                    action_metadata=action_metadata or None,
+                res = _apply_edit_changes(
+                    conn, eid, changes, action_metadata=action_metadata or None
                 )
             except (ValueError, KeyError) as exc:
                 raise ChangeSetValidationError(f"Transaction #{eid}: {exc}") from exc
@@ -2580,15 +2575,7 @@ def _undo_transaction_change_set(
         is_custom_by_inst[iid] = res
         return res
 
-    for rec in edited:
-        orig_id = int(rec["orig_id"])
-        new_id = live_id_of_edit[int(rec["new_id"])]
-        new_row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (new_id,)).fetchone()
-        orig_row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (orig_id,)).fetchone()
-        assert new_row is not None and orig_row is not None
-        _append_user_reversal(
-            conn, new_row, now=now, reason="change_set_undone", user_deleted=False, user_edited=False
-        )
+    def _restore_original(orig_row: sqlite3.Row, orig_id: int) -> None:
         restored_detail = _detail_dict(orig_row["detail"])
         if _is_custom_inst(int(orig_row["instrument_id"])):
             restored_detail.setdefault(CUSTOM_VALUE_ORDER_KEY, orig_id)
@@ -2603,23 +2590,22 @@ def _undo_transaction_change_set(
         if orig_row["import_file_id"] is not None:
             released_by_file.setdefault(int(orig_row["import_file_id"]), set()).add(orig_id)
 
+    for rec in edited:
+        orig_id = int(rec["orig_id"])
+        new_id = live_id_of_edit[int(rec["new_id"])]
+        new_row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (new_id,)).fetchone()
+        orig_row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (orig_id,)).fetchone()
+        assert new_row is not None and orig_row is not None
+        _append_user_reversal(
+            conn, new_row, now=now, reason="change_set_undone", user_deleted=False, user_edited=False
+        )
+        _restore_original(orig_row, orig_id)
+
     for rec in deleted:
         orig_id = int(rec["orig_id"])
         orig_row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (orig_id,)).fetchone()
         assert orig_row is not None
-        restored_detail = _detail_dict(orig_row["detail"])
-        if _is_custom_inst(int(orig_row["instrument_id"])):
-            restored_detail.setdefault(CUSTOM_VALUE_ORDER_KEY, orig_id)
-        restored_id = _insert_row_copy(
-            conn,
-            orig_row,
-            related_event_id=orig_row["related_event_id"],
-            detail=restored_detail,
-        )
-        restored_orig_for_new_id[restored_id] = orig_id
-        affected_days.add((int(orig_row["instrument_id"]), str(orig_row["trade_date"])))
-        if orig_row["import_file_id"] is not None:
-            released_by_file.setdefault(int(orig_row["import_file_id"]), set()).add(orig_id)
+        _restore_original(orig_row, orig_id)
 
     # Restore same-day ordering on affected (instrument_id, trade_date) groups. A row's place is the
     # id it had when this batch was approved: undoing a later batch may have copied it since.

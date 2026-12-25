@@ -14,10 +14,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { apiFetch, apiJson, dataModeHeaders } from "../../lib/api";
 import { formatIst } from "../../lib/istDate";
-import { ToggleSwitch } from "../common/ToggleSwitch";
 import { PluginCardView } from "../overview/OverviewPluginCards";
 import { BrokerRecipesCard } from "./BrokerRecipesCard";
-import { Badge, Button, Callout, Card, Checkbox, ConfirmDialog, Dialog, Input, NativeSelect } from "../ui";
+import { Badge, Button, Callout, Card, Checkbox, ConfirmDialog, Dialog, Input, NativeSelect, Switch } from "../ui";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type PreferencesUpdateResponse = components["schemas"]["PreferencesUpdateResponse"];
@@ -467,12 +466,12 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
             </p>
           </div>
           <div data-testid="plugins-global-toggle">
-            <ToggleSwitch
+            <Switch
               checked={pluginsEnabled}
               disabled={globalBusy}
               label={pluginsEnabled ? "Plugins on" : "All plugins off"}
-              ariaLabel="Enable sandboxed WASM plugins"
-              onChange={(next) => void handleGlobalToggle(next)}
+              aria-label="Enable sandboxed WASM plugins"
+              onCheckedChange={(next) => void handleGlobalToggle(next)}
             />
           </div>
         </div>
@@ -577,12 +576,12 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
                     </div>
 
                     <div data-testid={`plugin-toggle-${plugin.id}`}>
-                      <ToggleSwitch
+                      <Switch
                         checked={plugin.enabled}
                         disabled={isBusy}
                         label={plugin.enabled ? "On" : "Off"}
-                        ariaLabel={`Toggle ${plugin.name} plugin`}
-                        onChange={(next) => void handleTogglePlugin(plugin, next)}
+                        aria-label={`Toggle ${plugin.name} plugin`}
+                        onCheckedChange={(next) => void handleTogglePlugin(plugin, next)}
                       />
                     </div>
                   </div>
@@ -843,11 +842,11 @@ export const SettingsExtensionsTab: React.FC<SettingsExtensionsTabProps> = ({
               edits your ledger on its own.
             </p>
           </div>
-          <ToggleSwitch
+          <Switch
             checked={proposerEnabled}
             label={proposerEnabled ? "On" : "Off"}
-            ariaLabel="Built-in corporate-action proposer"
-            onChange={async (next) => {
+            aria-label="Built-in corporate-action proposer"
+            onCheckedChange={async (next) => {
               setErrMsg(null);
               setStatusMsg(null);
               try {

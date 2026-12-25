@@ -47,7 +47,6 @@ class ChavanniSubmitter:
         transport: httpx.BaseTransport | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
-        self._config = config
         self._sleep = sleep_fn
         self._client = httpx.Client(
             base_url=config.chavanni_url,

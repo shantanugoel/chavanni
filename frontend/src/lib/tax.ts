@@ -48,19 +48,6 @@ export function rowEvidence(evidence?: string | null, status?: string | null): s
   return "unverified";
 }
 
-export function evidencePillClass(evidence: string | null | undefined, unsupported?: boolean): string {
-  if (unsupported) {
-    return "border-warning/60 bg-warning-soft text-warning";
-  }
-  if (!evidence || evidence === "unverified") {
-    return "border-warning/60 bg-warning-soft text-warning";
-  }
-  if (evidence === "supported") {
-    return "border-highlight/50 bg-highlight-soft text-highlight";
-  }
-  return "border-rule-strong bg-surface text-ink-muted";
-}
-
 export function evidenceLabel(evidence: string | null | undefined, unsupported?: boolean): string {
   if (unsupported) return "Unsupported";
   if (!evidence) return "Not verified";

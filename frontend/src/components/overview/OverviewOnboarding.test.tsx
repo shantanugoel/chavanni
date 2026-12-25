@@ -17,12 +17,10 @@ describe("OverviewOnboarding", () => {
     render(
       <OverviewOnboarding
         data={EMPTY_OVERVIEW}
-        syncing={false}
         launchMode="start"
         onOpenBackups={onOpenBackups}
         onNavigate={vi.fn()}
         onOpenManual={vi.fn()}
-        onSyncAll={vi.fn()}
         onEnterSample={vi.fn()}
       />
     );
@@ -42,12 +40,10 @@ describe("OverviewOnboarding", () => {
     render(
       <OverviewOnboarding
         data={EMPTY_OVERVIEW}
-        syncing={false}
         launchMode="web"
         onOpenBackups={vi.fn()}
         onNavigate={vi.fn()}
         onOpenManual={vi.fn()}
-        onSyncAll={vi.fn()}
         onEnterSample={vi.fn()}
       />
     );

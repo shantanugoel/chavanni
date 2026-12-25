@@ -217,7 +217,7 @@ def test_a_statement_says_which_saved_transaction_it_takes_out_and_undo_brings_i
     assert _units(db, FUND) == D(50)
 
 
-@pytest.mark.parametrize("order", permutations("ab"))
+@pytest.mark.parametrize("order", list(permutations("ab")))
 def test_only_the_bounced_one_of_two_equal_sips_goes(db, order) -> None:
     cas = Statements(db, {"a": _cas(SIP, SIP), "b": _cas(SIP, SIP, BOUNCE)})
     for name in order:

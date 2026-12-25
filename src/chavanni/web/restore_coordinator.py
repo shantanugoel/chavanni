@@ -184,9 +184,6 @@ class RestoreCoordinator:
         self._active_jobs = 0
         self._upload_lock = threading.Lock()
 
-    def set_managed_scheduler(self, scheduler: ManagedScheduler | None) -> None:
-        self._managed_scheduler = scheduler
-
     def is_restoring(self) -> bool:
         with self._lock:
             return self._restoring

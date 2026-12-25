@@ -45,6 +45,8 @@ from decimal import ROUND_FLOOR, Decimal
 from fractions import Fraction
 
 from chavanni.core.account_labels import account_label as format_account_label
+from chavanni.core.clock import indian_fy
+from chavanni.core.labels import join_unique_notes as _join_notes
 from chavanni.core.ledger.models import (
     ONE,
     ZERO,
@@ -71,7 +73,6 @@ from chavanni.core.tax.rules import (
 )
 
 BONUS_STRIPPING_RULE_REF = "docs/tax-rules.md#bonus-stripping"
-BONUS_STRIPPING_RULE_STATUS = "not_verified"
 
 # Up to FY 2021-22 only units (mutual fund and UTI units) were covered; from FY 2022-23 shares
 # and other securities too. See docs/tax-rules.md#bonus-stripping.
@@ -94,23 +95,6 @@ BONUS_PREFILL_MAX_RATIO_PART = 10
 
 def _money(value: Decimal) -> str:
     return format_inr(value, 2)
-
-
-def _plain(value: Decimal) -> str:
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
-
-
-def _join_notes(*notes: str | None) -> str | None:
-    kept = list(dict.fromkeys(n for n in notes if n))
-    return " ".join(kept) if kept else None
-
-
-def indian_fy(d: date) -> str:
-    start = d.year if d.month >= 4 else d.year - 1
-    return f"{start}-{(start + 1) % 100:02d}"
 
 
 def bonus_stripping_applies(instrument_kind: str, sale_date: date) -> bool:
@@ -603,41 +587,6 @@ def updated_bonus_cost_adjustment_note(note: str, adjustment: Decimal) -> str:
     if _ADJUSTMENT_NOTE_RE.search(note):
         return _ADJUSTMENT_NOTE_RE.sub(lambda _m: new_note, note, count=1)
     return _join_notes(note, new_note) or new_note
-
-
-MIN_RATIO_PART = Decimal("0.01")
-MAX_RATIO_PART = Decimal("1000")
-MAX_RATIO_DECIMALS = 4
-
-
-def clean_bonus_ratio(credited: Decimal, held: Decimal) -> tuple[str, str]:
-    """The bonus ratio as (new units, units held), or empty strings when it is not clean.
-
-    A clean ratio is an exact reduced fraction whose parts fit the bonus form (0.01 to 1000), or
-    an exact terminating decimal with at most four places, sent as `ratio/1` (issue #125).
-    """
-    if credited <= ZERO or held <= ZERO:
-        return "", ""
-    ratio = Fraction(credited) / Fraction(held)
-    n, d = ratio.numerator, ratio.denominator
-    if n >= 1 and d >= 1 and Decimal(n) <= MAX_RATIO_PART and Decimal(d) <= MAX_RATIO_PART:
-        return _plain(Decimal(n)), _plain(Decimal(d))
-    rest = d
-    twos = fives = 0
-    while rest % 2 == 0:
-        rest //= 2
-        twos += 1
-    while rest % 5 == 0:
-        rest //= 5
-        fives += 1
-    if rest == 1:
-        places = max(twos, fives)
-        if places <= MAX_RATIO_DECIMALS:
-            scaled = n * (10 ** places) // d
-            value = Decimal(scaled).scaleb(-places)
-            if MIN_RATIO_PART <= value <= MAX_RATIO_PART:
-                return _plain(value), "1"
-    return "", ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1307,26 +1256,32 @@ def apply_bonus_stripping_day(
     from chavanni.core.ledger.engine import connected_shares
 
     credit_instruments = connected_shares(ledger, {instrument_id})
+
+    def _unlinked_credit_loss(m: ClosedLotMatch) -> Decimal | None:
+        if not bonus_stripping_applies(inst.effective_kind, m.sell_date):
+            return None
+        if m.bonus_stripping_loss_ignored > ZERO:
+            return None
+        if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
+            return None
+        if not (m.cost_known and m.acquired_known and m.sale_price_known):
+            return None
+        if not _can_strip(m):
+            return None
+        outcome = match_tax_outcome(ledger, m, scheme_class_fn)
+        if outcome.gain >= ZERO or outcome.decision.term == "EXEMPT":
+            return None
+        return -outcome.gain
+
     if unlinked_credits:
         ordered_credits = sorted(
             unlinked_credits, key=lambda c: (c.credit_date, c.event_id)
         )
         for idx in day_match_indices:
             m = closed_matches[idx]
-            if not bonus_stripping_applies(inst.effective_kind, m.sell_date):
+            loss_q = _unlinked_credit_loss(m)
+            if loss_q is None:
                 continue
-            if m.bonus_stripping_loss_ignored > ZERO:
-                continue
-            if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
-                continue
-            if not (m.cost_known and m.acquired_known and m.sale_price_known):
-                continue
-            if not _can_strip(m):
-                continue
-            outcome = match_tax_outcome(ledger, m, scheme_class_fn)
-            if outcome.gain >= ZERO or outcome.decision.term == "EXEMPT":
-                continue
-            loss_q = -outcome.gain
             chosen_credit = None
             for credit in ordered_credits:
                 if credit.instrument_id not in credit_instruments:
@@ -1383,20 +1338,9 @@ def apply_bonus_stripping_day(
         for idx, m in enumerate(closed_matches):
             if idx in same_day_set or m.sell_date >= day:
                 continue
-            if not bonus_stripping_applies(inst.effective_kind, m.sell_date):
+            loss_q = _unlinked_credit_loss(m)
+            if loss_q is None:
                 continue
-            if m.bonus_stripping_loss_ignored > ZERO:
-                continue
-            if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
-                continue
-            if not (m.cost_known and m.acquired_known and m.sale_price_known):
-                continue
-            if not _can_strip(m):
-                continue
-            outcome = match_tax_outcome(ledger, m, scheme_class_fn)
-            if outcome.gain >= ZERO or outcome.decision.term == "EXEMPT":
-                continue
-            loss_q = -outcome.gain
             chosen_later: StatementBonusCredit | None = None
             for credit in sorted(
                 same_day_unlinked, key=lambda c: (c.credit_date, c.event_id)

@@ -28,19 +28,3 @@ const merge = extendTailwindMerge({
 export function cx(...parts: Array<string | string[] | false | null | undefined>): string {
   return merge(parts.flat().filter(Boolean).join(" "));
 }
-
-/**
- * Base UI passes `className` either as a string or as a function of the component's state.
- * This keeps the component's own classes and appends the caller's in both cases.
- */
-export function mergeClassName<State>(
-  base: string | ((state: State) => string),
-  extra: string | ((state: State) => string) | undefined,
-): string | ((state: State) => string) {
-  if (!extra && typeof base === "string") return base;
-  return (state: State) =>
-    cx(
-      typeof base === "function" ? base(state) : base,
-      typeof extra === "function" ? extra(state) : extra,
-    );
-}

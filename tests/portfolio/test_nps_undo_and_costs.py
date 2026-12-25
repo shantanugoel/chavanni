@@ -11,6 +11,7 @@ import json
 import os
 import random
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -24,7 +25,9 @@ from chavanni.core.analytics.returns import returns_left_out
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
-from chavanni.core.ledger.engine import replay_lots
+from chavanni.core.ingest.conflicts import incoming_fingerprint, parsed_event_partners
+from chavanni.core.ingest.models import ParsedEvent
+from chavanni.core.ledger.engine import _replay_core, replay_lots
 from chavanni.core.ledger.models import (
     Account,
     Instrument,
@@ -32,7 +35,9 @@ from chavanni.core.ledger.models import (
     LedgerEvent,
     PanInfo,
 )
-from chavanni.core.ledger.quality import UNMATCHED_DISPOSAL, event_quality
+from chavanni.core.ledger.moves import EventPairMatches, build_matched_moves, order_replay_groups
+from chavanni.core.ledger.quality import UNMATCHED_DISPOSAL, event_facts_with_replay, event_quality
+from chavanni.core.nps import validate_nps_scheme_change_events
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
@@ -521,6 +526,65 @@ def _nps_direct_ledger(
         import_latest_dates={},
     )
     return ledger, paid
+
+
+def test_shared_credit_keeps_each_debits_coverage_and_quality() -> None:
+    day = date(2025, 2, 1)
+    ledger, _ = _nps_direct_ledger(
+        [(1, date(2025, 1, 1), D("2"), D("20")), (2, date(2025, 1, 2), D("5"), D("80"))],
+        [(1, 3, day, D("3"), D("4"), "a"), (2, 3, day, D("5"), D("6"), "b")],
+    )
+    # Replay valid pairs, then exercise the shared-credit index without enabling new imports.
+    slices = {}
+    replay, _ = _replay_core(ledger, TODAY, None, nps_slice_sink=slices)
+    first, credit, second, _ = ledger.events[-4:]
+    links = EventPairMatches(
+        out_to_in={first.id: credit.id, second.id: credit.id},
+        kinds={first.id: "nps_scheme_change", second.id: "nps_scheme_change"},
+    )
+    assert links.in_to_outs[credit.id] == (first.id, second.id)
+    events = {ev.id: ev for ev in ledger.events}
+    groups = {(i, PAN): [(None, [(i, i)])] for i in (3, 1, 2)}
+    assert order_replay_groups(groups, links, events)[-1] == (3, PAN)
+    moves = build_matched_moves(links, events, slices, True)
+    assert [(m.covered_units, m.cost_known) for m in moves] == [(D("2"), False), (D("5"), True)]
+    for order in (moves, moves[::-1]):
+        facts = event_facts_with_replay(ledger, credit, replace(replay, matched_moves=order))
+        assert not facts.cost_known and not facts.acquired_known
+
+
+def test_change_fingerprint_follows_all_other_rows_not_their_order_or_generated_id() -> None:
+    credit = ParsedEvent(
+        "account", "C", "TRANSFER_IN", TODAY, None, D("4"), D("0"), D("0"),
+        detail={"nps_scheme_change": True, "change_id": "a"},
+    )
+    first = replace(credit, instrument_key="E", event_type="TRANSFER_OUT")
+    second = replace(first, instrument_key="G")
+
+    def fingerprint(*rows: ParsedEvent, cid: str = "a") -> str:
+        events = [replace(ev, detail={**ev.detail, "change_id": cid}) for ev in (credit, *rows)]
+        partners = parsed_event_partners(events)
+        return incoming_fingerprint(events[0], partners=partners[id(events[0])])
+
+    original = fingerprint(first, second)
+    assert original == fingerprint(second, first, cid="b")
+    assert original != fingerprint(replace(first, quantity=D("3")), second)
+    assert original != fingerprint(first, replace(second, quantity=D("5")))
+    assert original != fingerprint(first)
+
+
+def test_scheme_changes_still_require_one_debit_and_one_credit_on_the_same_day() -> None:
+    debit = {
+        "kind": "nps", "event_type": "TRANSFER_OUT", "quantity": "2",
+        "instrument_id": 1, "trade_date": "2025-02-01",
+        "detail": {"nps_scheme_change": True, "change_id": "change"},
+    }
+    credit = {**debit, "event_type": "TRANSFER_IN", "instrument_id": 3, "quantity": "4"}
+    validate_nps_scheme_change_events([debit, credit])
+    with pytest.raises(ValueError):
+        validate_nps_scheme_change_events([debit, {**debit, "instrument_id": 2}, credit])
+    with pytest.raises(ValueError):
+        validate_nps_scheme_change_events([debit, {**credit, "trade_date": "2025-02-02"}])
 
 
 def test_random_full_and_partial_changes_never_lose_known_cost() -> None:

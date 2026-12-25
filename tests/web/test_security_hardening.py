@@ -1066,19 +1066,6 @@ def test_failing_top_level_folder_chmod_is_warned_once(
         assert sum(str(folder) in r.getMessage() for r in caplog.records) == 1
 
 
-# --- 9. Passkey removal confirm does not squeeze the Created column ---------------------------
-
-
-def test_passkey_removal_confirm_is_a_full_width_row() -> None:
-    root = Path(__file__).resolve().parents[2]
-    source = (root / "frontend" / "src" / "components" / "settings" / "SettingsPasskeysCard.tsx").read_text(encoding="utf-8")
-    passkeys = source[source.index("matchingPasskeys.map"):]
-    assert "<td colSpan={4}" in passkeys
-    assert "whitespace-nowrap" in passkeys
-    assert "max-w-[calc(100vw-92px)]" in passkeys
-    assert "break-words" in passkeys
-
-
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     static = tmp_path / "static"
@@ -1267,20 +1254,6 @@ def test_a_second_web_server_on_the_same_data_folder_is_refused(tmp_path: Path) 
         pass
 
 
-# --- 3. Every passkey Remove button has its own accessible name ---------------------------------
-
-
-def test_each_passkey_remove_button_has_its_own_accessible_name() -> None:
-    root = Path(__file__).resolve().parents[2]
-    source = (root / "frontend" / "src" / "components" / "settings" / "SettingsPasskeysCard.tsx").read_text(encoding="utf-8")
-    passkeys = source[source.index("matchingPasskeys.map"):]
-    label = (
-        "aria-label={`Remove passkey ${pk.label}, "
-        "created ${formatIst(pk.created_at, { seconds: true })}`}"
-    )
-    assert passkeys.count(label) == 2
-
-
 # --- 4. Percent decoding is linear on large invalid input ---------------------------------------
 
 
@@ -1446,18 +1419,6 @@ def test_double_encoded_token_prefix_is_not_skipped_by_fast_path(encoded: str) -
     line = f"GET /?t={encoded} HTTP/1.1"
     assert "c" not in line.replace(encoded, "")
     assert redact_text(line) == "GET /?t=chv_*** HTTP/1.1"
-
-
-# --- 7. Passkey confirmation stays visible while the table is scrolled sideways -----------------
-
-
-def test_passkey_confirmation_row_sticks_to_the_left_edge() -> None:
-    root = Path(__file__).resolve().parents[2]
-    source = (root / "frontend" / "src" / "components" / "settings" / "SettingsPasskeysCard.tsx").read_text(encoding="utf-8")
-    passkeys = source[source.index("matchingPasskeys.map"):]
-    assert "sticky left-3" in passkeys
-    assert "<td colSpan={4}" in passkeys
-    assert "max-w-[calc(100vw-92px)]" in passkeys
 
 
 def test_guarded_decode_pass_is_skipped_when_only_one_round_decodes(

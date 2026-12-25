@@ -30,20 +30,3 @@ export function unmatchedUnitVerb(items: readonly DisposalLike[]): string {
   const noun = unmatchedDisposalNoun(items);
   return noun === "transfer" ? "transferred" : noun === "disposal" ? "disposed" : "sold";
 }
-
-export interface QualitySlice {
-  reasons: string[];
-  note: string | null;
-}
-
-/** Cost/date badge reasons only: an unmatched sale is shown in its own section, not this badge. */
-export function costQualityReasons(
-  reasons: readonly string[] | null | undefined,
-  note: string | null | undefined
-): QualitySlice {
-  const hasUnmatched = !!reasons?.includes("unmatched_disposal");
-  return {
-    reasons: (reasons ?? []).filter((r) => r !== "unmatched_disposal"),
-    note: hasUnmatched ? null : (note ?? null),
-  };
-}

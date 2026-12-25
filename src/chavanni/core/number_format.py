@@ -40,3 +40,32 @@ def format_units(value: Decimal, decimals: int | None = None) -> str:
         frac = frac.rstrip("0")
         dot = "." if frac else ""
     return f"{'−' if value < 0 else ''}{_grouped(whole)}{dot}{frac}"
+
+
+def plain_decimal(value: Decimal) -> str:
+    """A Decimal as exact plain digits without trailing fractional zeros or an exponent."""
+    if value == 0:
+        return "0"
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text if text not in ("-0", "") else "0"
+
+
+def format_decimal_min_places(value: Decimal, min_places: int) -> str:
+    """Exact decimal text with at least ``min_places`` decimals and no trailing noise beyond that."""
+    if value == 0:
+        value = Decimal("0")
+    text = format(value, "f")
+    sign = ""
+    if text.startswith("-"):
+        sign, text = "-", text[1:]
+    int_part, dot, frac = text.partition(".")
+    if not dot:
+        frac = ""
+    if len(frac) < min_places:
+        frac = frac.ljust(min_places, "0")
+    else:
+        trimmed = frac.rstrip("0")
+        frac = trimmed if len(trimmed) >= min_places else frac[:min_places]
+    return f"{sign}{int_part}.{frac}"

@@ -18,7 +18,6 @@ import {
   attentionCountLabel,
   formatHealthPct,
   groupHealthItems,
-  healthItemValueUnknownText,
   unpricedHoldingsLabel,
   type HealthItemLike,
 } from "../lib/dataHealth";
@@ -194,7 +193,7 @@ const ItemRow: React.FC<{
         item.value !== null && item.value !== undefined ? (
           <Money value={item.value} privacy={privacy} short />
         ) : (
-          <span className="text-xs font-normal text-ink-muted">{healthItemValueUnknownText()}</span>
+          <span className="text-xs font-normal text-ink-muted">Value not known</span>
         )
       }
       note={

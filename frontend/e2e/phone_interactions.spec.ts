@@ -574,7 +574,7 @@ test("NPS holdings table and forms fit and pass axe in light and dark", async ({
     }
   }
   // Settings lists the NPS accounts and PRAN ownership in its Family & PANs accounts table.
-  await page.goto(`${server.url}/settings`);
+  await page.goto(`${server.url}/#settings?tab=family`);
   await expect(page.getByRole("heading", { name: "Add or rename family PAN" })).toBeVisible();
   await expect(page.getByRole("cell", { name: /NPS Tier I/ }).first()).toBeVisible();
   await addOverflowFailures(page, "Settings NPS accounts @390", failures);

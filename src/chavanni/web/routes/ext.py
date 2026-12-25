@@ -435,6 +435,34 @@ def ext_get_statement_schema(scope: ExtScopeDep) -> dict[str, Any]:
     return statement_v1_json_schema()
 
 
+def _enqueue_ext_write(
+    request: Request,
+    scope: ExtScopeDep,
+    fn,
+    *args,
+    **kwargs,
+) -> ExtSubmissionReceiptDto:
+    cfg = get_real_config(request)
+    conn = connect_rw(cfg.db_path)
+    try:
+        receipt = _call_write(
+            fn,
+            conn,
+            *args,
+            producer=_producer_for(scope),
+            producer_label=scope.label,
+            token_id=scope.token_id,
+            **kwargs,
+        )
+    finally:
+        conn.close()
+    return ExtSubmissionReceiptDto(
+        submission_id=receipt.submission_id,
+        state=receipt.state,
+        deduplicated=receipt.deduplicated,
+    )
+
+
 @router.post("/submit/statement", response_model=ExtSubmissionReceiptDto)
 def ext_submit_statement(
     body: ExtSubmitStatementRequest,
@@ -444,27 +472,15 @@ def ext_submit_statement(
     """Put a `statement-v1` statement in the Inbox. Nothing is imported until the owner approves it."""
     _require_perm(scope, "submit")
     _require_real_write_context(request)
-    cfg = get_real_config(request)
-    conn = connect_rw(cfg.db_path)
-    try:
-        receipt = _call_write(
-            enqueue_statement,
-            conn,
-            statement=body.statement,
-            producer=_producer_for(scope),
-            producer_label=scope.label,
-            retry_key=body.retry_key,
-            title=body.title,
-            allowed_pan_ids=scope.allowed_pan_ids,
-            transcribed_by_agent=True,
-            token_id=scope.token_id,
-        )
-    finally:
-        conn.close()
-    return ExtSubmissionReceiptDto(
-        submission_id=receipt.submission_id,
-        state=receipt.state,
-        deduplicated=receipt.deduplicated,
+    return _enqueue_ext_write(
+        request,
+        scope,
+        enqueue_statement,
+        statement=body.statement,
+        retry_key=body.retry_key,
+        title=body.title,
+        allowed_pan_ids=scope.allowed_pan_ids,
+        transcribed_by_agent=True,
     )
 
 
@@ -591,31 +607,20 @@ async def ext_submit_file(
         await form.close()
 
     cfg = get_real_config(request)
-    conn = connect_rw(cfg.db_path)
-    try:
-        receipt = _call_write(
-            submit_external_file,
-            conn,
-            cfg,
-            raw_bytes=raw_bytes,
-            filename=filename,
-            media_type=media_type,
-            producer=_producer_for(scope),
-            producer_label=scope.label,
-            token_id=scope.token_id,
-            retry_key=retry_key,
-            title=title,
-            channel=channel,
-            email_dkim_passed=email_dkim_passed,
-            email_from_domain=email_from_domain,
-            email_sender_domain=email_sender_domain,
-        )
-    finally:
-        conn.close()
-    return ExtSubmissionReceiptDto(
-        submission_id=receipt.submission_id,
-        state=receipt.state,
-        deduplicated=receipt.deduplicated,
+    return _enqueue_ext_write(
+        request,
+        scope,
+        submit_external_file,
+        cfg,
+        raw_bytes=raw_bytes,
+        filename=filename,
+        media_type=media_type,
+        retry_key=retry_key,
+        title=title,
+        channel=channel,
+        email_dkim_passed=email_dkim_passed,
+        email_from_domain=email_from_domain,
+        email_sender_domain=email_sender_domain,
     )
 
 
@@ -628,27 +633,15 @@ def ext_propose_corporate_action(
     """Propose corporate actions. They wait in the Inbox for the owner."""
     _require_perm(scope, "propose")
     _require_real_write_context(request)
-    cfg = get_real_config(request)
-    conn = connect_rw(cfg.db_path)
-    try:
-        receipt = _call_write(
-            enqueue_change_set,
-            conn,
-            operations=body.operations,
-            producer=_producer_for(scope),
-            producer_label=scope.label,
-            evidence=body.evidence,
-            choices=body.choices,
-            retry_key=body.retry_key,
-            title=body.title,
-            token_id=scope.token_id,
-        )
-    finally:
-        conn.close()
-    return ExtSubmissionReceiptDto(
-        submission_id=receipt.submission_id,
-        state=receipt.state,
-        deduplicated=receipt.deduplicated,
+    return _enqueue_ext_write(
+        request,
+        scope,
+        enqueue_change_set,
+        operations=body.operations,
+        evidence=body.evidence,
+        choices=body.choices,
+        retry_key=body.retry_key,
+        title=body.title,
     )
 
 
@@ -661,27 +654,15 @@ def ext_propose_transaction_changes(
     """Propose edits or deletions of transactions. They wait in the Inbox for the owner."""
     _require_perm(scope, "propose")
     _require_real_write_context(request)
-    cfg = get_real_config(request)
-    conn = connect_rw(cfg.db_path)
-    try:
-        receipt = _call_write(
-            enqueue_transaction_change_set,
-            conn,
-            changes=body.changes,
-            producer=_producer_for(scope),
-            producer_label=scope.label,
-            evidence=body.evidence,
-            retry_key=body.retry_key,
-            title=body.title,
-            allowed_pan_ids=scope.allowed_pan_ids,
-            token_id=scope.token_id,
-        )
-    finally:
-        conn.close()
-    return ExtSubmissionReceiptDto(
-        submission_id=receipt.submission_id,
-        state=receipt.state,
-        deduplicated=receipt.deduplicated,
+    return _enqueue_ext_write(
+        request,
+        scope,
+        enqueue_transaction_change_set,
+        changes=body.changes,
+        evidence=body.evidence,
+        retry_key=body.retry_key,
+        title=body.title,
+        allowed_pan_ids=scope.allowed_pan_ids,
     )
 
 

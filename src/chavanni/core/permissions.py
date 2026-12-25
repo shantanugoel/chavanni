@@ -188,6 +188,31 @@ def primary_sqlite_code(exc: sqlite3.Error) -> int:
     return int(getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF
 
 
+def fsync_dir(path: Path) -> None:
+    """Flush a directory entry change (rename/unlink) to disk where the platform allows it."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def file_sha256(path: Path) -> str:
+    """SHA-256 hex digest of a file, streamed in 1 MiB chunks."""
+    import hashlib
+
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 _DISK_FULL = "The disk is full. Free some space, then try again."
 _DAMAGED = (
     "The database is damaged. Restore a copy from the `backups` folder in your data folder: "
