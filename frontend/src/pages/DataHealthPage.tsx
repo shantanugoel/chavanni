@@ -132,9 +132,17 @@ const ItemRow: React.FC<{
   item: DataHealthItemDto;
   privacy: boolean;
   ownerPan?: string | null;
+  /** Another row in the group has the same name, so the account has to tell them apart. */
+  sameName?: boolean;
   onNavigate: (path: string) => void;
   onChanged?: () => Promise<void>;
-}> = ({ item, privacy, ownerPan, onNavigate, onChanged }) => {
+}> = ({ item, privacy, ownerPan, sameName = false, onNavigate, onChanged }) => {
+  const account = item.account_label
+    ? accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)
+    : null;
+  const hasFix = Boolean(item.link_path && !isinSuggestionOf(item.link_path));
+  const accountInWhy = hasFix && account !== null && !sameName;
+  const hasWhy = Boolean(item.detail) || accountInWhy;
   const suggestion = isinSuggestionOf(item.link_path);
   const [why, setWhy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -195,32 +203,31 @@ const ItemRow: React.FC<{
             label={item.link_label || "Open the fix"}
             onNavigate={onNavigate}
           />
-        ) : item.account_label ? (
-          <span className="break-words">
-            {accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)}
-          </span>
+        ) : account ? (
+          <span className="break-words">{account}</span>
         ) : null
       }
       subvalue={
-        item.detail && (
+        hasWhy && (
           <button
             type="button"
             aria-expanded={why}
             aria-label={`Why ${item.subject} is listed`}
             onClick={() => setWhy((open) => !open)}
-            className="cursor-pointer underline decoration-dotted underline-offset-2"
+            className="-my-1.5 -mr-2 min-h-7 min-w-9 cursor-pointer px-2 text-right underline decoration-dotted underline-offset-2"
           >
             Why
           </button>
         )
       }
     >
-      {why && item.detail && (
+      {hasFix && sameName && account && (
+        <div className="mt-0.5 text-xs text-ink-muted break-words">{account}</div>
+      )}
+      {why && (
         <div className="mt-1 text-xs text-ink-muted break-words leading-relaxed">
-          {item.link_path && !suggestion && item.account_label && (
-            <div>{accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)}</div>
-          )}
-          {maskText(item.detail, privacy)}
+          {accountInWhy && <div>{account}</div>}
+          {item.detail && maskText(item.detail, privacy)}
         </div>
       )}
       {suggestion && (
@@ -684,6 +691,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                         key={item.key}
                         item={item}
                         privacy={privacy}
+                        sameName={group.items.some((o) => o.key !== item.key && o.subject === item.subject)}
                         ownerPan={
                           item.account_id != null
                             ? ownerByAccount.get(item.account_id)

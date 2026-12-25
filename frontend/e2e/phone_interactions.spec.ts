@@ -150,16 +150,16 @@ test("Reconcile shows both unit figures of a mismatch at 390 px without a sidewa
     const response = await route.fetch();
     const body = await response.json();
     const rows = body.rows ?? body;
-    Object.assign(rows[0], { status: "mismatch", reported_units: "700", computed_units: "640", diff_units: "60" });
+    Object.assign(rows[0], { status: "mismatch", reported_units: "700", computed_units: "640", diff_units: "-60" });
     await route.fulfill({ response, json: body });
   });
   await openApp(page, "/reconcile");
   await expect(
     page.getByRole("heading", { name: "Reconcile statements vs computed ledger" })
   ).toBeVisible();
-  const list = page.getByLabel("Reconcile statement balances");
+  const list = page.getByRole("list", { name: "Reconcile statement balances" });
   const row = list.getByRole("listitem").first();
-  await expect(row).toContainText("+60");
+  await expect(row).toContainText("−60");
   await expect(row).toContainText("700 on the statement, 640 in your ledger");
   await expect(row.getByRole("button", { name: /Inspect \/ fix/ })).toBeVisible();
   // Rows that match fold into one line, and open with a tap.

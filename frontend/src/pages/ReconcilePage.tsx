@@ -52,6 +52,8 @@ const ReconcileRow: React.FC<{
                   {diff > 0 ? "▲ +" : "▼ −"}
                   {formatUnits(Math.abs(diff))}
                 </span>
+              ) : unclear ? (
+                <span className="text-ink-muted">—</span>
               ) : (
                 formatUnits(r.reported_units)
               )
@@ -62,18 +64,15 @@ const ReconcileRow: React.FC<{
                 <span className="font-semibold text-warning">Mismatch</span>
               ) : unclear ? (
                 <span className="font-semibold">Can&apos;t compare</span>
+              ) : needsLook(r) ? (
+                // Folded rows sit under a heading that says they match. This one is listed for its note.
+                "Matches"
               ) : null
             }
           />
         }
       >
         <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs text-ink-muted">
-          {unclear && (
-            <>
-              <dt>Your ledger</dt>
-              <dd className="text-ink tabular-nums">{formatUnits(r.computed_units)} units</dd>
-            </>
-          )}
           {r.reported_value != null && (
             <>
               <dt>Statement value</dt>
@@ -101,14 +100,16 @@ const ReconcileRow: React.FC<{
         {r.note && !unclear && <p className="mt-1.5 text-xs text-ink-muted">{r.note}</p>}
       </OpensUp>
       {unclear && r.note && <p className="mt-1 text-xs text-ink-muted leading-snug">{r.note}</p>}
-      {mismatch && (
+      {(mismatch || unclear) && (
         <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 text-xs text-ink-muted">
           <span className="tabular-nums">
             {formatUnits(r.reported_units)} on the statement, {formatUnits(r.computed_units)} in your ledger
           </span>
-          <Button variant="link" size="sm" onClick={() => onFix(r)}>
-            Inspect / fix →
-          </Button>
+          {mismatch && (
+            <Button variant="link" size="sm" onClick={() => onFix(r)}>
+              Inspect / fix →
+            </Button>
+          )}
         </div>
       )}
       {r.transcribed_by_agent && (
@@ -171,7 +172,9 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
           {nothingChecked
             ? "Nothing checked yet"
             : mismatchCount > 0
-            ? `${mismatchCount} mismatch${mismatchCount > 1 ? "es" : ""} found`
+            ? `${mismatchCount} mismatch${mismatchCount > 1 ? "es" : ""} found${
+                compareCount > 0 ? `, ${compareCount} can't compare` : ""
+              }`
             : compareCount > 0
             ? `${compareCount} can't compare`
             : "All statements match"}
@@ -241,8 +244,8 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
             </Callout>
           )}
 
-          <Card className="text-sm" aria-label="Reconcile statement balances">
-            <ul className="divide-y divide-rule">
+          <Card className="text-sm">
+            <ul className="divide-y divide-rule" aria-label="Reconcile statement balances">
               {shown.map((r) => (
                 <ReconcileRow key={rowKey(r)} row={r} privacy={privacy} onFix={onFixOpeningLot} />
               ))}

@@ -54,9 +54,7 @@ export const HoldingTitle: React.FC<{
   const locked = h.nps_details?.locked;
   const name = (
     <>
-      <span className="font-semibold">
-        <InstrumentName name={h.name} />
-      </span>{" "}
+      <InstrumentName name={h.name} />{" "}
       {locked && (
         <span className="ml-0.5 inline-flex items-center gap-1 align-[-0.1em] text-xs font-normal whitespace-nowrap text-ink-muted [&_svg]:size-3.5">
           <Lock aria-hidden />

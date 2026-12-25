@@ -7,13 +7,11 @@ const USUAL_PLAN = /^(.+\S)(\s+-\s+Direct(?:\s+Plan)?(?:\s+-)?\s+Growth)$/i;
 /** An instrument's name. Phones hide the usual plan ending from view, not from screen readers. */
 export const InstrumentName: React.FC<{ name: string }> = ({ name }) => {
   const m = USUAL_PLAN.exec(name);
-  return m ? (
-    <>
-      {m[1]}
-      <span className="max-md:sr-only">{m[2]}</span>
-    </>
-  ) : (
-    <>{name}</>
+  return (
+    <span className="font-semibold">
+      {m ? m[1] : name}
+      {m && <span className="max-md:sr-only">{m[2]}</span>}
+    </span>
   );
 };
 
@@ -33,13 +31,14 @@ export const TwoLineRow: React.FC<{
     {mark}
     <div className="min-w-0 flex-1">
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 break-words font-semibold text-ink">{title}</div>
+        <div className="min-w-0 break-words text-ink">{title}</div>
         <div className="shrink-0 text-right font-semibold tabular-nums text-ink">{value}</div>
       </div>
       {(note || subvalue) && (
-        <div className="mt-0.5 flex items-baseline justify-between gap-3 text-xs font-normal text-ink-muted">
+        // Two long figures wrap instead of running past the edge.
+        <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-3 text-xs font-normal text-ink-muted">
           <div className="min-w-0">{note}</div>
-          <div className="shrink-0 text-right tabular-nums">{subvalue}</div>
+          <div className="ml-auto text-right tabular-nums">{subvalue}</div>
         </div>
       )}
       {children}

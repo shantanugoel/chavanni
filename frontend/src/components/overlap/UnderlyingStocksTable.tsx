@@ -2,7 +2,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
-import { OpensUp, TwoLineRow } from "../common/TwoLineRow";
+import { InstrumentName, OpensUp, TwoLineRow } from "../common/TwoLineRow";
 import { Money } from "../money/Money";
 import { Card } from "../ui";
 
@@ -137,11 +137,11 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
                   <OpensUp
                     summary={
                       <TwoLineRow
-                        title={r.name}
+                        title={<InstrumentName name={r.name} />}
                         value={`${r.total_pct}%`}
                         note={
                           r.via_names.length > 0
-                            ? `${Number(r.direct_pct) > 0 ? `${r.direct_pct}% direct · ` : ""}${r.fund_pct}% in funds`
+                            ? `${Number(r.direct_pct) > 0 ? `${r.direct_pct}% direct · ` : ""}${r.fund_pct}% via funds & ETFs`
                             : "Direct only"
                         }
                         subvalue={<Money value={r.total_value} privacy={privacy} />}
@@ -151,6 +151,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
                     <div className="mt-2 space-y-0.5 text-xs text-ink-muted">
                       <div>
                         {r.sector} · {r.market_cap}
+                        {r.isin && <span className="font-mono-code"> · {r.isin}</span>}
                       </div>
                       {r.via_names.length > 0 && <div>Through {r.via_names.join(", ")}</div>}
                     </div>

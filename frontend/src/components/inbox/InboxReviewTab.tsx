@@ -1458,6 +1458,7 @@ export const InboxReviewTab: React.FC<{
                           impacts={csPrev.account_impacts ?? []}
                           privacy={privacy}
                           currentOnly={detail.needs_details}
+                          saidAbove={csOps.map((op) => op.description).join(" ")}
                         />
                       </section>
                     )}

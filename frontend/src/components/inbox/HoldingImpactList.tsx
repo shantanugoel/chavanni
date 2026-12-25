@@ -99,8 +99,9 @@ export const HoldingImpactList: React.FC<{
   impacts: HoldingImpactDto[];
   privacy: boolean;
   currentOnly?: boolean;
-}> = ({ impacts, privacy, currentOnly = false }) => {
-  // The ISIN tells two holdings with one name apart. Otherwise the operation above already gives it.
+  /** What the screen already says about the change. An ISIN printed there isn't repeated. */
+  saidAbove?: string;
+}> = ({ impacts, privacy, currentOnly = false, saidAbove = "" }) => {
   const sameName = (imp: HoldingImpactDto) =>
     impacts.some((o) => o.instrument_name === imp.instrument_name && o.isin !== imp.isin);
   return (
@@ -109,7 +110,7 @@ export const HoldingImpactList: React.FC<{
       const cash = imp.impact_kind === "cash";
       const custom = imp.impact_kind === "custom" && Boolean(imp.before_value || imp.after_value);
       // A flat or a painting is always "1 unit": say so only when that changes.
-      const showUnits = !custom || imp.before_units !== imp.after_units;
+      const showUnits = !custom || num(imp.before_units) !== num(imp.after_units);
       const columns = !(custom && showUnits);
       const figure = { privacy, currentOnly, columns };
       const moves = (before: string | null | undefined, after: string | null | undefined) =>
@@ -131,7 +132,9 @@ export const HoldingImpactList: React.FC<{
               ) : (
                 <span>Unassigned</span>
               )}
-              {imp.isin && sameName(imp) && <span className="font-mono-code">{imp.isin}</span>}
+              {imp.isin && (sameName(imp) || !saidAbove.includes(imp.isin)) && (
+                <span className="font-mono-code">{imp.isin}</span>
+              )}
             </div>
           </div>
           <dl
@@ -161,7 +164,10 @@ export const HoldingImpactList: React.FC<{
               <Figure {...figure} label="Cost" money before={imp.before_cost} after={imp.after_cost} />
             )}
             {!unitsMove && !valueMoves && !costMoves && (
-              <div className="text-xs text-ink-muted">No change</div>
+              <div>
+                <dt className="sr-only">Figures</dt>
+                <dd className="text-xs text-ink-muted">No change</dd>
+              </div>
             )}
           </dl>
         </li>
