@@ -104,30 +104,35 @@ const ManualPricePanel: React.FC<{
 }> = ({ holding, privacy, openSignal, containerRef, onChanged }) => {
   const currency = (holding.currency || "INR").toUpperCase();
   const isForeign = currency !== "INR";
+  const isManualPrice = holding.price_source === "manual";
   const canManualPrice = MANUAL_PRICE_KINDS.has(holding.kind);
+  const defaultDate = isManualPrice && holding.price_date ? holding.price_date : todayIst();
+  const defaultPrice = isManualPrice
+    ? (isForeign ? holding.native_latest_price : holding.latest_price) || ""
+    : "";
   const [editing, setEditing] = useState(false);
-  const [asOf, setAsOf] = useState(() => holding.price_date || todayIst());
-  const [price, setPrice] = useState(
-    () => (isForeign ? holding.native_latest_price : holding.latest_price) || ""
-  );
+  const [asOf, setAsOf] = useState(() => defaultDate);
+  const [price, setPrice] = useState(() => defaultPrice);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     setEditing(false);
     setErr(null);
-    setAsOf(holding.price_date || todayIst());
-    setPrice((isForeign ? holding.native_latest_price : holding.latest_price) || "");
-  }, [holding.instrument_id, holding.price_date, holding.native_latest_price, holding.latest_price, isForeign]);
+    setAsOf(defaultDate);
+    setPrice(defaultPrice);
+  }, [holding.instrument_id, defaultDate, defaultPrice]);
 
   useEffect(() => {
     if (openSignal > 0 && canManualPrice) {
+      setAsOf(defaultDate);
+      setPrice(defaultPrice);
       setEditing(true);
       setErr(null);
     }
-  }, [openSignal, canManualPrice]);
+  }, [openSignal, canManualPrice, defaultDate, defaultPrice]);
 
-  if (!isForeign && !editing) return null;
+  if (!isForeign && !editing && !isManualPrice) return null;
 
   const sym = currencySymbol(currency);
   const sourceLabel = holding.price_source
@@ -256,6 +261,21 @@ const ManualPricePanel: React.FC<{
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {!isForeign && isManualPrice && !editing && (
+        <div className="text-xs text-ink-muted">
+          Typed price:{" "}
+          <span className="font-semibold text-ink">
+            <Money value={holding.latest_price} privacy={privacy} decimals={2} />
+          </span>
+          {holding.price_date ? (
+            <>
+              {" "}
+              on <span className="font-mono-code">{holding.price_date}</span>
+            </>
+          ) : null}
         </div>
       )}
 

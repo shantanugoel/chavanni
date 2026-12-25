@@ -153,6 +153,8 @@ def _client(cfg: Config, conn) -> TestClient:
 def test_yahoo_us_session_close_half_day_timezone_dedup_and_currency() -> None:
     """21:00 IST skips open US session; half-day respects regular.end; currency mismatch refused."""
     assert yahoo_us_symbol("BRK.B") == "BRK-B"
+    assert yahoo_us_symbol("BRK B") == "BRK-B"
+    assert yahoo_us_symbol("BRK/B") == "BRK-B"
     assert yahoo_us_symbol("AAPL") == "AAPL"
     assert yahoo_us_symbol("../bad") is None
 
@@ -563,7 +565,8 @@ def test_sample_mode_includes_us_share_and_reopen_tops_up_rates(tmp_path: Path) 
         us_feed = next(f for f in health["feeds"] if f["job_name"] == "sync-us-prices")
         assert us_feed["stale"] is False
 
-        # Reopening 30 days in the future tops up sample US prices and FX rates so nothing breaks.
+        # Reopening 30 days in the future tops up sample US prices and FX rates without drifting cost.
+        orig_cost = h.cost_basis
         future_day = date(2027, 2, 15)
         refresh_sample_us_data(conn, today=future_day)
         future_ledger = load_ledger(conn, as_of=future_day)
@@ -571,5 +574,296 @@ def test_sample_mode_includes_us_share_and_reopen_tops_up_rates(tmp_path: Path) 
             fh for fh in compute_holdings(future_ledger) if fh.instrument_id == h.instrument_id
         )
         assert future_usd.market_value is not None and future_usd.fx_missing_date is None
+        assert future_usd.cost_basis == orig_cost
     finally:
         conn.close()
+
+
+def test_unrecorded_split_before_later_trade_and_immediate_clear_on_record(tmp_path: Path) -> None:
+    """Must-fix 1 & Should-fix 4: unrecorded split before a later buy is still caught and clears on record."""
+    _cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _add_fx(conn, "2026-01-15", "85.00")
+        _add_fx(conn, "2026-06-12", "86.00")
+        _, inst_id = _add_us_holding(
+            conn,
+            ticker="NVDA",
+            isin="US67066G1040",
+            name="NVIDIA Corp",
+            trades=[
+                ("BUY", "2026-01-15", "10", "1200.00", "12000.00"),
+                ("BUY", "2026-06-12", "1", "121.00", "121.00"),
+            ],
+        )
+
+    split_ts = int(datetime(2026, 6, 10, 9, 30, tzinfo=ET).timestamp())
+    payload = _yahoo_payload(
+        [
+            (datetime(2026, 1, 15, 16, 0, tzinfo=ET), 120.00),
+            (datetime(2026, 6, 9, 16, 0, tzinfo=ET), 120.50),
+            (datetime(2026, 6, 10, 16, 0, tzinfo=ET), 121.00),
+            (datetime(2026, 6, 12, 16, 0, tzinfo=ET), 122.00),
+        ],
+        regular_start=datetime(2026, 6, 12, 9, 30, tzinfo=ET),
+        regular_end=datetime(2026, 6, 12, 16, 0, tzinfo=ET),
+        splits={"s1": {"date": split_ts, "numerator": 10, "denominator": 1}},
+    )
+    now_after = datetime(2026, 6, 15, 2, 0, tzinfo=UTC)
+    with _mock_client(lambda req: httpx.Response(200, json=payload)) as http:
+        sync_us_equity_prices(conn, http=http, as_of=date(2026, 6, 15), now_utc=now_after)
+
+    stored = [
+        r[0]
+        for r in conn.execute(
+            "SELECT as_of FROM prices WHERE instrument_id = ? AND source = ? ORDER BY as_of",
+            (inst_id, US_PRICE_SOURCE),
+        )
+    ]
+    # Post-split closes (2026-06-10 and 2026-06-12) must be withheld even though a trade came later!
+    assert stored == ["2026-01-15", "2026-06-09"]
+    ledger_before = load_ledger(conn, as_of=date(2026, 6, 15))
+    q_before = holding_quality(ledger_before, compute_holdings(ledger_before)[0])
+    assert any(r.code == UNRECORDED_US_SPLIT for r in q_before.reasons)
+
+    # Recording the split clears the warning immediately WITHOUT needing another sync (even with lookups off).
+    set_app_settings(conn, {"per_holding_lookups_enabled": "false"})
+    with write_tx(conn):
+        create_action(
+            conn,
+            parse_draft(
+                instrument_id=inst_id,
+                action_kind="SPLIT",
+                ex_date="2026-06-10",
+                ratio_num="10",
+                ratio_den="1",
+            ),
+        )
+    ledger_after = load_ledger(conn, as_of=date(2026, 6, 15))
+    q_after = holding_quality(ledger_after, compute_holdings(ledger_after)[0])
+    assert not any(r.code == UNRECORDED_US_SPLIT for r in q_after.reasons)
+    conn.close()
+
+
+def test_sold_out_later_split_unadjusted_daily_never_polls_sold_out_and_spinoff_priced(
+    tmp_path: Path,
+) -> None:
+    """Must-fix 2 & 3, Should-fix 5, 6, 9: sold-out split window, zero daily polls, prev_close kept, LSE skipped, demerger child priced."""
+    _cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        # 1. Sold-out NVDA (Jan 2024) with weekend dividend after sale + a later Jun 2024 10:1 split.
+        acc_id, nvda_id = _add_us_holding(
+            conn,
+            ticker="NVDA",
+            isin="US67066G1040",
+            name="NVIDIA Corp",
+            trades=[
+                ("BUY", "2024-01-10", "5", "540.00", "2700.00"),
+                ("SELL", "2024-01-18", "5", "560.00", "2800.00"),
+                ("DIVIDEND", "2024-01-20", "1", "1.00", "1.00"),  # Saturday dividend
+            ],
+        )
+        # 2. Sold-out delisted 404 ticker.
+        _add_us_holding(
+            conn,
+            ticker="DELIST",
+            isin="US0000009999",
+            name="Delisted Co",
+            trades=[
+                ("BUY", "2024-01-10", "2", "10.00", "20.00"),
+                ("SELL", "2024-01-12", "2", "11.00", "22.00"),
+            ],
+        )
+        # 3. LSE USD ETF (non-US exchange) + manual USD NATO (blank exchange) at $38.95.
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+            "VALUES ('etf', 'IE0000000001', 'NATO', 'LSE', 'LSE NATO ETF', 'USD', '{}')"
+        )
+        lse_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('BUY', ?, ?, '2026-01-15', '2026-01-15', '10', '38.95', '389.50', '0',
+                      'USD', 'manual', 'lse-nato', 0, '{}', '2026-01-15')
+            """,
+            (acc_id, lse_id),
+        )
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+            "VALUES ('etf', 'IE0000000002', 'NATO', '', 'Manual LSE NATO', 'USD', '{}')"
+        )
+        manual_nato_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('BUY', ?, ?, '2026-01-15', '2026-01-15', '10', '38.95', '389.50', '0',
+                      'USD', 'manual', 'man-nato', 0, '{}', '2026-01-15')
+            """,
+            (acc_id, manual_nato_id),
+        )
+        # 4. Open GE with a demerger child GEV (zero direct ledger events!).
+        _, ge_id = _add_us_holding(
+            conn,
+            ticker="GE",
+            isin="US3696043013",
+            name="GE Aerospace",
+            trades=[("BUY", "2026-01-15", "10", "160.00", "1600.00")],
+        )
+        create_action(
+            conn,
+            parse_draft(
+                instrument_id=ge_id,
+                action_kind="DEMERGER",
+                ex_date="2026-04-02",
+                ratio_num="1",
+                ratio_den="4",
+                new_isin="US36828A1016",
+                new_name="GE Vernova",
+                retained_cost_pct="80",
+                new_cost_pct="20",
+            ),
+        )
+        gev_id = int(
+            conn.execute("SELECT id FROM instruments WHERE isin = 'US36828A1016'").fetchone()[0]
+        )
+        conn.execute("UPDATE instruments SET ticker = 'GEV', exchange = 'NYSE' WHERE id = ?", (gev_id,))
+
+    seen_urls: list[str] = []
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(req.url))
+        if "/NATO?" in str(req.url):
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    [(datetime(2026, 1, 15, 16, 0, tzinfo=ET), 22.83)],
+                    regular_start=datetime(2026, 1, 15, 9, 30, tzinfo=ET),
+                    regular_end=datetime(2026, 1, 15, 16, 0, tzinfo=ET),
+                ),
+            )
+        if "/GEV?" in str(req.url):
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    [
+                        (datetime(2026, 4, 2, 16, 0, tzinfo=ET), 130.00),
+                        (datetime(2026, 6, 12, 16, 0, tzinfo=ET), 170.00),
+                        (datetime(2026, 6, 15, 16, 0, tzinfo=ET), 175.00),
+                    ],
+                    regular_start=datetime(2026, 6, 15, 9, 30, tzinfo=ET),
+                    regular_end=datetime(2026, 6, 15, 16, 0, tzinfo=ET),
+                ),
+            )
+        if "/GE?" in str(req.url):
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    [
+                        (datetime(2026, 1, 15, 16, 0, tzinfo=ET), 160.00),
+                        (datetime(2026, 6, 12, 16, 0, tzinfo=ET), 165.00),
+                        (datetime(2026, 6, 15, 16, 0, tzinfo=ET), 168.00),
+                    ],
+                    regular_start=datetime(2026, 6, 15, 9, 30, tzinfo=ET),
+                    regular_end=datetime(2026, 6, 15, 16, 0, tzinfo=ET),
+                ),
+            )
+        if "/NVDA?" in str(req.url):
+            split_ts = int(datetime(2024, 6, 10, 9, 30, tzinfo=ET).timestamp())
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    [
+                        (datetime(2024, 1, 10, 16, 0, tzinfo=ET), 54.35),
+                        (datetime(2024, 1, 18, 16, 0, tzinfo=ET), 57.10),
+                        (datetime(2024, 6, 10, 16, 0, tzinfo=ET), 121.00),
+                    ],
+                    regular_start=datetime(2026, 6, 15, 9, 30, tzinfo=ET),
+                    regular_end=datetime(2026, 6, 15, 16, 0, tzinfo=ET),
+                    splits={"s1": {"date": split_ts, "numerator": 10, "denominator": 1}},
+                ),
+            )
+        return httpx.Response(404)
+
+    now_after = datetime(2026, 6, 16, 2, 0, tzinfo=UTC)
+    with _mock_client(_handler) as http:
+        sync_us_equity_prices(conn, http=http, as_of=date(2026, 6, 15), now_utc=now_after)
+
+    # Daily sync NEVER queries sold-out NVDA or DELIST, and skips LSE NATO!
+    assert not any("/NVDA?" in u for u in seen_urls)
+    assert not any("/DELIST?" in u for u in seen_urls)
+    assert sum("/NATO?" in u for u in seen_urls) == 1  # only manual blank-exchange NATO tried
+    # Manual blank-exchange NATO ($38.95) rejected US NATO ($22.83) so zero NATO prices saved!
+    assert (
+        conn.execute(
+            "SELECT count(*) FROM prices WHERE instrument_id IN (?, ?)",
+            (lse_id, manual_nato_id),
+        ).fetchone()[0]
+        == 0
+    )
+    # Demerger child GEV (zero direct events!) WAS priced!
+    gev_prices = conn.execute(
+        "SELECT as_of, price, prev_close FROM prices WHERE instrument_id = ? ORDER BY as_of",
+        (gev_id,),
+    ).fetchall()
+    assert [(r["as_of"], r["price"], r["prev_close"]) for r in gev_prices] == [
+        ("2026-04-02", "130.00", None),
+        ("2026-06-12", "170.00", "130.00"),
+        ("2026-06-15", "175.00", "170.00"),
+    ]
+
+    # Should-fix 5: incremental fetch starting at 2026-06-12 must NOT erase 2026-06-12's prev_close!
+    with write_tx(conn):
+        # Fill history gap on GEV so next sync runs incrementally.
+        for d_iso in ("2026-04-15", "2026-04-28", "2026-05-10", "2026-05-22", "2026-06-03"):
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) "
+                "VALUES (?, ?, 'yahoo_us', '150.00', '149.00', 'USD')",
+                (gev_id, d_iso),
+            )
+    inc_payload = _yahoo_payload(
+        [
+            (datetime(2026, 6, 12, 16, 0, tzinfo=ET), 170.00),
+            (datetime(2026, 6, 15, 16, 0, tzinfo=ET), 175.00),
+            (datetime(2026, 6, 16, 16, 0, tzinfo=ET), 178.00),
+        ],
+        regular_start=datetime(2026, 6, 16, 9, 30, tzinfo=ET),
+        regular_end=datetime(2026, 6, 16, 16, 0, tzinfo=ET),
+    )
+    with _mock_client(lambda req: httpx.Response(200, json=inc_payload)) as http:
+        sync_us_equity_prices(
+            conn,
+            http=http,
+            as_of=date(2026, 6, 16),
+            now_utc=datetime(2026, 6, 17, 2, 0, tzinfo=UTC),
+            instrument_ids=[gev_id],
+        )
+    row_12 = conn.execute(
+        "SELECT prev_close FROM prices WHERE instrument_id = ? AND as_of = '2026-06-12'",
+        (gev_id,),
+    ).fetchone()
+    assert row_12["prev_close"] == "130.00"  # preserved, NOT overwritten with NULL!
+
+    # Must-fix 2: targeted backfill of sold-out NVDA fetches through today (capturing Jun 2024 split),
+    # unadjusts Jan 2024 closes to $543.50 / $571.00, and discards bars after the Jan 18 sale!
+    with _mock_client(_handler) as http:
+        sync_us_equity_prices(
+            conn,
+            http=http,
+            as_of=date(2026, 6, 15),
+            now_utc=now_after,
+            instrument_ids=[nvda_id],
+        )
+    nvda_prices = conn.execute(
+        "SELECT as_of, price FROM prices WHERE instrument_id = ? ORDER BY as_of",
+        (nvda_id,),
+    ).fetchall()
+    assert [(r["as_of"], r["price"]) for r in nvda_prices] == [
+        ("2024-01-10", "543.50"),
+        ("2024-01-18", "571.00"),
+    ]
+    conn.close()

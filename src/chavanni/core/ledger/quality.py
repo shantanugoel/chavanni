@@ -2920,18 +2920,27 @@ def holding_quality(
         and unrecorded_splits
         and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO)
     ):
-        split_list = ", ".join(str(d) for d in unrecorded_splits)
-        reasons.append(
-            make_reason(
-                UNRECORDED_US_SPLIT,
-                value=market_value,
-                detail=(
-                    f"Yahoo shows a split on {split_list}; record it so prices can update."
-                ),
-                link_path=f"/holdings?instrument={h.instrument_id}",
-                link_label="Record split",
+        recorded_action_dates = {
+            ca.ex_date.isoformat()
+            for ca in ledger.corporate_actions.get(h.instrument_id, ())
+            if ca.action_kind in ("SPLIT", "BONUS", "DEMERGER")
+        }
+        still_unrecorded = [
+            str(d) for d in unrecorded_splits if str(d) not in recorded_action_dates
+        ]
+        if still_unrecorded:
+            split_list = ", ".join(still_unrecorded)
+            reasons.append(
+                make_reason(
+                    UNRECORDED_US_SPLIT,
+                    value=market_value,
+                    detail=(
+                        f"Yahoo shows a split on {split_list}; record it so prices can update."
+                    ),
+                    link_path=f"/holdings?instrument={h.instrument_id}",
+                    link_label="Record split",
+                )
             )
-        )
 
     lookups_on = getattr(ledger, "per_holding_lookups_enabled", True)
     can_enter_price = kind in ("equity", "etf", "mutual_fund", "sgb")

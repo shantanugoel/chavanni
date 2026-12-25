@@ -165,8 +165,8 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
     )
     rows = conn.execute(
         f"""
-        SELECT DISTINCT le.instrument_id, i.kind, i.isin, i.amfi_code, i.ticker, i.name,
-                        i.category, i.sub_category, i.currency, i.metadata
+        SELECT DISTINCT le.instrument_id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange,
+                        i.name, i.category, i.sub_category, i.currency, i.metadata
         FROM ledger_events le
         JOIN instruments i ON i.id = le.instrument_id
         WHERE (
@@ -190,6 +190,7 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
         """
     ).fetchall()
     out: list[int] = []
+    from chavanni.core.feeds.historical_equity import _is_us_exchange
     from chavanni.core.feeds.lookups import per_holding_lookups_enabled
 
     lookups_on = per_holding_lookups_enabled(conn)
@@ -200,7 +201,7 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
         if r["kind"] in ("equity", "etf"):
             ccy = str(r["currency"] or "INR").strip().upper()
             if ccy == "USD":
-                if not lookups_on or not _has_text(r["ticker"]):
+                if not lookups_on or not _has_text(r["ticker"]) or not _is_us_exchange(r["exchange"]):
                     continue
             elif not _is_indian_listed_equity_row(r):
                 continue

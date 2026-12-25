@@ -825,13 +825,13 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
         "SELECT trade_date FROM ledger_events WHERE instrument_id = ? AND event_type != 'REVERSAL'",
         (inst_id,),
     ).fetchall()
-    fx_points: list[tuple[date, str]] = []
+    trade_fx_points: list[tuple[date, str]] = []
     for r in buy_rows:
         try:
             bd = date.fromisoformat(str(r["trade_date"])[:10])
             days_ago = max(0, (cur_day - bd).days)
             rate = Decimal("86.20") - Decimal(min(days_ago, 400)) * Decimal("0.008")
-            fx_points.append((bd, f"{rate:.4f}"))
+            trade_fx_points.append((bd, f"{rate:.4f}"))
         except ValueError:
             continue
 
@@ -856,6 +856,7 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
         Decimal("86.10"),
         Decimal("86.20"),
     ]
+    recent_fx_points: list[tuple[date, str]] = []
     with write_tx(conn):
         prev_px: Decimal | None = None
         for d, px, fx_r in zip(recent_days, price_series, fx_recent, strict=True):
@@ -876,8 +877,17 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
                 ),
             )
             prev_px = px
-            fx_points.append((d, f"{fx_r:.4f}"))
-        for d, rate_str in fx_points:
+            recent_fx_points.append((d, f"{fx_r:.4f}"))
+        # Never overwrite historical trade-date FX rates on reopen so sample cost basis stays fixed.
+        for d, rate_str in trade_fx_points:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO fx_rates (base, quote, as_of, source, rate)
+                VALUES ('USD', 'INR', ?, 'sbi_tt_buy', ?)
+                """,
+                (d.isoformat(), rate_str),
+            )
+        for d, rate_str in recent_fx_points:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate)
@@ -885,6 +895,7 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
                 """,
                 (d.isoformat(), rate_str),
             )
+        fx_points = trade_fx_points + recent_fx_points
         conn.execute(
             "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
             "VALUES ('sync-us-prices', 'ok', ?, ?, ?)",

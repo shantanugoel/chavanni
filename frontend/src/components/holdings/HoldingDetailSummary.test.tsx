@@ -153,4 +153,71 @@ describe("HoldingDetailSummary", () => {
     expect(masked).not.toContain("45,200");
     expect(masked).toContain("$ •••••");
   });
+
+  it("shows manual price controls for a typed INR price and defaults stale feed fixes to today with blank price", () => {
+    const manualInr = {
+      ...detail(null),
+      holding: {
+        ...detail(null).holding,
+        instrument_id: 7,
+        kind: "equity",
+        currency: "INR",
+        latest_price: "155.25",
+        price_date: "2026-06-15",
+        price_source: "manual",
+      },
+    } as unknown as Detail;
+    const { rerender } = render(
+      <HoldingDetailSummary
+        detail={manualInr}
+        privacy={false}
+        isSoldOut={false}
+        unmatchedSales={[]}
+        fmvMissingDetail={false}
+        taxClassRef={{ current: null }}
+        fmvRef={{ current: null }}
+        fmvEditSignal={0}
+        onSgbDetailsChanged={vi.fn(async () => {})}
+        onTaxClassChanged={vi.fn(async () => {})}
+        onFmvChanged={vi.fn(async () => {})}
+        onQuickAddTransaction={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("manual-price-panel")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove typed price" })).toBeTruthy();
+
+    // Opening fix=price on a stale feed price defaults to today with an empty price input.
+    const staleFeed = {
+      ...detail(null),
+      holding: {
+        ...detail(null).holding,
+        instrument_id: 8,
+        kind: "equity",
+        currency: "USD",
+        latest_price: "12000.00",
+        native_latest_price: "140.00",
+        price_date: "2025-01-10",
+        price_source: "yahoo_us",
+      },
+    } as unknown as Detail;
+    rerender(
+      <HoldingDetailSummary
+        detail={staleFeed}
+        privacy={false}
+        isSoldOut={false}
+        unmatchedSales={[]}
+        fmvMissingDetail={false}
+        taxClassRef={{ current: null }}
+        fmvRef={{ current: null }}
+        fmvEditSignal={0}
+        priceEditSignal={1}
+        onSgbDetailsChanged={vi.fn(async () => {})}
+        onTaxClassChanged={vi.fn(async () => {})}
+        onFmvChanged={vi.fn(async () => {})}
+        onQuickAddTransaction={vi.fn()}
+      />
+    );
+    expect((screen.getByLabelText("Price date") as HTMLInputElement).value).not.toBe("2025-01-10");
+    expect((screen.getByLabelText("Closing price ($)") as HTMLInputElement).value).toBe("");
+  });
 });

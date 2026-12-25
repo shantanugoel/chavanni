@@ -726,7 +726,7 @@ def get_holding_detail(
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    ledger = ledger_cache.get()
+    ledger, native_ledger = ledger_cache.get_with_native()
     if instrument_id not in ledger.instruments:
         raise HTTPException(status_code=404, detail="Instrument not found.")
     staleness = _staleness_limits(conn, cfg)
@@ -942,20 +942,19 @@ def get_holding_detail(
             inst_obj is not None
             and (inst_obj.currency or "INR").strip().upper() != "INR"
             and h.units > ZERO
+            and native_ledger is not None
         ):
             from chavanni.core.ledger.engine import foreign_holding_breakdowns
 
-            _b, native_ledger = ledger_cache.get_with_native(as_of=ledger.as_of)
-            if native_ledger is not None:
-                native_rep = ledger_cache.replay(native_ledger)
-                foreign_bd = foreign_holding_breakdowns(
-                    ledger,
-                    native_ledger,
-                    [h],
-                    native_replay=native_rep,
-                    pan=pan or None,
-                    bucket="all",
-                ).get(instrument_id)
+            native_rep = ledger_cache.replay(native_ledger)
+            foreign_bd = foreign_holding_breakdowns(
+                ledger,
+                native_ledger,
+                [h],
+                native_replay=native_rep,
+                pan=pan or None,
+                bucket="all",
+            ).get(instrument_id)
         return HoldingDetailResponse(
             holding=_holding_dto(
                 ledger,
@@ -2183,7 +2182,7 @@ def list_corporate_actions(
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    ledger = ledger_cache.get()
+    ledger, native_ledger = ledger_cache.get_with_native()
     if instrument_id not in ledger.instruments:
         raise HTTPException(status_code=404, detail="Instrument not found.")
     return _corporate_action_dtos(
