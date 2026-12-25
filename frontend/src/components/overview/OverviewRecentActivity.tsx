@@ -34,11 +34,12 @@ export const OverviewRecentActivity: React.FC<{
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
-                    <th>Date</th>
-                    <th>Type</th>
+                    {/* Phones keep what happened and the amount; the rest sits under the name. */}
+                    <th className="hidden md:table-cell">Date</th>
+                    <th className="hidden md:table-cell">Type</th>
                     <th>Instrument</th>
-                    <th>Account</th>
-                    <th className="num">Units</th>
+                    <th className="hidden md:table-cell">Account</th>
+                    <th className="num hidden md:table-cell">Units</th>
                     <th className="num">Amount</th>
                   </tr>
                 </thead>
@@ -49,19 +50,29 @@ export const OverviewRecentActivity: React.FC<{
                       onClick={() => onNavigate("holdings", { instrumentId: ev.instrument_id })}
                       className="cursor-pointer"
                     >
-                      <td className="font-mono-figure text-sm whitespace-nowrap">
+                      <td className="hidden md:table-cell font-mono-figure text-sm whitespace-nowrap">
                         {ev.trade_date}
                       </td>
-                      <td>
+                      <td className="hidden md:table-cell">
                         <Badge tone={eventTypeTone(ev.event_type)} mono caps>
                           {eventTypeLabel(ev.event_type)}
                         </Badge>
                       </td>
-                      <td className="font-semibold max-w-[240px] truncate">{ev.instrument_name}</td>
-                      <td className="text-ink-muted text-sm whitespace-nowrap">
+                      <td className="font-semibold md:max-w-[240px] md:truncate">
+                        {ev.instrument_name}
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-normal md:hidden">
+                          <Badge tone={eventTypeTone(ev.event_type)} mono caps>
+                            {eventTypeLabel(ev.event_type)}
+                          </Badge>
+                          <span className="font-mono-figure text-xs text-ink-muted">
+                            {ev.trade_date}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="hidden md:table-cell text-ink-muted text-sm whitespace-nowrap">
                         {ev.account_label}
                       </td>
-                      <td className="num">
+                      <td className="num hidden md:table-cell">
                         <span className="inline-flex flex-col items-end">
                           <span>
                             {hidesEventUnitsAndPrice(ev) ? "—" : formatUnits(ev.quantity, 3)}
@@ -78,6 +89,11 @@ export const OverviewRecentActivity: React.FC<{
                           <Money value={ev.amount} privacy={privacy} />
                         ) : (
                           <span className="text-ink-muted">—</span>
+                        )}
+                        {!hidesEventUnitsAndPrice(ev) && (
+                          <div className="text-xs text-ink-muted whitespace-nowrap md:hidden">
+                            {formatUnits(ev.quantity, 3)} units
+                          </div>
                         )}
                       </td>
                     </tr>
