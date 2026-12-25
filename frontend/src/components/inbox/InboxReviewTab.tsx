@@ -25,7 +25,7 @@ import { Badge, Button, Callout, Card, Checkbox, Input, NativeSelect } from "../
 import type { Tone } from "../ui";
 import { formatUnits, groupDigits } from "../../lib/units";
 import { eventTypeLabel } from "../../lib/labels";
-import { HoldingImpactList } from "./HoldingImpactList";
+import { BeforeAfter, HoldingImpactList } from "./HoldingImpactList";
 
 type PanDto = components["schemas"]["PanDto"];
 type ReviewItemSummaryDto = components["schemas"]["ReviewItemSummaryDto"];
@@ -1048,23 +1048,26 @@ export const InboxReviewTab: React.FC<{
                             <div className="text-2xs uppercase text-ink-muted">
                               Cost basis
                             </div>
-                            <div className="text-sm font-semibold">
-                              <Money value={csPrev.overall_impact.before_cost} privacy={privacy} /> →{" "}
-                              <Money value={csPrev.overall_impact.after_cost} privacy={privacy} />
+                            <div className="text-sm tabular-nums">
+                              <BeforeAfter
+                                money
+                                before={csPrev.overall_impact.before_cost}
+                                after={csPrev.overall_impact.after_cost}
+                                delta={csPrev.overall_impact.delta_cost}
+                                privacy={privacy}
+                              />
                             </div>
                           </div>
                           <div className="p-2.5 rounded-box border border-rule bg-surface">
                             <div className="text-2xs uppercase text-ink-muted">
                               Realized gains
                             </div>
-                            <div className="text-sm font-semibold">
-                              <Money
-                                value={csPrev.overall_impact.before_realized_gain}
-                                privacy={privacy}
-                              />{" "}
-                              →{" "}
-                              <Money
-                                value={csPrev.overall_impact.after_realized_gain}
+                            <div className="text-sm tabular-nums">
+                              <BeforeAfter
+                                money
+                                before={csPrev.overall_impact.before_realized_gain}
+                                after={csPrev.overall_impact.after_realized_gain}
+                                delta={csPrev.overall_impact.delta_realized_gain}
                                 privacy={privacy}
                               />
                             </div>
@@ -1073,14 +1076,12 @@ export const InboxReviewTab: React.FC<{
                             <div className="text-2xs uppercase text-ink-muted">
                               Estimated tax
                             </div>
-                            <div className="text-sm font-semibold">
-                              <Money
-                                value={csPrev.overall_impact.before_estimated_tax}
-                                privacy={privacy}
-                              />{" "}
-                              →{" "}
-                              <Money
-                                value={csPrev.overall_impact.after_estimated_tax}
+                            <div className="text-sm tabular-nums">
+                              <BeforeAfter
+                                money
+                                before={csPrev.overall_impact.before_estimated_tax}
+                                after={csPrev.overall_impact.after_estimated_tax}
+                                delta={csPrev.overall_impact.delta_estimated_tax}
                                 privacy={privacy}
                               />
                             </div>

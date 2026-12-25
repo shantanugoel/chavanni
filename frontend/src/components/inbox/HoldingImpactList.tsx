@@ -16,11 +16,10 @@ function moneyDecimals(before: number | null, after: number | null): number {
 }
 
 /**
- * One figure of a holding: what it is now, what it becomes, and the difference in words a person can
- * check at a glance. A figure that stays the same is printed once.
+ * What a figure is now, what it becomes, and the difference in words a person can check at a glance.
+ * A figure that stays the same is printed once.
  */
-const Figure: React.FC<{
-  label: string;
+export const BeforeAfter: React.FC<{
   before: string | null | undefined;
   after: string | null | undefined;
   /** Money, or plain units with every digit they have. */
@@ -29,10 +28,8 @@ const Figure: React.FC<{
   delta?: string | null;
   privacy: boolean;
   /** Nothing is being changed yet, so only the current figure means something. */
-  currentOnly: boolean;
-  /** Label above the figure instead of beside it, when the box has room for columns. */
-  columns: boolean;
-}> = ({ label, before, after, money = false, delta, privacy, currentOnly, columns }) => {
+  currentOnly?: boolean;
+}> = ({ before, after, money = false, delta, privacy, currentOnly = false }) => {
   const b = num(before);
   const a = num(after);
   const same = b === a;
@@ -42,42 +39,54 @@ const Figure: React.FC<{
   const diff = delta != null ? Number(delta) : b !== null && a !== null ? a - b : null;
 
   return (
-    <div
-      className={`flex items-baseline justify-between gap-3 ${columns ? "@2xl:block @2xl:w-44 @2xl:text-right" : ""}`}
-    >
-      <dt className="text-xs text-ink-muted">{label}</dt>
-      <dd className="text-right tabular-nums">
-        <div>
-          {!same && !currentOnly && (
+    <>
+      <div>
+        {!same && !currentOnly && (
+          <>
+            <span className="text-ink-muted">{show(before)}</span>{" "}
+            <span className="text-ink-muted" aria-label="becomes">→</span>{" "}
+          </>
+        )}
+        <span className="font-semibold whitespace-nowrap">{show(after)}</span>
+      </div>
+      {!currentOnly && (
+        <div className={`text-xs ${same ? "text-ink-muted" : "font-medium"}`}>
+          {same ? (
+            b === null ? "Not known" : "No change"
+          ) : diff === null ? (
+            a === null ? "No longer known" : "Now known"
+          ) : (
             <>
-              <span className="text-ink-muted">{show(before)}</span>{" "}
-              <span className="text-ink-muted" aria-label="becomes">→</span>{" "}
+              {diff > 0 ? "+" : "−"}
+              {money ? (
+                <Money value={Math.abs(diff)} privacy={privacy} decimals={decimals} />
+              ) : (
+                groupDigits(String(delta).replace("-", ""))
+              )}
             </>
           )}
-          <span className="font-semibold whitespace-nowrap">{show(after)}</span>
         </div>
-        {!currentOnly && (
-          <div className={`text-xs ${same ? "text-ink-muted" : "font-medium"}`}>
-            {same ? (
-              b === null ? "Not known" : "No change"
-            ) : diff === null ? (
-              a === null ? "No longer known" : "Now known"
-            ) : (
-              <>
-                {diff > 0 ? "+" : "−"}
-                {money ? (
-                  <Money value={Math.abs(diff)} privacy={privacy} decimals={decimals} />
-                ) : (
-                  groupDigits(String(delta).replace("-", ""))
-                )}
-              </>
-            )}
-          </div>
-        )}
-      </dd>
-    </div>
+      )}
+    </>
   );
 };
+
+const Figure: React.FC<
+  React.ComponentProps<typeof BeforeAfter> & {
+    label: string;
+    /** Label above the figure instead of beside it, when the box has room for columns. */
+    columns: boolean;
+  }
+> = ({ label, columns, ...figure }) => (
+  <div
+    className={`flex items-baseline justify-between gap-3 ${columns ? "@2xl:block @2xl:w-44 @2xl:text-right" : ""}`}
+  >
+    <dt className="text-xs text-ink-muted">{label}</dt>
+    <dd className="text-right tabular-nums">
+      <BeforeAfter {...figure} />
+    </dd>
+  </div>
+);
 
 /** Each holding a proposed change touches, with its figures before and after. */
 export const HoldingImpactList: React.FC<{
