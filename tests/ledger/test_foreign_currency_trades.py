@@ -1039,11 +1039,10 @@ def test_preview_unknown_acq_date_duplicate_withholding_and_mapped_isolation(tmp
         b"2024-06-10,INFY,BUY,10,1500,15000\n"
     )
     m_prev = analyze_mapping(conn, mapped_csv, "broker.csv")
-    # The ticker question for INFY must NOT have auto-selected the USD ADR.
-    iqs = m_prev.get("instrument_questions") or []
-    for q in iqs:
-        if str(q.get("label") or "").upper() == "INFY":
-            assert q.get("value") is None
-            for cand in q.get("candidates") or []:
-                assert cand.get("name") != "Infosys ADR"
+    # The ticker question for INFY must exist and must NOT auto-select or offer the USD ADR.
+    iqs = (m_prev.get("questions") or {}).get("instruments") or []
+    infy_qs = [q for q in iqs if str(q.get("label") or "").upper() == "INFY"]
+    assert len(infy_qs) == 1
+    assert infy_qs[0].get("value") is None
+    assert infy_qs[0].get("candidates") == []
     conn.close()
