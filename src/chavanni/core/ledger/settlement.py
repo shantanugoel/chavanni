@@ -355,7 +355,8 @@ def _norm_decimal_text(val: Decimal) -> str:
 
 def event_content_hash(ev: LedgerEvent, acc: Account | None) -> str:
     """A stable hash of a event's own content (never its id, CSV position or import file)."""
-    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    raw_detail = ev.raw_detail
+    detail = raw_detail if isinstance(raw_detail, dict) else {}
     parts: list[str] = [
         acc.kind if acc is not None else "",
         acc.institution if acc is not None else "",
@@ -364,10 +365,10 @@ def event_content_hash(ev: LedgerEvent, acc: Account | None) -> str:
         ev.trade_date.isoformat(),
         ev.settle_date.isoformat() if ev.settle_date else "",
         _norm_decimal_text(ev.quantity),
-        _norm_decimal_text(ev.price),
-        _norm_decimal_text(ev.amount),
-        _norm_decimal_text(ev.fees),
-        ev.currency,
+        _norm_decimal_text(ev.raw_price),
+        _norm_decimal_text(ev.raw_amount),
+        _norm_decimal_text(ev.raw_fees),
+        ev.raw_currency,
         "" if ev.source_kind == "manual_edit" else ev.dedup_key,
         ev.source_kind,
     ]
@@ -581,7 +582,8 @@ def _detail_order_text(detail: Mapping[str, Any] | None) -> str:
 
 def event_content_order(ev: LedgerEvent) -> tuple[object, ...]:
     """Fixed content key: market-sale/depository flags, price, units, amount, fees, date, row."""
-    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    raw_detail = ev.raw_detail
+    detail = raw_detail if isinstance(raw_detail, dict) else {}
     rank = _EVENT_CONTENT_RANK.get(ev.event_type, 9)
     if ev.event_type == "TRANSFER_IN" and detail.get("nps_scheme_change"):
         # Same-day NPS pay-ins precede a scheme-change credit arriving into the same scheme.
@@ -594,12 +596,12 @@ def event_content_order(ev: LedgerEvent) -> tuple[object, ...]:
             *flags,
             rank,
             ev.event_type,
-            abs(ev.price),
-            abs(ev.amount),
+            abs(ev.raw_price),
+            abs(ev.raw_amount),
             -abs(ev.quantity),
-            abs(ev.fees),
+            abs(ev.raw_fees),
             "",
-            ev.currency,
+            ev.raw_currency,
             "",
             "",
         )
@@ -612,12 +614,12 @@ def event_content_order(ev: LedgerEvent) -> tuple[object, ...]:
         *flags,
         rank,
         ev.event_type,
-        abs(ev.price),
-        abs(ev.amount),
+        abs(ev.raw_price),
+        abs(ev.raw_amount),
         -abs(ev.quantity),
-        abs(ev.fees),
+        abs(ev.raw_fees),
         acq,
-        ev.currency,
+        ev.raw_currency,
         desc,
         _detail_order_text(detail),
     )

@@ -28,6 +28,7 @@ from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
     day_change_summary,
+    merge_twr_fx_exclusions,
     portfolio_totals,
     returns_left_out,
     twr_and_series,
@@ -1292,6 +1293,12 @@ def create_ext_read_service(
             pan_id=ov_pid,
             has_events=has_events,
             old_price_ids=twr_res.old_price_ids,
+            extra_fx_excluded_dates=twr_res.fx_missing_dates,
+        )
+        combined_twr_excluded_count, combined_left_out_counts = merge_twr_fx_exclusions(
+            mcp_left_out,
+            totals.left_out_counts,
+            twr_res,
         )
         prov = provenance_dates(ledger, hs, pan=eff_pan)
         return {
@@ -1322,7 +1329,7 @@ def create_ext_read_service(
             "xirr_excluded_count": totals.xirr_excluded_count,
             # XIRR also leaves out instruments with a sale that has no known price, a transfer out
             # with no value, or a sale with no matching earlier purchase; TWR leaves those out too.
-            "twr_excluded_count": totals.twr_excluded_count,
+            "twr_excluded_count": combined_twr_excluded_count,
             "returns_left_out": [
                 {
                     "code": code,
@@ -1330,7 +1337,7 @@ def create_ext_read_service(
                     "count": n,
                     "twr": code in TWR_LEFT_OUT_REASONS,
                 }
-                for code, n in totals.left_out_counts
+                for code, n in combined_left_out_counts
             ],
             "day_change": f"{to_paisa(day_summary.change):.2f}" if day_summary.change is not None else None,
             "day_change_pct": f"{day_summary.change_pct:.1f}" if day_summary.change_pct is not None else None,
@@ -1829,10 +1836,10 @@ def create_ext_read_service(
                 raw_ev_type = str(raw_row["event_type"])
             else:
                 raw_qty = ev.quantity
-                raw_px = ev.price
-                raw_amt = ev.amount
-                raw_fees = ev.fees
-                raw_detail = ev.detail if isinstance(ev.detail, dict) else {}
+                raw_px = ev.raw_price
+                raw_amt = ev.raw_amount
+                raw_fees = ev.raw_fees
+                raw_detail = ev.raw_detail if isinstance(ev.raw_detail, dict) else {}
                 raw_ev_type = ev.event_type
 
             stored_facts = (
@@ -1846,6 +1853,17 @@ def create_ext_read_service(
                 else None
             )
             nps_sc = bool(raw_detail.get("nps_scheme_change"))
+            display_raw_amt = (
+                ev.raw_amount
+                if (
+                    isinstance(ev.raw_detail, dict)
+                    and ev.raw_detail.get("entered_for_units") is not None
+                )
+                or ev.source_kind == "manual_edit"
+                else statement_display_amount(
+                    ev.statement_units, abs(ev.quantity), ev.raw_amount
+                )
+            ) if ev.event_type == "OPENING_LOT" and ev.statement_units is not None else ev.raw_amount
             out.append(
                 {
                     "id": ev.id,
@@ -1857,23 +1875,10 @@ def create_ext_read_service(
                     "account_label": format_account_label(acc.institution, acc.external_id, acc.kind),
                     "owner_pan": mask_pan(acc.owner_pan) if acc.owner_pan else None,
                     "quantity": f"{ev.quantity:.4f}",
-                    "price": f"{to_paisa(ev.price):.2f}",
-                    "amount": (
-                        f"{to_paisa(
-                            ev.amount
-                            if (
-                                isinstance(ev.detail, dict)
-                                and ev.detail.get('entered_for_units') is not None
-                            )
-                            or ev.source_kind == 'manual_edit'
-                            else statement_display_amount(
-                                ev.statement_units, abs(ev.quantity), ev.amount
-                            )
-                        ):.2f}"
-                        if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
-                        else f"{to_paisa(ev.amount):.2f}"
-                    ),
-                    "fees": f"{to_paisa(ev.fees):.2f}",
+                    "price": f"{to_paisa(ev.raw_price):.2f}",
+                    "amount": f"{to_paisa(display_raw_amt):.2f}",
+                    "fees": f"{to_paisa(ev.raw_fees):.2f}",
+                    "currency": ev.raw_currency,
                     "exact_quantity": plain_units(raw_qty),
                     "exact_price": plain_units(raw_px),
                     "exact_amount": plain_units(raw_amt),
@@ -2511,9 +2516,15 @@ def create_ext_read_service(
         return {
             "fy": rep.fy,
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
-            "total_income": f"{to_paisa(rep.total_income):.2f}",
-            "taxable_dividend": f"{to_paisa(rep.taxable_dividend):.2f}",
-            "exempt_dividend": f"{to_paisa(rep.exempt_dividend):.2f}",
+            "total_income": (
+                None if rep.total_income is None else f"{to_paisa(rep.total_income):.2f}"
+            ),
+            "taxable_dividend": (
+                None if rep.taxable_dividend is None else f"{to_paisa(rep.taxable_dividend):.2f}"
+            ),
+            "exempt_dividend": (
+                None if rep.exempt_dividend is None else f"{to_paisa(rep.exempt_dividend):.2f}"
+            ),
             "taxable_interest": (
                 None if rep.taxable_interest is None else f"{to_paisa(rep.taxable_interest):.2f}"
             ),
@@ -2522,8 +2533,12 @@ def create_ext_read_service(
             ),
             "unknown_interest": f"{to_paisa(rep.unknown_interest):.2f}",
             "rule_version": rep.rule_version,
-            "total_dividend": f"{to_paisa(rep.total_dividend):.2f}",
-            "gross_interest": f"{to_paisa(rep.gross_interest):.2f}",
+            "total_dividend": (
+                None if rep.total_dividend is None else f"{to_paisa(rep.total_dividend):.2f}"
+            ),
+            "gross_interest": (
+                None if rep.gross_interest is None else f"{to_paisa(rep.gross_interest):.2f}"
+            ),
             "epf_taxable_interest": (
                 None
                 if rep.epf_taxable_interest is None
@@ -2544,9 +2559,15 @@ def create_ext_read_service(
                     "label": q.label,
                     "start_date": q.start_date.isoformat(),
                     "end_date": q.end_date.isoformat(),
-                    "taxable_dividend": f"{to_paisa(q.taxable_dividend):.2f}",
-                    "exempt_dividend": f"{to_paisa(q.exempt_dividend):.2f}",
-                    "total_dividend": f"{to_paisa(q.total_dividend):.2f}",
+                    "taxable_dividend": (
+                        None if q.taxable_dividend is None else f"{to_paisa(q.taxable_dividend):.2f}"
+                    ),
+                    "exempt_dividend": (
+                        None if q.exempt_dividend is None else f"{to_paisa(q.exempt_dividend):.2f}"
+                    ),
+                    "total_dividend": (
+                        None if q.total_dividend is None else f"{to_paisa(q.total_dividend):.2f}"
+                    ),
                 }
                 for q in rep.dividend_quarters
             ],
@@ -2569,7 +2590,9 @@ def create_ext_read_service(
                 {
                     "instrument_name": r.instrument_name,
                     "kind": r.kind,
-                    "total_amount": f"{to_paisa(r.total_amount):.2f}",
+                    "total_amount": (
+                        None if r.total_amount is None else f"{to_paisa(r.total_amount):.2f}"
+                    ),
                     "taxable_amount": (
                         None if r.taxable_amount is None else f"{to_paisa(r.taxable_amount):.2f}"
                     ),
@@ -2587,7 +2610,7 @@ def create_ext_read_service(
                     "trade_date": e.trade_date.isoformat(),
                     "event_type": e.event_type,
                     "instrument_name": e.instrument_name,
-                    "amount": f"{to_paisa(e.amount):.2f}",
+                    "amount": None if e.amount is None else f"{to_paisa(e.amount):.2f}",
                     "taxable_amount": (
                         None if e.taxable_amount is None else f"{to_paisa(e.taxable_amount):.2f}"
                     ),

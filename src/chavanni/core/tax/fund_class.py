@@ -824,14 +824,15 @@ def listing_status(
     metadata: Mapping[str, object] | None = None,
     effective_kind: str | None = None,
     amfi_code: str | None = None,
+    currency: str | None = None,
 ) -> str:
     """Whether an equity or ETF is known to be listed in India, known not to be, or unknown.
 
     Proof is a valid Indian ISIN given by the person or their file, or the person's explicit answer
     stored in `metadata['indian_listed']`. An unlisted Indian company can have an Indian ISIN too,
-    so an explicit `False` overrides an Indian ISIN. A non-Indian ISIN is never Indian-listed.
-    Indian bonds/debentures keep `listed_in_india` here (so they keep Indian price feeds) while
-    `manual_tax_reason` separately marks them `custom_asset_tax_unsupported`.
+    so an explicit `False` overrides an Indian ISIN. A non-Indian ISIN or non-INR currency is never
+    Indian-listed. Indian bonds/debentures keep `listed_in_india` here (so they keep Indian price
+    feeds) while `manual_tax_reason` separately marks them `custom_asset_tax_unsupported`.
     """
     k_stored = str(kind or "").strip().lower()
     if k_stored in ("custom", "sgb"):
@@ -841,6 +842,10 @@ def listing_status(
         return LISTING_STATUS_NOT_APPLICABLE
     if k_stored == "mutual_fund" and str(amfi_code or "").strip():
         return LISTING_STATUS_NOT_APPLICABLE
+
+    clean_currency = str(currency or "INR").strip().upper() or "INR"
+    if clean_currency != "INR":
+        return LISTING_STATUS_NOT_INDIAN
 
     code = valid_isin(isin)
     ans = indian_listed_answer(metadata)
@@ -864,6 +869,7 @@ def manual_tax_reason(
     metadata: Mapping[str, object] | None = None,
     effective_kind: str | None = None,
     amfi_code: str | None = None,
+    currency: str | None = None,
 ) -> str | None:
     """Return the reason code if this asset must be worked out by hand for tax, else None.
 
@@ -877,12 +883,16 @@ def manual_tax_reason(
         return "custom_asset_tax_unsupported"
     if k == "sgb":
         return None
+    clean_currency = str(currency or "INR").strip().upper() or "INR"
+    if clean_currency != "INR":
+        return "custom_asset_tax_unsupported"
     status = listing_status(
         kind,
         isin,
         metadata=metadata,
         effective_kind=effective_kind,
         amfi_code=amfi_code,
+        currency=currency,
     )
     if status == LISTING_STATUS_UNKNOWN:
         return "listing_not_known"
@@ -903,6 +913,7 @@ def requires_manual_tax(
     metadata: Mapping[str, object] | None = None,
     effective_kind: str | None = None,
     amfi_code: str | None = None,
+    currency: str | None = None,
 ) -> bool:
     """Whether a sale of this asset has no checked tax rule and is listed 'work this out by hand'.
 
@@ -915,6 +926,7 @@ def requires_manual_tax(
             metadata=metadata,
             effective_kind=effective_kind,
             amfi_code=amfi_code,
+            currency=currency,
         )
         is not None
     )
@@ -928,6 +940,7 @@ def instrument_listing_status(inst: object) -> str:
         metadata=getattr(inst, "metadata", None),
         effective_kind=getattr(inst, "effective_kind", None),
         amfi_code=getattr(inst, "amfi_code", None),
+        currency=getattr(inst, "currency", None),
     )
 
 
@@ -939,6 +952,7 @@ def instrument_manual_tax_reason(inst: object) -> str | None:
         metadata=getattr(inst, "metadata", None),
         effective_kind=getattr(inst, "effective_kind", None),
         amfi_code=getattr(inst, "amfi_code", None),
+        currency=getattr(inst, "currency", None),
     )
 
 

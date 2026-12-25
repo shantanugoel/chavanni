@@ -32,7 +32,13 @@ from typing import Any, TypeVar
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.ledger.engine import load_ledger, replay_lots
-from chavanni.core.ledger.models import Ledger, ReplayResult
+from chavanni.core.ledger.models import (
+    LEDGER_BASIS_BOOK,
+    VALID_LEDGER_BASES,
+    Ledger,
+    ReplayResult,
+    normalize_currency,
+)
 from chavanni.core.ledger.scope import instruments_that_matter
 
 _MAX_ENTRIES = 4
@@ -51,13 +57,15 @@ def _hash_query(
     h.update(b"\x1f")
 
 
-def _fingerprint(conn: sqlite3.Connection) -> bytes:
+def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
     """A content fingerprint of the tables that can change a cached ledger result.
 
     Row content is hashed (not only row counts or max ids) so an UPDATE that changes a price,
     label, status or metadata is detected. For instrument-keyed tables only the rows load_ledger
     can read are hashed: a price for an unheld instrument cannot change a cached figure, and
     keeping it out lets a large legacy database's unheld prices be skipped cheaply.
+    FX rates are hashed only for foreign currencies actually in use, so rupee-only ledgers pay
+    nothing.
     """
     matter = instruments_that_matter(conn)
     loaded = sorted(matter.loaded)
@@ -67,6 +75,19 @@ def _fingerprint(conn: sqlite3.Connection) -> bytes:
     loaded_p = tuple(loaded)
     priced_p = tuple(priced)
     h = hashlib.sha256()
+    foreign_bases: set[str] = set()
+
+    def _hash_with_currency(table: str, sql: str, params: tuple[object, ...]) -> None:
+        h.update(table.encode("utf-8"))
+        h.update(b"\x00")
+        for row in conn.execute(sql, params):
+            ccy = normalize_currency(row["currency"])
+            if ccy != "INR":
+                foreign_bases.add(ccy)
+            h.update(repr(tuple(row)).encode("utf-8", "backslashreplace"))
+            h.update(b"\x1e")
+        h.update(b"\x1f")
+
     _hash_query(h, conn, "accounts", 'SELECT * FROM "accounts" ORDER BY rowid', ())
     _hash_query(h, conn, "account_links", 'SELECT * FROM "account_links" ORDER BY rowid', ())
     _hash_query(
@@ -80,15 +101,19 @@ def _fingerprint(conn: sqlite3.Connection) -> bytes:
         (),
     )
     _hash_query(h, conn, "import_files", 'SELECT * FROM "import_files" ORDER BY rowid', ())
-    _hash_query(
-        h, conn, "instruments",
+    _hash_with_currency(
+        "instruments",
         f'SELECT * FROM "instruments" WHERE id IN {loaded_in} ORDER BY rowid',
         loaded_p,
     )
     _hash_query(
         h, conn, "instrument_links", 'SELECT * FROM "instrument_links" ORDER BY rowid', ()
     )
-    _hash_query(h, conn, "ledger_events", 'SELECT * FROM "ledger_events" ORDER BY rowid', ())
+    _hash_with_currency(
+        "ledger_events",
+        'SELECT * FROM "ledger_events" ORDER BY rowid',
+        (),
+    )
     _hash_query(
         h, conn, "mf_portfolio_holdings",
         f'SELECT * FROM "mf_portfolio_holdings" WHERE scheme_id IN {loaded_in} ORDER BY rowid',
@@ -100,8 +125,8 @@ def _fingerprint(conn: sqlite3.Connection) -> bytes:
         loaded_p,
     )
     _hash_query(h, conn, "pans", 'SELECT * FROM "pans" ORDER BY rowid', ())
-    _hash_query(
-        h, conn, "prices",
+    _hash_with_currency(
+        "prices",
         f'SELECT * FROM "prices" WHERE instrument_id IN {priced_in} ORDER BY rowid',
         priced_p,
     )
@@ -121,7 +146,21 @@ def _fingerprint(conn: sqlite3.Connection) -> bytes:
         'SELECT * FROM "statement_account_lists" ORDER BY rowid',
         (),
     )
-    return h.digest()
+    if foreign_bases:
+        sorted_bases = sorted(foreign_bases)
+        marks = ",".join("?" for _ in sorted_bases)
+        _hash_query(
+            h,
+            conn,
+            "fx_rates",
+            f'SELECT * FROM "fx_rates" WHERE base IN ({marks}) ORDER BY rowid',
+            tuple(sorted_bases),
+        )
+    return h.digest(), bool(foreign_bases)
+
+
+def _fingerprint(conn: sqlite3.Connection) -> bytes:
+    return _fingerprint_and_foreign(conn)[0]
 
 
 def ledger_fingerprint(conn: sqlite3.Connection) -> str:
@@ -169,7 +208,8 @@ class LedgerCache:
         self._file_identity: tuple[int, int] | None = None
         self._version: int | None = None
         self._fingerprint: bytes | None = None
-        self._entries: dict[date, Ledger] = {}
+        self._has_foreign: bool = False
+        self._entries: dict[tuple[date, str], Ledger] = {}
         # Derived report results keyed by (id(ledger), caller key); cleared with the ledger.
         self._derived: OrderedDict[tuple[int, Hashable], Any] = OrderedDict()
         # One in-progress computation per derived key, so concurrent cold requests share it.
@@ -181,6 +221,7 @@ class LedgerCache:
         self._file_identity = None
         self._version = None
         self._fingerprint = None
+        self._has_foreign = False
         self._entries.clear()
         self._derived.clear()
         if conn is not None:
@@ -202,11 +243,12 @@ class LedgerCache:
         """Rehash the ledger inputs when SQLite reports a commit since the last check."""
         version = int(conn.execute("PRAGMA data_version").fetchone()[0])
         if version != self._version:
-            fingerprint = _fingerprint(conn)
-            if fingerprint != self._fingerprint:
+            fingerprint, has_foreign = _fingerprint_and_foreign(conn)
+            if fingerprint != self._fingerprint or has_foreign != self._has_foreign:
                 self._entries.clear()
                 self._derived.clear()
                 self._fingerprint = fingerprint
+                self._has_foreign = has_foreign
             self._version = version
 
     def version(self) -> str:
@@ -224,18 +266,32 @@ class LedgerCache:
             finally:
                 conn.execute("COMMIT")
 
-    def get(self, as_of: date | None = None) -> Ledger:
-        """Return a shared, read-only Ledger for `as_of` (default today in IST)."""
-        key = as_of or today_ist()
+    def get(
+        self,
+        as_of: date | None = None,
+        *,
+        basis: str = LEDGER_BASIS_BOOK,
+    ) -> Ledger:
+        """Return a shared, read-only Ledger for `as_of` (default today in IST) and `basis`."""
+        clean_basis = str(basis or LEDGER_BASIS_BOOK).strip().lower()
+        if clean_basis not in VALID_LEDGER_BASES:
+            raise ValueError(
+                f"Unsupported ledger basis {basis!r}; expected one of {sorted(VALID_LEDGER_BASES)}."
+            )
+        day = as_of or today_ist()
         with self._lock:
             conn = self._connection()
             # One consistent snapshot across the version check, fingerprint and load_ledger.
             conn.execute("BEGIN")
             try:
                 self._refresh_fingerprint(conn)
+                # On a rupee-only ledger all three bases are identical: map them to one cache key
+                # so the same Ledger object is shared and eviction never orphans derived results.
+                effective_basis = clean_basis if self._has_foreign else LEDGER_BASIS_BOOK
+                key = (day, effective_basis)
                 cached = self._entries.get(key)
                 if cached is None:
-                    cached = load_ledger(conn, as_of=key)
+                    cached = load_ledger(conn, as_of=day, basis=effective_basis)
                     if len(self._entries) >= _MAX_ENTRIES:
                         old_ledger = self._entries.pop(next(iter(self._entries)))
                         old_id = id(old_ledger)

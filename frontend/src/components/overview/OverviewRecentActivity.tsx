@@ -50,7 +50,7 @@ export const OverviewRecentActivity: React.FC<{
                       }
                       value={
                         showsEventAmount(ev) ? (
-                          <Money value={ev.amount} privacy={privacy} short />
+                          <Money value={ev.amount} privacy={privacy} currency={ev.currency} short />
                         ) : (
                           <span className="text-ink-muted">—</span>
                         )
@@ -73,6 +73,7 @@ export const OverviewRecentActivity: React.FC<{
                                 <Money
                                   value={ev.price}
                                   privacy={privacy}
+                                  currency={ev.currency}
                                   decimals={Number.isInteger(Number(ev.price)) ? 0 : 2}
                                 />
                               </>

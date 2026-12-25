@@ -1575,6 +1575,12 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an account link must join accounts of the same holder."
             )
+    instrument_rows = {int(row["id"]): row for row in tables["instruments"]}
+    reversed_event_ids = {
+        int(ev["related_event_id"])
+        for ev in tables["ledger_events"]
+        if str(ev.get("event_type") or "") == "REVERSAL" and ev.get("related_event_id") is not None
+    }
     for ev in tables["ledger_events"]:
         if ev["account_id"] not in accounts:
             raise IngestionError(
@@ -1601,6 +1607,22 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             )
         except (TypeError, ValueError):
             detail_obj = {}
+        if (
+            str(ev.get("event_type") or "") != "REVERSAL"
+            and int(ev["id"]) not in reversed_event_ids
+        ):
+            from chavanni.core.ledger.models import validate_event_currency_and_detail
+
+            inst_row = instrument_rows[int(ev["instrument_id"])]
+            try:
+                validate_event_currency_and_detail(
+                    event_currency=str(ev.get("currency") or "INR"),
+                    instrument_currency=str(inst_row.get("currency") or "INR"),
+                    instrument_kind=str(inst_row.get("kind") or ""),
+                    detail=detail_obj if isinstance(detail_obj, dict) else None,
+                )
+            except ValueError as exc:
+                raise IngestionError(f"The ledger archive is damaged: {exc}") from exc
         if isinstance(detail_obj, dict):
             for key in ("_row_index", "row_index"):
                 if key in detail_obj:
@@ -2254,7 +2276,32 @@ def commit_ledger_export(
                 TABLE_COLUMNS["broker_recipes.csv"],
                 tables["broker_recipes"],
             )
+            # All live events passed currency validation above; only already-reversed legacy
+            # mismatched rows can still differ from their instrument's currency in append-only
+            # history. Temporarily lift and restore the insert trigger inside this atomic tx only
+            # when such reversed legacy rows are present.
+            inst_ccy_by_id = {
+                int(r["id"]): (str(r.get("currency") or "INR").strip().upper() or "INR")
+                for r in tables["instruments"]
+            }
+            has_reversed_legacy_mismatch = any(
+                str(ev.get("event_type") or "") != "REVERSAL"
+                and (str(ev.get("currency") or "INR").strip().upper() or "INR")
+                != inst_ccy_by_id.get(int(ev["instrument_id"]), "INR")
+                for ev in tables["ledger_events"]
+            )
+            saved_trigger_sql: str | None = None
+            if has_reversed_legacy_mismatch:
+                trg_row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'trigger' "
+                    "AND name = 'trg_ledger_events_currency_match'"
+                ).fetchone()
+                if trg_row is not None and trg_row["sql"]:
+                    saved_trigger_sql = str(trg_row["sql"])
+                    conn.execute("DROP TRIGGER trg_ledger_events_currency_match")
             _insert_rows(conn, "ledger_events", _DB_COLUMNS_EVENTS, tables["ledger_events"])
+            if saved_trigger_sql is not None:
+                conn.execute(saved_trigger_sql)
             _insert_rows(
                 conn,
                 "statement_snapshots",

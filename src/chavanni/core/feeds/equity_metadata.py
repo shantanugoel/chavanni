@@ -203,7 +203,7 @@ def sync_equity_metadata(
         eq_rows = conn.execute(
             """
             SELECT id, kind, isin, amfi_code, ticker, name, category, sub_category,
-                   sector, market_cap, metadata
+                   sector, market_cap, currency, metadata
             FROM instruments
             WHERE kind = 'equity'
             """
@@ -230,6 +230,7 @@ def sync_equity_metadata(
                     metadata=meta_dict,
                     effective_kind=eff_kind,
                     amfi_code=r["amfi_code"],
+                    currency=r["currency"],
                 )
                 != LISTING_STATUS_INDIAN
             ):

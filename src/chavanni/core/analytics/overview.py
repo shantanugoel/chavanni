@@ -20,6 +20,7 @@ from chavanni.core.analytics.returns import (
     family_gift_match,
     gift_cashflow_outside,
     internal_return_event_ids,
+    merge_twr_fx_exclusions,
     own_moves_with_uncounted_money,
     portfolio_totals,
     returns_left_out,
@@ -386,6 +387,9 @@ def compute_overview(
     replay: ReplayResult | None = None,
 ) -> OverviewData:
     """Compute every figure the Overview page and API show for one scope and period."""
+    from chavanni.core.ledger.models import require_rupee_ledger
+
+    require_rupee_ledger(ledger, "compute_overview")
     rep = replay if replay is not None else replay_lots(ledger)
     holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
 
@@ -487,6 +491,7 @@ def compute_overview(
         pan_id=ov_pid,
         has_events=has_events_ov,
         old_price_ids=twr_res.old_price_ids,
+        extra_fx_excluded_dates=twr_res.fx_missing_dates,
     )
     provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
 
@@ -519,7 +524,15 @@ def compute_overview(
         elif holdings_list and all(h.balance_only for h in holdings_list):
             cost_txt = "gain is unavailable for FD snapshots"
         else:
-            cost_txt = "gain unknown until costs are entered"
+            from chavanni.core.ledger.quality import FX_RATE_MISSING
+
+            gain_codes = {r.code for r in gain_quality.reasons}
+            if FX_RATE_MISSING in gain_codes and COST_UNKNOWN not in gain_codes:
+                cost_txt = "gain unknown until missing exchange rates are available"
+            elif FX_RATE_MISSING in gain_codes and COST_UNKNOWN in gain_codes:
+                cost_txt = "gain unknown until costs and exchange rates are available"
+            else:
+                cost_txt = "gain unknown until costs are entered"
         lead = (
             f"{scope_label} net worth is {format_inr_lead(net_worth_opt)}, {cost_txt}. "
             f"TWR · portfolio is {twr_txt}; XIRR · your money is {xirr_txt}"
@@ -593,18 +606,33 @@ def compute_overview(
     n_gift_ambiguous = sum(
         n for code, n in totals.left_out_counts if code == GIFT_MATCH_AMBIGUOUS
     )
+    from chavanni.core.ledger.quality import FX_RATE_MISSING
+
+    n_fx_excluded = sum(
+        FX_RATE_MISSING in codes for codes in ov_left_out.twr_reasons.values()
+    )
     n_fd_excluded = sum(
         FD_SNAPSHOT_ONLY in codes or FD_BALANCE_ESTIMATED in codes
         for codes in ov_left_out.twr_reasons.values()
     )
     n_sales = max(
         0,
-        totals.twr_excluded_count - n_price_missing - n_provident - n_gift_ambiguous - n_fd_excluded,
+        totals.twr_excluded_count
+        - n_price_missing
+        - n_provident
+        - n_gift_ambiguous
+        - n_fd_excluded
+        - n_fx_excluded,
     )
     if n_sales > 0:
         lead += (
             f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
             "with a sale or transfer out whose price, value or earlier purchase is unknown."
+        )
+    if n_fx_excluded > 0:
+        lead += (
+            f" XIRR and TWR also leave out {n_fx_excluded} instrument"
+            f"{'s' if n_fx_excluded != 1 else ''} with a missing exchange rate."
         )
     if n_provident > 0:
         lead += (
@@ -816,6 +844,7 @@ def compute_overview(
         mk: {"in": ZERO, "out": ZERO} for _, _, mk, _ in month_keys
     }
     first_month_start = date(month_keys[0][0], month_keys[0][1], 1)
+    from chavanni.core.labels import join_notes as _join_notes
     from chavanni.core.ledger.engine import acquisition_date
 
     internal_ids = internal_return_event_ids(
@@ -825,6 +854,7 @@ def compute_overview(
     gift_inside = gift_match.inside_units if gift_match is not None else {}
     gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
     unclear_months: set[str] = set()
+    fx_unclear_months: set[str] = set()
     for ev in ledger.events:
         if ev.id in internal_ids or statement_balance_adds_nothing(ev):
             continue
@@ -840,6 +870,16 @@ def compute_overview(
             mk_unclear = f"{ev.trade_date.year:04d}-{ev.trade_date.month:02d}"
             if mk_unclear in cf_map:
                 unclear_months.add(mk_unclear)
+            continue
+        if getattr(ev, "fx_missing_date", None) is not None and (
+            ev.event_type in INFLOW_TYPES
+            or ev.event_type in OUTFLOW_TYPES
+            or (ev.event_type == "INTEREST" and inst.kind not in CASH_LEDGER_KINDS)
+        ):
+            flow_date_fx = acquisition_date(ev) if ev.event_type in INFLOW_TYPES else ev.trade_date
+            mk_fx = f"{flow_date_fx.year:04d}-{flow_date_fx.month:02d}"
+            if mk_fx in cf_map:
+                fx_unclear_months.add(mk_fx)
             continue
         inflow_details = event_facts(ledger, ev) if ev.event_type in INFLOW_TYPES else None
         if inflow_details is not None:
@@ -877,11 +917,18 @@ def compute_overview(
             inflow=_s(cf_map[mk]["in"]) or "0.00",
             outflow=_s(cf_map[mk]["out"]) or "0.00",
             net=_s(cf_map[mk]["in"] - cf_map[mk]["out"]) or "0.00",
-            unclear=mk in unclear_months,
-            note=(
-                "Transfers between family members in this month could not be matched; their amounts are left out."
-                if mk in unclear_months
-                else None
+            unclear=(mk in unclear_months or mk in fx_unclear_months),
+            note=_join_notes(
+                (
+                    "Transfers between family members in this month could not be matched; their amounts are left out."
+                    if mk in unclear_months
+                    else None
+                ),
+                (
+                    "An exchange rate is missing for a foreign transaction in this month; its amount is left out."
+                    if mk in fx_unclear_months
+                    else None
+                ),
             ),
         )
         for _, _, mk, lbl in month_keys
@@ -900,6 +947,12 @@ def compute_overview(
 
     market_cap_eligible_count, market_cap_unpriced_count = equity_market_cap_eligibility(
         ledger, holdings_list
+    )
+
+    combined_twr_excluded_count, combined_left_out_counts = merge_twr_fx_exclusions(
+        ov_left_out,
+        totals.left_out_counts,
+        twr_res,
     )
 
     return OverviewData(
@@ -960,10 +1013,10 @@ def compute_overview(
         pending_bonus_note=(
             " ".join(h.pending_bonus_note for h in holdings_list if h.pending_bonus_note) or None
         ),
-        twr_excluded_count=totals.twr_excluded_count,
+        twr_excluded_count=combined_twr_excluded_count,
         returns_left_out=[
             (code, RETURN_LEFT_OUT_LABELS[code], n, code in TWR_LEFT_OUT_REASONS)
-            for code, n in totals.left_out_counts
+            for code, n in combined_left_out_counts
         ],
         net_worth_quality=net_quality,
         day_change_quality=day_quality,

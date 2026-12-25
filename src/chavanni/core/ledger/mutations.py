@@ -184,10 +184,25 @@ def insert_manual_event(
     amount: Decimal,
     fees: Decimal,
     now: str,
+    currency: str = "INR",
     detail: dict[str, object] | None = None,
     dedup_extra: str | None = None,
 ) -> int:
     """Append a row the user entered by hand, and save the action (inside a write transaction)."""
+    from chavanni.core.ledger.models import validate_event_currency_and_detail
+
+    inst_row = conn.execute(
+        "SELECT kind, currency FROM instruments WHERE id = ?",
+        (instrument_id,),
+    ).fetchone()
+    if inst_row is None:
+        raise ValueError(f"Instrument {instrument_id} does not exist.")
+    clean_currency = validate_event_currency_and_detail(
+        event_currency=currency,
+        instrument_currency=str(inst_row["currency"] or "INR"),
+        instrument_kind=str(inst_row["kind"] or ""),
+        detail=detail,
+    )
     extra = f"|{dedup_extra}" if dedup_extra else ""
     dkey = hashlib.sha256(
         f"MANUAL|{account_id}|{instrument_id}|{event_type}|{trade_date.isoformat()}|{quantity}|{amount}|{now}{extra}".encode()
@@ -197,7 +212,7 @@ def insert_manual_event(
         INSERT INTO ledger_events (
             event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
             currency, source_kind, dedup_key, occurrence_index, detail, created_at, origin
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, 0, ?, ?, ?)
         """,
         (
             event_type,
@@ -208,6 +223,7 @@ def insert_manual_event(
             _plain_decimal(price),
             _plain_decimal(amount),
             _plain_decimal(fees),
+            clean_currency,
             dkey,
             json.dumps(detail or {}),
             now,
@@ -1910,6 +1926,19 @@ def edit_event(
                 "taxable_corpus": taxable_corpus,
             }
             origin = f"e{record_row_action(conn, 'edit', still_active, meta=action_metadata, **{k: v for k, v in sent.items() if v is not None})}"
+        from chavanni.core.ledger.models import validate_event_currency_and_detail
+
+        inst_ccy_row = conn.execute(
+            "SELECT kind, currency FROM instruments WHERE id = ?",
+            (int(row["instrument_id"]),),
+        ).fetchone()
+        if inst_ccy_row is not None:
+            validate_event_currency_and_detail(
+                event_currency=str(row["currency"] or "INR"),
+                instrument_currency=str(inst_ccy_row["currency"] or "INR"),
+                instrument_kind=str(inst_ccy_row["kind"] or ""),
+                detail=new_detail,
+            )
         cur = conn.execute(
             """
             INSERT INTO ledger_events (

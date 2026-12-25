@@ -829,15 +829,27 @@ def get_holding_detail(
                 continue
             evs_out.append(_event_dto(ledger, ev))
 
-        px_hist = [
-            PricePointDto(
-                as_of=p.as_of.isoformat(),
-                price=_s(p.price) or "0.00",
-                source=p.source,
-                sgb_price_estimated=p.sgb_price_estimated,
+        px_hist: list[PricePointDto] = []
+        for p in ledger.prices_by_inst.get(instrument_id, [])[-120:]:
+            px_val = p.price
+            p_ccy = (p.currency or "INR").strip().upper() or "INR"
+            if p_ccy != "INR":
+                fx = (
+                    ledger.fx_store.lookup(p_ccy, p.as_of)
+                    if ledger.fx_store is not None
+                    else None
+                )
+                if fx is None:
+                    continue
+                px_val = p.price * fx.rate
+            px_hist.append(
+                PricePointDto(
+                    as_of=p.as_of.isoformat(),
+                    price=_s(px_val) or "0.00",
+                    source=p.source,
+                    sgb_price_estimated=p.sgb_price_estimated,
+                )
             )
-            for p in ledger.prices_by_inst.get(instrument_id, [])[-120:]
-        ]
         cas = _corporate_action_dtos(
             conn,
             ledger,
@@ -1266,7 +1278,7 @@ def patch_event(
             except ValueError:
                 sent_amt = None
             shown_amt = statement_display_amount(
-                shown.statement_units, shown_units, shown.amount
+                shown.statement_units, shown_units, shown.raw_amount
             )
             if sent_amt is not None and sent_amt == shown_amt:
                 patch_amount = None
@@ -2354,6 +2366,7 @@ def search_instruments(
                 metadata=meta if isinstance(meta, dict) else {},
                 effective_kind=effective_kind,
                 amfi_code=r["amfi_code"],
+                currency=r["currency"],
             )
             == LISTING_STATUS_NOT_INDIAN
             and str(r["price_source"] or "") in INDIAN_EQUITY_PRICE_SOURCES
@@ -2403,7 +2416,7 @@ def search_instruments(
             params.append(kind_filter)
     query_sql = f"""
         SELECT i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name, i.plan_type,
-               i.category, i.sub_category, i.metadata,
+               i.category, i.sub_category, i.currency, i.metadata,
                p.price AS latest_price, p.as_of AS price_as_of, p.source AS price_source
         FROM instruments i
         LEFT JOIN prices p ON p.rowid = (

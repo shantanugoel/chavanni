@@ -36,7 +36,7 @@ export interface MoneyProps {
   pct?: string | number | null;
   /** Let the percentage move to its own line when the amount is too wide for one line. */
   wrapPct?: boolean;
-  currency?: "INR" | "USD";
+  currency?: string;
   neutralZero?: boolean;
   className?: string;
 }
@@ -71,7 +71,9 @@ export const Money: React.FC<MoneyProps> = ({
     return <span className={`text-ink-muted whitespace-nowrap ${className}`}>—</span>;
   }
 
-  const symbol = currency === "USD" ? "$" : "₹";
+  const currencyCode = (currency || "INR").toUpperCase();
+  const isInr = currencyCode === "INR";
+  const symbol = isInr ? "₹" : currencyCode === "USD" ? "$" : `${currencyCode} `;
   const isPos = num > 0.0001;
   const isNeg = num < -0.0001;
   const isZero = !isPos && !isNeg;
@@ -121,9 +123,14 @@ export const Money: React.FC<MoneyProps> = ({
   const signPrefix = signed ? (isPos ? "+" : isNeg ? "−" : "") : isNeg ? "−" : "";
   // A short amount's tooltip, and one too small to shorten, keep the paise when there are any.
   const exactDecimals = short && !decimals && !Number.isInteger(num) ? 2 : decimals;
-  const formatted = formatIndianNumber(num, { decimals: exactDecimals, compact });
+  const formatted = isInr
+    ? formatIndianNumber(num, { decimals: exactDecimals, compact })
+    : Math.abs(num).toLocaleString("en-US", {
+        minimumFractionDigits: exactDecimals,
+        maximumFractionDigits: exactDecimals,
+      });
 
-  const shortened = short && currency === "INR" ? shortAmount(num) : null;
+  const shortened = short && isInr ? shortAmount(num) : null;
   if (shortened) {
     const exact = `${signPrefix}${symbol}${formatted}`;
     return (

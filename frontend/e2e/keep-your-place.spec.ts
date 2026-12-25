@@ -158,12 +158,14 @@ test("in sample data, ✕ closes a holding after scrolling, and the page stays w
     const before = await page.evaluate(() => window.scrollY);
     expect(before).toBeGreaterThan(300);
     await row.click();
-    await expect(page.getByRole("complementary", { name: "Asian Paints Ltd" })).toBeVisible();
+    // The "Loading…" panel has the same name and its own ✕, so wait for the holding itself.
+    const panel = page.getByRole("complementary", { name: "Asian Paints Ltd" });
+    await expect(panel.getByRole("heading", { name: /^Transactions \(/ })).toBeVisible();
     // A real click where the button is drawn, not one Playwright would redirect.
     const box = await page.getByRole("button", { name: "Close panel" }).boundingBox();
     if (!box) throw new Error("no close button");
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(page.getByRole("complementary", { name: "Asian Paints Ltd" })).toHaveCount(0);
+    await expect(panel).toHaveCount(0);
     await expect(bar).toBeVisible();
     await expect(row).toBeInViewport();
   }

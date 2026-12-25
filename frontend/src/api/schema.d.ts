@@ -5002,11 +5002,11 @@ export interface components {
             /** End Date */
             end_date: string;
             /** Taxable Dividend */
-            taxable_dividend: string;
+            taxable_dividend: string | null;
             /** Exempt Dividend */
-            exempt_dividend: string;
+            exempt_dividend: string | null;
             /** Total Dividend */
-            total_dividend: string;
+            total_dividend: string | null;
         };
         /**
          * EventUpdateRequest
@@ -5965,6 +5965,11 @@ export interface components {
             latest_price: string | null;
             /** Price Date */
             price_date: string | null;
+            /**
+             * Fx Rate Date
+             * @description Date of the exchange rate used to convert a foreign holding's value to rupees.
+             */
+            fx_rate_date?: string | null;
             /** Price Source */
             price_source: string | null;
             /**
@@ -6294,7 +6299,7 @@ export interface components {
             /** Owner Pan */
             owner_pan: string | null;
             /** Amount */
-            amount: string;
+            amount: string | null;
             /**
              * Taxable Amount
              * @description None when the EPF tax-year split is not recorded.
@@ -6333,11 +6338,11 @@ export interface components {
             /** Pan */
             pan: string | null;
             /** Total Income */
-            total_income: string;
+            total_income: string | null;
             /** Taxable Dividend */
-            taxable_dividend: string;
+            taxable_dividend: string | null;
             /** Exempt Dividend */
-            exempt_dividend: string;
+            exempt_dividend: string | null;
             /** Taxable Interest */
             taxable_interest: string | null;
             /** Exempt Interest */
@@ -6372,16 +6377,10 @@ export interface components {
              * @default
              */
             rule_version: string;
-            /**
-             * Total Dividend
-             * @default 0.00
-             */
-            total_dividend: string;
-            /**
-             * Gross Interest
-             * @default 0.00
-             */
-            gross_interest: string;
+            /** Total Dividend */
+            total_dividend?: string | null;
+            /** Gross Interest */
+            gross_interest?: string | null;
             /** Epf Taxable Interest */
             epf_taxable_interest?: string | null;
             /** Epf Exempt Interest */
@@ -6590,7 +6589,7 @@ export interface components {
             /** Events Count */
             events_count: number;
             /** Total Amount */
-            total_amount: string;
+            total_amount: string | null;
             /** Taxable Amount */
             taxable_amount: string | null;
             /** Exempt Amount */
@@ -7278,15 +7277,15 @@ export interface components {
             /** Label */
             label: string;
             /** Taxable Dividend */
-            taxable_dividend: string;
+            taxable_dividend: string | null;
             /** Exempt Dividend */
-            exempt_dividend: string;
+            exempt_dividend: string | null;
             /** Taxable Interest */
             taxable_interest: string | null;
             /** Exempt Interest */
             exempt_interest: string | null;
             /** Total */
-            total: string;
+            total: string | null;
             /**
              * Unknown Interest
              * @default 0.00
@@ -8568,6 +8567,12 @@ export interface components {
             amount: string;
             /** Fees */
             fees: string;
+            /**
+             * Currency
+             * @description Stored native currency of the transaction row.
+             * @default INR
+             */
+            currency: string;
             /**
              * Employee Amount
              * @description Employee share of an EPF contribution, when recorded.

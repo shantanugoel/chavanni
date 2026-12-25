@@ -94,19 +94,31 @@ def _event(
     amount: str,
     *,
     source_kind: str = "manual",
+    currency: str | None = None,
 ) -> int:
     global _ev_seq
     _ev_seq += 1
+    if currency is None:
+        row = conn.execute("SELECT currency FROM instruments WHERE id = ?", (inst,)).fetchone()
+        currency = str(row["currency"] or "INR") if row is not None else "INR"
     return int(
         conn.execute(
             """
             INSERT INTO ledger_events (
                 event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
-                source_kind, dedup_key, occurrence_index, detail, created_at
-            ) VALUES (?, ?, ?, ?, '1', '1', ?, '0', ?, ?, 0, '{}', '2026-01-01')
+                currency, source_kind, dedup_key, occurrence_index, detail, created_at
+            ) VALUES (?, ?, ?, ?, '1', '1', ?, '0', ?, ?, ?, 0, '{}', '2026-01-01')
             """,
-            (event_type, acc, inst, day, amount, source_kind, f"div-{_ev_seq}"),
+            (event_type, acc, inst, day, amount, currency, source_kind, f"div-{_ev_seq}"),
         ).lastrowid
+    )
+
+
+def _fx_rate(conn: sqlite3.Connection, day: str, rate: str, *, base: str = "USD") -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate) "
+        "VALUES (?, 'INR', ?, 'manual', ?)",
+        (base, day, rate),
     )
 
 
@@ -552,16 +564,17 @@ def test_foreign_company_dividend_before_2020_is_taxable(tmp_path: Path) -> None
     with write_tx(conn):
         acc = _account(conn, PAN_A)
         foreign = _instrument(conn, "equity", "Foreign Co", isin="US0000000001", currency="USD")
-        _event(conn, acc, foreign, "DIVIDEND", "2019-08-10", "1000.00")
+        _fx_rate(conn, "2019-08-10", "70.00")
+        _event(conn, acc, foreign, "DIVIDEND", "2019-08-10", "100.00")
     conn.close()
     conn = connect_rw(_cfg.db_path)
     ledger = load_ledger(conn, as_of=date(2020, 3, 31))
     conn.close()
     inc = compute_income(ledger, "2019-20", pan=PAN_A)
-    assert inc.taxable_dividend == Decimal("1000.00")
+    assert inc.taxable_dividend == Decimal("7000.00")
     assert inc.exempt_dividend == Decimal("0.00")
     assert inc.not_verified is False
-    assert inc.events[0].taxable_amount == Decimal("1000.00")
+    assert inc.events[0].taxable_amount == Decimal("7000.00")
     assert inc.events[0].exempt_amount == Decimal("0.00")
 
 
@@ -620,7 +633,11 @@ def test_exemption_needs_an_indian_payer(
     with write_tx(conn):
         acc = _account(conn, PAN_A)
         inst = _instrument(conn, kind, name, isin=isin, currency=currency)
-        _event(conn, acc, inst, "DIVIDEND", "2019-08-10", "1200000.00")
+        if currency != "INR":
+            _fx_rate(conn, "2019-08-10", "60.00", base=currency)
+            _event(conn, acc, inst, "DIVIDEND", "2019-08-10", "20000.00", currency=currency)
+        else:
+            _event(conn, acc, inst, "DIVIDEND", "2019-08-10", "1200000.00")
     ledger = load_ledger(conn)
     conn.close()
     for bucket in (None, "etfs", "stocks", "mutual_funds"):
@@ -638,19 +655,16 @@ def test_foreign_currency_dividend_event_is_taxable(tmp_path: Path) -> None:
     cfg, conn = _db(tmp_path)
     with write_tx(conn):
         acc = _account(conn, PAN_A)
-        inst = _instrument(conn, "equity", "Company Ltd", isin="INE111A01017")
-        eid = _event(conn, acc, inst, "DIVIDEND", "2018-09-12", "10000")
-        row = dict(conn.execute("SELECT * FROM ledger_events WHERE id = ?", (eid,)).fetchone())
-        row.update(id=eid + 1, currency="USD", dedup_key="usd")
-        conn.execute(
-            f"INSERT INTO ledger_events ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
-            tuple(row.values()),
-        )
+        inst_inr = _instrument(conn, "equity", "Company Ltd", isin="INE111A01017", currency="INR")
+        inst_usd = _instrument(conn, "equity", "Foreign Co", isin="US0378331005", currency="USD")
+        _fx_rate(conn, "2018-09-12", "72.00")
+        eid_inr = _event(conn, acc, inst_inr, "DIVIDEND", "2018-09-12", "10000")
+        eid_usd = _event(conn, acc, inst_usd, "DIVIDEND", "2018-09-12", "100", currency="USD")
     inc = compute_income(load_ledger(conn), "2018-19")
     conn.close()
     assert {e.event_id: (e.tax_bucket, e.taxable_amount) for e in inc.events} == {
-        eid: ("exempt_s10_34", Decimal("0")),
-        eid + 1: ("taxable_ifos", Decimal("10000.00")),
+        eid_inr: ("exempt_s10_34", Decimal("0")),
+        eid_usd: ("taxable_ifos", Decimal("7200.00")),
     }
 
 

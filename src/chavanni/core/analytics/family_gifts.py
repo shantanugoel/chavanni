@@ -527,8 +527,8 @@ def match_family_gifts(
         money = (
             ev.trade_date.isoformat(),
             _plain(abs(ev.quantity)),
-            _plain(ev.amount),
-            _plain(ev.fees),
+            _plain(ev.raw_amount),
+            _plain(ev.raw_fees),
             stated,
             str(detail.get("cost_known")),
             str(detail.get("acquired_known")),

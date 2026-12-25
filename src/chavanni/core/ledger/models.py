@@ -26,6 +26,68 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 HUNDRED = Decimal("100")
 
+LEDGER_BASIS_BOOK = "book"
+LEDGER_BASIS_TAX = "tax"
+LEDGER_BASIS_NATIVE = "native"
+VALID_LEDGER_BASES: frozenset[str] = frozenset(
+    {LEDGER_BASIS_BOOK, LEDGER_BASIS_TAX, LEDGER_BASIS_NATIVE}
+)
+
+# Event detail keys that hold monetary amounts in the event's currency and are converted
+# alongside the event when loading a book/tax ledger.
+CONVERTED_DETAIL_MONEY_KEYS: frozenset[str] = frozenset(
+    {"stt", "foreign_tax_withheld", "statement_value", "statement_price"}
+)
+# Indian-only monetary detail keys that cannot appear on a non-INR event.
+REFUSED_FOREIGN_DETAIL_MONEY_KEYS: frozenset[str] = frozenset(
+    {"employee_amount", "employer_amount", "voluntary_amount", "taxable_corpus", "change_amount"}
+)
+# Indian-only balance/pension instrument kinds that cannot be recorded in a foreign currency.
+INR_ONLY_INSTRUMENT_KINDS: frozenset[str] = frozenset({"epf", "ppf", "nps", "fixed_deposit"})
+
+
+def normalize_currency(raw: str | None) -> str:
+    text = str(raw or "INR").strip().upper()
+    return text or "INR"
+
+
+def validate_event_currency_and_detail(
+    *,
+    event_currency: str | None,
+    instrument_currency: str | None,
+    instrument_kind: str | None = None,
+    detail: Mapping[str, object] | None = None,
+) -> str:
+    """Enforce currency consistency and refuse Indian-only fields/kinds on foreign events."""
+    ev_ccy = normalize_currency(event_currency)
+    inst_ccy = normalize_currency(instrument_currency)
+    if ev_ccy != inst_ccy:
+        raise ValueError(
+            f"Event currency ({ev_ccy}) must match its instrument's currency ({inst_ccy})."
+        )
+    if ev_ccy != "INR":
+        kind_clean = str(instrument_kind or "").strip().lower()
+        if kind_clean in INR_ONLY_INSTRUMENT_KINDS:
+            raise ValueError(
+                f"Instrument kind {kind_clean!r} supports INR only, not {ev_ccy}."
+            )
+        if isinstance(detail, Mapping):
+            for key in sorted(REFUSED_FOREIGN_DETAIL_MONEY_KEYS):
+                val = detail.get(key)
+                if val not in (None, "", 0, "0", "0.0", "0.00"):
+                    raise ValueError(
+                        f"Detail field {key!r} is only supported for INR events, not {ev_ccy}."
+                    )
+    return ev_ccy
+
+
+def require_rupee_ledger(ledger: Ledger, caller: str) -> None:
+    """Refuse portfolio totals and tax/return aggregates on a native-currency ledger."""
+    if getattr(ledger, "basis", LEDGER_BASIS_BOOK) == LEDGER_BASIS_NATIVE:
+        raise ValueError(
+            f"{caller} requires a rupee ledger (basis='book' or 'tax'), not basis='native'."
+        )
+
 
 def bonus_lot_id(action_id: int, account_id: int) -> int:
     """Stable lot id of the nil-cost bonus lot one action gave one account (issue #25)."""
@@ -387,6 +449,41 @@ class LedgerEvent:
     # The row's own date when it names a share that a merger or a split with a new ISIN had replaced
     # by then: `trade_date` is the day before that action, and the row comes last on it.
     printed_date: date | None = None
+    # Native-currency values preserved when `load_ledger` converts a foreign event to INR, so
+    # sorting, content hashing, edit forms and valuation-date trade pricing never depend on basis.
+    native_price: Decimal | None = None
+    native_amount: Decimal | None = None
+    native_fees: Decimal | None = None
+    native_currency: str | None = None
+    native_detail: dict[str, Any] | None = None
+    fx_rate: Decimal | None = None
+    fx_date: date | None = None
+    fx_requested_date: date | None = None
+    fx_source: str | None = None
+    fx_missing_date: date | None = None
+    # True when a foreign acquisition has a native cost but no known purchase date, so its rupee
+    # cost cannot be converted until the purchase date is entered (not a missing FX rate).
+    fx_cost_unknown_no_date: bool = False
+
+    @property
+    def raw_price(self) -> Decimal:
+        return self.price if self.native_price is None else self.native_price
+
+    @property
+    def raw_amount(self) -> Decimal:
+        return self.amount if self.native_amount is None else self.native_amount
+
+    @property
+    def raw_fees(self) -> Decimal:
+        return self.fees if self.native_fees is None else self.native_fees
+
+    @property
+    def raw_currency(self) -> str:
+        return self.currency if self.native_currency is None else self.native_currency
+
+    @property
+    def raw_detail(self) -> dict[str, Any]:
+        return self.detail if self.native_detail is None else self.native_detail
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,6 +562,13 @@ class PricePoint:
     # An exchange SGB price whose accrued coupon could not be removed (details/coupon missing):
     # price is as published and its clean value is an estimate.
     sgb_price_estimated: bool = False
+    # Set when a foreign price is converted to rupees at a valuation date.
+    fx_rate: Decimal | None = None
+    fx_date: date | None = None
+    fx_requested_date: date | None = None
+    fx_source: str | None = None
+    native_price: Decimal | None = None
+    native_currency: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -586,6 +690,8 @@ class OpenLot:
     # A held lot whose cost may depend on an unknown broker demat link (issue #154).
     link_note: str | None = None
     link_account_id: int | None = None
+    # Missing FX rate date when a foreign acquisition could not be converted to rupees.
+    cost_fx_missing_date: date | None = None
 
     @property
     def cost_with_fees(self) -> Decimal:
@@ -686,6 +792,9 @@ class ClosedLotMatch:
     # unknown (issue #154). The sale stays a counted row, marked "not verified".
     link_note: str | None = None
     link_account_id: int | None = None
+    # Missing FX rate dates when a foreign acquisition or sale could not be converted to rupees.
+    cost_fx_missing_date: date | None = None
+    sale_fx_missing_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -703,6 +812,9 @@ class MatchedMove:
     cost_known: bool
     acquired_known: bool = False
     covered_units: Decimal = ZERO
+    # True when cost is unknown ONLY because a source lot lacked an FX rate (not missing cost/date).
+    fx_missing_only: bool = False
+    fx_missing_dates: tuple[date, ...] = ()
 
 
 def moves_by_credit(moves: Iterable[MatchedMove]) -> dict[int, list[MatchedMove]]:
@@ -874,6 +986,11 @@ class Ledger:
     instrument_links: tuple[tuple[int, int, str], ...] = ()
     instrument_isins: dict[int, str | None] = field(default_factory=dict)
     fmv_2018_by_stored: dict[int, tuple[Decimal, str | None]] = field(default_factory=dict)
+    # Currency conversion basis ('book', 'tax', or 'native') and in-memory FX store when foreign
+    # currency rows exist. Rupee-only ledgers keep basis='book' and fx_store=None.
+    basis: str = "book"
+    fx_store: Any = None
+    has_foreign_currency: bool = False
 
     @property
     def listed_events(self) -> list[LedgerEvent]:
@@ -919,6 +1036,7 @@ class UnmatchedDisposal(NamedTuple):
     sale_amount: Decimal
     sell_fees: Decimal
     stt: Decimal
+    sale_fx_missing_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1037,6 +1155,12 @@ class HoldingSummary:
     # A held lot whose cost may depend on an unknown broker demat link (issue #154).
     demat_link_note: str | None = None
     demat_link_account_id: int | None = None
+    # Currency of displayed figures ('INR' for book/tax ledgers; instrument currency for native)
+    # and the FX rate date used (or missing) when valuing a foreign holding in rupees.
+    currency: str = "INR"
+    fx_rate: Decimal | None = None
+    fx_rate_date: date | None = None
+    fx_missing_date: date | None = None
 
     @property
     def xirr_note(self) -> str | None:

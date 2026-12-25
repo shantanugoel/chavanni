@@ -475,7 +475,9 @@ def test_export_restore_backup_and_data_health_visibility(
                 continue
             raw = zin.read(item.filename)
             if item.filename == "manifest.csv":
-                raw = raw.replace(b",10,", b",9,")
+                from chavanni.core.db.connect import SCHEMA_VERSION
+
+                raw = raw.replace(f",{SCHEMA_VERSION},".encode(), b",9,")
             zout.writestr(item, raw)
     v9_parsed = parse_ledger_export(v9_buf.getvalue())
     assert v9_parsed.tables["fx_rates"] == []

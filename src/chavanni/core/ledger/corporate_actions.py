@@ -775,6 +775,13 @@ def _resolve_target_company(
     if target_row is not None:
         if int(target_row["id"]) == int(source["id"]):
             raise CorporateActionError("The new company must be a different instrument.")
+        src_ccy = str(source["currency"] or "INR").strip().upper() or "INR"
+        tgt_ccy = str(target_row["currency"] or "INR").strip().upper() or "INR"
+        if src_ccy != tgt_ccy:
+            raise CorporateActionError(
+                f"Cannot {KIND_WORDS[draft.action_kind]} across different currencies "
+                f"({src_ccy} and {tgt_ccy})."
+            )
         if not instruments_can_join(source, target_row):
             target_kind = _effective_kind_of_row(target_row)
             raise CorporateActionError(
@@ -823,12 +830,19 @@ def _resolve_target_company(
         )
     _check_isin_prefix_join(source, target_isin, action_word=KIND_WORDS[draft.action_kind])
     name = draft.new_name or target_isin
+    source_currency = str(source["currency"] or "INR").strip().upper() or "INR"
     cur = conn.execute(
         """
         INSERT INTO instruments (kind, isin, exchange, name, currency)
-        VALUES (?, ?, ?, ?, 'INR')
+        VALUES (?, ?, ?, ?, ?)
         """,
-        (str(source["kind"]), target_isin, str(source["exchange"] or "NSE"), name),
+        (
+            str(source["kind"]),
+            target_isin,
+            str(source["exchange"] or "NSE"),
+            name,
+            source_currency,
+        ),
     )
     new_id = int(cur.lastrowid)
     return replace(
@@ -1309,6 +1323,12 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
             "SELECT * FROM instruments WHERE id = ?", (target_id,)
         ).fetchone()
     if target is not None and int(target_id) != int(source_id):
+        src_ccy = str(source["currency"] or "INR").strip().upper() or "INR"
+        tgt_ccy = str(target["currency"] or "INR").strip().upper() or "INR"
+        if src_ccy != tgt_ccy:
+            raise CorporateActionError(
+                f"Cannot link instruments with different currencies ({src_ccy} and {tgt_ccy})."
+            )
         source_name = str(source["name"]).strip()
         target_name = str(target["name"]).strip()
         better_name = _better_company_name(target_name, source_name)

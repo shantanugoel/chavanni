@@ -231,7 +231,12 @@ export function useHoldingsEvents({
         accessorFn: (r) => Number(r.price),
         header: "Price",
         cell: ({ row }) => hidesEventUnitsAndPrice(row.original) ? "—" : (
-          <Money value={row.original.price} privacy={privacy} decimals={2} />
+          <Money
+            value={row.original.price}
+            privacy={privacy}
+            decimals={2}
+            currency={row.original.currency}
+          />
         ),
       },
       {
@@ -252,7 +257,12 @@ export function useHoldingsEvents({
             {alreadyCounted ? (
               <span className="text-ink-muted">—</span>
             ) : partlyAdded || showsEventAmount(ev) ? (
-              <Money value={ev.amount} privacy={privacy} decimals={2} />
+              <Money
+                value={ev.amount}
+                privacy={privacy}
+                decimals={2}
+                currency={ev.currency}
+              />
             ) : (
               <span className="text-ink-muted">—</span>
             )}

@@ -97,6 +97,7 @@ export const HoldingNote: React.FC<{
       {!balance && h.price_date && pricesAsOf && h.price_date < pricesAsOf && (
         <span> · price from {formatDayMonth(h.price_date)}</span>
       )}
+      {h.fx_rate_date && <span> · exchange rate from {formatDayMonth(h.fx_rate_date)}</span>}
     </>
   );
 };

@@ -177,7 +177,12 @@ export const HoldingDetailTransactions: React.FC<{
                         <td className="num">
                           <span className="inline-flex flex-col items-end gap-0.5">
                             {showsEventAmount(ev) ? (
-                              <Money value={ev.amount} privacy={privacy} decimals={2} />
+                              <Money
+                                value={ev.amount}
+                                privacy={privacy}
+                                decimals={2}
+                                currency={ev.currency}
+                              />
                             ) : (
                               <span className="text-ink-muted">—</span>
                             )}

@@ -1562,6 +1562,9 @@ def build_data_health(
     include_token_warnings: bool = False,
 ) -> dict[str, Any]:
     """Build the complete Data Health payload shared by the Web API and MCP."""
+    from chavanni.core.ledger.models import require_rupee_ledger
+
+    require_rupee_ledger(ledger, "build_data_health")
     today = today or today_ist()
     limits = dict(limits) if limits is not None else effective_staleness_days(conn, cfg)
     if pan_id is None and pan:

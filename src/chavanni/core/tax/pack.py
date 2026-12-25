@@ -1121,7 +1121,7 @@ _INCOME_CSV_HEADER: list[str] = [
 def _income_total_row(
     income: IncomeReport,
     label: str,
-    value: Decimal,
+    value: Decimal | None,
     rule_ids_text: str,
     assumption: str,
 ) -> list[object]:
@@ -2027,7 +2027,9 @@ def _summary_html(
             ),
             period_ids,
             rows=len(period_rows),
-            empty=income.total_dividend == ZERO,
+            empty=income.total_dividend == ZERO and not any(
+                e.event_type in ("DIVIDEND", "DIVIDEND_REINVEST") for e in income.events
+            ),
         )
     )
 
@@ -2330,6 +2332,9 @@ def build_tax_pack(
     generated_at: datetime | None = None,
 ) -> TaxPackResult:
     """Lay out one PAN and FY's reports as a zip; one call uses only the passed state."""
+    from chavanni.core.ledger.models import require_rupee_ledger
+
+    require_rupee_ledger(ledger, "build_tax_pack")
     pan = gains.pan
     fy = gains.fy
     pan_info = ledger.pans.get(pan)
