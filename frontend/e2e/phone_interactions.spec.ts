@@ -408,6 +408,8 @@ test("keyboard focus is visible and not hidden under fixed bars; popup notes are
   await page.keyboard.press("Escape");
   await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
   const tips = page.locator('button[aria-label^="Explain "]');
+  // The first ? may be the one that already has focus, and focusing it again would do nothing.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await tips.first().scrollIntoViewIfNeeded();
   await tips.first().focus();
   await expect(page.locator('[role="tooltip"]')).toHaveCount(1);
