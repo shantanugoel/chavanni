@@ -66,10 +66,8 @@ test("Holdings cards on phones show name, value, gain, warning and open details"
     .filter({ hasText: HOLDING.name })
     .first();
   await expect(holdingCard).toBeVisible();
-  await expect(holdingCard).toContainText("Value");
-  await expect(holdingCard).toContainText("Unrealized P&L");
   await expect(holdingCard).toContainText("₹1,200");
-  await expect(holdingCard).toContainText("▲ +₹200 (+20.0%)");
+  await expect(holdingCard).toContainText("+₹200 (+20.0%)");
   const warningCard = cards
     .locator("article")
     .filter({ hasText: "Larsen & Toubro Ltd" })
@@ -829,7 +827,7 @@ test("at 1440px the holding panel is non-modal; below 1440 it still traps focus"
   await expect(page.getByRole("tab", { name: /Positions \(/ })).toBeVisible();
   const positionsTable = page
     .locator("table.cv-ledger-table")
-    .filter({ has: page.getByRole("columnheader", { name: "Unrealized P&L" }) })
+    .filter({ has: page.getByRole("columnheader", { name: "Market value" }) })
     .first();
   const tableRows = positionsTable.locator("tbody tr");
   expect(await tableRows.count()).toBeGreaterThan(1);

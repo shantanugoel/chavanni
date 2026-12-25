@@ -324,12 +324,12 @@ test("the corporate-action proposer adds one bonus to the Inbox, and approve and
   const holdingRow = () => page.getByRole("row").filter({ hasText: BONUS_SHARE.name }).first();
   const expectUnits = async (units: string) => {
     await goTab(page, "Holdings");
-    await expect(await cellUnder(holdingRow(), "Units")).toContainText(units);
+    await expect(holdingRow()).toContainText(`${units} ×`);
   };
 
   await openSignedIn(server, page, "/#holdings");
   await holdingRow().waitFor();
-  await expectUnits("10.00");
+  await expectUnits("10");
 
   // The fixtures already switch every scheduled job off; say so explicitly for this feed.
   const off = await page.request.patch(`${server.url}/api/settings/preferences`, {
@@ -369,7 +369,7 @@ test("the corporate-action proposer adds one bonus to the Inbox, and approve and
   await expect(approve).toBeEnabled();
   await approve.click();
   await expect(page.getByRole("status").filter({ hasText: /Approved/ })).toBeVisible();
-  await expectUnits("20.00");
+  await expectUnits("20");
 
   await goTab(page, "Inbox");
   await page.getByRole("tab", { name: /^To review/ }).click();
@@ -379,7 +379,7 @@ test("the corporate-action proposer adds one bonus to the Inbox, and approve and
     .click();
   await page.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(page.getByRole("status").filter({ hasText: /Undid/ })).toBeVisible();
-  await expectUnits("10.00");
+  await expectUnits("10");
 });
 
 test("the plugin dialog keeps keyboard focus and closes on Escape", async ({ page }) => {

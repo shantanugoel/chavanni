@@ -42,9 +42,9 @@ async function expectHoldingRow(page: Page, units: number): Promise<void> {
   const row = page.getByRole("row", { name: new RegExp(HOLDING.name) });
   await expect(row).toContainText(unitsLabel(units));
   const gain = holdingValue(units) - holdingCost(units);
-  await expect(await cell(page, row, /^Invested/)).toContainText(inr(holdingCost(units)));
-  await expect(await cell(page, row, /Market value/)).toHaveText(inr(holdingValue(units)));
-  await expect(await cell(page, row, /Unrealized P&L/)).toContainText(inr(gain));
+  const value = await cell(page, row, /Market value/);
+  await expect(value).toContainText(inr(holdingValue(units)));
+  await expect(value).toContainText(inr(gain));
 }
 
 /** Plain numbers drawn in a chart, such as the prices on its axis. */
@@ -535,7 +535,7 @@ test("opens a holding panel with its values", async ({ page, appServer }) => {
   const cost = holdingCost(HOLDING.initialUnits);
   const figure = (label: string) => panel.getByText(label, { exact: true }).first().locator("..");
   await expect(figure("Market value")).toHaveText(`Market value${inr(value, 2)}`);
-  await expect(figure("Cost basis")).toHaveText(`Cost basis${inr(cost, 2)}`);
+  await expect(figure("Cost basis")).toContainText(`Cost basis${inr(cost, 2)}`);
   await expect(figure("Unrealized P&L")).toContainText(`+${inr(value - cost, 2)}`);
   await expect.poll(async () => (await chartNumbers(panel)).length).toBeGreaterThan(0);
   await expect(

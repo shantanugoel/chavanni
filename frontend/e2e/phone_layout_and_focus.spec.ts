@@ -267,7 +267,7 @@ test("resizing across 1440px keeps focus, even in a form field, and Esc returns 
   await expect(page.getByRole("tab", { name: /Positions \(/ })).toBeVisible();
   const table = page
     .locator("table.cv-ledger-table")
-    .filter({ has: page.getByRole("columnheader", { name: "Unrealized P&L" }) })
+    .filter({ has: page.getByRole("columnheader", { name: "Market value" }) })
     .first();
   const row = table.locator("tbody tr").first();
   await row.focus();
@@ -299,7 +299,7 @@ test("opening a second row with the keyboard and pressing Esc returns focus to t
   await expect(page.getByRole("tab", { name: /Positions \(/ })).toBeVisible();
   const table = page
     .locator("table.cv-ledger-table")
-    .filter({ has: page.getByRole("columnheader", { name: "Unrealized P&L" }) })
+    .filter({ has: page.getByRole("columnheader", { name: "Market value" }) })
     .first();
   const rows = table.locator("tbody tr");
   expect(await rows.count()).toBeGreaterThan(1);

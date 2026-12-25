@@ -98,7 +98,7 @@ export function inr(value: number, decimals = 0): string {
 }
 
 export function unitsLabel(units: number): string {
-  return units.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+  return units.toLocaleString("en-IN", { maximumFractionDigits: 4 });
 }
 
 const HEADER =

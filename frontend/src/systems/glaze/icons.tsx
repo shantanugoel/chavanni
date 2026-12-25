@@ -63,6 +63,10 @@ import {
   WarningCircleIcon,
   WarningIcon,
   XIcon,
+  BuildingOfficeIcon,
+  CoinsIcon,
+  BankIcon,
+  PiggyBankIcon,
 } from "@phosphor-icons/react/ssr";
 import { Icon, type GlazeIcon } from "./icon";
 
@@ -82,6 +86,7 @@ export const icons = {
   ArrowUpRight: at(ArrowUpRightIcon),
   BookOpen: at(BookOpenIcon),
   Bot: at(RobotIcon),
+  Building2: at(BuildingOfficeIcon),
   Check: at(CheckIcon),
   CheckCircle2: at(CheckCircleIcon),
   ChevronDown: at(CaretDownIcon),
@@ -90,6 +95,7 @@ export const icons = {
   CircleAlert: at(WarningCircleIcon),
   CircleCheck: at(CheckCircleIcon),
   Clock: at(ClockIcon),
+  Coins: at(CoinsIcon),
   Copy: at(CopyIcon),
   Database: at(DatabaseIcon),
   Download: at(DownloadSimpleIcon),
@@ -104,6 +110,7 @@ export const icons = {
   Info: at(InfoIcon),
   KeyRound: at(KeyIcon),
   Keyboard: at(KeyboardIcon),
+  Landmark: at(BankIcon),
   Layers: at(StackIcon),
   LayoutDashboard: at(SquaresFourIcon),
   LoaderCircle: at(CircleNotchIcon),
@@ -116,6 +123,7 @@ export const icons = {
   Pause: at(PauseIcon),
   Pencil: at(PencilSimpleIcon),
   PieChart: at(ChartPieSliceIcon),
+  PiggyBank: at(PiggyBankIcon),
   Play: at(PlayIcon),
   Plus: at(PlusIcon),
   Puzzle: at(PuzzlePieceIcon),

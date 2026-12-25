@@ -62,6 +62,10 @@ import {
   WarningAlt,
   ShoppingBag,
   Tag,
+  Building,
+  Gem,
+  Finance,
+  PiggyBank,
 } from "@carbon/icons-react";
 import { Icon, type LimeIcon } from "./icon";
 
@@ -81,6 +85,7 @@ export const icons = {
   ArrowUpRight: at(ArrowUpRight),
   BookOpen: at(Book),
   Bot: at(Bot),
+  Building2: at(Building),
   Check: at(Checkmark),
   CheckCircle2: at(CheckmarkOutline),
   ChevronDown: at(ChevronDown),
@@ -89,6 +94,7 @@ export const icons = {
   CircleAlert: at(ErrorOutline),
   CircleCheck: at(CheckmarkOutline),
   Clock: at(Time),
+  Coins: at(Gem),
   Copy: at(Copy),
   Database: at(DataBase),
   Download: at(Download),
@@ -103,6 +109,7 @@ export const icons = {
   Info: at(Information),
   KeyRound: at(Password),
   Keyboard: at(Keyboard),
+  Landmark: at(Finance),
   Layers: at(Layers),
   LayoutDashboard: at(Dashboard),
   LoaderCircle: at(CircleDash),
@@ -115,6 +122,7 @@ export const icons = {
   Pause: at(Pause),
   Pencil: at(Edit),
   PieChart: at(ChartPie),
+  PiggyBank: at(PiggyBank),
   Play: at(Play),
   Plus: at(Add),
   Puzzle: at(Extensions),

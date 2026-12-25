@@ -22,7 +22,11 @@ export interface LedgerTableProps<T> {
   emptyMessage?: string;
   initialSorting?: SortingState;
   numericColumnIds?: string[];
-  renderToolbar?: (filteredRows: T[]) => React.ReactNode;
+  /** Keep the first column in view while a wide table scrolls sideways. */
+  stickyFirstColumn?: boolean;
+  /** Columns that are not drawn but can still be sorted by. */
+  hiddenColumnIds?: string[];
+  renderToolbar?: (filteredRows: T[], table: Table<T>) => React.ReactNode;
   getRowId?: (row: T) => string | number;
   selectedRowId?: string | number | null;
   compact?: boolean;
@@ -45,6 +49,8 @@ export function LedgerTable<T>({
   emptyMessage = "No matching records.",
   initialSorting = [],
   numericColumnIds = [],
+  hiddenColumnIds = [],
+  stickyFirstColumn = true,
   renderToolbar,
   getRowId,
   selectedRowId,
@@ -80,7 +86,11 @@ export function LedgerTable<T>({
   const table = useReactTable({
     data,
     columns,
-    state: { sorting, globalFilter },
+    state: {
+      sorting,
+      globalFilter,
+      columnVisibility: Object.fromEntries(hiddenColumnIds.map((id) => [id, false])),
+    },
     onSortingChange: setSorting,
     onGlobalFilterChange: setGlobalFilter,
     getCoreRowModel: getCoreRowModel(),
@@ -120,7 +130,7 @@ export function LedgerTable<T>({
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {renderToolbar && renderToolbar(filteredRows.map((r) => r.original))}
+          {renderToolbar && renderToolbar(filteredRows.map((r) => r.original), table)}
           <span
             className={`text-sm text-ink-muted whitespace-nowrap ${
               renderCards ? "hidden md:inline" : ""
@@ -147,7 +157,7 @@ export function LedgerTable<T>({
                     <th
                       key={header.id}
                       onClick={canSort ? header.column.getToggleSortingHandler() : undefined}
-                      className={`${isNum ? "num" : ""} ${idx === 0 ? "cv-sticky-col" : ""} ${
+                      className={`${isNum ? "num" : ""} ${idx === 0 && stickyFirstColumn ? "cv-sticky-col" : ""} ${
                         canSort ? "cursor-pointer select-none hover:text-ink" : ""
                       }`}
                     >
@@ -168,7 +178,7 @@ export function LedgerTable<T>({
             {allRows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={columns.length}
+                  colSpan={table.getVisibleLeafColumns().length}
                   className="text-center py-8 text-ink-muted"
                 >
                   {/* Stays in view when the table is wider than a phone. */}
@@ -218,7 +228,7 @@ export function LedgerTable<T>({
                         return (
                           <td
                             key={cell.id}
-                            className={`${isNum ? "num" : ""} ${idx === 0 ? "cv-sticky-col" : ""}`}
+                            className={`${isNum ? "num" : ""} ${idx === 0 && stickyFirstColumn ? "cv-sticky-col" : ""}`}
                           >
                             {flexRender(cell.column.columnDef.cell, cell.getContext())}
                           </td>
@@ -227,7 +237,7 @@ export function LedgerTable<T>({
                     </tr>
                     {expanded && renderExpandedRow && (
                       <tr className="cv-expanded-row">
-                        <td colSpan={columns.length}>
+                        <td colSpan={table.getVisibleLeafColumns().length}>
                           <div className="cv-expanded-cell min-w-0">{renderExpandedRow(row.original)}</div>
                         </td>
                       </tr>

@@ -61,6 +61,10 @@ import {
   faWandMagicSparkles,
   faWaveSquare,
   faXmark,
+  faBuilding,
+  faCoins,
+  faBuildingColumns,
+  faPiggyBank,
 } from "@fortawesome/free-solid-svg-icons";
 import { Icon, type QuartzIcon } from "./icon";
 
@@ -80,6 +84,7 @@ export const icons = {
   ArrowUpRight: at(faArrowUpRightFromSquare),
   BookOpen: at(faBookOpen),
   Bot: at(faRobot),
+  Building2: at(faBuilding),
   Check: at(faCheck),
   CheckCircle2: at(faCircleCheck),
   ChevronDown: at(faChevronDown),
@@ -88,6 +93,7 @@ export const icons = {
   CircleAlert: at(faCircleExclamation),
   CircleCheck: at(faCircleCheck),
   Clock: at(faClock),
+  Coins: at(faCoins),
   Copy: at(faCopy),
   Database: at(faDatabase),
   Download: at(faDownload),
@@ -102,6 +108,7 @@ export const icons = {
   Info: at(faCircleInfo),
   KeyRound: at(faKey),
   Keyboard: at(faKeyboard),
+  Landmark: at(faBuildingColumns),
   Layers: at(faLayerGroup),
   LayoutDashboard: at(faTableColumns),
   LoaderCircle: at(faCircleNotch),
@@ -114,6 +121,7 @@ export const icons = {
   Pause: at(faPause),
   Pencil: at(faPen),
   PieChart: at(faChartPie),
+  PiggyBank: at(faPiggyBank),
   Play: at(faPlay),
   Plus: at(faPlus),
   Puzzle: at(faPuzzlePiece),
