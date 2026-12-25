@@ -40,6 +40,7 @@ test("at 390px every holding gain stays inside its card", async ({ page }) => {
     const result = await card.evaluate((el) => {
       const box = el.getBoundingClientRect();
       const offenders = Array.from(el.querySelectorAll("*"))
+        .filter((node) => node.getClientRects().length > 0)
         .map((node) => {
           const r = node.getBoundingClientRect();
           return {

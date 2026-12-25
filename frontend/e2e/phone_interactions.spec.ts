@@ -143,31 +143,18 @@ test("Open lots table scrolls inside its box with an opaque sticky first column 
   }
 });
 
-test("Reconcile Action column is not fixed over account numbers at 390 px", async ({ page }) => {
+test("Reconcile shows both unit figures at 390 px without a sideways scroll", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp(page, "/reconcile");
   await expect(
     page.getByRole("heading", { name: "Reconcile statements vs computed ledger" })
   ).toBeVisible();
-  const actionHeader = page.getByRole("columnheader", { name: "Action" });
-  const actionStyle = await actionHeader.evaluate((el) => {
-    const s = getComputedStyle(el);
-    return { right: s.right, boxShadow: s.boxShadow };
-  });
-  expect(actionStyle.right).not.toBe("0px");
-  const firstRow = page.locator("tbody tr").first();
-  const accountCell = firstRow.locator("td").nth(2);
-  const accountBox = await accountCell.boundingBox();
-  const actionBox = await actionHeader.boundingBox();
-  expect(accountBox).not.toBeNull();
-  expect(actionBox).not.toBeNull();
-  if (accountBox && actionBox) {
-    expect(actionBox.x).toBeGreaterThanOrEqual(accountBox.x + accountBox.width - 1);
-  }
-  const wrapper = page
-    .locator(".overflow-x-auto")
-    .filter({ has: page.getByRole("columnheader", { name: "Action" }) })
-    .first();
+  const row = page.locator("tbody tr").first();
+  await expect(row.getByText("Statement", { exact: true })).toBeVisible();
+  await expect(row.getByText("Computed", { exact: true })).toBeVisible();
+  const wrapper = page.locator(".overflow-x-auto").filter({ has: row }).first();
+  const room = await wrapper.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(room).toBeLessThanOrEqual(1);
   expect(await wrapper.getAttribute("tabindex")).toBe("0");
 });
 

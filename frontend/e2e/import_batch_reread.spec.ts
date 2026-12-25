@@ -89,7 +89,7 @@ test("a broker and demat file in one batch re-reads the later file and waits for
     .getByRole("button", { name: "Holdings" })
     .click();
   const hdfc = page.getByRole("row", { name: /HDFC Bank Ltd/ });
-  await expect(hdfc).toContainText("3.00");
+  await expect(hdfc).toContainText("3 ×");
 
   await page
     .getByRole("navigation", { name: "Primary" })

@@ -306,7 +306,7 @@ test("opening a second row with the keyboard and pressing Esc returns focus to t
   const first = rows.nth(0);
   const second = rows.nth(1);
   const secondName =
-    (await second.locator("td").first().locator("span").first().textContent())?.trim() || "";
+    (await second.locator(".font-semibold").first().textContent())?.trim() || "";
   await first.focus();
   await page.keyboard.press("Enter");
   const panel = page.getByRole("complementary", { name: secondName });
@@ -363,7 +363,7 @@ test("phone holdings card keeps long names whole beside Locked and shows one sea
   await expect(card).toBeVisible();
   await expect(card.getByText("Locked")).toBeVisible();
   await expect(card.getByText("Holding period not verified")).toBeVisible();
-  const title = card.locator("div.font-semibold").filter({ hasText: longName }).first();
+  const title = card.locator(".font-semibold").filter({ hasText: longName }).first();
   const brokenWords = await title.evaluate((el, name) => {
     const nodes: Text[] = [];
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);

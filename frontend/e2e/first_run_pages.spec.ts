@@ -144,7 +144,7 @@ test("one PAN: every page loads and Tax selects the only person automatically", 
   await goTab(page, "Holdings");
   const row = page.getByRole("row", { name: new RegExp(ONE_PAN.name) });
   await expect(row).toBeVisible();
-  await expect(row).toContainText("5.00");
+  await expect(row).toContainText("5 ×");
   await page.getByRole("tab", { name: /Open lots \(/ }).click();
   await expect(page.getByText(ONE_PAN.name).first()).toBeVisible();
   await page.getByRole("tab", { name: /Ledger events \(/ }).click();
