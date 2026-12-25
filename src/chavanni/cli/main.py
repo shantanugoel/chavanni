@@ -1536,6 +1536,28 @@ def _run_command(
                     or (d.status == "duplicate" and "split" in d.reason.lower())
                 ):
                     print(redact_text(f"  {d.status} row {d.row_index}: {d.reason}"))
+                elif d.currency != "INR":
+                    if d.fx_rate is not None and d.fx_date is not None and d.inr_amount is not None:
+                        fx_note = (
+                            f"{d.currency} {d.amount:.2f} @ {d.fx_rate} "
+                            f"({d.fx_date.isoformat()}) = INR {d.inr_amount:.2f}"
+                        )
+                    elif d.fx_missing_date is not None:
+                        fx_note = (
+                            f"{d.currency} {d.amount:.2f} "
+                            f"(rate not fetched yet for {d.fx_missing_date.isoformat()})"
+                            if d.fx_not_fetched
+                            else f"{d.currency} {d.amount:.2f} "
+                            f"(no FX rate for {d.fx_missing_date.isoformat()})"
+                        )
+                    else:
+                        fx_note = f"{d.currency} {d.amount:.2f}"
+                    print(
+                        redact_text(
+                            f"  {d.status} row {d.row_index}: {d.instrument_name}, {d.event_type}, "
+                            f"{d.trade_date.isoformat()}: {fx_note}"
+                        )
+                    )
             for q in prev.instrument_questions:
                 print(redact_text(f"  instrument question ({q.ticker}): {q.prompt}"))
             for st in prev.settled_depository:

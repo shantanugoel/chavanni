@@ -2,12 +2,13 @@ import React from "react";
 import { beforeEpfTaxableStart, type EventFormValues } from "../../lib/eventEdit";
 import { eventTypeLabel } from "../../lib/labels";
 import { editEventTypesForKind } from "../../lib/manualAccounts";
-import { manualFieldPlan } from "../../lib/manualEntry";
+import { currencySymbol, manualFieldPlan } from "../../lib/manualEntry";
 import { Field, Input, Select } from "../ui";
 
 /** Shared transaction-edit form fields used by both the holding detail panel and the events table. */
 export const EventEditFields: React.FC<{
   kind: string | null | undefined;
+  currency?: string | null;
   draft: EventFormValues;
   setDraft: React.Dispatch<React.SetStateAction<EventFormValues>>;
   originalEventType: string;
@@ -16,6 +17,7 @@ export const EventEditFields: React.FC<{
   taxableCorpusFieldClassName?: string;
 }> = ({
   kind,
+  currency = "INR",
   draft,
   setDraft,
   originalEventType,
@@ -23,7 +25,9 @@ export const EventEditFields: React.FC<{
   gridClassName,
   taxableCorpusFieldClassName,
 }) => {
-  const plan = manualFieldPlan(kind ?? "", draft.event_type);
+  const cleanCurrency = (currency || "INR").toUpperCase();
+  const sym = currencySymbol(cleanCurrency);
+  const plan = manualFieldPlan(kind ?? "", draft.event_type, cleanCurrency);
   return (
     <div className={gridClassName}>
       <Field label="Event type">
@@ -40,7 +44,7 @@ export const EventEditFields: React.FC<{
           ).map((t) => ({ value: t, label: eventTypeLabel(t) }))}
         />
       </Field>
-      <Field label="Trade date">
+      <Field label={draft.event_type === "DIVIDEND" ? "Payment date" : "Trade date"}>
         <Input
           size="sm"
           type="date"
@@ -95,6 +99,49 @@ export const EventEditFields: React.FC<{
           />
         </Field>
       )}
+      {draft.event_type === "DIVIDEND" &&
+        (cleanCurrency !== "INR" ||
+          Boolean(
+            draft.foreign_tax_withheld ||
+              draft.dividend_tax_date ||
+              draft.dividend_tax_country
+          )) && (
+          <>
+            <Field label={`Tax withheld (${sym})`}>
+              <Input
+                size="sm"
+                type="text"
+                inputMode="decimal"
+                placeholder="Optional"
+                value={draft.foreign_tax_withheld}
+                onChange={(e) =>
+                  setDraft({ ...draft, foreign_tax_withheld: e.target.value })
+                }
+              />
+            </Field>
+            <Field label="Tax date">
+              <Input
+                size="sm"
+                type="date"
+                value={draft.dividend_tax_date}
+                onChange={(e) =>
+                  setDraft({ ...draft, dividend_tax_date: e.target.value })
+                }
+              />
+            </Field>
+            <Field label="Tax country">
+              <Input
+                size="sm"
+                type="text"
+                placeholder="e.g. US"
+                value={draft.dividend_tax_country}
+                onChange={(e) =>
+                  setDraft({ ...draft, dividend_tax_country: e.target.value })
+                }
+              />
+            </Field>
+          </>
+        )}
       {kind === "epf" && draft.event_type === "CONTRIBUTION" && (
         <>
           <Field label="Employee amount (₹)">

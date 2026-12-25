@@ -503,6 +503,33 @@ def _cache_preview_response(
                 price=_s(d.price) or "0.00",
                 amount=_s(d.amount) or "0.00",
                 fees=_s(d.fees) or "0.00",
+                currency=d.currency,
+                fx_rate=format(d.fx_rate, "f") if d.fx_rate is not None else None,
+                fx_date=d.fx_date.isoformat() if d.fx_date is not None else None,
+                fx_source=d.fx_source,
+                inr_amount=_s(d.inr_amount),
+                fx_missing_date=(
+                    d.fx_missing_date.isoformat() if d.fx_missing_date is not None else None
+                ),
+                fx_not_fetched=d.fx_not_fetched,
+                foreign_tax_withheld=(
+                    str(d.event.detail["foreign_tax_withheld"])
+                    if isinstance(d.event.detail, dict)
+                    and d.event.detail.get("foreign_tax_withheld") not in (None, "")
+                    else None
+                ),
+                dividend_tax_date=(
+                    str(d.event.detail["dividend_tax_date"])
+                    if isinstance(d.event.detail, dict)
+                    and d.event.detail.get("dividend_tax_date") not in (None, "")
+                    else None
+                ),
+                dividend_tax_country=(
+                    str(d.event.detail["dividend_tax_country"])
+                    if isinstance(d.event.detail, dict)
+                    and d.event.detail.get("dividend_tax_country") not in (None, "")
+                    else None
+                ),
                 settled_quantity=f"{d.settled_quantity:.4f}",
                 question_kind=d.question_kind,
                 group_key=(

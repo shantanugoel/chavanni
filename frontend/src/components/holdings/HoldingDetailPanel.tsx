@@ -123,6 +123,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     employee_amount: "",
     employer_amount: "",
     taxable_corpus: "",
+    foreign_tax_withheld: "",
+    dividend_tax_date: "",
+    dividend_tax_country: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
   const [costEntryEvId, setCostEntryEvId] = useState<number | null>(null);
@@ -350,7 +353,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               detail.holding.kind === "etf" ||
               detail.holding.kind === "mutual_fund"
             }
-            wholeUnits={detail.holding.kind === "equity" || detail.holding.kind === "etf"}
+            wholeUnits={
+              (detail.holding.kind === "equity" || detail.holding.kind === "etf") &&
+              (detail.holding.currency || "INR").toUpperCase() === "INR"
+            }
             allotmentLeadDays={allotmentLeadDays}
             selectedPan={selectedPan}
             privacy={privacy}

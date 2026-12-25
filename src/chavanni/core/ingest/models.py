@@ -103,8 +103,13 @@ def compute_dedup_key(
     quantity: Decimal,
     amount: Decimal,
     external_ref: str | None = None,
+    currency: str = "INR",
 ) -> str:
-    """Hash only stable transaction facts (excludes descriptions, scheme names, balances)."""
+    """Hash only stable transaction facts (excludes descriptions, scheme names, balances).
+
+    Non-INR rows include their currency so a USD trade never collides with an INR row of the same
+    nominal amount; INR keys stay byte-identical to historical imports.
+    """
     parts = [
         event_type.upper(),
         instrument_key.strip().upper(),
@@ -114,6 +119,9 @@ def compute_dedup_key(
     ]
     if external_ref and external_ref.strip():
         parts.append(external_ref.strip().upper())
+    clean_ccy = str(currency or "INR").strip().upper() or "INR"
+    if clean_ccy != "INR":
+        parts.append(f"CCY:{clean_ccy}")
     payload = "|".join(parts)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
@@ -256,6 +264,13 @@ class DiffEvent:
     occurrence_index: int
     event: ParsedEvent
     row_index: int = 0
+    currency: str = "INR"
+    fx_rate: Decimal | None = None
+    fx_date: date | None = None
+    fx_source: str | None = None
+    inr_amount: Decimal | None = None
+    fx_missing_date: date | None = None
+    fx_not_fetched: bool = False
     conflicting_event_id: int | None = None
     # Every row it clashes with, `conflicting_event_id` first. An undo looks here for the row an
     # answer was about.

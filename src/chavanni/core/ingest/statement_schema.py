@@ -126,11 +126,15 @@ EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("fd_reference", "string", "Fixed deposit receipt/account reference (kind='fixed_deposit' only).", max_length=MAX_FIELD_CHARS),
     *FD_SUMMARY_FIELD_SPECS,
     FieldSpec("event_type", "string", "Ledger event type (corporate actions belong in propose_corporate_action).", enum=tuple(sorted(ALLOWED_EVENT_TYPES))),
-    FieldSpec("trade_date", "date", "Transaction date in YYYY-MM-DD format.", required=True),
+    FieldSpec("trade_date", "date", "Transaction date (payment date for DIVIDEND) in YYYY-MM-DD format.", required=True),
+    FieldSpec("currency", "string", "ISO currency code for this share and row (defaults to 'INR'; supported: 'INR', 'USD').", enum=("INR", "USD")),
     FieldSpec("quantity", "decimal_string", "Units/shares quantity as a decimal string (e.g. '10', '12.3456')."),
-    FieldSpec("price", "decimal_string", "Per-unit price or NAV as a decimal string."),
-    FieldSpec("amount", "decimal_string", "Total transaction amount in INR as a decimal string."),
-    FieldSpec("fees", "decimal_string", "Brokerage/charges/taxes as a decimal string."),
+    FieldSpec("price", "decimal_string", "Per-unit price or NAV in the row's currency as a decimal string."),
+    FieldSpec("amount", "decimal_string", "Total transaction amount (gross amount for DIVIDEND) in the row's currency as a decimal string."),
+    FieldSpec("fees", "decimal_string", "Brokerage/charges/taxes in the row's currency as a decimal string."),
+    FieldSpec("foreign_tax_withheld", "decimal_string", "Foreign tax withheld on a DIVIDEND in the row's currency (<= amount). DIVIDEND only."),
+    FieldSpec("dividend_tax_date", "date", "Date foreign tax was withheld or paid on a DIVIDEND (YYYY-MM-DD). DIVIDEND only."),
+    FieldSpec("dividend_tax_country", "string", "Country that withheld tax on a DIVIDEND (e.g. 'US'). DIVIDEND only.", max_length=64),
     FieldSpec("employee_amount", "decimal_string", "Employee contribution share for EPF or NPS as a decimal string."),
     FieldSpec("employer_amount", "decimal_string", "Employer contribution share for EPF or NPS as a decimal string."),
     FieldSpec("voluntary_amount", "decimal_string", "Voluntary contribution share for NPS as a decimal string."),
@@ -169,8 +173,9 @@ SNAPSHOT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("pension_fund_manager", "string", "NPS pension fund manager name.", max_length=MAX_FIELD_CHARS),
     FieldSpec("asset_class", "string", "NPS asset class ('E', 'C', 'G', or 'A').", enum=("E", "C", "G", "A")),
     FieldSpec("as_of", "date", "Closing-balance date in YYYY-MM-DD format.", required=True),
+    FieldSpec("currency", "string", "ISO currency code for this share and snapshot (defaults to 'INR'; supported: 'INR', 'USD').", enum=("INR", "USD")),
     FieldSpec("reported_units", "decimal_string", "Closing units/balance reported by the statement as a decimal string.", required=True),
-    FieldSpec("reported_value", "decimal_string", "Optional closing market value in INR as a decimal string."),
+    FieldSpec("reported_value", "decimal_string", "Optional closing market value in the row's currency as a decimal string."),
 )
 
 FIELD_SPECS: dict[str, FieldSpec] = {spec.name: spec for spec in EVENT_FIELD_SPECS}
@@ -582,6 +587,18 @@ def build_parsed_statement(
             if fd_summary:
                 fd_terms["tracking"] = "summary"
 
+        from chavanni.core.ledger.models import validate_instrument_currency_rules
+
+        try:
+            row_currency = validate_instrument_currency_rules(
+                currency=row.get("currency"),
+                kind=inst_kind,
+                isin=isin,
+                amfi_code=row.get("amfi_code") or None,
+            )
+        except ValueError as exc:
+            raise err_fn(idx, "currency", str(exc)) from exc
+
         inst_key = (
             f"NPS:{nps_details['scheme_code']}:{nps_details['tier']}"
             if inst_kind == "nps" and nps_details
@@ -604,12 +621,33 @@ def build_parsed_statement(
                         "Use distinct deposit names or receipt references for separate deposits.",
                     )
                 fd_references_by_mode[(acc_key, name.casefold(), fd_summary)].add(reference)
-        if inst_key not in instruments:
+        if inst_key in instruments:
+            existing_ccy = instruments[inst_key].currency
+            if existing_ccy != row_currency:
+                if isin:
+                    raise err_fn(
+                        idx,
+                        "currency",
+                        f"{name} ({isin}) mixes {existing_ccy} and {row_currency} in the same file. "
+                        "Keep one currency per share.",
+                    )
+                raise err_fn(
+                    idx,
+                    "currency",
+                    f"{name} mixes {existing_ccy} and {row_currency} in the same file. "
+                    "Keep one currency per share, or add each share's ISIN if they are different "
+                    "companies (for example an Indian share and its ADR).",
+                )
+        else:
             from chavanni.core.tax.fund_class import is_indian_isin
 
             default_exchange = (
                 "NSE"
-                if (inst_kind in ("equity", "etf") and is_indian_isin(isin))
+                if (
+                    inst_kind in ("equity", "etf")
+                    and row_currency == "INR"
+                    and is_indian_isin(isin)
+                )
                 else None
             )
             instruments[inst_key] = ParsedInstrument(
@@ -623,11 +661,12 @@ def build_parsed_statement(
                 amc=nps_details.get("pension_fund_manager") if nps_details else None,
                 category="NPS" if inst_kind == "nps" else None,
                 sub_category=f"Tier {nps_details['tier']}" if nps_details else None,
+                currency=row_currency,
                 metadata={"fixed_deposit": fd_terms} if fd_basis is not None else dict(nps_details),
                 fd_account_key=acc_key if fd_basis is not None else None,
             )
 
-        return inst_kind, acc_key, inst_key, name, fd_basis, nps_details, pan
+        return inst_kind, acc_key, inst_key, name, fd_basis, nps_details, pan, row_currency
 
     for idx, row_num, row in normalized_events:
         ev_type = (row.get("event_type") or "BUY").upper()
@@ -655,7 +694,7 @@ def build_parsed_statement(
                     "Clear these fields or upload the balance as an FD snapshot.",
                 )
 
-        inst_kind, acc_key, inst_key, name, fd_basis, _nps_details, _pan = _resolve_row_identity(
+        inst_kind, acc_key, inst_key, name, fd_basis, _nps_details, _pan, row_currency = _resolve_row_identity(
             row, row_kind="event", idx=idx, row_num=row_num, err_fn=_ev_err, fd_summary=fd_summary
         )
 
@@ -886,6 +925,17 @@ def build_parsed_statement(
                     raise ValueError("Include only one snapshot for this FD on each as-of date.")
                 fd_summary_dates.add(key)
                 detail["fd_summary_terms"] = summary_terms(row, as_of=t_date)
+            from chavanni.core.ledger.mutations import validate_foreign_dividend_fields
+
+            detail.update(
+                validate_foreign_dividend_fields(
+                    event_type=ev_type,
+                    gross_amount=amount,
+                    foreign_tax_withheld=row.get("foreign_tax_withheld"),
+                    dividend_tax_date=row.get("dividend_tax_date"),
+                    dividend_tax_country=row.get("dividend_tax_country"),
+                )
+            )
         except ValueError as exc:
             raise _ev_err(idx, None, str(exc)) from exc
 
@@ -895,6 +945,7 @@ def build_parsed_statement(
             trade_date=t_date,
             quantity=qty,
             amount=amount,
+            currency=row_currency,
         )
         events.append(
             ParsedEvent(
@@ -907,6 +958,7 @@ def build_parsed_statement(
                 price=price,
                 amount=amount,
                 fees=fees,
+                currency=row_currency,
                 dedup_key=dkey,
                 detail=detail,
                 description=f"{description_prefix} {ev_type} {name}",
@@ -942,7 +994,7 @@ def build_parsed_statement(
         seen_occ[occurrence_key] += 1
 
     for idx, sn_row in normalized_snapshots:
-        _inst_kind, acc_key, inst_key, _name, _fd_basis, _nps_details, _pan = _resolve_row_identity(
+        _inst_kind, acc_key, inst_key, _name, _fd_basis, _nps_details, _pan, _row_ccy = _resolve_row_identity(
             sn_row, row_kind="snapshot", idx=idx, row_num=idx, err_fn=_sn_err
         )
         try:

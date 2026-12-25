@@ -232,6 +232,15 @@ class FxRateStore:
     sbi: Mapping[str, Mapping[date, tuple[Decimal, str | None]]]
     bundled: Mapping[str, Mapping[date, tuple[Decimal, str | None]]]
 
+    def latest_date(self, base: str) -> date | None:
+        clean_base = base.strip().upper()
+        dates = [
+            *self.manual.get(clean_base, {}).keys(),
+            *self.sbi.get(clean_base, {}).keys(),
+            *self.bundled.get(clean_base, {}).keys(),
+        ]
+        return max(dates) if dates else None
+
     def lookup(
         self,
         base: str,

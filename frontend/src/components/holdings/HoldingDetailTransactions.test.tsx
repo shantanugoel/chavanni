@@ -48,6 +48,9 @@ function renderTxns(kind: string, event: Record<string, unknown>) {
         employee_amount: "",
         employer_amount: "",
         taxable_corpus: "",
+        foreign_tax_withheld: "",
+        dividend_tax_date: "",
+        dividend_tax_country: "",
       }}
       setEvDraft={vi.fn()}
       editShortfall={null}

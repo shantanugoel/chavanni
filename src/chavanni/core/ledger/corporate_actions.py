@@ -31,7 +31,6 @@ from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.action_notes import share_action_statement_notes
 from chavanni.core.ledger.engine import (
-    BONUS_WHOLE_UNIT_KINDS,
     SHARE_CORPORATE_ACTION_KINDS,
     ledger_instrument_id,
     load_ledger,
@@ -1675,8 +1674,10 @@ def bonus_effect_note(effect: BonusEffect, *, whole_units: bool) -> str | None:
     )
 
 
-def is_whole_unit_kind(kind: str) -> bool:
-    return kind in BONUS_WHOLE_UNIT_KINDS
+def is_whole_unit_kind(kind: str, currency: str = "INR") -> bool:
+    from chavanni.core.ledger.engine import uses_whole_units
+
+    return uses_whole_units(kind, currency)
 
 
 # --------------------------------------------------------------------------------------------
@@ -2014,7 +2015,11 @@ def preview_from_saved_change(
     display_inst = after_ledger.instruments.get(display_iid) or before_ledger.instruments.get(
         display_iid
     ) or before_ledger.instruments.get(before_accounts_iid)
-    whole = is_whole_unit_kind(display_inst.effective_kind) if display_inst is not None else True
+    whole = (
+        is_whole_unit_kind(display_inst.effective_kind, display_inst.currency)
+        if display_inst is not None
+        else True
+    )
 
     warnings: list[str] = []
     date_used: str | None = None
@@ -2063,7 +2068,14 @@ def preview_from_saved_change(
             first_date = min(d for d, _, _ in new_unmatched)
             first_iid = next(i for d, i, _ in new_unmatched if d == first_date)
             un_inst = after_ledger.instruments.get(first_iid)
-            noun = "share" if (un_inst is None or is_whole_unit_kind(un_inst.effective_kind)) else "unit"
+            noun = (
+                "share"
+                if (
+                    un_inst is None
+                    or is_whole_unit_kind(un_inst.effective_kind, un_inst.currency)
+                )
+                else "unit"
+            )
             if extra != 1:
                 noun += "s"
             warnings.append(

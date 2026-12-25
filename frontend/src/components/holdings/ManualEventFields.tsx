@@ -8,6 +8,8 @@ import {
 } from "../../lib/manualAccounts";
 import {
   canRepeatMonthly,
+  currencySymbol,
+  INR_ONLY_KINDS,
   instrumentNamePlaceholder,
   manualFieldPlan,
   showsInstrumentIdentifiers,
@@ -25,6 +27,7 @@ type AccountDto = components["schemas"]["AccountDto"];
 export interface ManualFormState {
   pan: string;
   kind: string;
+  currency: string;
   name: string;
   ticker: string;
   isin: string;
@@ -34,6 +37,9 @@ export interface ManualFormState {
   price: string;
   amount: string;
   fees: string;
+  foreign_tax_withheld: string;
+  dividend_tax_date: string;
+  dividend_tax_country: string;
   employee_amount: string;
   employer_amount: string;
   taxable_corpus: string;
@@ -57,6 +63,7 @@ export const ManualEventFields: React.FC<{
   mForm: ManualFormState;
   setMForm: React.Dispatch<React.SetStateAction<ManualFormState>>;
   lockedDeposit?: boolean;
+  lockedCurrency?: boolean;
   customPanMode: boolean;
   setCustomPanMode: React.Dispatch<React.SetStateAction<boolean>>;
   computedAmount: number | null;
@@ -75,6 +82,7 @@ export const ManualEventFields: React.FC<{
   mForm,
   setMForm,
   lockedDeposit = false,
+  lockedCurrency = false,
   customPanMode,
   setCustomPanMode,
   computedAmount,
@@ -87,10 +95,21 @@ export const ManualEventFields: React.FC<{
   takenDates,
 }) => {
   const choices = manualAccountChoices(accounts, mForm.pan, mForm.kind, mForm.isin);
-  const plan = manualFieldPlan(mForm.kind, mForm.event_type);
+  const currency = (mForm.currency || "INR").toUpperCase();
+  const sym = currencySymbol(currency);
+  const isInr = currency === "INR";
+  const plan = manualFieldPlan(mForm.kind, mForm.event_type, currency);
 
   const tradeDate = (
-    <Field label={repeatDates.length > 0 ? "First date" : "Trade date"}>
+    <Field
+      label={
+        repeatDates.length > 0
+          ? "First date"
+          : mForm.event_type === "DIVIDEND"
+          ? "Payment date"
+          : "Trade date"
+      }
+    >
       <Input
         required
         ref={dateInputRef}
@@ -106,6 +125,9 @@ export const ManualEventFields: React.FC<{
       ...prev,
       event_type: nextEvent,
       amount: "",
+      foreign_tax_withheld: nextEvent === "DIVIDEND" ? prev.foreign_tax_withheld : "",
+      dividend_tax_date: nextEvent === "DIVIDEND" ? prev.dividend_tax_date : "",
+      dividend_tax_country: nextEvent === "DIVIDEND" ? prev.dividend_tax_country : "",
       employee_amount:
         prev.kind === "epf" && nextEvent === "CONTRIBUTION" ? prev.employee_amount : "",
       employer_amount:
@@ -115,11 +137,13 @@ export const ManualEventFields: React.FC<{
     }));
   };
 
+  const currencyDisabled = lockedDeposit || lockedCurrency || INR_ONLY_KINDS.has(mForm.kind);
+
   return (
     <>
       <fieldset className="min-w-0 space-y-2 border-0 p-0">
         <legend className={sectionLegend}>What are you adding?</legend>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-2">
           <Field label="Asset kind">
             <NativeSelect
               disabled={lockedDeposit}
@@ -127,7 +151,7 @@ export const ManualEventFields: React.FC<{
               value={mForm.kind}
               onChange={(e) => onKindChange(e.target.value)}
             >
-              <option value="equity">Indian Stock</option>
+              <option value="equity">Stock</option>
               <option value="etf">ETF</option>
               <option value="mutual_fund">Mutual Fund</option>
               <option value="sgb">SGB</option>
@@ -147,6 +171,23 @@ export const ManualEventFields: React.FC<{
                   {eventTypeLabel(t)}
                 </option>
               ))}
+            </NativeSelect>
+          </Field>
+          <Field label="Currency">
+            <NativeSelect
+              disabled={currencyDisabled}
+              value={currency}
+              onChange={(e) =>
+                setMForm((prev) => ({
+                  ...prev,
+                  currency: e.target.value,
+                  price: "",
+                  amount: "",
+                }))
+              }
+            >
+              <option value="INR">INR (₹)</option>
+              <option value="USD">USD ($)</option>
             </NativeSelect>
           </Field>
         </div>
@@ -445,14 +486,74 @@ export const ManualEventFields: React.FC<{
             Computed total:{" "}
             <span className="font-semibold font-mono-figure text-ink">
               {privacy
-                ? "₹ •••••"
-                : `₹${computedAmount.toLocaleString("en-IN", {
+                ? `${sym} •••••`
+                : `${sym}${computedAmount.toLocaleString(isInr ? "en-IN" : "en-US", {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2,
                   })}`}
             </span>
           </div>
         )}
+
+        {mForm.event_type === "DIVIDEND" &&
+          (!isInr ||
+            Boolean(
+              mForm.foreign_tax_withheld ||
+                mForm.dividend_tax_date ||
+                mForm.dividend_tax_country
+            )) && (
+            <div className="space-y-1.5 rounded-box border border-rule bg-surface-sunken/40 p-2.5">
+              <div className="text-xs font-semibold text-ink-muted">
+                Foreign dividend tax withheld (optional)
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <Field label={`Tax withheld (${sym})`}>
+                  <Input
+                    value={mForm.foreign_tax_withheld}
+                    onChange={(e) =>
+                      setMForm({ ...mForm, foreign_tax_withheld: e.target.value })
+                    }
+                    placeholder="0.00"
+                  />
+                </Field>
+                <Field label="Tax date">
+                  <Input
+                    type="date"
+                    value={mForm.dividend_tax_date}
+                    onChange={(e) =>
+                      setMForm({ ...mForm, dividend_tax_date: e.target.value })
+                    }
+                  />
+                </Field>
+                <Field label="Tax country">
+                  <Input
+                    value={mForm.dividend_tax_country}
+                    onChange={(e) =>
+                      setMForm({ ...mForm, dividend_tax_country: e.target.value })
+                    }
+                    placeholder="e.g. US"
+                  />
+                </Field>
+              </div>
+              {Number(mForm.amount || "0") > 0 &&
+                Number(mForm.foreign_tax_withheld || "0") > 0 &&
+                Number(mForm.foreign_tax_withheld) <= Number(mForm.amount) && (
+                  <p className="text-xs text-ink-muted">
+                    Cash received for returns:{" "}
+                    <span className="font-mono-figure font-semibold text-ink">
+                      {privacy
+                        ? `${sym} •••••`
+                        : `${sym}${(
+                            Number(mForm.amount) - Number(mForm.foreign_tax_withheld)
+                          ).toLocaleString(isInr ? "en-IN" : "en-US", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}`}
+                    </span>
+                  </p>
+                )}
+            </div>
+          )}
 
         {mForm.kind === "epf" && mForm.event_type === "CONTRIBUTION" && (
           <div className="space-y-1.5">

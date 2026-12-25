@@ -1354,6 +1354,21 @@ def own_moves_with_uncounted_money(ledger: Ledger, cutoff: date) -> frozenset[in
     )
 
 
+def dividend_cash_received(ev: LedgerEvent) -> Decimal:
+    """Cash received for an outflow/dividend event: gross minus fees and foreign tax withheld."""
+    base = ev.amount - ev.fees
+    if ev.event_type == "DIVIDEND" and isinstance(ev.detail, dict):
+        raw_w = ev.detail.get("foreign_tax_withheld")
+        if raw_w not in (None, ""):
+            try:
+                withheld = Decimal(str(raw_w))
+                if withheld > ZERO:
+                    base -= withheld
+            except Exception:
+                pass
+    return max(ZERO, base)
+
+
 def portfolio_cashflows(
     ledger: Ledger,
     *,
@@ -1440,7 +1455,7 @@ def portfolio_cashflows(
             if outside > ZERO:
                 cfs.append((acquisition_date(ev), -outside))
         elif ev.event_type in OUTFLOW_TYPES:
-            gross = max(ZERO, ev.amount - ev.fees)
+            gross = dividend_cash_received(ev)
             outside = (
                 gift_cashflow_outside(gross, ev, inside) if inside > ZERO else gross
             )
@@ -1948,7 +1963,7 @@ def _twr_and_series_impl(
                 inside_fallback[key_day] += inside_part
             add_flow(ev.trade_date, outside)
         elif ev.event_type in OUTFLOW_TYPES:
-            base_value = max(ZERO, ev.amount - ev.fees)
+            base_value = dividend_cash_received(ev)
             outside = (
                 gift_cashflow_outside(base_value, ev, inside) if inside > ZERO else base_value
             )

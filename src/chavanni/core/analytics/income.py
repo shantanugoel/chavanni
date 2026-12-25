@@ -93,6 +93,11 @@ class IncomeEventRow:
     rule_evidence: str | None = None
     assumptions: tuple[str, ...] = ()
     rule_version: str = RULE_VERSION
+    currency: str = "INR"
+    native_amount: Decimal | None = None
+    foreign_tax_withheld: Decimal | None = None
+    dividend_tax_date: str | None = None
+    dividend_tax_country: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,12 +332,15 @@ def _compute_income(
             "int_gross": ZERO,
             "unknown_int": False,
             "unknown_int_amt": ZERO,
-            "fx_missing_div": False,
-            "fx_missing_int": False,
+            "counted_div": 0,
+            "counted_int": 0,
+            "left_out_div": False,
+            "left_out_int": False,
         }
     )
     daily_dividends: dict[date, list[Decimal]] = defaultdict(lambda: [ZERO, ZERO])
-    fx_missing_div_dates: set[date] = set()
+    counted_div_dates: set[date] = set()
+    left_out_div_dates: set[date] = set()
     report_reasons: list[QualityReason] = []
     doubtful: list[tuple[bool, object, Decimal | None, list[str]]] = []
 
@@ -349,6 +357,8 @@ def _compute_income(
     tot_sgb = ZERO
     tot_ppf = ZERO
     tot_other = ZERO
+    counted_div_count = 0
+    counted_int_count = 0
     saw_pre_2020_company = False
     saw_pre_2020_mf = False
     saw_115bbda = False
@@ -357,9 +367,10 @@ def _compute_income(
     saw_epf_post_2021 = False
     saw_epf_missing = False
     saw_epf_unknown_split = False
-    saw_fx_missing = False
-    saw_fx_missing_div = False
-    saw_fx_missing_int = False
+    saw_left_out_income = False
+    saw_left_out_div = False
+    saw_left_out_int = False
+    saw_foreign_ccy_income = False
 
     for ev in ledger.events:
         if ev.event_type not in INCOME_EVENT_TYPES:
@@ -374,24 +385,131 @@ def _compute_income(
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
             continue
+        ev_raw_ccy = str(getattr(ev, "raw_currency", inst.currency) or "INR").strip().upper() or "INR"
         ev_fx_missing = getattr(ev, "fx_missing_date", None)
+        is_div_ev = ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST")
+        if ev_raw_ccy != "INR":
+            # Foreign-currency dividends and interest stay out of Indian tax totals until #334;
+            # list them as "work this out by hand" while keeping FX_RATE_MISSING if a rate lacks.
+            from chavanni.core.ledger.quality import (
+                FOREIGN_INCOME_TAX_UNSUPPORTED,
+                FX_RATE_MISSING,
+                fx_missing_reason,
+            )
+
+            raw_amt = _q2(ev.raw_amount)
+            if raw_amt <= ZERO:
+                continue
+            saw_foreign_ccy_income = True
+            saw_left_out_income = True
+            if is_div_ev:
+                saw_left_out_div = True
+                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["left_out_div"] = True
+                left_out_div_dates.add(ev.trade_date)
+            else:
+                saw_left_out_int = True
+                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["left_out_int"] = True
+            raw_detail = ev.raw_detail if isinstance(ev.raw_detail, dict) else {}
+            raw_withheld = raw_detail.get("foreign_tax_withheld")
+            withheld_dec: Decimal | None = None
+            if raw_withheld not in (None, ""):
+                try:
+                    withheld_dec = _q2(Decimal(str(raw_withheld)))
+                except Exception:
+                    withheld_dec = None
+            tax_date_str = (
+                str(raw_detail["dividend_tax_date"])
+                if raw_detail.get("dividend_tax_date")
+                else None
+            )
+            tax_country_str = (
+                str(raw_detail["dividend_tax_country"])
+                if raw_detail.get("dividend_tax_country")
+                else None
+            )
+            ev_reasons: list[QualityReason] = [
+                make_reason(
+                    FOREIGN_INCOME_TAX_UNSUPPORTED,
+                    detail=(
+                        f"{ev.event_type.replace('_', ' ').title()} of {ev_raw_ccy} {raw_amt:.2f} "
+                        f"on {ev.trade_date.isoformat()} is left out of tax totals; work out the "
+                        "tax by hand."
+                    ),
+                )
+            ]
+            if ev_fx_missing is not None:
+                ev_reasons.append(fx_missing_reason(ev_raw_ccy, ev_fx_missing))
+            report_reasons.extend(ev_reasons)
+            doubtful.append((True, ev.id, None, [r.code for r in ev_reasons]))
+            ev_q = build_quality(
+                ev_reasons,
+                figure="income",
+                figure_known=False,
+                cap_unknown=False,
+            )
+            events_out.append(
+                IncomeEventRow(
+                    event_id=ev.id,
+                    trade_date=ev.trade_date,
+                    event_type=ev.event_type,
+                    instrument_id=inst.id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    account_label=format_account_label(
+                        acc.institution, acc.external_id, acc.kind
+                    ),
+                    owner_pan=acc.owner_pan,
+                    amount=None if ev_fx_missing is not None else _q2(ev.amount),
+                    taxable_amount=None,
+                    exempt_amount=None,
+                    tax_bucket="manual_foreign_income",
+                    rule_section="Work out by hand",
+                    rule_status="unsupported",
+                    quality=ev_q,
+                    rule_ids=(),
+                    rule_evidence=None,
+                    assumptions=(),
+                    rule_version=RULE_VERSION,
+                    currency=ev_raw_ccy,
+                    native_amount=raw_amt,
+                    foreign_tax_withheld=withheld_dec,
+                    dividend_tax_date=tax_date_str,
+                    dividend_tax_country=tax_country_str,
+                )
+            )
+            entry = inst_acc.setdefault(
+                inst.id,
+                {
+                    "cnt": 0,
+                    "counted_cnt": 0,
+                    "total": ZERO,
+                    "tax": ZERO,
+                    "ex": ZERO,
+                    "unknown": False,
+                    "unknown_amt": ZERO,
+                    "left_out": False,
+                    "reasons": [],
+                },
+            )
+            entry["cnt"] = int(entry["cnt"]) + 1
+            entry["left_out"] = True
+            entry["reasons"] = list(entry["reasons"]) + ev_reasons
+            continue
         if ev_fx_missing is not None:
             from chavanni.core.ledger.quality import FX_RATE_MISSING, fx_missing_reason
 
             if _q2(ev.raw_amount) <= ZERO:
                 continue
-            saw_fx_missing = True
-            if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
-                saw_fx_missing_div = True
-                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["fx_missing_div"] = True
-                fx_missing_div_dates.add(ev.trade_date)
+            saw_left_out_income = True
+            if is_div_ev:
+                saw_left_out_div = True
+                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["left_out_div"] = True
+                left_out_div_dates.add(ev.trade_date)
             else:
-                saw_fx_missing_int = True
-                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["fx_missing_int"] = True
-            fx_reason = fx_missing_reason(
-                getattr(ev, "raw_currency", inst.currency),
-                ev_fx_missing,
-            )
+                saw_left_out_int = True
+                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["left_out_int"] = True
+            fx_reason = fx_missing_reason(ev_raw_ccy, ev_fx_missing)
             report_reasons.append(fx_reason)
             doubtful.append((True, ev.id, None, [FX_RATE_MISSING]))
             ev_q = build_quality(
@@ -430,17 +548,18 @@ def _compute_income(
                 inst.id,
                 {
                     "cnt": 0,
+                    "counted_cnt": 0,
                     "total": ZERO,
                     "tax": ZERO,
                     "ex": ZERO,
                     "unknown": False,
                     "unknown_amt": ZERO,
-                    "fx_missing": False,
+                    "left_out": False,
                     "reasons": [],
                 },
             )
             entry["cnt"] = int(entry["cnt"]) + 1
-            entry["fx_missing"] = True
+            entry["left_out"] = True
             entry["reasons"] = list(entry["reasons"]) + [fx_reason]
             continue
         amt = _q2(ev.amount)
@@ -515,10 +634,13 @@ def _compute_income(
                 saw_unknown_payer = saw_unknown_payer or payer == "unknown"
             tot_div += tax_amt
             tot_ex_div += ex_amt
+            counted_div_count += 1
+            counted_div_dates.add(ev.trade_date)
             daily_dividends[ev.trade_date][0] += tax_amt
             daily_dividends[ev.trade_date][1] += ex_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["div"] += tax_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_div"] += ex_amt
+            month_buckets[(ev.trade_date.year, ev.trade_date.month)]["counted_div"] += 1
         elif inst.kind == "ppf":
             # See docs/tax-rules.md#dividends-and-interest
             tax_amt = ZERO
@@ -530,8 +652,10 @@ def _compute_income(
             tot_ex_int += ex_amt
             tot_gross_int += amt
             tot_ppf += amt
+            counted_int_count += 1
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_int"] += ex_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["int_gross"] += amt
+            month_buckets[(ev.trade_date.year, ev.trade_date.month)]["counted_int"] += 1
         elif inst.kind == "epf":
             # See docs/tax-rules.md#epf-taxable-interest
             epf_state = rep.cash_balances.get((ev.account_id, ev.instrument_id))
@@ -611,7 +735,9 @@ def _compute_income(
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_int"] += ex_amt
             tot_gross_int += amt
+            counted_int_count += 1
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["int_gross"] += amt
+            month_buckets[(ev.trade_date.year, ev.trade_date.month)]["counted_int"] += 1
         else:
             # SGB 2.5% coupon and other taxable interest
             # See docs/tax-rules.md#dividends-and-interest
@@ -628,8 +754,10 @@ def _compute_income(
                 tot_other += amt
             tot_tax_int += tax_amt
             tot_gross_int += amt
+            counted_int_count += 1
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["int_gross"] += amt
+            month_buckets[(ev.trade_date.year, ev.trade_date.month)]["counted_int"] += 1
 
         event_quality = (
             exact_quality(note="This income entry has all its inputs.")
@@ -663,10 +791,20 @@ def _compute_income(
 
         entry = inst_acc.setdefault(
             inst.id,
-            {"cnt": 0, "total": ZERO, "tax": ZERO, "ex": ZERO, "unknown": False,
-             "unknown_amt": ZERO, "reasons": []},
+            {
+                "cnt": 0,
+                "counted_cnt": 0,
+                "total": ZERO,
+                "tax": ZERO,
+                "ex": ZERO,
+                "unknown": False,
+                "unknown_amt": ZERO,
+                "left_out": False,
+                "reasons": [],
+            },
         )
         entry["cnt"] = int(entry["cnt"]) + 1
+        entry["counted_cnt"] = int(entry["counted_cnt"]) + 1
         entry["total"] = Decimal(entry["total"]) + amt
         if tax_amt is not None and ex_amt is not None:
             entry["tax"] = Decimal(entry["tax"]) + tax_amt
@@ -680,13 +818,17 @@ def _compute_income(
 
     events_out.sort(key=lambda e: (e.trade_date, e.event_id), reverse=True)
 
+    def _partial_or_none(value: Decimal, *, has_counted: bool, has_left_out: bool) -> Decimal | None:
+        return None if (has_left_out and not has_counted) else _q2(value)
+
     by_inst: list[InstrumentIncomeRow] = []
     for iid, d in inst_acc.items():
         inst = ledger.instruments[iid]
         inst_reasons = list(d["reasons"])
         unknown_amt = Decimal(d["unknown_amt"])
-        has_fx_missing = bool(d.get("fx_missing"))
-        if has_fx_missing:
+        has_left_out = bool(d.get("left_out"))
+        counted_cnt = int(d.get("counted_cnt", 0))
+        if has_left_out and counted_cnt == 0:
             total_amount: Decimal | None = None
             taxable_amount: Decimal | None = None
             exempt_amount: Decimal | None = None
@@ -722,24 +864,38 @@ def _compute_income(
         )
     by_inst.sort(key=lambda r: (r.total_amount is not None, r.total_amount or ZERO), reverse=True)
 
-    # 12-month Apr-Mar series
+    # 12-month Apr-Mar series (partial INR sums when mixed; None when only left-out rows exist).
     start_yr = fy_start.year
     monthly: list[MonthlyIncomePoint] = []
     for m in FY_MONTHS_ORDER:
         yr = start_yr if m >= 4 else start_yr + 1
         b = month_buckets[(yr, m)]
-        m_fx_div = bool(b["fx_missing_div"])
-        m_fx_int = bool(b["fx_missing_int"])
-        d_val: Decimal | None = None if m_fx_div else _q2(Decimal(b["div"]))
-        ed_val: Decimal | None = None if m_fx_div else _q2(Decimal(b["ex_div"]))
+        m_counted_div = int(b["counted_div"]) > 0
+        m_counted_int = int(b["counted_int"]) > 0
+        m_left_div = bool(b["left_out_div"])
+        m_left_int = bool(b["left_out_int"])
+        d_val = _partial_or_none(
+            Decimal(b["div"]), has_counted=m_counted_div, has_left_out=m_left_div
+        )
+        ed_val = _partial_or_none(
+            Decimal(b["ex_div"]), has_counted=m_counted_div, has_left_out=m_left_div
+        )
         unknown_int = Decimal(b["unknown_int_amt"])
-        ti_val = None if m_fx_int else _known_or_none(Decimal(b["tax_int"]), unknown_int)
-        ei_val = None if m_fx_int else _known_or_none(Decimal(b["ex_int"]), unknown_int)
-        gross_int = _q2(Decimal(b["int_gross"]))
-        m_total: Decimal | None = (
+        ti_val = (
             None
-            if (m_fx_div or m_fx_int)
-            else _q2((d_val or ZERO) + (ed_val or ZERO) + gross_int)
+            if (m_left_int and not m_counted_int)
+            else _known_or_none(Decimal(b["tax_int"]), unknown_int)
+        )
+        ei_val = (
+            None
+            if (m_left_int and not m_counted_int)
+            else _known_or_none(Decimal(b["ex_int"]), unknown_int)
+        )
+        gross_int = _q2(Decimal(b["int_gross"]))
+        m_total = _partial_or_none(
+            Decimal(b["div"]) + Decimal(b["ex_div"]) + gross_int,
+            has_counted=(m_counted_div or m_counted_int),
+            has_left_out=(m_left_div or m_left_int),
         )
         monthly.append(
             MonthlyIncomePoint(
@@ -760,8 +916,9 @@ def _compute_income(
             start_yr + spec.start_year_offset, spec.start_month, spec.start_day
         )
         q_end = date(start_yr + spec.end_year_offset, spec.end_month, spec.end_day)
-        q_fx_missing = any(q_start <= day <= q_end for day in fx_missing_div_dates)
-        if q_fx_missing:
+        q_has_counted = any(q_start <= day <= q_end for day in counted_div_dates)
+        q_has_left_out = any(q_start <= day <= q_end for day in left_out_div_dates)
+        if q_has_left_out and not q_has_counted:
             q_tax: Decimal | None = None
             q_ex: Decimal | None = None
             q_tot: Decimal | None = None
@@ -911,6 +1068,21 @@ def _compute_income(
             )
         )
 
+    if saw_foreign_ccy_income:
+        rule_notes.append(
+            IncomeRuleNote(
+                section="Work out by hand",
+                status="not_verified",
+                note=(
+                    "Dividends and interest recorded in a foreign currency are left out of "
+                    "Indian tax totals; work out their tax and any Foreign Tax Credit by hand. "
+                    "Foreign dividends already recorded in rupees count as before."
+                ),
+                rule_ids=(),
+            )
+        )
+
+    has_any_counted = (counted_div_count + counted_int_count) > 0
     report_quality = (
         exact_quality(note="No dividend or interest payouts in this FY.")
         if not events_out and not report_reasons
@@ -918,8 +1090,8 @@ def _compute_income(
             build_quality(
                 report_reasons,
                 figure="income",
-                figure_known=not saw_fx_missing,
-                cap_unknown=not saw_fx_missing,
+                figure_known=has_any_counted or not saw_left_out_income,
+                cap_unknown=has_any_counted,
             ),
             groups=group_items(doubtful),
         )
@@ -927,14 +1099,30 @@ def _compute_income(
     return IncomeReport(
         fy=fy,
         pan=pan,
-        total_income=None if saw_fx_missing else _q2(tot_div + tot_ex_div + tot_gross_int),
-        taxable_dividend=None if saw_fx_missing_div else _q2(tot_div),
-        exempt_dividend=None if saw_fx_missing_div else _q2(tot_ex_div),
+        total_income=_partial_or_none(
+            tot_div + tot_ex_div + tot_gross_int,
+            has_counted=has_any_counted,
+            has_left_out=saw_left_out_income,
+        ),
+        taxable_dividend=_partial_or_none(
+            tot_div,
+            has_counted=counted_div_count > 0,
+            has_left_out=saw_left_out_div,
+        ),
+        exempt_dividend=_partial_or_none(
+            tot_ex_div,
+            has_counted=counted_div_count > 0,
+            has_left_out=saw_left_out_div,
+        ),
         taxable_interest=(
-            None if saw_fx_missing_int else _known_or_none(tot_tax_int, tot_unknown_int)
+            None
+            if (saw_left_out_int and counted_int_count == 0)
+            else _known_or_none(tot_tax_int, tot_unknown_int)
         ),
         exempt_interest=(
-            None if saw_fx_missing_int else _known_or_none(tot_ex_int, tot_unknown_int)
+            None
+            if (saw_left_out_int and counted_int_count == 0)
+            else _known_or_none(tot_ex_int, tot_unknown_int)
         ),
         not_verified=(
             saw_115bbda
@@ -950,8 +1138,16 @@ def _compute_income(
         quality=report_quality,
         unknown_interest=_q2(tot_unknown_int),
         rule_version=RULE_VERSION,
-        total_dividend=None if saw_fx_missing_div else _q2(tot_div + tot_ex_div),
-        gross_interest=None if saw_fx_missing_int else _q2(tot_gross_int),
+        total_dividend=_partial_or_none(
+            tot_div + tot_ex_div,
+            has_counted=counted_div_count > 0,
+            has_left_out=saw_left_out_div,
+        ),
+        gross_interest=_partial_or_none(
+            tot_gross_int,
+            has_counted=counted_int_count > 0,
+            has_left_out=saw_left_out_int,
+        ),
         epf_taxable_interest=_known_or_none(tot_epf_tax, tot_epf_unknown),
         epf_exempt_interest=_known_or_none(tot_epf_ex, tot_epf_unknown),
         epf_unknown_interest=_q2(tot_epf_unknown),

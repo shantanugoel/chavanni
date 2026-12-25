@@ -60,6 +60,8 @@ PROVIDENT_INVESTED_UNKNOWN = "provident_invested_unknown"
 GIFT_MATCH_AMBIGUOUS = "gift_match_ambiguous"
 # The app has no tax rule for custom assets or bonds; each sale is left out, to be worked out by hand.
 CUSTOM_ASSET_TAX_UNSUPPORTED = "custom_asset_tax_unsupported"
+# Foreign-currency dividends and interest are left out of Indian tax totals until #334.
+FOREIGN_INCOME_TAX_UNSUPPORTED = "foreign_income_tax_unsupported"
 # A share or ETF has no Indian ISIN and the user has not answered whether it is listed in India.
 LISTING_NOT_KNOWN = "listing_not_known"
 # A custom asset's latest price is from an earlier date than today.
@@ -697,6 +699,14 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    FOREIGN_INCOME_TAX_UNSUPPORTED: ReasonSpec(
+        FOREIGN_INCOME_TAX_UNSUPPORTED,
+        "Work this out by hand",
+        "Dividends and interest in a foreign currency are left out of tax totals; work out the tax by hand.",
+        UNKNOWN,
+        None,
+        None,
+    ),
     LISTING_NOT_KNOWN: ReasonSpec(
         LISTING_NOT_KNOWN,
         "Listing not known",
@@ -965,6 +975,7 @@ REASON_ORDER: tuple[str, ...] = (
     NPS_TAX_UNSUPPORTED,
     LISTING_NOT_KNOWN,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
+    FOREIGN_INCOME_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
     POSSIBLE_DOUBLE_COUNT,
     UNITS_MISMATCH,
@@ -1118,7 +1129,14 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
             PARTIAL_DISCLOSURE,
         }
     ),
-    "income": frozenset({EPF_EMPLOYEE_AMOUNT_MISSING, EPF_SPLIT_UNKNOWN, FX_RATE_MISSING}),
+    "income": frozenset(
+        {
+            EPF_EMPLOYEE_AMOUNT_MISSING,
+            EPF_SPLIT_UNKNOWN,
+            FX_RATE_MISSING,
+            FOREIGN_INCOME_TAX_UNSUPPORTED,
+        }
+    ),
     "row": frozenset(REASON_ORDER),
 }
 

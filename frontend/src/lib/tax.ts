@@ -30,6 +30,8 @@ export function plainBucket(bucket: string): string {
       return "EPF interest, taxable part";
     case "exempt":
       return "Exempt";
+    case "manual_foreign_income":
+      return "Work out by hand (foreign currency)";
     case "unknown":
       return "Unknown";
     default:

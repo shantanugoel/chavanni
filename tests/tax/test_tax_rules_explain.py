@@ -1627,8 +1627,9 @@ def test_gold_bond_issue_entry_long_after_the_issue_date_is_not_an_original_subs
     ("isin", "currency", "rule", "expected_taxable"),
     [
         ("INE111A01011", "INR", "dividend_taxable_from_2020", Decimal("1000.00")),
-        # Foreign USD dividend on 2026-06-01 converts via bundled SBI rate (94.40) -> ₹94,400.
-        ("US0000000001", "USD", "dividend_foreign_taxable", Decimal("94400.00")),
+        # Foreign-ISIN dividend recorded in INR is still taxed under dividend_foreign_taxable
+        # (foreign-currency dividends are left out as work-out-by-hand until Rule 115 / DTAA lands).
+        ("US0000000001", "INR", "dividend_foreign_taxable", Decimal("1000.00")),
         (None, "INR", "dividend_payer_unknown_from_2020", Decimal("1000.00")),
     ],
 )

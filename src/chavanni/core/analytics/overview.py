@@ -17,6 +17,7 @@ from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
     day_change_summary,
+    dividend_cash_received,
     family_gift_match,
     gift_cashflow_outside,
     internal_return_event_ids,
@@ -903,7 +904,7 @@ def compute_overview(
                 gift_cashflow_outside(amount, ev, inside) if inside > ZERO else amount
             )
         elif ev.event_type in OUTFLOW_TYPES:
-            amount = max(ZERO, ev.amount - ev.fees)
+            amount = dividend_cash_received(ev)
             cf_map[mk]["out"] += (
                 gift_cashflow_outside(amount, ev, inside) if inside > ZERO else amount
             )

@@ -4959,6 +4959,32 @@ export interface components {
             /** Fees */
             fees: string;
             /**
+             * Currency
+             * @default INR
+             */
+            currency: string;
+            /** Fx Rate */
+            fx_rate?: string | null;
+            /** Fx Date */
+            fx_date?: string | null;
+            /** Fx Source */
+            fx_source?: string | null;
+            /** Inr Amount */
+            inr_amount?: string | null;
+            /** Fx Missing Date */
+            fx_missing_date?: string | null;
+            /**
+             * Fx Not Fetched
+             * @default false
+             */
+            fx_not_fetched: boolean;
+            /** Foreign Tax Withheld */
+            foreign_tax_withheld?: string | null;
+            /** Dividend Tax Date */
+            dividend_tax_date?: string | null;
+            /** Dividend Tax Country */
+            dividend_tax_country?: string | null;
+            /**
              * Settled Quantity
              * @description Units of a depository row that existing broker trades settle (they add no units).
              * @default 0.0000
@@ -5088,6 +5114,21 @@ export interface components {
              * @description Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places. A value numerically equal to the stored one counts as not sent.
              */
             fees?: string | null;
+            /**
+             * Foreign Tax Withheld
+             * @description Foreign tax withheld on a DIVIDEND in the row's currency; empty string clears it.
+             */
+            foreign_tax_withheld?: string | null;
+            /**
+             * Dividend Tax Date
+             * @description Date foreign tax was withheld on a DIVIDEND (YYYY-MM-DD); empty string clears it.
+             */
+            dividend_tax_date?: string | null;
+            /**
+             * Dividend Tax Country
+             * @description Country that withheld tax on a DIVIDEND (e.g. 'US'); empty string clears it.
+             */
+            dividend_tax_country?: string | null;
             /**
              * Employee Amount
              * @description Employee share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. Together with employer_amount it must add up to the event's total amount.
@@ -5936,6 +5977,12 @@ export interface components {
             kind: string;
             /** Bucket */
             bucket: string;
+            /**
+             * Currency
+             * @description Native currency of the instrument (for example 'INR' or 'USD').
+             * @default INR
+             */
+            currency: string;
             /** Fd Reference Masked */
             fd_reference_masked?: string | null;
             /** Amc */
@@ -6300,6 +6347,19 @@ export interface components {
             owner_pan: string | null;
             /** Amount */
             amount: string | null;
+            /**
+             * Currency
+             * @default INR
+             */
+            currency: string;
+            /** Native Amount */
+            native_amount?: string | null;
+            /** Foreign Tax Withheld */
+            foreign_tax_withheld?: string | null;
+            /** Dividend Tax Date */
+            dividend_tax_date?: string | null;
+            /** Dividend Tax Country */
+            dividend_tax_country?: string | null;
             /**
              * Taxable Amount
              * @description None when the EPF tax-year split is not recorded.
@@ -6941,6 +7001,27 @@ export interface components {
             event_type: string;
             /** Trade Date */
             trade_date: string;
+            /**
+             * Currency
+             * @description ISO currency code for this share and entry (defaults to 'INR'; supported: 'INR', 'USD').
+             * @default INR
+             */
+            currency: string;
+            /**
+             * Foreign Tax Withheld
+             * @description Optional foreign tax withheld on a DIVIDEND in the entry's currency (<= gross amount).
+             */
+            foreign_tax_withheld?: string | null;
+            /**
+             * Dividend Tax Date
+             * @description Optional date foreign tax was withheld or paid on a DIVIDEND (YYYY-MM-DD).
+             */
+            dividend_tax_date?: string | null;
+            /**
+             * Dividend Tax Country
+             * @description Optional country that withheld tax on a DIVIDEND (e.g. 'US').
+             */
+            dividend_tax_country?: string | null;
             /**
              * More Dates
              * @description Further dates to add the same entry on, such as a monthly contribution. Only for a CONTRIBUTION or INTEREST of an EPF, a PPF or a fixed deposit. All dates are saved, or none.
@@ -8574,6 +8655,21 @@ export interface components {
              */
             currency: string;
             /**
+             * Foreign Tax Withheld
+             * @description Foreign tax withheld on a DIVIDEND in the row's currency, when recorded.
+             */
+            foreign_tax_withheld?: string | null;
+            /**
+             * Dividend Tax Date
+             * @description Date foreign tax was withheld or paid on a DIVIDEND (YYYY-MM-DD), when recorded.
+             */
+            dividend_tax_date?: string | null;
+            /**
+             * Dividend Tax Country
+             * @description Country that withheld tax on a DIVIDEND (e.g. 'US'), when recorded.
+             */
+            dividend_tax_country?: string | null;
+            /**
              * Employee Amount
              * @description Employee share of an EPF contribution, when recorded.
              */
@@ -9510,6 +9606,32 @@ export interface components {
             amount: string;
             /** Fees */
             fees: string;
+            /**
+             * Currency
+             * @default INR
+             */
+            currency: string;
+            /** Fx Rate */
+            fx_rate?: string | null;
+            /** Fx Date */
+            fx_date?: string | null;
+            /** Fx Source */
+            fx_source?: string | null;
+            /** Inr Amount */
+            inr_amount?: string | null;
+            /** Fx Missing Date */
+            fx_missing_date?: string | null;
+            /**
+             * Fx Not Fetched
+             * @default false
+             */
+            fx_not_fetched: boolean;
+            /** Foreign Tax Withheld */
+            foreign_tax_withheld?: string | null;
+            /** Dividend Tax Date */
+            dividend_tax_date?: string | null;
+            /** Dividend Tax Country */
+            dividend_tax_country?: string | null;
         };
         /** ReviewStatementPreviewDto */
         ReviewStatementPreviewDto: {

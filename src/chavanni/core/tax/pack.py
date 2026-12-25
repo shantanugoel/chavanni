@@ -261,6 +261,23 @@ def missing_items(
             )
         )
     for ev in income.events:
+        if ev.tax_bucket == "manual_foreign_income":
+            out.append(
+                TaxPackMissing(
+                    kind="foreign_income",
+                    instrument_name=mask_pans_in_text(ev.instrument_name),
+                    sell_date=ev.trade_date,
+                    units=None,
+                    amount=ev.amount,
+                    what_to_enter=(
+                        "Work out Indian tax (and any Foreign Tax Credit) for this "
+                        "foreign-currency payout by hand; it is left out of tax totals."
+                    ),
+                    status="foreign_income_by_hand",
+                    detail=mask_pans_in_text(ev.quality.note) if ev.quality is not None else None,
+                )
+            )
+            continue
         if ev.kind != "epf" or ev.event_type != "INTEREST":
             continue
         if ev.taxable_amount is None or ev.exempt_amount is None:
@@ -1584,6 +1601,7 @@ _TAX_BUCKET_LABELS = {
     "not_verified_115bbda": "Taxable above ₹10 lakh, not verified",
     "epf_split": "Taxable in part",
     "exempt": "Exempt",
+    "manual_foreign_income": "Work out by hand (foreign currency)",
     "unknown": "Unknown",
 }
 

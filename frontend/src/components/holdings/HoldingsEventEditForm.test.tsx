@@ -36,6 +36,9 @@ function makeState(
     employee_amount: "",
     employer_amount: "",
     taxable_corpus: "",
+    foreign_tax_withheld: "",
+    dividend_tax_date: "",
+    dividend_tax_country: "",
     ...draftOverrides,
   };
   return {

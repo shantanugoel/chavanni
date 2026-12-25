@@ -1891,7 +1891,50 @@ export const InboxReviewTab: React.FC<{
                               <td>{ev.account_label}</td>
                               <td className="num font-mono-code">{formatUnits(ev.quantity)}</td>
                               <td className="num">
-                                <Money value={ev.amount} privacy={privacy} />
+                                <div className="inline-flex flex-col items-end gap-0.5">
+                                  <Money
+                                    value={ev.amount}
+                                    privacy={privacy}
+                                    decimals={2}
+                                    currency={ev.currency}
+                                  />
+                                  {ev.currency && ev.currency !== "INR" && (
+                                    <span className="text-2xs text-ink-muted whitespace-nowrap">
+                                      {ev.inr_amount !== null &&
+                                      ev.inr_amount !== undefined &&
+                                      ev.fx_rate &&
+                                      ev.fx_date ? (
+                                        <>
+                                          <Money
+                                            value={ev.inr_amount}
+                                            privacy={privacy}
+                                            decimals={2}
+                                            currency="INR"
+                                          />{" "}
+                                          (@ ₹{Number(ev.fx_rate).toFixed(2)}, {ev.fx_date})
+                                        </>
+                                      ) : ev.fx_not_fetched ? (
+                                        "Rate not fetched yet"
+                                      ) : ev.fx_missing_date ? (
+                                        `No rate for ${ev.fx_missing_date}`
+                                      ) : null}
+                                    </span>
+                                  )}
+                                  {ev.foreign_tax_withheld && (
+                                    <span className="text-2xs text-ink-muted whitespace-nowrap">
+                                      Tax withheld:{" "}
+                                      <Money
+                                        value={ev.foreign_tax_withheld}
+                                        privacy={privacy}
+                                        decimals={2}
+                                        currency={ev.currency}
+                                      />
+                                      {ev.dividend_tax_country
+                                        ? ` (${ev.dividend_tax_country})`
+                                        : ""}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           ))}

@@ -31,7 +31,7 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from math import lcm
 
-from chavanni.core.ledger.engine import BONUS_WHOLE_UNIT_KINDS
+from chavanni.core.ledger.engine import uses_whole_units
 from chavanni.core.ledger.models import ZERO, Ledger, LedgerEvent
 from chavanni.core.ledger.moves import row_words
 from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, is_bonus_credit, normalize_demat_id
@@ -142,7 +142,7 @@ class _Units:
     """Units of one instrument's rows, adjusted for splits and bonuses between two days."""
 
     def __init__(self, ledger: Ledger, instrument_id: int, cutoff: date) -> None:
-        self.whole = ledger.instruments[instrument_id].effective_kind in BONUS_WHOLE_UNIT_KINDS
+        self.whole = uses_whole_units(ledger.instruments[instrument_id])
         factors: list[tuple[date, Fraction]] = []
         for ca in ledger.corporate_actions.get(instrument_id, ()):
             if ca.action_kind not in ("SPLIT", "BONUS") or ca.ex_date > cutoff:

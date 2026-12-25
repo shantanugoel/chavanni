@@ -466,7 +466,42 @@ export const TaxIncomeView: React.FC<{
                             <td className="font-semibold">{e.instrument_name}</td>
                             <td className="text-sm">{eventTypeLabel(e.event_type)}</td>
                             <td className="num">
-                              <Money value={e.amount} privacy={privacy} decimals={2} />
+                              <div className="inline-flex flex-col items-end gap-0.5">
+                                {e.currency && e.currency !== "INR" && e.native_amount ? (
+                                  <>
+                                    <Money
+                                      value={e.native_amount}
+                                      privacy={privacy}
+                                      decimals={2}
+                                      currency={e.currency}
+                                    />
+                                    <span className="text-2xs text-ink-muted whitespace-nowrap">
+                                      {e.amount !== null ? (
+                                        <Money value={e.amount} privacy={privacy} decimals={2} />
+                                      ) : (
+                                        "—"
+                                      )}
+                                      {e.foreign_tax_withheld && (
+                                        <>
+                                          {" "}
+                                          · tax withheld{" "}
+                                          <Money
+                                            value={e.foreign_tax_withheld}
+                                            privacy={privacy}
+                                            decimals={2}
+                                            currency={e.currency}
+                                          />
+                                          {e.dividend_tax_country
+                                            ? ` (${e.dividend_tax_country})`
+                                            : ""}
+                                        </>
+                                      )}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <Money value={e.amount} privacy={privacy} decimals={2} />
+                                )}
+                              </div>
                             </td>
                             <td className="num">
                               <Money value={e.taxable_amount} privacy={privacy} decimals={2} />

@@ -1531,11 +1531,18 @@ def statement_bonus_difference_notes(
         else:
             inst_kind = effect_inst_kind.get(aid, "")
         bonus_units = effect.credited_units if effect is not None else ZERO
+        from chavanni.core.ledger.engine import uses_whole_units
+
+        inst_whole = (
+            uses_whole_units(inst)
+            if inst is not None
+            else uses_whole_units(inst_kind)
+        )
         note = statement_bonus_difference_note(
             format_account_label(acc.institution, acc.external_id, acc.kind),
             bonus_units=bonus_units,
             statement_units=statement_units,
-            whole_units=inst_kind in ("equity", "etf"),
+            whole_units=inst_whole,
         )
         if note:
             out.append(note)

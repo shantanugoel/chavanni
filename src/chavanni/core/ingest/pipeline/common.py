@@ -180,18 +180,83 @@ def commit_blockers(
     return missing
 
 
+def instrument_has_live_rows(conn: sqlite3.Connection, instrument_id: int) -> bool:
+    """True when an instrument has any unreversed non-reversal event or any snapshot."""
+    live_ev = conn.execute(
+        """
+        SELECT 1 FROM ledger_events le
+        WHERE le.instrument_id = ? AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events r
+              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+          )
+        LIMIT 1
+        """,
+        (instrument_id,),
+    ).fetchone()
+    if live_ev is not None:
+        return True
+    snap = conn.execute(
+        "SELECT 1 FROM statement_snapshots WHERE instrument_id = ? LIMIT 1",
+        (instrument_id,),
+    ).fetchone()
+    return snap is not None
+
+
+def check_or_release_isin_currency_conflict(
+    conn: sqlite3.Connection,
+    isin: str,
+    wanted_currency: str,
+    *,
+    release: bool = False,
+) -> bool:
+    """Handle an existing instrument carrying `isin` in another currency.
+
+    - If it still has active events or snapshots, refuse with a plain message.
+    - If every prior row was undone/deleted, optionally clear its ISIN (when `release=True`)
+      so a fresh instrument in `wanted_currency` can claim that ISIN without altering trigger 012.
+    Returns True if a dead other-currency row was found (and released when `release=True`).
+    """
+    clean_isin = str(isin or "").strip().upper()
+    if not clean_isin:
+        return False
+    row = stored_instrument_row_by_isin(conn, clean_isin)
+    if row is None:
+        return False
+    row_ccy = str(row["currency"] or "INR").strip().upper() or "INR"
+    want_ccy = str(wanted_currency or "INR").strip().upper() or "INR"
+    if row_ccy == want_ccy:
+        return False
+    if instrument_has_live_rows(conn, int(row["id"])):
+        raise IngestionError(
+            f"{row['name']} ({clean_isin}) is already recorded in {row_ccy}. "
+            f"Delete or undo those {row_ccy} rows first, then add them in {want_ccy}."
+        )
+    if release:
+        conn.execute("UPDATE instruments SET isin = NULL WHERE id = ?", (int(row["id"]),))
+    return True
+
+
 def stored_instrument_matches_parsed(stored: sqlite3.Row | None, inst: ParsedInstrument) -> bool:
     """Whether a stored `instruments` row still represents `inst` for undo / re-read pinning (#327).
 
     Shared by undo replay and re-read pinning so both:
     - keep historical ticker-matched imports (including `-EQ`/`.NS`/`.BO` suffixes) pinned,
     - allow two fund ISINs sharing an AMFI code and legacy empty-ISIN rows matched by ticker/AMFI,
-    - refuse / unpin when an ISIN-bearing file was filed onto a row that now holds a different ISIN.
+    - refuse / unpin when currency changed or an ISIN-bearing file was filed onto a different ISIN.
     """
     if stored is None:
         return False
     from chavanni.core.ledger.listing import _normalize_ticker
 
+    stored_ccy = (
+        str(stored["currency"] or "INR").strip().upper()
+        if "currency" in stored.keys()
+        else "INR"
+    ) or "INR"
+    inst_ccy = str(inst.currency or "INR").strip().upper() or "INR"
+    if stored_ccy != inst_ccy:
+        return False
     stored_isin = str(stored["isin"] or "").strip().upper()
     stored_amfi = str(stored["amfi_code"] or "").strip()
     stored_ticker = _normalize_ticker(stored["ticker"])
@@ -279,10 +344,16 @@ def _find_existing_instrument(
         return None
     # Storage follows the ISIN the file names: an import with an old ISIN stays on the old
     # instrument even while an ISIN link makes both read as one share (issue #26).
+    inst_ccy = str(inst.currency or "INR").strip().upper() or "INR"
     if inst.isin:
         row = stored_instrument_row_by_isin(conn, inst.isin)
         if row:
-            return row
+            if _same_ccy(row) is not None:
+                return row
+            # Different currency on the same ISIN: refuse if active rows exist; if all prior
+            # rows were undone/deleted, leave unmatched so commit releases the dead ISIN.
+            check_or_release_isin_currency_conflict(conn, inst.isin, inst_ccy, release=False)
+            row = None
     if inst.amfi_code:
         row = conn.execute("SELECT * FROM instruments WHERE amfi_code = ?", (inst.amfi_code,)).fetchone()
         if row:
@@ -298,8 +369,7 @@ def _find_existing_instrument(
             if inst.isin:
                 # Reverse match (#327): an incoming Indian ISIN attaches to an existing ISIN-less
                 # row ONLY when the user explicitly marked that row listed in India; an incoming
-                # foreign ISIN attaches ONLY when marked NOT listed in India. If contradictory,
-                # never attach; if unanswered, preview asks the user.
+                # foreign ISIN attaches ONLY when marked NOT listed in India (or already non-INR).
                 want_answer: bool | None = None
                 if is_indian_isin(inst.isin):
                     want_answer = True
@@ -308,10 +378,13 @@ def _find_existing_instrument(
                 if want_answer is not None:
                     row = conn.execute(
                         "SELECT * FROM instruments WHERE upper(trim(coalesce(ticker, ''))) = ? "
-                        "AND kind = ? AND coalesce(trim(isin), '') = '' ORDER BY id LIMIT 1",
-                        (inst.ticker.strip().upper(), inst.kind),
+                        "AND kind = ? AND coalesce(trim(isin), '') = '' "
+                        "AND upper(trim(coalesce(currency, 'INR'))) = ? ORDER BY id LIMIT 1",
+                        (inst.ticker.strip().upper(), inst.kind, inst_ccy),
                     ).fetchone()
-                    if row is not None and _same_ccy(row) is not None:
+                    if row is not None:
+                        if inst_ccy != "INR" and want_answer is False:
+                            return row
                         try:
                             meta = json.loads(row["metadata"] or "{}")
                         except (TypeError, ValueError):
@@ -328,7 +401,7 @@ def _find_existing_instrument(
                 (
                     inst.ticker.strip().upper(),
                     inst.kind,
-                    str(inst.currency or "INR").strip().upper() or "INR",
+                    inst_ccy,
                 ),
             ).fetchone()
             if row:

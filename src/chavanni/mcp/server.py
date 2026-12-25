@@ -2610,6 +2610,17 @@ def create_ext_read_service(
                     "trade_date": e.trade_date.isoformat(),
                     "event_type": e.event_type,
                     "instrument_name": e.instrument_name,
+                    "currency": e.currency,
+                    "native_amount": (
+                        None if e.native_amount is None else f"{to_paisa(e.native_amount):.2f}"
+                    ),
+                    "foreign_tax_withheld": (
+                        None
+                        if e.foreign_tax_withheld is None
+                        else f"{to_paisa(e.foreign_tax_withheld):.2f}"
+                    ),
+                    "dividend_tax_date": e.dividend_tax_date,
+                    "dividend_tax_country": e.dividend_tax_country,
                     "amount": None if e.amount is None else f"{to_paisa(e.amount):.2f}",
                     "taxable_amount": (
                         None if e.taxable_amount is None else f"{to_paisa(e.taxable_amount):.2f}"

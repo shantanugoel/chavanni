@@ -55,6 +55,9 @@ export function useHoldingsEvents({
     employee_amount: "",
     employer_amount: "",
     taxable_corpus: "",
+    foreign_tax_withheld: "",
+    dividend_tax_date: "",
+    dividend_tax_country: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
@@ -320,7 +323,12 @@ export function useHoldingsEvents({
   );
 
   const editHint = editingEv
-    ? eventEditHint(eventFormValues(editingEv), editDraft, editingEv.instrument_kind)
+    ? eventEditHint(
+        eventFormValues(editingEv),
+        editDraft,
+        editingEv.instrument_kind,
+        editingEv.currency || "INR"
+      )
     : null;
 
   return {

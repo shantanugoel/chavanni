@@ -245,22 +245,25 @@ def _effective_kind_for_row(row: sqlite3.Row) -> str:
 
 
 def _find_instrument_by_ticker(
-    conn: sqlite3.Connection, ticker: str, kind: str
+    conn: sqlite3.Connection, ticker: str, kind: str, *, currency: str = "INR"
 ) -> sqlite3.Row | None:
     """Find an existing instrument by ticker, using effective kind for reclassified rows.
 
     Callers only use this when no ISIN was supplied (or the ISIN did not resolve): reusing a
     ticker match with a different ISIN would record the entry against the wrong holding.
     """
+    clean_ccy = str(currency or "INR").strip().upper() or "INR"
     direct = conn.execute(
-        "SELECT * FROM instruments WHERE ticker = ? AND kind = ? ORDER BY id LIMIT 1",
-        (ticker, kind),
+        "SELECT * FROM instruments WHERE ticker = ? AND kind = ? "
+        "AND upper(trim(coalesce(currency, 'INR'))) = ? ORDER BY id LIMIT 1",
+        (ticker, kind, clean_ccy),
     ).fetchone()
     if direct is not None:
         return direct
     candidates = conn.execute(
-        "SELECT * FROM instruments WHERE ticker = ? AND kind != 'benchmark' ORDER BY id",
-        (ticker,),
+        "SELECT * FROM instruments WHERE ticker = ? AND kind != 'benchmark' "
+        "AND upper(trim(coalesce(currency, 'INR'))) = ? ORDER BY id",
+        (ticker, clean_ccy),
     ).fetchall()
     return next((row for row in candidates if _effective_kind_for_row(row) == kind), None)
 
@@ -859,7 +862,8 @@ def get_holding_detail(
             effects=rep.corporate_action_effects,
         )
         pending: list[PendingBonusDto] = []
-        whole = corp_actions.is_whole_unit_kind(ledger.instruments[instrument_id].effective_kind)
+        inst_obj = ledger.instruments[instrument_id]
+        whole = corp_actions.is_whole_unit_kind(inst_obj.effective_kind, inst_obj.currency)
         for due in rep.pending_bonus_credits:
             acc = ledger.accounts.get(due.account_id)
             if due.instrument_id != instrument_id or acc is None:
@@ -1243,7 +1247,12 @@ def patch_event(
         save_key = clean_save_key(body.save_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_fp = fingerprint_request_body(body) if save_key else None
+    empty_edit_fields = {
+        name
+        for name in ("foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country")
+        if getattr(body, name) is None
+    }
+    save_fp = fingerprint_request_body(body, omit=empty_edit_fields) if save_key else None
     ledger = load_ledger(conn)
     if save_key:
         try:
@@ -1317,6 +1326,9 @@ def patch_event(
             employer_amount=body.employer_amount,
             voluntary_amount=body.voluntary_amount,
             taxable_corpus=body.taxable_corpus,
+            foreign_tax_withheld=body.foreign_tax_withheld,
+            dividend_tax_date=body.dividend_tax_date,
+            dividend_tax_country=body.dividend_tax_country,
             confirm_shortfall=body.confirm_shortfall,
             save_key=save_key,
             save_fingerprint=save_fp,
@@ -1481,6 +1493,9 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             "existing_instrument_id",
             "confirm_different_instrument",
             "indian_listed",
+            "foreign_tax_withheld",
+            "dividend_tax_date",
+            "dividend_tax_country",
         )
         if not getattr(body, name) and getattr(body, name) is not False
     }
@@ -1488,6 +1503,14 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
         empty_new_fields.add("confirm_different_instrument")
     if body.indian_listed is None:
         empty_new_fields.add("indian_listed")
+    from chavanni.core.ingest.pipeline.common import check_or_release_isin_currency_conflict
+    from chavanni.core.ledger.models import (
+        normalize_currency,
+        validate_instrument_currency_rules,
+    )
+
+    if normalize_currency(body.currency) == "INR":
+        empty_new_fields.add("currency")
     save_fp = fingerprint_request_body(body, omit=empty_new_fields) if save_key else None
     now = datetime.now(UTC).isoformat()
     pan = body.pan.strip().upper()
@@ -1508,6 +1531,19 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     raw_name = str(body.name or "").strip()
     raw_isin = clean_isin(body.isin) if body.isin else None
     raw_ticker = str(body.ticker or "").strip().upper() or None
+    try:
+        clean_currency = validate_instrument_currency_rules(
+            currency=body.currency,
+            kind=kind,
+            isin=raw_isin,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if clean_currency != "INR" and body.indian_listed is True:
+        raise HTTPException(
+            status_code=400,
+            detail="A share in a foreign currency cannot be marked as listed in India.",
+        )
     if kind != FIXED_DEPOSIT_KIND and (
         body.fd_reference or body.fd_rate_pct or body.fd_maturity_date or body.fd_instrument_id
     ):
@@ -1557,67 +1593,90 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                         status_code=400,
                         detail=f"Instrument #{body.existing_instrument_id} has a different ticker.",
                     )
+                ex_ccy = normalize_currency(existing_inst_row["currency"])
+                if ex_ccy != clean_currency:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Instrument #{body.existing_instrument_id} is in {ex_ccy}, "
+                            f"which does not match currency {clean_currency}."
+                        ),
+                    )
             if existing_inst_row is None and raw_isin:
-                existing_inst_row = resolve_isin_row(conn, raw_isin)
+                cand_isin_row = resolve_isin_row(conn, raw_isin)
+                if cand_isin_row is not None:
+                    if normalize_currency(cand_isin_row["currency"]) == clean_currency:
+                        existing_inst_row = cand_isin_row
+                    else:
+                        check_or_release_isin_currency_conflict(
+                            conn, raw_isin, clean_currency, release=False
+                        )
             if existing_inst_row is None and raw_ticker and not raw_isin:
                 if kind in ("equity", "etf"):
                     from chavanni.core.ledger.listing import indian_ticker_matches
                     from chavanni.core.tax.fund_class import indian_listed_answer
 
-                    # Only reuse an existing ISIN-less instrument with the same ticker; never
-                    # silently attach an ISIN-less entry to an Indian-ISIN catalogue row (#327).
+                    # Only reuse an existing ISIN-less instrument with the same ticker and currency;
+                    # never silently attach an ISIN-less entry to an Indian-ISIN catalogue row (#327).
                     existing_unlisted = conn.execute(
                         """
                         SELECT * FROM instruments
                         WHERE upper(trim(coalesce(ticker, ''))) = ?
                           AND kind = ?
                           AND coalesce(trim(isin), '') = ''
+                          AND upper(trim(coalesce(currency, 'INR'))) = ?
                         ORDER BY id LIMIT 1
                         """,
-                        (raw_ticker, kind),
+                        (raw_ticker, kind, clean_currency),
                     ).fetchone()
-                    already_marked_not_indian = False
-                    if existing_unlisted is not None:
-                        try:
-                            ex_meta = json.loads(existing_unlisted["metadata"] or "{}")
-                        except (TypeError, ValueError):
-                            ex_meta = {}
-                        already_marked_not_indian = (
-                            indian_listed_answer(ex_meta if isinstance(ex_meta, dict) else {}) is False
-                        )
-                    nse_matches = indian_ticker_matches(conn, raw_ticker, kind=kind)
-                    if (
-                        nse_matches
-                        and not body.confirm_different_instrument
-                        and not already_marked_not_indian
-                    ):
-                        first = nse_matches[0]
-                        raise HTTPException(
-                            status_code=409,
-                            detail={
-                                "code": "ticker_matches_indian_share",
-                                "message": (
-                                    f"Ticker {raw_ticker} matches {first['name']} ({first['isin']}) "
-                                    f"on {first['exchange']}. Choose that share or confirm this is "
-                                    "a different share."
-                                ),
-                                "matches": nse_matches,
-                            },
-                        )
+                    if clean_currency == "INR":
+                        already_marked_not_indian = False
+                        if existing_unlisted is not None:
+                            try:
+                                ex_meta = json.loads(existing_unlisted["metadata"] or "{}")
+                            except (TypeError, ValueError):
+                                ex_meta = {}
+                            already_marked_not_indian = (
+                                indian_listed_answer(ex_meta if isinstance(ex_meta, dict) else {})
+                                is False
+                            )
+                        nse_matches = indian_ticker_matches(conn, raw_ticker, kind=kind)
+                        if (
+                            nse_matches
+                            and not body.confirm_different_instrument
+                            and not already_marked_not_indian
+                        ):
+                            first = nse_matches[0]
+                            raise HTTPException(
+                                status_code=409,
+                                detail={
+                                    "code": "ticker_matches_indian_share",
+                                    "message": (
+                                        f"Ticker {raw_ticker} matches {first['name']} ({first['isin']}) "
+                                        f"on {first['exchange']}. Choose that share or confirm this is "
+                                        "a different share."
+                                    ),
+                                    "matches": nse_matches,
+                                },
+                            )
                     existing_inst_row = existing_unlisted
                 else:
-                    existing_inst_row = _find_instrument_by_ticker(conn, raw_ticker, kind)
+                    existing_inst_row = _find_instrument_by_ticker(
+                        conn, raw_ticker, kind, currency=clean_currency
+                    )
             if existing_inst_row is None and not raw_isin and not raw_ticker and raw_name:
                 existing_inst_row = conn.execute(
                     "SELECT * FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
-                    "AND isin IS NULL AND ticker IS NULL ORDER BY id LIMIT 1",
-                    (kind, raw_name),
+                    "AND isin IS NULL AND ticker IS NULL "
+                    "AND upper(trim(coalesce(currency, 'INR'))) = ? ORDER BY id LIMIT 1",
+                    (kind, raw_name, clean_currency),
                 ).fetchone()
                 if existing_inst_row is None:
                     candidates = conn.execute(
                         "SELECT * FROM instruments WHERE kind != 'benchmark' "
-                        "AND lower(name) = lower(?) AND isin IS NULL AND ticker IS NULL ORDER BY id",
-                        (raw_name,),
+                        "AND lower(name) = lower(?) AND isin IS NULL AND ticker IS NULL "
+                        "AND upper(trim(coalesce(currency, 'INR'))) = ? ORDER BY id",
+                        (raw_name, clean_currency),
                     ).fetchall()
                     existing_inst_row = next(
                         (row for row in candidates if _effective_kind_for_row(row) == kind),
@@ -1807,6 +1866,17 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             ):
                 # Entering 0 in the amount field says nothing was paid: a known zero cost.
                 epf_detail["cost_known"] = True
+        from chavanni.core.ledger.mutations import validate_foreign_dividend_fields
+
+        epf_detail.update(
+            validate_foreign_dividend_fields(
+                event_type=ev_type,
+                gross_amount=amt_d,
+                foreign_tax_withheld=body.foreign_tax_withheld,
+                dividend_tax_date=body.dividend_tax_date,
+                dividend_tax_country=body.dividend_tax_country,
+            )
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1900,7 +1970,14 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                             "SELECT id FROM instruments WHERE id = ?", (existing_inst_id,)
                         ).fetchone()
                     if inst is None and isin_value:
-                        inst = resolve_isin_row(conn, isin_value)
+                        cand_isin = resolve_isin_row(conn, isin_value)
+                        if cand_isin is not None:
+                            if normalize_currency(cand_isin["currency"]) == clean_currency:
+                                inst = cand_isin
+                            else:
+                                check_or_release_isin_currency_conflict(
+                                    conn, isin_value, clean_currency, release=True
+                                )
                     if inst is None and ticker_value and not isin_value:
                         if kind in ("equity", "etf"):
                             inst = conn.execute(
@@ -1909,20 +1986,23 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                                 WHERE upper(trim(coalesce(ticker, ''))) = ?
                                   AND kind = ?
                                   AND coalesce(trim(isin), '') = ''
+                                  AND upper(trim(coalesce(currency, 'INR'))) = ?
                                 ORDER BY id LIMIT 1
                                 """,
-                                (ticker_value, kind),
+                                (ticker_value, kind, clean_currency),
                             ).fetchone()
                         else:
-                            inst = _find_instrument_by_ticker(conn, ticker_value, kind)
+                            inst = _find_instrument_by_ticker(
+                                conn, ticker_value, kind, currency=clean_currency
+                            )
                     if inst is None and not isin_value and not ticker_value:
                         # For manual entries without an ISIN or ticker, reuse the same
-                        # unnamed-identifier instrument by kind and name so later contributions and
-                        # interest land on the same fund.
+                        # unnamed-identifier instrument by kind, name and currency.
                         inst = conn.execute(
                             "SELECT id FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
-                            "AND isin IS NULL AND ticker IS NULL",
-                            (kind, inst_name),
+                            "AND isin IS NULL AND ticker IS NULL "
+                            "AND upper(trim(coalesce(currency, 'INR'))) = ?",
+                            (kind, inst_name, clean_currency),
                         ).fetchone()
                     if inst is None:
                         if isin_value:
@@ -1934,23 +2014,33 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                                 raise ValueError(
                                     "ISIN has a wrong check digit. Check the ISIN and try again."
                                 )
+                            check_or_release_isin_currency_conflict(
+                                conn, isin_value, clean_currency, release=True
+                            )
                         from chavanni.core.tax.fund_class import (
                             INDIAN_LISTED_METADATA_KEY,
                             is_indian_isin,
                         )
 
                         new_meta: dict[str, object] = {}
-                        if kind in ("equity", "etf") and body.indian_listed is not None:
+                        if (
+                            clean_currency == "INR"
+                            and kind in ("equity", "etf")
+                            and body.indian_listed is not None
+                        ):
                             new_meta[INDIAN_LISTED_METADATA_KEY] = bool(body.indian_listed)
                         new_exchange = (
                             "NSE"
                             if (
-                                kind == "sgb"
-                                or (
-                                    kind in ("equity", "etf")
-                                    and (
-                                        is_indian_isin(isin_value)
-                                        or body.indian_listed is True
+                                clean_currency == "INR"
+                                and (
+                                    kind == "sgb"
+                                    or (
+                                        kind in ("equity", "etf")
+                                        and (
+                                            is_indian_isin(isin_value)
+                                            or body.indian_listed is True
+                                        )
                                     )
                                 )
                             )
@@ -1960,7 +2050,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                             conn.execute(
                                 """
                                 INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata)
-                                VALUES (?, ?, ?, ?, ?, 'INR', ?)
+                                VALUES (?, ?, ?, ?, ?, ?, ?)
                                 """,
                                 (
                                     kind,
@@ -1968,6 +2058,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                                     ticker_value,
                                     new_exchange,
                                     inst_name,
+                                    clean_currency,
                                     json.dumps(new_meta, sort_keys=True),
                                 ),
                             ).lastrowid
@@ -2017,6 +2108,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     price=px_d,
                     amount=amt_d,
                     fees=fees_d,
+                    currency=clean_currency,
                     now=now,
                     detail=epf_detail,
                 )
@@ -2038,7 +2130,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             ) from exc
         if isinstance(exc, LookupError):
             raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if isinstance(exc, ValueError):
+        if isinstance(exc, (ValueError, IngestionError)):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         raise
     schedule_price_refresh_if_needed(cfg, conn)

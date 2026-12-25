@@ -28,7 +28,12 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.isin_history import instrument_group_ids
-from chavanni.core.ledger.models import ZERO, Ledger, effective_instrument_kind
+from chavanni.core.ledger.models import (
+    ZERO,
+    Ledger,
+    effective_instrument_kind,
+    normalize_currency,
+)
 from chavanni.core.ledger.quality import (
     ACQUIRED_KNOWN_KEY,
     ACQUIRED_ON_KEY,
@@ -660,6 +665,56 @@ def parse_event_date(value: object, *, field_name: str = "trade_date") -> date:
     return trade_d
 
 
+def validate_foreign_dividend_fields(
+    *,
+    event_type: str,
+    gross_amount: Decimal,
+    foreign_tax_withheld: object = None,
+    dividend_tax_date: object = None,
+    dividend_tax_country: object = None,
+) -> dict[str, str]:
+    """Validate optional foreign-dividend withholding metadata.
+
+    Allowed only on `DIVIDEND` rows (not `DIVIDEND_REINVEST`, whose amount is lot cost and not a
+    cash flow in returns). Returns a dict of normalized string values for non-empty fields.
+    """
+    raw_withheld = "" if foreign_tax_withheld is None else str(foreign_tax_withheld).strip()
+    raw_tax_date = "" if dividend_tax_date is None else str(dividend_tax_date).strip()
+    raw_country = "" if dividend_tax_country is None else str(dividend_tax_country).strip()
+    if not (raw_withheld or raw_tax_date or raw_country):
+        return {}
+    ev_type = str(event_type or "").strip().upper()
+    if ev_type != "DIVIDEND":
+        raise ValueError(
+            "Foreign dividend tax fields (foreign_tax_withheld, dividend_tax_date, "
+            "dividend_tax_country) apply only to DIVIDEND events."
+        )
+    out: dict[str, str] = {}
+    if raw_withheld:
+        withheld = parse_event_decimal("foreign_tax_withheld", raw_withheld)
+        if withheld < ZERO:
+            raise ValueError("Foreign tax withheld cannot be negative.")
+        if withheld > gross_amount:
+            raise ValueError("Foreign tax withheld cannot exceed the gross dividend amount.")
+        out["foreign_tax_withheld"] = format(withheld, "f")
+    if raw_tax_date:
+        parsed_date = _parse_strict_date(raw_tax_date, "dividend_tax_date")
+        if parsed_date > today_ist():
+            raise ValueError("The dividend tax date can't be after today.")
+        out["dividend_tax_date"] = parsed_date.isoformat()
+    if raw_country:
+        if len(raw_country) > 64:
+            raise ValueError("dividend_tax_country must be 64 characters or fewer.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_country):
+            raise ValueError("dividend_tax_country cannot contain control characters.")
+        out["dividend_tax_country"] = (
+            raw_country.upper()
+            if len(raw_country) == 2 and raw_country.isascii() and raw_country.isalpha()
+            else raw_country
+        )
+    return out
+
+
 def _require_positive_quantity(event_type: str, quantity: Decimal) -> None:
     if event_type in QUANTITY_REQUIRED_EVENT_TYPES and quantity <= ZERO:
         if event_type in _BUY_SELL_EVENT_TYPES:
@@ -1077,6 +1132,14 @@ def _event_result(
         "price": format_event_decimal(px_d, 2),
         "amount": format_event_decimal(amt_d, 2),
         "fees": format_event_decimal(fees_d, 2),
+        "currency": normalize_currency(row["currency"] if "currency" in row.keys() else "INR"),
+        "foreign_tax_withheld": _amount_field("foreign_tax_withheld"),
+        "dividend_tax_date": (
+            str(detail["dividend_tax_date"]) if detail.get("dividend_tax_date") else None
+        ),
+        "dividend_tax_country": (
+            str(detail["dividend_tax_country"]) if detail.get("dividend_tax_country") else None
+        ),
         "source_kind": source_kind,
         "employee_amount": _amount_field(EPF_EMPLOYEE_KEY),
         "employer_amount": _amount_field(EPF_EMPLOYER_KEY),
@@ -1121,6 +1184,9 @@ def edit_event(
     employer_amount: str | None = None,
     voluntary_amount: str | None = None,
     taxable_corpus: str | None = None,
+    foreign_tax_withheld: str | None = None,
+    dividend_tax_date: str | None = None,
+    dividend_tax_country: str | None = None,
     confirm_shortfall: bool = False,
     origin: str | None = None,
     save_key: str | None = None,
@@ -1572,6 +1638,47 @@ def edit_event(
     is_epf_opening = (
         instrument_kind == "epf" and ev_type == "OPENING_LOT"
     )
+    foreign_div_detail_changed = False
+    new_foreign_div_values: dict[str, str] = {}
+    old_foreign_div_values = {
+        k: str(old_detail[k])
+        for k in ("foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country")
+        if old_detail.get(k) not in (None, "")
+    }
+    foreign_div_inputs = {
+        "foreign_tax_withheld": foreign_tax_withheld,
+        "dividend_tax_date": dividend_tax_date,
+        "dividend_tax_country": dividend_tax_country,
+    }
+    any_foreign_div_sent = any(v is not None for v in foreign_div_inputs.values())
+    if ev_type == "DIVIDEND":
+        merged_foreign_div: dict[str, str | None] = {}
+        for key, incoming in foreign_div_inputs.items():
+            if incoming is None:
+                merged_foreign_div[key] = old_foreign_div_values.get(key)
+            else:
+                cleaned = incoming.strip()
+                merged_foreign_div[key] = cleaned or None
+        if any_foreign_div_sent or (old_foreign_div_values and (amt_changed or type_changed)):
+            new_foreign_div_values = validate_foreign_dividend_fields(
+                event_type=ev_type,
+                gross_amount=amt_d,
+                foreign_tax_withheld=merged_foreign_div["foreign_tax_withheld"],
+                dividend_tax_date=merged_foreign_div["dividend_tax_date"],
+                dividend_tax_country=merged_foreign_div["dividend_tax_country"],
+            )
+            foreign_div_detail_changed = new_foreign_div_values != old_foreign_div_values
+        else:
+            new_foreign_div_values = dict(old_foreign_div_values)
+    else:
+        if any(v is not None and v.strip() != "" for v in foreign_div_inputs.values()):
+            raise ValueError(
+                "Foreign dividend tax fields (foreign_tax_withheld, dividend_tax_date, "
+                "dividend_tax_country) apply only to DIVIDEND events."
+            )
+        if old_foreign_div_values:
+            foreign_div_detail_changed = True
+            new_foreign_div_values = {}
     epf_detail_changed = False
     new_epf_values: dict[str, str] = {}
     new_epf_opening_values: dict[str, str] = {}
@@ -1751,6 +1858,7 @@ def edit_event(
         or detail_changed
         or epf_detail_changed
         or nps_detail_changed
+        or foreign_div_detail_changed
     ):
         facts = (
             _stored_facts(row, old_detail)
@@ -1798,6 +1906,10 @@ def edit_event(
         new_detail.pop(EPF_TAXABLE_CORPUS_KEY, None)
         new_detail.update(new_epf_values)
         new_detail.update(new_epf_opening_values)
+    new_detail.pop("foreign_tax_withheld", None)
+    new_detail.pop("dividend_tax_date", None)
+    new_detail.pop("dividend_tax_country", None)
+    new_detail.update(new_foreign_div_values)
     if ev_type in ACQUISITION_EVENT_TYPES:
         if ev_type in TRADE_DATE_ACQUISITION_EVENT_TYPES:
             # Dated by its own trade date; never carry an unknown purchase date or stale date.

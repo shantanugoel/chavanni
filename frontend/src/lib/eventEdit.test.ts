@@ -176,5 +176,37 @@ describe("changedEventFields, eventEditHint, and editEventChanges", () => {
     };
     expect(editEventChanges(epfContrib, switched, "epf")).toEqual({ event_type: "INTEREST" });
     expect(eventEditHint(epfContrib, switched, "epf")).toBeNull();
+
+    // USD hints format in dollars with Western grouping, and foreign dividend fields track cleanly.
+    const usdBuy = eventFormValues({
+      event_type: "BUY",
+      trade_date: "2025-04-01",
+      quantity: "10",
+      price: "150",
+      amount: "1500",
+      fees: "0",
+    });
+    expect(eventEditHint(usdBuy, { ...usdBuy, quantity: "5" }, "equity", "USD")).toBe(
+      "Price will become $300.00"
+    );
+    expect(derivedPriceHint("$1,500.00", "10", "USD")).toBe("Price will become $150.00");
+
+    const usdDiv = eventFormValues({
+      event_type: "DIVIDEND",
+      trade_date: "2025-05-15",
+      quantity: "1",
+      price: "1",
+      amount: "10.00",
+      fees: "0",
+      foreign_tax_withheld: "2.00",
+      dividend_tax_date: "2025-05-15",
+      dividend_tax_country: "US",
+    });
+    expect(
+      editEventChanges(usdDiv, { ...usdDiv, foreign_tax_withheld: "2.50" }, "equity")
+    ).toEqual({ foreign_tax_withheld: "2.50" });
+    expect(
+      editEventChanges(usdDiv, { ...usdDiv, event_type: "BUY", quantity: "1", price: "10" }, "equity")
+    ).not.toHaveProperty("foreign_tax_withheld");
   });
 });

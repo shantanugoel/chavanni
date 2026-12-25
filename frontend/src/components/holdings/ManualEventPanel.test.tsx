@@ -707,3 +707,72 @@ describe("duplicating an entry", () => {
     expect(save.mock.calls[0][0]).not.toHaveProperty("more_dates");
   });
 });
+
+describe("ManualEventPanel foreign currency and dividend fields", () => {
+  it("hides Indian catalog search for USD and sends currency and foreign dividend fields", async () => {
+    const save = vi.fn(async (_payload: ManualPayload) => ({ account_label: "Manual · US" }));
+    render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={save}
+      />
+    );
+    expect(screen.getByLabelText(/Search NSE \/ AMFI catalog/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "USD" } });
+    expect(screen.queryByLabelText(/Search NSE \/ AMFI catalog/)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Event type"), { target: { value: "DIVIDEND" } });
+    expect(screen.getByLabelText("Payment date")).toBeTruthy();
+    expect(screen.getByLabelText("Dividend amount ($)")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Instrument name"), {
+      target: { value: "Apple Inc" },
+    });
+    fireEvent.change(screen.getByLabelText("Ticker (optional)"), {
+      target: { value: "AAPL" },
+    });
+    fireEvent.change(screen.getByLabelText("Dividend amount ($)"), {
+      target: { value: "25.50" },
+    });
+    fireEvent.change(screen.getByLabelText("Tax withheld ($)"), {
+      target: { value: "6.38" },
+    });
+    fireEvent.change(screen.getByLabelText("Tax date"), {
+      target: { value: on(2025, 8, 15) },
+    });
+    fireEvent.change(screen.getByLabelText("Tax country"), {
+      target: { value: "US" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][0]).toMatchObject({
+      currency: "USD",
+      event_type: "DIVIDEND",
+      amount: "25.50",
+      foreign_tax_withheld: "6.38",
+      dividend_tax_date: on(2025, 8, 15),
+      dividend_tax_country: "US",
+    });
+  });
+
+  it("locks the currency picker to INR for INR-only kinds", () => {
+    render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={vi.fn()}
+      />
+    );
+    const currency = screen.getByLabelText("Currency") as HTMLSelectElement;
+    expect(currency.disabled).toBe(false);
+    fireEvent.change(currency, { target: { value: "USD" } });
+    expect(currency.value).toBe("USD");
+    fireEvent.change(screen.getByLabelText("Asset kind"), { target: { value: "epf" } });
+    expect(currency.disabled).toBe(true);
+    expect(currency.value).toBe("INR");
+  });
+});

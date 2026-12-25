@@ -880,7 +880,7 @@ def reread_import_preview(
 
             stored_inst_rows = {
                 int(r["id"]): r
-                for r in conn.execute("SELECT id, isin, amfi_code, ticker FROM instruments")
+                for r in conn.execute("SELECT id, isin, amfi_code, ticker, currency FROM instruments")
             }
             for inst_key, inst_id in saved_instrument_ids.items():
                 stored_row = stored_inst_rows.get(inst_id)

@@ -559,13 +559,12 @@ def test_refused_income_label_request_changes_nothing(tmp_path: Path) -> None:
 
 
 def test_foreign_company_dividend_before_2020_is_taxable(tmp_path: Path) -> None:
-    """s.10(34) only exempts dividends referred to in s.115-O (domestic companies)."""
+    """s.10(34) only exempts dividends referred to in s.115-O (domestic companies); INR-stored foreign dividends count as taxable."""
     _cfg, conn = _db(tmp_path)
     with write_tx(conn):
         acc = _account(conn, PAN_A)
-        foreign = _instrument(conn, "equity", "Foreign Co", isin="US0000000001", currency="USD")
-        _fx_rate(conn, "2019-08-10", "70.00")
-        _event(conn, acc, foreign, "DIVIDEND", "2019-08-10", "100.00")
+        foreign = _instrument(conn, "equity", "Foreign Co", isin="US0000000001", currency="INR")
+        _event(conn, acc, foreign, "DIVIDEND", "2019-08-10", "7000.00")
     conn.close()
     conn = connect_rw(_cfg.db_path)
     ledger = load_ledger(conn, as_of=date(2020, 3, 31))
@@ -613,10 +612,9 @@ def test_year_picker_reaches_back_to_the_first_active_transaction(
 @pytest.mark.parametrize(
     ("kind", "isin", "currency", "name", "section", "taxable", "status"),
     [
-        # Manual entries and CSV rows store every instrument in INR, so only the ISIN tells.
+        # Foreign ISINs recorded in INR keep counting as taxable under IFOS (#330).
         ("equity", "US0378331005", "INR", "Foreign Co", "IFOS", "1200000.00", "verified"),
-        ("equity", "INE111A01017", "USD", "Foreign Listing", "IFOS", "1200000.00", "verified"),
-        ("etf", "US78462F1030", "USD", "Foreign ETF", "IFOS", "1200000.00", "verified"),
+        ("etf", "US78462F1030", "INR", "Foreign ETF", "IFOS", "1200000.00", "verified"),
         ("equity", None, "INR", "Unknown Co", "IFOS", "1200000.00", "not_verified"),
         ("mutual_fund", None, "INR", "Unknown Fund", "IFOS", "1200000.00", "not_verified"),
         ("equity", "INE111A01017", "INR", "Company Ltd", "10(34) / 115BBDA", "200000.00", "not_verified"),
@@ -651,7 +649,8 @@ def test_exemption_needs_an_indian_payer(
         assert any(n.status == "not_verified" for n in inc.rule_notes) is inc.not_verified
 
 
-def test_foreign_currency_dividend_event_is_taxable(tmp_path: Path) -> None:
+def test_foreign_currency_dividend_event_is_left_out_for_manual_tax(tmp_path: Path) -> None:
+    """Dividends recorded in another currency stay out of tax totals ('work out by hand') until #334."""
     cfg, conn = _db(tmp_path)
     with write_tx(conn):
         acc = _account(conn, PAN_A)
@@ -664,8 +663,11 @@ def test_foreign_currency_dividend_event_is_taxable(tmp_path: Path) -> None:
     conn.close()
     assert {e.event_id: (e.tax_bucket, e.taxable_amount) for e in inc.events} == {
         eid_inr: ("exempt_s10_34", Decimal("0")),
-        eid_usd: ("taxable_ifos", Decimal("7200.00")),
+        eid_usd: ("manual_foreign_income", None),
     }
+    assert inc.exempt_dividend == Decimal("10000.00")
+    assert inc.taxable_dividend == Decimal("0.00")
+    assert inc.quality.state == "incomplete"
 
 
 @pytest.mark.parametrize(

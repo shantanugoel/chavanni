@@ -66,7 +66,10 @@ export const HoldingEventEditForm: React.FC<{
   if (editingEvId === null) return null;
   const original = detail.events.find((e) => e.id === editingEvId);
   const baseValues = baseline ?? (original ? eventFormValues(original) : null);
-  const hint = baseValues ? eventEditHint(baseValues, evDraft, detail.holding.kind) : null;
+  const evCurrency = original?.currency || detail.holding.currency || "INR";
+  const hint = baseValues
+    ? eventEditHint(baseValues, evDraft, detail.holding.kind, evCurrency)
+    : null;
   const buildPayload = (confirmShortfall?: boolean): EventEditPayload => ({
     ...(baseValues ? editEventChanges(baseValues, evDraft, detail.holding.kind) : evDraft),
     ...(confirmShortfall ? { confirm_shortfall: true } : {}),
@@ -105,6 +108,7 @@ export const HoldingEventEditForm: React.FC<{
                     <div className="font-semibold">Edit transaction #{editingEvId}</div>
                     <EventEditFields
                       kind={detail.holding.kind}
+                      currency={evCurrency}
                       draft={evDraft}
                       setDraft={setEvDraft}
                       originalEventType={baseValues?.event_type ?? evDraft.event_type}

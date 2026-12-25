@@ -602,7 +602,7 @@ class _Replay:
         for key, inst in parsed.instruments.items():
             if key in ids and ids[key] in self.scope:
                 stored = self.db.execute(
-                    "SELECT id, isin, amfi_code, ticker FROM instruments WHERE id = ?",
+                    "SELECT id, isin, amfi_code, ticker, currency FROM instruments WHERE id = ?",
                     (int(ids[key]),),
                 ).fetchone()
                 if not stored_instrument_matches_parsed(stored, inst):

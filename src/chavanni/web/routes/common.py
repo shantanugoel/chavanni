@@ -196,7 +196,7 @@ def schedule_price_refresh_if_needed(cfg: Config, conn: sqlite3.Connection) -> N
     # Sample mode never downloads prices or makes any network request.
     if cfg.sample_mode or read_active_mode(cfg) == "sample":
         return
-    if import_prices.instruments_needing_prices(conn):
+    if import_prices.instruments_needing_prices(conn) or import_prices.needs_fx_sync(conn):
         import_prices.schedule_price_refresh(cfg)
 
 

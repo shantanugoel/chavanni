@@ -539,6 +539,18 @@ class RecentEventDto(BaseModel):
         default="INR",
         description="Stored native currency of the transaction row.",
     )
+    foreign_tax_withheld: str | None = Field(
+        default=None,
+        description="Foreign tax withheld on a DIVIDEND in the row's currency, when recorded.",
+    )
+    dividend_tax_date: str | None = Field(
+        default=None,
+        description="Date foreign tax was withheld or paid on a DIVIDEND (YYYY-MM-DD), when recorded.",
+    )
+    dividend_tax_country: str | None = Field(
+        default=None,
+        description="Country that withheld tax on a DIVIDEND (e.g. 'US'), when recorded.",
+    )
     employee_amount: str | None = Field(
         default=None, description="Employee share of an EPF contribution, when recorded."
     )
@@ -1018,6 +1030,10 @@ class HoldingDto(BaseModel):
     name: str
     kind: str
     bucket: str
+    currency: str = Field(
+        default="INR",
+        description="Native currency of the instrument (for example 'INR' or 'USD').",
+    )
     fd_reference_masked: str | None = None
     amc: str | None
     category: str | None
@@ -2344,6 +2360,16 @@ class DiffEventDto(BaseModel):
     price: str
     amount: str
     fees: str
+    currency: str = "INR"
+    fx_rate: str | None = None
+    fx_date: str | None = None
+    fx_source: str | None = None
+    inr_amount: str | None = None
+    fx_missing_date: str | None = None
+    fx_not_fetched: bool = False
+    foreign_tax_withheld: str | None = None
+    dividend_tax_date: str | None = None
+    dividend_tax_country: str | None = None
     settled_quantity: str = Field(
         default="0.0000",
         description="Units of a depository row that existing broker trades settle (they add no units).",
@@ -2929,6 +2955,22 @@ class ManualEventRequest(BaseModel):
     name: str
     event_type: str
     trade_date: str
+    currency: str = Field(
+        default="INR",
+        description="ISO currency code for this share and entry (defaults to 'INR'; supported: 'INR', 'USD').",
+    )
+    foreign_tax_withheld: str | None = Field(
+        default=None,
+        description="Optional foreign tax withheld on a DIVIDEND in the entry's currency (<= gross amount).",
+    )
+    dividend_tax_date: str | None = Field(
+        default=None,
+        description="Optional date foreign tax was withheld or paid on a DIVIDEND (YYYY-MM-DD).",
+    )
+    dividend_tax_country: str | None = Field(
+        default=None,
+        description="Optional country that withheld tax on a DIVIDEND (e.g. 'US').",
+    )
     more_dates: list[str] = Field(
         default_factory=list,
         max_length=MAX_MORE_DATES,
@@ -3181,6 +3223,11 @@ class IncomeEventDto(BaseModel):
     account_label: str
     owner_pan: str | None
     amount: str | None
+    currency: str = "INR"
+    native_amount: str | None = None
+    foreign_tax_withheld: str | None = None
+    dividend_tax_date: str | None = None
+    dividend_tax_country: str | None = None
     taxable_amount: str | None = Field(description="None when the EPF tax-year split is not recorded.")
     exempt_amount: str | None = Field(description="None when the EPF tax-year split is not recorded.")
     tax_bucket: str
@@ -3635,6 +3682,16 @@ class ReviewStatementDiffEventDto(BaseModel):
     price: str
     amount: str
     fees: str
+    currency: str = "INR"
+    fx_rate: str | None = None
+    fx_date: str | None = None
+    fx_source: str | None = None
+    inr_amount: str | None = None
+    fx_missing_date: str | None = None
+    fx_not_fetched: bool = False
+    foreign_tax_withheld: str | None = None
+    dividend_tax_date: str | None = None
+    dividend_tax_country: str | None = None
 
 
 class ReviewStatementPreviewDto(BaseModel):
@@ -3901,6 +3958,18 @@ class EventUpdateRequest(BaseModel):
             "Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places. "
             "A value numerically equal to the stored one counts as not sent."
         ),
+    )
+    foreign_tax_withheld: str | None = Field(
+        default=None,
+        description="Foreign tax withheld on a DIVIDEND in the row's currency; empty string clears it.",
+    )
+    dividend_tax_date: str | None = Field(
+        default=None,
+        description="Date foreign tax was withheld on a DIVIDEND (YYYY-MM-DD); empty string clears it.",
+    )
+    dividend_tax_country: str | None = Field(
+        default=None,
+        description="Country that withheld tax on a DIVIDEND (e.g. 'US'); empty string clears it.",
     )
     employee_amount: str | None = Field(
         default=None,

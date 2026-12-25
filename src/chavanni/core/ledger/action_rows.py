@@ -69,11 +69,15 @@ class _Replaced:
     new_id: int
 
 
-def whole_units(units: Decimal, action: CorporateAction) -> Decimal:
-    """New shares for `units` old ones, without the fraction."""
+def whole_units(
+    units: Decimal, action: CorporateAction, *, whole: bool = True
+) -> Decimal:
+    """New shares for `units` old ones (floored to whole shares for Indian INR shares/ETFs)."""
     with localcontext() as ctx:
         ctx.prec = 60
         exact = units * action.ratio_num / action.ratio_den
+        if not whole:
+            return exact
         # 28-digit quotients drift by far less than any real fraction of a share.
         return (exact + Decimal("1e-12")).to_integral_value(rounding=ROUND_FLOOR)
 
@@ -349,7 +353,13 @@ def _action_records(
         )
 
     def exact(debit: LedgerEvent, credit: LedgerEvent) -> bool:
-        return abs(credit.quantity) == whole_units(abs(debit.quantity), action) and in_time(
+        from chavanni.core.ledger.engine import uses_whole_units
+
+        target_inst = ledger.instruments.get(replaced.new_id)
+        is_whole = uses_whole_units(target_inst) if target_inst is not None else True
+        return abs(credit.quantity) == whole_units(
+            abs(debit.quantity), action, whole=is_whole
+        ) and in_time(
             debit, credit, EXACT_CREDIT_DAYS
         )
 
@@ -392,13 +402,17 @@ def _action_records(
             paired.add(ev.id)
             out.add(credit.id)
             if not fits:
+                from chavanni.core.ledger.engine import uses_whole_units
+
+                target_inst = ledger.instruments.get(replaced.new_id)
+                is_whole = uses_whole_units(target_inst) if target_inst is not None else True
                 mismatches.append(
                     (
                         ev.account_id,
                         replaced.new_id,
                         action.action_kind.lower(),
                         abs(credit.quantity),
-                        whole_units(abs(ev.quantity), action),
+                        whole_units(abs(ev.quantity), action, whole=is_whole),
                     )
                 )
     return out

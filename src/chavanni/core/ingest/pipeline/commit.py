@@ -213,6 +213,9 @@ def _upsert_instrument(
             # An incoming ISIN confirmed for an existing ISIN-less holding saves the ISIN and
             # records it on the commit so undo can clear it if no other import supports it (#327).
             clean_in = inst.isin.strip().upper()
+            from chavanni.core.ingest.pipeline.common import check_or_release_isin_currency_conflict
+
+            check_or_release_isin_currency_conflict(conn, clean_in, inst.currency, release=True)
             conflict = conn.execute(
                 "SELECT id FROM instruments WHERE upper(trim(coalesce(isin, ''))) = ? AND id != ?",
                 (clean_in, int(row["id"])),
@@ -270,6 +273,10 @@ def _upsert_instrument(
                     f"'{existing.asset_class or 'unknown'}'; the import's manager/class does not match."
                 )
         return int(row["id"])
+    if inst.isin:
+        from chavanni.core.ingest.pipeline.common import check_or_release_isin_currency_conflict
+
+        check_or_release_isin_currency_conflict(conn, inst.isin, inst.currency, release=True)
     cur = conn.execute(
         """
         INSERT INTO instruments (

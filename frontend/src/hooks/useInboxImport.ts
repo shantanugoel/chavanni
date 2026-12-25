@@ -88,6 +88,7 @@ function samePreviewRow(oldRow: PreviewDiff, newRow: PreviewDiff): boolean {
     oldRow.quantity === newRow.quantity &&
     oldRow.price === newRow.price &&
     oldRow.amount === newRow.amount &&
+    (oldRow.currency ?? "INR") === (newRow.currency ?? "INR") &&
     oldRow.fees === newRow.fees
   );
 }

@@ -51,6 +51,7 @@ _CA_MAX_LOCK_RETRIES = 10
 # (database key) -> (IST date, instrument ids already asked successfully that day)
 _attempted_lock = threading.Lock()
 _attempted: dict[str, tuple[date, set[int]]] = {}
+_fx_attempted: dict[str, date] = {}
 
 
 def _has_text(value: object) -> bool:
@@ -362,18 +363,55 @@ def refresh_instruments(
     return {"instruments": ids, "results": results, "errors": errors}
 
 
+def needs_fx_sync(conn: sqlite3.Connection) -> bool:
+    """True when the ledger has a foreign trade, SBI FX sync is enabled, and no synced FX exists yet."""
+    from chavanni.core.fx import has_foreign_trades
+
+    if not get_app_settings(conn).get("sched_sync_fx_rates_enabled", True):
+        return False
+    if not has_foreign_trades(conn):
+        return False
+    if conn.execute("SELECT 1 FROM fx_rates WHERE source = 'sbi_tt_buy' LIMIT 1").fetchone():
+        return False
+    day = today_ist()
+    key = _db_key(conn)
+    with _attempted_lock:
+        if _fx_attempted.get(key) == day:
+            return False
+    return True
+
+
+def _record_fx_attempted(conn: sqlite3.Connection) -> None:
+    day = today_ist()
+    key = _db_key(conn)
+    with _attempted_lock:
+        _fx_attempted[key] = day
+
+
 def refresh_missing_prices(
     conn: sqlite3.Connection,
     config: Config,
     *,
     http: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Fetch prices/history for every instrument that has events but no stored price."""
+    """Fetch prices/history for every instrument that has events but no stored price, plus first FX sync."""
     with _exec_lock:
         ids = instruments_needing_prices(conn)
-        if not ids:
-            return {"instruments": [], "results": {}, "errors": {}}
-        return refresh_instruments(conn, config, ids, http=http)
+        out = (
+            refresh_instruments(conn, config, ids, http=http)
+            if ids
+            else {"instruments": [], "results": {}, "errors": {}}
+        )
+        if needs_fx_sync(conn):
+            from chavanni.core.feeds.sbi_fx import sync_sbi_fx_rates
+
+            _record_fx_attempted(conn)
+            try:
+                out["results"]["sync_fx_rates"] = sync_sbi_fx_rates(conn, http=http)
+            except Exception as exc:
+                log.warning("Immediate FX rate sync failed: %s", exc)
+                out["errors"]["sync_fx_rates"] = str(exc)
+        return out
 
 
 def _has_work(config: Config) -> bool:
@@ -381,7 +419,7 @@ def _has_work(config: Config) -> bool:
     try:
         config.ensure_dirs()
         conn = connect_rw(config.db_path)
-        return bool(instruments_needing_prices(conn))
+        return bool(instruments_needing_prices(conn)) or needs_fx_sync(conn)
     except Exception:
         log.warning("Could not check for instruments needing prices", exc_info=True)
         return False
@@ -394,6 +432,7 @@ def clear_attempted_cache() -> None:
     """Clear the per-day attempted instrument cache (used after an in-app restore)."""
     with _attempted_lock:
         _attempted.clear()
+        _fx_attempted.clear()
 
 
 def is_running() -> bool:

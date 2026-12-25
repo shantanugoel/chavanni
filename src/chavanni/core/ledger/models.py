@@ -42,13 +42,59 @@ CONVERTED_DETAIL_MONEY_KEYS: frozenset[str] = frozenset(
 REFUSED_FOREIGN_DETAIL_MONEY_KEYS: frozenset[str] = frozenset(
     {"employee_amount", "employer_amount", "voluntary_amount", "taxable_corpus", "change_amount"}
 )
-# Indian-only balance/pension instrument kinds that cannot be recorded in a foreign currency.
-INR_ONLY_INSTRUMENT_KINDS: frozenset[str] = frozenset({"epf", "ppf", "nps", "fixed_deposit"})
+# Indian-only balance/pension/gold-bond instrument kinds that cannot be recorded in a foreign currency.
+INR_ONLY_INSTRUMENT_KINDS: frozenset[str] = frozenset({"epf", "ppf", "nps", "fixed_deposit", "sgb"})
+FOREIGN_DIVIDEND_DETAIL_KEYS: frozenset[str] = frozenset(
+    {"foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country"}
+)
 
 
 def normalize_currency(raw: str | None) -> str:
     text = str(raw or "INR").strip().upper()
     return text or "INR"
+
+
+def validate_trade_currency(raw: str | None) -> str:
+    """Validate currency for user/import writes (INR or a supported FX base currency)."""
+    from chavanni.core.fx import SUPPORTED_FX_BASES
+
+    clean = normalize_currency(raw)
+    allowed = frozenset({"INR"}) | SUPPORTED_FX_BASES
+    if clean not in allowed:
+        supported_list = ", ".join(sorted(allowed))
+        raise ValueError(
+            f"Currency {clean!r} is not supported yet. Supported currencies: {supported_list}."
+        )
+    return clean
+
+
+def validate_instrument_currency_rules(
+    *,
+    currency: str | None,
+    kind: str | None = None,
+    isin: str | None = None,
+    amfi_code: str | None = None,
+) -> str:
+    """Enforce trade-currency rules against instrument kind, Indian ISINs, and AMFI codes."""
+    from chavanni.core.tax.fund_class import is_indian_isin
+
+    clean = validate_trade_currency(currency)
+    if clean != "INR":
+        kind_clean = str(kind or "").strip().lower()
+        if kind_clean in INR_ONLY_INSTRUMENT_KINDS:
+            raise ValueError(
+                f"Instrument kind {kind_clean!r} supports INR only, not {clean}."
+            )
+        clean_isin = str(isin or "").strip().upper()
+        if clean_isin and is_indian_isin(clean_isin):
+            raise ValueError(
+                f"Indian ISIN {clean_isin} must be recorded in INR, not {clean}."
+            )
+        if str(amfi_code or "").strip():
+            raise ValueError(
+                f"Instruments with an AMFI scheme code must be recorded in INR, not {clean}."
+            )
+    return clean
 
 
 def validate_event_currency_and_detail(

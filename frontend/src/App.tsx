@@ -1230,12 +1230,15 @@ const AppRoot: React.FC = () => {
             setSelectedInstrumentId(null);
             setBonusCreditOpen(null);
             setPendingFix(null);
+            const holdingCcy = (holding.currency || "INR").toUpperCase();
             setManualPrefill({
               kind: holding.kind,
               name: holding.name,
               isin: holding.isin || "",
               ticker: holding.ticker || "",
-              price: holding.latest_price || "",
+              currency: holdingCcy,
+              // HoldingDto.latest_price is in INR; never prefill an INR price into a foreign form.
+              price: holdingCcy === "INR" ? (holding.latest_price || "") : "",
               instrumentId: holding.instrument_id,
               ...(fdAccountId !== undefined && fdPan ? {
                 fixedDeposit: { instrumentId: holding.instrument_id, accountId: fdAccountId, pan: fdPan },
@@ -1255,6 +1258,7 @@ const AppRoot: React.FC = () => {
               name: holding.name,
               isin: holding.isin || "",
               ticker: holding.ticker || "",
+              currency: ev.currency || holding.currency || "INR",
               price: "",
               instrumentId: holding.instrument_id,
               duplicate: duplicateForm(ev, holding, todayIst()),

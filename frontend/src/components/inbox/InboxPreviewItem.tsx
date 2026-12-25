@@ -595,7 +595,50 @@ export const InboxPreviewItem: React.FC<{
                                             {alreadyCounted ? (
                                               <span className="text-ink-muted">—</span>
                                             ) : (
-                                              <Money value={d.amount} privacy={privacy} decimals={2} />
+                                              <div className="inline-flex flex-col items-end gap-0.5">
+                                                <Money
+                                                  value={d.amount}
+                                                  privacy={privacy}
+                                                  decimals={2}
+                                                  currency={d.currency}
+                                                />
+                                                {d.currency && d.currency !== "INR" && (
+                                                  <span className="text-2xs text-ink-muted whitespace-nowrap">
+                                                    {d.inr_amount !== null &&
+                                                    d.inr_amount !== undefined &&
+                                                    d.fx_rate &&
+                                                    d.fx_date ? (
+                                                      <>
+                                                        <Money
+                                                          value={d.inr_amount}
+                                                          privacy={privacy}
+                                                          decimals={2}
+                                                          currency="INR"
+                                                        />{" "}
+                                                        (@ ₹{Number(d.fx_rate).toFixed(2)}, {d.fx_date})
+                                                      </>
+                                                    ) : d.fx_not_fetched ? (
+                                                      "Rate not fetched yet"
+                                                    ) : d.fx_missing_date ? (
+                                                      `No rate for ${d.fx_missing_date}`
+                                                    ) : null}
+                                                  </span>
+                                                )}
+                                                {d.foreign_tax_withheld && (
+                                                  <span className="text-2xs text-ink-muted whitespace-nowrap">
+                                                    Tax withheld:{" "}
+                                                    <Money
+                                                      value={d.foreign_tax_withheld}
+                                                      privacy={privacy}
+                                                      decimals={2}
+                                                      currency={d.currency}
+                                                    />
+                                                    {d.dividend_tax_country
+                                                      ? ` (${d.dividend_tax_country})`
+                                                      : ""}
+                                                  </span>
+                                                )}
+                                              </div>
                                             )}
                                           </td>
                                           <td className="text-sm text-ink-muted">

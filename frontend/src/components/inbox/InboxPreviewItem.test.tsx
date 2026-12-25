@@ -396,3 +396,80 @@ describe("InboxPreviewItem for a file that is already imported", () => {
     expect(screen.queryByRole("button", { name: "Read this file again" })).toBeNull();
   });
 });
+
+describe("InboxPreviewItem foreign currency conversion display", () => {
+  it("shows native USD amount, SBI rate date and INR equivalent", () => {
+    const item = batchItem("no conflicts");
+    item.preview!.diff_events = [
+      {
+        index: 0,
+        status: "new",
+        reason: null,
+        trade_date: "2024-06-15",
+        event_type: "BUY",
+        instrument_name: "Apple Inc",
+        account_label: "Schwab",
+        quantity: "5",
+        price: "200.00",
+        amount: "1000.00",
+        currency: "USD",
+        fx_rate: "83.42",
+        fx_date: "2024-06-14",
+        fx_source: "sbi_tt_buy",
+        inr_amount: "83420.00",
+        fx_missing_date: null,
+        fx_not_fetched: false,
+      } as unknown as NonNullable<typeof item.preview>["diff_events"][number],
+    ];
+    const { container } = render(
+      <InboxPreviewItem
+        item={item}
+        privacy={false}
+        setAnswers={noop}
+        setDiffFilter={setDiffFilter}
+        diffFilter={{}}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("$1,000.00");
+    expect(text).toContain("₹83,420.00");
+    expect(text).toContain("83.42");
+  });
+
+  it("shows missing exchange rate date and unfetched hint when rate is unavailable", () => {
+    const item = batchItem("no conflicts");
+    item.preview!.diff_events = [
+      {
+        index: 0,
+        status: "new",
+        reason: null,
+        trade_date: "2026-08-10",
+        event_type: "BUY",
+        instrument_name: "Apple Inc",
+        account_label: "Schwab",
+        quantity: "5",
+        price: "200.00",
+        amount: "1000.00",
+        currency: "USD",
+        fx_rate: null,
+        fx_date: null,
+        fx_source: null,
+        inr_amount: null,
+        fx_missing_date: "2026-08-10",
+        fx_not_fetched: true,
+      } as unknown as NonNullable<typeof item.preview>["diff_events"][number],
+    ];
+    const { container } = render(
+      <InboxPreviewItem
+        item={item}
+        privacy={false}
+        setAnswers={noop}
+        setDiffFilter={setDiffFilter}
+        diffFilter={{}}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("$1,000.00");
+    expect(text).toContain("Rate not fetched yet");
+  });
+});

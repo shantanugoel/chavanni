@@ -9,7 +9,7 @@
  * accept those grouped values too.
  */
 
-import { manualFieldPlan } from "./manualEntry.ts";
+import { currencySymbol, manualFieldPlan } from "./manualEntry.ts";
 
 /** PATCH /api/events/{id}. Fields left out keep their current value. */
 export interface EventEditPayload {
@@ -29,6 +29,12 @@ export interface EventEditPayload {
   employer_amount?: string;
   /** Part of an EPF OPENING_LOT balance in the taxable account; "" clears it (unknown). */
   taxable_corpus?: string;
+  /** Foreign tax withheld on a DIVIDEND; "" clears it. */
+  foreign_tax_withheld?: string;
+  /** Date foreign tax was withheld on a DIVIDEND (YYYY-MM-DD); "" clears it. */
+  dividend_tax_date?: string;
+  /** Country that withheld tax on a DIVIDEND (e.g. "US"); "" clears it. */
+  dividend_tax_country?: string;
   /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
   confirm_shortfall?: boolean;
   /** Random key of this edit attempt; a retry returns the same answer and adds nothing. */
@@ -46,9 +52,12 @@ export interface EventFormValues {
   employee_amount: string;
   employer_amount: string;
   taxable_corpus: string;
+  foreign_tax_withheld: string;
+  dividend_tax_date: string;
+  dividend_tax_country: string;
 }
 
-/** An event DTO as loaded by the forms; EPF fields may be absent on non-EPF events. */
+/** An event DTO as loaded by the forms; EPF/foreign-dividend fields may be absent. */
 export interface EventFormSource {
   event_type: string;
   trade_date: string;
@@ -59,6 +68,9 @@ export interface EventFormSource {
   employee_amount?: string | null;
   employer_amount?: string | null;
   taxable_corpus?: string | null;
+  foreign_tax_withheld?: string | null;
+  dividend_tax_date?: string | null;
+  dividend_tax_country?: string | null;
 }
 
 
@@ -84,6 +96,9 @@ export function eventFormValues(ev: EventFormSource): EventFormValues {
     employee_amount: ev.employee_amount ?? "",
     employer_amount: ev.employer_amount ?? "",
     taxable_corpus: ev.taxable_corpus ?? "",
+    foreign_tax_withheld: ev.foreign_tax_withheld ?? "",
+    dividend_tax_date: ev.dividend_tax_date ?? "",
+    dividend_tax_country: ev.dividend_tax_country ?? "",
   };
 }
 
@@ -201,13 +216,20 @@ export function changedEventFields(
 ): Partial<EventFormValues> {
   const out: Partial<EventFormValues> = {};
   for (const key of Object.keys(original) as (keyof EventFormValues)[]) {
-    if (draft[key] === original[key]) continue;
-    if (key !== "event_type" && key !== "trade_date") {
-      const a = comparableDecimal(original[key]);
-      const b = comparableDecimal(draft[key]);
+    const origVal = original[key] ?? "";
+    const draftVal = draft[key] ?? "";
+    if (draftVal === origVal) continue;
+    if (
+      key !== "event_type" &&
+      key !== "trade_date" &&
+      key !== "dividend_tax_date" &&
+      key !== "dividend_tax_country"
+    ) {
+      const a = comparableDecimal(origVal);
+      const b = comparableDecimal(draftVal);
       if (a !== null && b !== null && a === b) continue;
     }
-    out[key] = draft[key];
+    out[key] = draftVal;
   }
   return out;
 }
@@ -235,16 +257,21 @@ export function editEventChanges(
   if (!(kind === "epf" && evType === "OPENING_LOT")) {
     delete out.taxable_corpus;
   }
+  if (evType !== "DIVIDEND") {
+    delete out.foreign_tax_withheld;
+    delete out.dividend_tax_date;
+    delete out.dividend_tax_country;
+  }
   return out;
 }
 
 /**
- * Strip a leading rupee sign and valid digit grouping ("1,20,000.50", "120,000.50") into the
+ * Strip a leading currency sign and valid digit grouping ("1,20,000.50", "120,000.50") into the
  * plain decimal the API takes. Anything else is returned unchanged so the API's error message is
  * shown exactly as an API client would get it.
  */
 export function rupeesInput(text: string): string {
-  const t = text.trim().replace(/^₹\s*/, "");
+  const t = text.trim().replace(/^[$₹]\s*/, "");
   const plain = /^\d+(\.\d+)?$/;
   const indian = /^\d{1,2}(,\d{2})*,\d{3}(\.\d+)?$/; // 1,20,000.50
   const western = /^\d{1,3}(,\d{3})+(\.\d+)?$/; // 120,000.50
@@ -259,21 +286,29 @@ function parseNumber(text: string, field: string, allowGrouped: boolean): number
   return checked.ok ? checked.value : null;
 }
 
-function formatRupees(value: number): string {
-  return `₹${value.toLocaleString("en-IN", {
+function formatCurrencyAmount(value: number, currency = "INR"): string {
+  const code = (currency || "INR").trim().toUpperCase();
+  const locale = code === "INR" ? "en-IN" : "en-US";
+  const sym = currencySymbol(code);
+  const prefix = code === "INR" || code === "USD" ? sym : `${sym} `;
+  return `${prefix}${value.toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
 }
 
-/** "Price will become ₹5,580.00" from an amount (total) and quantity. */
-export function derivedPriceHint(amountText: string, quantityText: string): string | null {
+/** "Price will become ₹5,580.00" (or "$150.00") from an amount (total) and quantity. */
+export function derivedPriceHint(
+  amountText: string,
+  quantityText: string,
+  currency = "INR"
+): string | null {
   const amount = parseNumber(amountText, "amount", true);
   const qty = parseNumber(quantityText, "quantity", true);
   if (amount === null || qty === null || amount < 0 || qty <= 0) return null;
   const price = amount / qty;
   if (!Number.isFinite(price)) return null;
-  return `Price will become ${formatRupees(price)}`;
+  return `Price will become ${formatCurrencyAmount(price, currency)}`;
 }
 
 // Keep these messages and the tolerance in sync with src/chavanni/core/ledger/mutations.py.
@@ -376,7 +411,8 @@ const UNIT_BASED_TYPES = new Set([
 export function eventEditHint(
   original: EventFormValues,
   draft: EventFormValues,
-  instrumentKind?: string | null
+  instrumentKind?: string | null,
+  currency = "INR"
 ): string | null {
   const changed = editEventChanges(original, draft, instrumentKind);
   if (Object.keys(changed).length === 0) return null;
@@ -463,7 +499,7 @@ export function eventEditHint(
   }
   if (!derived) return null;
   const value = Number(result.digits) / 10 ** result.scale;
-  return `${derived === "price" ? "Price" : "Amount"} will become ${formatRupees(value)}`;
+  return `${derived === "price" ? "Price" : "Amount"} will become ${formatCurrencyAmount(value, currency)}`;
 }
 
 /** Confirmation text after saving an edit; a no-op save says "No changes". */

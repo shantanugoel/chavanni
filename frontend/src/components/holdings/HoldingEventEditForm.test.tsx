@@ -41,6 +41,9 @@ describe("HoldingEventEditForm retry after a refresh", () => {
       employee_amount: "",
       employer_amount: "",
       taxable_corpus: "",
+      foreign_tax_withheld: "",
+      dividend_tax_date: "",
+      dividend_tax_country: "",
     };
     const props = {
       detail: detailWithPrice("100"),
@@ -87,6 +90,9 @@ function makeProps(
     employee_amount: "",
     employer_amount: "",
     taxable_corpus: "",
+    foreign_tax_withheld: "",
+    dividend_tax_date: "",
+    dividend_tax_country: "",
     ...draftOverrides,
   };
   return {
