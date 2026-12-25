@@ -1,14 +1,18 @@
-import { AlertTriangle, CheckCircle2, Upload } from "../components/ui/icons";
+import { AlertTriangle, Upload } from "../components/ui/icons";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { EmptyState } from "../components/common/EmptyState";
 import { Money } from "../components/money/Money";
 import { Badge, Button, buttonClass, Callout, Card, SegmentedControl } from "../components/ui";
+import { formatDayMonth } from "../lib/istDate";
 import { sourceKindLabel } from "../lib/sourceLabels";
 import { formatUnits } from "../lib/units";
 
 type ReconcileRowDto = components["schemas"]["ReconcileRowDto"];
 type PossibleDoubleCountDto = components["schemas"]["PossibleDoubleCountDto"];
+
+/** Rows that need a look come first. The rest keep the server's order. */
+const ROW_ORDER: Record<string, number> = { mismatch: 0, "can't compare": 1 };
 
 export interface ReconcilePageProps {
   rows: ReconcileRowDto[];
@@ -33,7 +37,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
     if (filter === "mismatch") return rows.filter((r) => r.status === "mismatch");
     if (filter === "ok") return rows.filter((r) => r.status === "match");
     if (filter === "compare") return rows.filter((r) => r.status === "can't compare");
-    return rows;
+    return [...rows].sort((a, b) => (ROW_ORDER[a.status] ?? 2) - (ROW_ORDER[b.status] ?? 2));
   }, [rows, filter]);
 
   const badgeTone = nothingChecked
@@ -195,7 +199,6 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
               <thead>
                 <tr>
                   {/* Phones have room for two columns: what was checked, and the units compared. */}
-                  <th className="hidden md:table-cell">Status</th>
                   <th>Instrument</th>
                   <th className="hidden md:table-cell">Account</th>
                   <th className="hidden md:table-cell">As of</th>
@@ -210,7 +213,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
               <tbody>
                 {filteredRows.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="text-center py-8 text-ink-muted">
+                    <td colSpan={9} className="text-center py-8 text-ink-muted">
                       {rows.length === 0
                         ? "No statements checked yet. Import a CAMS/KFintech/MFCentral mutual fund statement or a CDSL depository statement in Inbox."
                         : "No rows match this filter."}
@@ -221,27 +224,22 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                     const diff = Number(r.diff_units);
                     const isMismatch = r.status === "mismatch";
                     const isCompare = r.status === "can't compare";
-                    const status = isMismatch ? (
-                      <Badge tone="warning">
-                        <AlertTriangle />
-                        Mismatch
-                      </Badge>
-                    ) : isCompare ? (
-                      <Badge tone="neutral">
-                        <AlertTriangle />
-                        Can&apos;t compare
-                      </Badge>
-                    ) : (
-                      <Badge tone="gain">
-                        <CheckCircle2 />
-                        Matches
-                      </Badge>
+                    // A row that matches says nothing: the count above covers it.
+                    const status = (isMismatch || isCompare) && (
+                      <div
+                        className={`mt-0.5 flex items-center gap-1 text-xs font-semibold [&_svg]:size-3.5 ${
+                          isMismatch ? "text-warning" : "text-ink-muted"
+                        }`}
+                      >
+                        <AlertTriangle aria-hidden />
+                        {isMismatch ? "Mismatch" : "Can't compare"}
+                      </div>
                     );
                     const difference = isCompare
                       ? "—"
                       : isMismatch
-                      ? `${diff > 0 ? "▲ +" : "▼ −"}${formatUnits(Math.abs(diff), 4)}`
-                      : "0.0000";
+                      ? `${diff > 0 ? "▲ +" : "▼ −"}${formatUnits(Math.abs(diff))}`
+                      : "";
                     const details = ((r.breakdown ?? []).length > 0 || r.note) && (
                       <details className="text-xs text-ink-muted mt-0.5">
                         <summary className="cursor-pointer text-accent font-semibold whitespace-nowrap">
@@ -252,11 +250,11 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                             {(r.breakdown ?? [])
                               .map(
                                 (b) =>
-                                  `${b.account_label}${b.as_of ? ` (${b.as_of})` : ""}: ${
+                                  `${b.account_label}${b.as_of ? ` (${formatDayMonth(b.as_of)})` : ""}: ${
                                     b.reported_units != null
-                                      ? `${formatUnits(b.reported_units, 4)} statement, `
+                                      ? `${formatUnits(b.reported_units)} statement, `
                                       : ""
-                                  }${formatUnits(b.computed_units, 4)} ledger`
+                                  }${formatUnits(b.computed_units)} ledger`
                               )
                               .join(" · ")}
                           </div>
@@ -274,13 +272,12 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                         key={`${r.account_id}-${r.instrument_id}-${r.as_of}-${r.status}`}
                         className={isMismatch ? "bg-warning-soft/35" : ""}
                       >
-                        <td className="hidden md:table-cell">{status}</td>
-                        <td className="md:max-w-[170px]">
-                          <div className="mb-1 md:hidden">{status}</div>
+                        <td className="md:max-w-[260px]">
                           <div className="font-semibold break-words">{r.instrument_name}</div>
                           <div className="font-mono-code text-xs text-ink-muted">
                             {r.isin || sourceKindLabel(r.source_kind)}
                           </div>
+                          {status}
                           {r.transcribed_by_agent && (
                             <span className="inline-block mt-1 px-1.5 py-0.5 text-2xs rounded-box border border-warning/60 bg-warning-soft text-warning font-semibold">
                               Transcribed by an agent
@@ -305,7 +302,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                           <div className="mt-1 space-y-0.5 text-xs text-ink-muted break-words md:hidden">
                             <div>{r.account_label}</div>
                             <div>
-                              As of <span className="font-mono-figure">{r.as_of}</span>
+                              As of {formatDayMonth(r.as_of)}
                               {r.reported_value != null && (
                                 <>
                                   {" · "}
@@ -321,12 +318,18 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                           <div>{r.account_label}</div>
                           {details}
                         </td>
-                        <td className="hidden md:table-cell font-mono-figure text-sm whitespace-nowrap">{r.as_of}</td>
+                        <td className="hidden md:table-cell text-sm whitespace-nowrap">{formatDayMonth(r.as_of)}</td>
                         <td className="num align-top md:hidden">
-                          <div className="text-xs text-ink-muted">Statement</div>
-                          <div>{formatUnits(r.reported_units, 4)}</div>
-                          <div className="mt-1 text-xs text-ink-muted">Computed</div>
-                          <div>{formatUnits(r.computed_units, 4)}</div>
+                          {isMismatch || isCompare ? (
+                            <>
+                              <div className="text-xs text-ink-muted">Statement</div>
+                              <div>{formatUnits(r.reported_units)}</div>
+                              <div className="mt-1 text-xs text-ink-muted">Computed</div>
+                              <div>{formatUnits(r.computed_units)}</div>
+                            </>
+                          ) : (
+                            formatUnits(r.reported_units)
+                          )}
                           {isMismatch && (
                             <>
                               <div className="mt-1 text-xs text-ink-muted">Difference</div>
@@ -334,8 +337,8 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                             </>
                           )}
                         </td>
-                        <td className="num hidden md:table-cell">{formatUnits(r.reported_units, 4)}</td>
-                        <td className="num hidden md:table-cell">{formatUnits(r.computed_units, 4)}</td>
+                        <td className="num hidden md:table-cell">{formatUnits(r.reported_units)}</td>
+                        <td className="num hidden md:table-cell">{formatUnits(r.computed_units)}</td>
                         <td
                           className={`num hidden md:table-cell font-semibold whitespace-nowrap ${
                             isMismatch ? "text-loss" : "text-ink-muted"

@@ -143,8 +143,16 @@ test("Open lots table scrolls inside its box with an opaque sticky first column 
   }
 });
 
-test("Reconcile shows both unit figures at 390 px without a sideways scroll", async ({ page }) => {
+test("Reconcile shows both unit figures of a mismatch at 390 px without a sideways scroll", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  // The sample data has no mismatch, and a row that matches shows its units once.
+  await page.route("**/api/reconcile*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const rows = body.rows ?? body;
+    Object.assign(rows[0], { status: "mismatch", reported_units: "700", computed_units: "640", diff_units: "60" });
+    await route.fulfill({ response, json: body });
+  });
   await openApp(page, "/reconcile");
   await expect(
     page.getByRole("heading", { name: "Reconcile statements vs computed ledger" })
