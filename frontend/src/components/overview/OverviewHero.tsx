@@ -114,8 +114,8 @@ export const OverviewHero: React.FC<{
         </div>
       </div>
 
-      <div className="cv-stats grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-t border-ink">
-        <div className="py-3 sm:pr-5 border-b sm:border-b-0 border-rule sm:border-r">
+      <div className="cv-stats grid grid-cols-2 lg:grid-cols-4 border-t border-ink">
+        <div className="py-3 pr-3 sm:pr-5 border-rule border-r border-b lg:border-b-0">
           <div className="font-label text-2xs label-case tracking-label text-ink-muted">
             Invested Capital
           </div>
@@ -129,7 +129,7 @@ export const OverviewHero: React.FC<{
           </div>
         </div>
 
-        <div className="py-3 sm:px-5 border-b sm:border-b-0 border-rule sm:border-r">
+        <div className="py-3 pl-3 sm:pl-5 lg:pr-5 border-rule border-b lg:border-b-0 lg:border-r">
           <div className="font-label text-2xs label-case tracking-label text-ink-muted">
             Unrealized P&amp;L
           </div>
@@ -155,7 +155,7 @@ export const OverviewHero: React.FC<{
           </div>
         </div>
 
-        <div className="py-3 sm:px-5 border-b sm:border-b-0 border-rule sm:border-r">
+        <div className="py-3 pr-3 sm:pr-5 lg:pl-5 border-rule border-r">
           <div className="font-label text-2xs label-case tracking-label text-ink-muted flex items-center gap-1">
             <span>Portfolio TWR</span>
             <InfoTip term="TWR" />
@@ -193,7 +193,7 @@ export const OverviewHero: React.FC<{
           </div>
         </div>
 
-        <div className="py-3 sm:pl-5">
+        <div className="py-3 pl-3 sm:pl-5">
           <div className="font-label text-2xs label-case tracking-label text-ink-muted flex items-center gap-1">
             <span>Your Money (XIRR)</span>
             <InfoTip term="XIRR" />

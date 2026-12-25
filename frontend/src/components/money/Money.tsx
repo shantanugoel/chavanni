@@ -166,7 +166,7 @@ export const ReturnBadge: React.FC<ReturnBadgeProps> = ({
   const subLabel = kind === "TWR" ? "portfolio" : "your money";
 
   return (
-    <span className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
+    <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
       <span className={`font-semibold whitespace-nowrap ${tone}`}>
         {glyph}
         {sign}
