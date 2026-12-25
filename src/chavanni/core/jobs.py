@@ -225,6 +225,7 @@ PART_JOB_NAMES: dict[str, str] = {
     "sync_equity_metadata": "sync-equity-metadata",
     "sync_historical_nav": "sync-historical-nav",
     "sync_historical_equity": "sync-historical-equity",
+    "sync_us_prices": "sync-us-prices",
     "sync_fx_rates": "sync-fx-rates",
 }
 
@@ -305,6 +306,7 @@ PART_LABELS: dict[str, str] = {
     "sync_equity_metadata": "Sectors and market caps",
     "sync_historical_nav": "Older NAVs",
     "sync_historical_equity": "Older share prices",
+    "sync_us_prices": "US share prices",
     "sync_corporate_actions": "Corporate actions",
     "sync_fx_rates": "SBI exchange rates",
 }
@@ -488,6 +490,20 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
         except Exception as exc:
             out["sync_fx_rates"] = _error_summary(exc)
 
+    from chavanni.core.feeds.historical_equity import (
+        has_us_equity_holdings,
+        sync_us_equity_prices,
+        us_price_feed_enabled,
+    )
+
+    if us_price_feed_enabled(conn) and has_us_equity_holdings(conn, open_only=True):
+        try:
+            out["sync_us_prices"] = _call_part(
+                conn, "sync_us_prices", lambda: sync_us_equity_prices(conn)
+            )
+        except Exception as exc:
+            out["sync_us_prices"] = _error_summary(exc)
+
     feeds = [part for key in FEED_JOBS.values() if isinstance(part := out.get(key), dict)]
     if feeds and all("error" in part for part in feeds):
         raise AllSyncsFailed(out)
@@ -498,6 +514,12 @@ def _run_sync_fx_rates(conn: sqlite3.Connection, _cfg: Config) -> dict[str, obje
     from chavanni.core.feeds.sbi_fx import sync_sbi_fx_rates
 
     return sync_sbi_fx_rates(conn)
+
+
+def _run_sync_us_prices(conn: sqlite3.Connection, _cfg: Config) -> dict[str, object]:
+    from chavanni.core.feeds.historical_equity import sync_us_equity_prices
+
+    return sync_us_equity_prices(conn)
 
 
 def _run_sync_corporate_actions(conn: sqlite3.Connection, _cfg: Config) -> dict[str, object]:
@@ -646,6 +668,7 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-nps-nav": lambda conn, _cfg: sync_nps_nav(conn),
     "sync-historical-nav": lambda conn, _cfg: sync_historical_mf_navs(conn),
     "sync-historical-equity": lambda conn, _cfg: sync_historical_equity_prices(conn),
+    "sync-us-prices": _run_sync_us_prices,
     "sync-bhavcopy": lambda conn, _cfg: sync_nse_bhavcopy(conn),
     "sync-corporate-actions": _run_sync_corporate_actions,
     "sync-fx-rates": _run_sync_fx_rates,
@@ -667,6 +690,7 @@ FEED_JOBS: dict[str, str] = {
     "sync-bhavcopy": "sync_bhavcopy",
     "sync-corporate-actions": "sync_corporate_actions",
     "sync-fx-rates": "sync_fx_rates",
+    "sync-us-prices": "sync_us_prices",
     "sync-benchmark": "sync_benchmark",
 }
 
@@ -807,6 +831,16 @@ def latest_feed_data_date(conn: sqlite3.Connection, job_name: str) -> date | Non
         bundled = load_bundled_sbi_usd_rates()
         bundled_d = max(bundled) if bundled else None
         candidates = [d for d in (check.data_date, db_d, bundled_d) if d is not None]
+        return max(candidates) if candidates else None
+    if job_name == "sync-us-prices":
+        from chavanni.core.feeds.historical_equity import US_PRICE_SOURCE
+
+        row = conn.execute(
+            "SELECT MAX(as_of) AS d FROM prices WHERE source = ?",
+            (US_PRICE_SOURCE,),
+        ).fetchone()
+        db_d = _parse_data_date(str(row["d"])) if row is not None and row["d"] else None
+        candidates = [d for d in (check.data_date, db_d) if d is not None]
         return max(candidates) if candidates else None
     if check.data_date is not None:
         return check.data_date

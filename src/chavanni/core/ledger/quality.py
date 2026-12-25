@@ -47,6 +47,9 @@ DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 # Units are held but there is no current price, so their value and return cannot be worked out
 # (issue #111).
 PRICE_MISSING = "price_missing"
+# Yahoo Finance reports a US split whose corporate action is not yet recorded, so newer prices
+# are withheld to avoid a wrong valuation (#332).
+UNRECORDED_US_SPLIT = "unrecorded_us_split"
 # A foreign-currency trade, dividend or valuation has no exchange rate on its required date (#329).
 FX_RATE_MISSING = "fx_rate_missing"
 # NPS withdrawals, exit/annuity tax and Tier II sales are not computed yet.
@@ -675,6 +678,14 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/inbox?tab=jobs",
         "Open Sync & Backups",
     ),
+    UNRECORDED_US_SPLIT: ReasonSpec(
+        UNRECORDED_US_SPLIT,
+        "Split not recorded",
+        "Yahoo Finance shows a split whose corporate action is not recorded yet. Record the split so prices can update.",
+        UNKNOWN,
+        "/holdings",
+        "Record split",
+    ),
     FX_RATE_MISSING: ReasonSpec(
         FX_RATE_MISSING,
         "Exchange rate missing",
@@ -969,6 +980,7 @@ REASON_ORDER: tuple[str, ...] = (
     SALE_PRICE_UNKNOWN,
     DISPOSAL_VALUE_UNKNOWN,
     PRICE_MISSING,
+    UNRECORDED_US_SPLIT,
     FX_RATE_MISSING,
     UNMATCHED_DISPOSAL,
     CORPORATE_ACTION_SIDE,
@@ -1020,6 +1032,7 @@ def reason_spec(code: str) -> ReasonSpec:
 _NET_VALUE_CODES = frozenset(
     {
         PRICE_MISSING,
+        UNRECORDED_US_SPLIT,
         FX_RATE_MISSING,
         PRICE_STALE,
         CUSTOM_PRICE_OLD,
@@ -2890,12 +2903,56 @@ def holding_quality(
 
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.
     # If a native price exists but the valuation-date FX rate is missing, report FX_RATE_MISSING.
+    inst_obj = ledger.instruments.get(h.instrument_id)
+    inst_ccy = (
+        str(getattr(inst_obj, "currency", "INR") or "INR").strip().upper()
+        if inst_obj is not None
+        else "INR"
+    )
+    inst_meta = (
+        inst_obj.metadata
+        if inst_obj is not None and isinstance(inst_obj.metadata, dict)
+        else {}
+    )
+    unrecorded_splits = inst_meta.get("yahoo_us_unrecorded_split_dates")
+    if (
+        isinstance(unrecorded_splits, list)
+        and unrecorded_splits
+        and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO)
+    ):
+        split_list = ", ".join(str(d) for d in unrecorded_splits)
+        reasons.append(
+            make_reason(
+                UNRECORDED_US_SPLIT,
+                value=market_value,
+                detail=(
+                    f"Yahoo shows a split on {split_list}; record it so prices can update."
+                ),
+                link_path=f"/holdings?instrument={h.instrument_id}",
+                link_label="Record split",
+            )
+        )
+
+    lookups_on = getattr(ledger, "per_holding_lookups_enabled", True)
+    can_enter_price = kind in ("equity", "etf", "mutual_fund", "sgb")
     h_fx_missing = getattr(h, "fx_missing_date", None)
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         if h_fx_missing is not None:
-            inst_obj = ledger.instruments.get(h.instrument_id)
-            inst_ccy = getattr(inst_obj, "currency", "USD") if inst_obj is not None else "USD"
             reasons.append(fx_missing_reason(inst_ccy, h_fx_missing))
+        elif can_enter_price and (inst_ccy != "INR" or not lookups_on):
+            detail = (
+                "No price stored. Enter a price by hand, or turn on Per-holding price lookups in Settings."
+                if not lookups_on
+                else "No price stored. Run the US price sync, or enter a price by hand."
+            )
+            reasons.append(
+                make_reason(
+                    PRICE_MISSING,
+                    detail=detail,
+                    link_path=f"/holdings?instrument={h.instrument_id}&fix=price",
+                    link_label="Enter price",
+                )
+            )
         else:
             reasons.append(make_reason(PRICE_MISSING))
     else:
@@ -2921,7 +2978,21 @@ def holding_quality(
             and price_source != "ledger"
             and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
         ):
-            reasons.append(make_reason(PRICE_STALE, value=market_value))
+            if can_enter_price and not lookups_on:
+                reasons.append(
+                    make_reason(
+                        PRICE_STALE,
+                        value=market_value,
+                        detail=(
+                            f"Latest price is from {price_date.isoformat()}. "
+                            "Enter a newer price by hand, or turn on Per-holding price lookups."
+                        ),
+                        link_path=f"/holdings?instrument={h.instrument_id}&fix=price",
+                        link_label="Enter price",
+                    )
+                )
+            else:
+                reasons.append(make_reason(PRICE_STALE, value=market_value))
         if price is not None and sgb_price_estimated_for(ledger, h.instrument_id, price_source):
             reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=market_value))
 

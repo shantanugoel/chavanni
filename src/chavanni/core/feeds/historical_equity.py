@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from collections.abc import Collection, Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
@@ -28,15 +30,19 @@ HEADERS = {
 }
 # A longer time without any price is a gap: exchange holidays are never this long.
 HISTORY_GAP_DAYS = 15
+US_PRICE_SOURCE = "yahoo_us"
+DEFAULT_US_TIMEZONE = ZoneInfo("America/New_York")
+_US_TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-^=]{0,19}$")
 _BHAVCOPY_SOURCES = ("nse_bhavcopy", "bse_bhavcopy")
+_US_INCREMENTAL_OVERLAP_DAYS = 14
 
 
 class HistoryUnavailableError(RuntimeError):
     """Yahoo Finance answered none of the requests, so no price history could be loaded."""
 
 
-def _yahoo_splits(entry: dict) -> dict[date, float]:
-    """Yahoo's splits and bonuses: ex-date -> units after for one unit before."""
+def _yahoo_splits(entry: dict, *, tz: tzinfo = IST) -> dict[date, float]:
+    """Yahoo's splits and bonuses: ex-date (in exchange timezone) -> units after for one before."""
     splits: dict[date, float] = {}
     raw_splits = ((entry.get("events") or {}).get("splits") or {})
     if isinstance(raw_splits, dict):
@@ -55,13 +61,13 @@ def _yahoo_splits(entry: dict) -> dict[date, float]:
                 continue
             if not (math.isfinite(num_f) and math.isfinite(den_f) and num_f > 0 and den_f > 0):
                 continue
-            ex_d = datetime.fromtimestamp(int(ts), tz=IST).date()
+            ex_d = datetime.fromtimestamp(int(ts), tz=tz).date()
             splits[ex_d] = splits.get(ex_d, 1.0) * num_f / den_f
     return splits
 
 
-def iter_yahoo_chart_closes(entry: dict) -> list[tuple[date, float]]:
-    """Extract valid positive ``(ist_date, close_float)`` pairs from one Yahoo chart result entry."""
+def iter_yahoo_chart_closes(entry: dict, *, tz: tzinfo = IST) -> list[tuple[date, float]]:
+    """Extract valid positive ``(exchange_date, close_float)`` pairs from one Yahoo chart entry."""
     timestamps = entry.get("timestamp") or []
     closes = ((entry.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
     out: list[tuple[date, float]] = []
@@ -74,8 +80,142 @@ def iter_yahoo_chart_closes(entry: dict) -> list[tuple[date, float]]:
             continue
         if not math.isfinite(close_f) or close_f <= 0:
             continue
-        out.append((datetime.fromtimestamp(int(ts), tz=IST).date(), close_f))
+        out.append((datetime.fromtimestamp(int(ts), tz=tz).date(), close_f))
     return out
+
+
+def yahoo_us_symbol(ticker: str) -> str | None:
+    """Normalize a stored US ticker for Yahoo Finance (e.g. BRK.B -> BRK-B)."""
+    clean = str(ticker or "").strip().upper()
+    if not clean or not _US_TICKER_RE.match(clean):
+        return None
+    # US class shares use a dot in broker files (BRK.B, BF.B) and a hyphen on Yahoo Finance.
+    return clean.replace(".", "-")
+
+
+def _format_us_price(unadj: float) -> Decimal:
+    """Plain decimal price rounded to 4dp (keeping 2dp when exact) without scientific notation."""
+    rounded = round(unadj, 4)
+    d = Decimal(f"{rounded:.4f}")
+    d2 = Decimal(f"{round(unadj, 2):.2f}")
+    if d == d2:
+        return d2
+    text = format(d, "f").rstrip("0")
+    return Decimal(text + "0" if text.endswith(".") else text)
+
+
+def _exchange_timezone(meta: Mapping[str, object]) -> tzinfo:
+    tz_name = str(meta.get("exchangeTimezoneName") or "").strip()
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError:
+            pass
+    return DEFAULT_US_TIMEZONE
+
+
+def _parse_yahoo_us_chart(
+    payload: dict,
+    recorded_splits: Mapping[date, float],
+    *,
+    expected_currency: str = "USD",
+    now_utc: datetime | None = None,
+) -> tuple[list[tuple[date, Decimal, Decimal | None]], list[date], str | None]:
+    """Parse settled daily US closes (and previous closes) dated in the exchange timezone.
+
+    - Refuses the response when Yahoo's `meta.currency` doesn't match `expected_currency`.
+    - Skips any session that has not yet closed according to `meta.currentTradingPeriod.regular`
+      (handles open trading days at 21:00 IST and half-days like Christmas Eve).
+    - Deduplicates duplicate dates before pairing `prev_close`, and leaves `prev_close` None
+      across a null/missing bar.
+    """
+    result = (payload.get("chart") or {}).get("result") or []
+    if not result or not isinstance(result[0], dict):
+        return [], [], None
+    entry = result[0]
+    meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+    got_ccy = str(meta.get("currency") or "").strip().upper()
+    want_ccy = expected_currency.strip().upper()
+    if got_ccy != want_ccy:
+        return [], [], f"Yahoo returned currency {got_ccy or 'unknown'}, expected {want_ccy}"
+
+    exch_tz = _exchange_timezone(meta)
+    now = (now_utc or datetime.now(UTC)).astimezone(UTC)
+    skip_on_or_after: date | None = None
+    ctp = meta.get("currentTradingPeriod")
+    reg = ctp.get("regular") if isinstance(ctp, dict) else None
+    if isinstance(reg, dict) and reg.get("start") is not None and reg.get("end") is not None:
+        try:
+            reg_start = int(reg["start"])
+            reg_end = int(reg["end"])
+            if now.timestamp() < reg_end:
+                skip_on_or_after = datetime.fromtimestamp(reg_start, tz=exch_tz).date()
+        except (TypeError, ValueError):
+            reg = None
+    if skip_on_or_after is None and not (
+        isinstance(reg, dict) and reg.get("start") is not None and reg.get("end") is not None
+    ):
+        now_local = now.astimezone(exch_tz)
+        skip_on_or_after = (
+            now_local.date()
+            if now_local.time() < time(16, 0)
+            else (now_local.date() + timedelta(days=1))
+        )
+
+    yahoo_splits = _yahoo_splits(entry, tz=exch_tz)
+    splits = {
+        day: max(factor, recorded_splits.get(day, 0.0))
+        for day, factor in yahoo_splits.items()
+    }
+
+    timestamps = entry.get("timestamp") or []
+    closes = ((entry.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+    # Keep track of settled bars in chronological order; a null close breaks prev_close continuity.
+    by_date: dict[date, Decimal] = {}
+    null_gap_before: dict[date, bool] = {}
+    saw_null_since_last = False
+    for ts, close in zip(timestamps, closes, strict=False):
+        if ts is None:
+            saw_null_since_last = True
+            continue
+        try:
+            d = datetime.fromtimestamp(int(ts), tz=exch_tz).date()
+        except (TypeError, ValueError, OSError):
+            saw_null_since_last = True
+            continue
+        if skip_on_or_after is not None and d >= skip_on_or_after:
+            continue
+        if close is None:
+            saw_null_since_last = True
+            continue
+        try:
+            close_f = float(close)
+        except (TypeError, ValueError):
+            saw_null_since_last = True
+            continue
+        if not math.isfinite(close_f) or close_f <= 0:
+            saw_null_since_last = True
+            continue
+        unadj = close_f
+        for ex_d, factor in splits.items():
+            if d < ex_d:
+                unadj *= factor
+        if not (math.isfinite(unadj) and unadj > 0):
+            saw_null_since_last = True
+            continue
+        if d not in by_date:
+            null_gap_before[d] = saw_null_since_last
+        by_date[d] = _format_us_price(unadj)
+        saw_null_since_last = False
+
+    ordered: list[tuple[date, Decimal, Decimal | None]] = []
+    prev_px: Decimal | None = None
+    for d in sorted(by_date):
+        px = by_date[d]
+        pc = None if null_gap_before.get(d, False) else prev_px
+        ordered.append((d, px, pc))
+        prev_px = px
+    return ordered, sorted(yahoo_splits), None
 
 
 def _parse_yahoo_chart(
@@ -124,6 +264,22 @@ def _recorded_splits(conn: sqlite3.Connection, ids: Collection[int]) -> dict[dat
             continue
         factors[day] = factors.get(day, 1.0) * (ratio if r["action_kind"] == "SPLIT" else 1 + ratio)
     return factors
+
+
+def _recorded_demerger_dates(conn: sqlite3.Connection, ids: Collection[int]) -> set[date]:
+    """Dates of recorded DEMERGER actions, so Yahoo spin-off ratios on those dates are explained."""
+    dates: set[date] = set()
+    for r in conn.execute(
+        "SELECT ex_date FROM corporate_actions "
+        "WHERE retired_at IS NULL AND action_kind = 'DEMERGER' "
+        f"AND instrument_id IN ({','.join('?' for _ in ids)})",
+        tuple(ids),
+    ):
+        try:
+            dates.add(date.fromisoformat(str(r["ex_date"])[:10]))
+        except ValueError:
+            continue
+    return dates
 
 
 def _own_prices(conn: sqlite3.Connection, ids: Collection[int]) -> list[tuple[date, Decimal]]:
@@ -420,4 +576,340 @@ def sync_historical_equity_prices(
         "prices_upserted": prices_upserted,
         "failed_tickers": failed_tickers,
         "errored_instruments": errored_instruments,
+    }
+
+
+def us_price_feed_enabled(conn: sqlite3.Connection) -> bool:
+    """Whether daily US price sync is enabled (requires both per-holding lookups and schedule)."""
+    from chavanni.core.settings import get_app_settings
+
+    if not per_holding_lookups_enabled(conn):
+        return False
+    return get_app_settings(conn).get("sched_sync_us_prices_enabled", "true") == "true"
+
+
+def _open_usd_instrument_ids(conn: sqlite3.Connection, *, as_of: date) -> set[int]:
+    """Canonical instrument IDs of USD equity/ETF holdings with open units on `as_of`."""
+    from chavanni.core.ledger.engine import compute_holdings, load_ledger
+
+    ledger = load_ledger(conn, as_of=as_of, basis="native")
+    return {
+        int(h.instrument_id)
+        for h in compute_holdings(ledger)
+        if h.units > Decimal("0")
+        and h.instrument_id in ledger.instruments
+        and str(ledger.instruments[h.instrument_id].currency or "INR").strip().upper() == "USD"
+    }
+
+
+def has_us_equity_holdings(
+    conn: sqlite3.Connection, *, open_only: bool = True, as_of: date | None = None
+) -> bool:
+    """True when the ledger has a USD equity/ETF with a ticker (open-only by default)."""
+    rows = conn.execute(
+        """
+        SELECT DISTINCT i.id
+        FROM instruments i
+        JOIN ledger_events le ON le.instrument_id = i.id
+        WHERE i.kind IN ('equity', 'etf')
+          AND upper(trim(coalesce(i.currency, 'INR'))) = 'USD'
+          AND i.ticker IS NOT NULL AND trim(i.ticker) != ''
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        """
+    ).fetchall()
+    if not rows:
+        return False
+    if not open_only:
+        return True
+    open_ids = _open_usd_instrument_ids(conn, as_of=as_of or today_ist())
+    if not open_ids:
+        return False
+    from chavanni.core.ledger.isin_history import canonical_instrument_id
+
+    return any(canonical_instrument_id(conn, int(r["id"])) in open_ids for r in rows)
+
+
+def sync_us_equity_prices(
+    conn: sqlite3.Connection,
+    http: httpx.Client | None = None,
+    *,
+    only_gaps: bool = False,
+    as_of: date | None = None,
+    now_utc: datetime | None = None,
+    instrument_ids: set[int] | list[int] | tuple[int, ...] | None = None,
+) -> dict[str, object]:
+    """Fetch daily and historical EOD USD closes from Yahoo Finance for US equities/ETFs.
+
+    - Respects `per_holding_lookups_enabled`: makes zero network requests when off.
+    - Asks daily only for open USD holdings so sold-out positions (such as a former employer's
+      shares) aren't queried again; sold-out shares only backfill gaps up to their last trade date.
+    - Dates bars and splits in the exchange timezone, skips open sessions, refuses mismatched
+      currencies, saves `prev_close`, and withholds prices after an unrecorded split.
+    """
+    today = as_of or today_ist()
+    if not per_holding_lookups_enabled(conn):
+        return {
+            "skipped": True,
+            "reason": (
+                f"Per-holding lookups are off ({PER_HOLDING_LOOKUPS_KEY} = false); "
+                "Yahoo Finance was not asked about any ticker."
+            ),
+            "held_instruments": 0,
+            "synced_instruments": 0,
+            "prices_upserted": 0,
+            "failed_tickers": [],
+        }
+
+    matter = instruments_that_matter(conn).priced
+    allowed = {int(i) for i in instrument_ids} if instrument_ids is not None else None
+    raw_rows = conn.execute(
+        """
+        SELECT i.id, i.kind, i.isin, i.ticker, i.exchange, i.name, i.currency,
+               MIN(le.trade_date) AS first_trade, MAX(le.trade_date) AS last_trade
+        FROM instruments i
+        JOIN ledger_events le ON le.instrument_id = i.id
+        WHERE i.kind IN ('equity', 'etf')
+          AND upper(trim(coalesce(i.currency, 'INR'))) = 'USD'
+          AND i.ticker IS NOT NULL AND trim(i.ticker) != ''
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        GROUP BY i.id, i.kind, i.isin, i.ticker, i.exchange, i.name, i.currency
+        """
+    ).fetchall()
+    candidates = [
+        r
+        for r in raw_rows
+        if int(r["id"]) in matter and (allowed is None or int(r["id"]) in allowed)
+    ]
+    if not candidates:
+        return {
+            "skipped": True,
+            "reason": "No US shares held.",
+            "held_instruments": 0,
+            "synced_instruments": 0,
+            "prices_upserted": 0,
+            "failed_tickers": [],
+        }
+
+    from chavanni.core.ledger.isin_history import canonical_instrument_id
+
+    open_canon_ids = _open_usd_instrument_ids(conn, as_of=today)
+    own_client = http is None
+    client = http or httpx.Client(timeout=20.0, follow_redirects=True, headers=HEADERS)
+    synced_instruments = 0
+    prices_upserted = 0
+    failed_tickers: list[str] = []
+    errored_instruments: list[int] = []
+    asked = 0
+    newest_saved_date: date | None = None
+
+    try:
+        for r in candidates:
+            inst_id = int(r["id"])
+            canon_id = canonical_instrument_id(conn, inst_id)
+            is_open = canon_id in open_canon_ids
+            ticker = str(r["ticker"]).strip().upper()
+            sym = yahoo_us_symbol(ticker)
+            if sym is None:
+                failed_tickers.append(ticker)
+                continue
+            group = instrument_group_ids(conn, inst_id)
+            # Count only yahoo_us rows for history gaps so one manual price never hides missing history.
+            us_price_days = {
+                date.fromisoformat(str(p["as_of"])[:10])
+                for p in conn.execute(
+                    f"SELECT as_of FROM prices WHERE source = ? "
+                    f"AND instrument_id IN ({','.join('?' for _ in group)})",
+                    (US_PRICE_SOURCE, *group),
+                )
+            }
+            try:
+                first_trade = date.fromisoformat(str(r["first_trade"])[:10])
+                last_trade = date.fromisoformat(str(r["last_trade"])[:10])
+            except ValueError:
+                first_trade = today - timedelta(days=365 * 5)
+                last_trade = today
+
+            has_gap = _has_history_gap(first_trade, us_price_days)
+            if not is_open:
+                # Privacy: never query a sold-out US share daily; only backfill history gaps up to sale.
+                if not has_gap and us_price_days and max(us_price_days) >= last_trade:
+                    continue
+                if not is_open and only_gaps and not has_gap:
+                    continue
+                start_d = first_trade - timedelta(days=7)
+                end_d = min(today, last_trade) + timedelta(days=2)
+            else:
+                if only_gaps and not has_gap:
+                    continue
+                if has_gap or not us_price_days:
+                    start_d = first_trade - timedelta(days=7)
+                else:
+                    latest_us = max(us_price_days)
+                    start_d = max(
+                        first_trade - timedelta(days=7),
+                        latest_us - timedelta(days=_US_INCREMENTAL_OVERLAP_DAYS),
+                    )
+                end_d = today + timedelta(days=2)
+
+            asked += 1
+            period1 = int(datetime.combine(start_d, datetime.min.time(), tzinfo=UTC).timestamp())
+            period2 = int(datetime.combine(end_d, datetime.min.time(), tzinfo=UTC).timestamp())
+            url = YAHOO_CHART_URL.format(symbol=sym, period1=period1, period2=period2)
+
+            recorded_splits = _recorded_splits(conn, group)
+            recorded_demergers = _recorded_demerger_dates(conn, group)
+            explained_dates = set(recorded_splits) | recorded_demergers
+            parsed: list[tuple[date, Decimal, Decimal | None]] = []
+            yahoo_splits: list[date] = []
+            had_network_error = False
+            try:
+                resp = client.get(url)
+                if resp.status_code != 200:
+                    if resp.status_code in (401, 403, 429) or resp.status_code >= 500:
+                        had_network_error = True
+                else:
+                    parsed, yahoo_splits, ccy_err = _parse_yahoo_us_chart(
+                        resp.json(),
+                        recorded_splits,
+                        expected_currency=str(r["currency"] or "USD"),
+                        now_utc=now_utc,
+                    )
+                    if ccy_err is not None:
+                        parsed = []
+            except Exception:
+                had_network_error = True
+
+            if not parsed:
+                failed_tickers.append(ticker)
+                if had_network_error:
+                    errored_instruments.append(inst_id)
+                continue
+
+            believable = _believable_prices(
+                [(d, px) for d, px, _pc in parsed],
+                yahoo_splits,
+                explained_dates,
+                _own_prices(conn, group),
+                isin_current_on=None,
+            )
+            kept = {d for d, _px in believable}
+            prev_by_date = {d: pc for d, _px, pc in parsed}
+            batch = [
+                (
+                    inst_id,
+                    d.isoformat(),
+                    US_PRICE_SOURCE,
+                    str(px),
+                    str(prev_by_date[d]) if prev_by_date.get(d) is not None else None,
+                    "USD",
+                )
+                for d, px in believable
+            ]
+            left_out = [
+                (inst_id, d.isoformat(), US_PRICE_SOURCE)
+                for d, _px, _pc in parsed
+                if d not in kept
+            ]
+            withheld_split_dates = sorted(
+                {
+                    s.isoformat()
+                    for s in yahoo_splits
+                    if s not in explained_dates
+                    and any(d >= s and d not in kept for d, _px, _pc in parsed)
+                }
+            )
+            with write_tx(conn):
+                if left_out:
+                    conn.executemany(
+                        "DELETE FROM prices WHERE instrument_id = ? AND as_of = ? AND source = ?",
+                        left_out,
+                    )
+                if batch:
+                    conn.executemany(
+                        """
+                        INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
+                            price = excluded.price,
+                            prev_close = excluded.prev_close,
+                            currency = excluded.currency
+                        """,
+                        batch,
+                    )
+                if withheld_split_dates:
+                    conn.execute(
+                        """
+                        UPDATE instruments
+                        SET metadata = json_set(
+                            CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
+                            '$.yahoo_us_unrecorded_split_dates',
+                            json(?)
+                        )
+                        WHERE id = ?
+                        """,
+                        (json.dumps(withheld_split_dates), inst_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE instruments
+                        SET metadata = json_remove(
+                            CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
+                            '$.yahoo_us_unrecorded_split_dates'
+                        )
+                        WHERE id = ?
+                        """,
+                        (inst_id,),
+                    )
+            if believable:
+                max_d = max(d for d, _px in believable)
+                if newest_saved_date is None or max_d > newest_saved_date:
+                    newest_saved_date = max_d
+            prices_upserted += len(batch)
+            synced_instruments += 1
+    finally:
+        if own_client:
+            client.close()
+
+    if asked and len(errored_instruments) == asked:
+        shares = "the US share" if asked == 1 else f"any of the {asked} US shares"
+        raise HistoryUnavailableError(
+            f"Yahoo Finance gave no prices for {shares} it was asked about. "
+            "Chavanni tries again at the next sync."
+        )
+    if newest_saved_date is None:
+        row = conn.execute(
+            "SELECT MAX(as_of) AS d FROM prices WHERE source = ?", (US_PRICE_SOURCE,)
+        ).fetchone()
+        if row is not None and row["d"]:
+            try:
+                newest_saved_date = date.fromisoformat(str(row["d"])[:10])
+            except ValueError:
+                newest_saved_date = None
+    if asked == 0:
+        return {
+            "skipped": True,
+            "reason": "No open US shares needed a price update.",
+            "held_instruments": len(candidates),
+            "synced_instruments": 0,
+            "prices_upserted": 0,
+            "failed_tickers": failed_tickers,
+            "errored_instruments": errored_instruments,
+            "data_date": newest_saved_date.isoformat() if newest_saved_date else None,
+        }
+    return {
+        "held_instruments": len(candidates),
+        "synced_instruments": synced_instruments,
+        "prices_upserted": prices_upserted,
+        "failed_tickers": failed_tickers,
+        "errored_instruments": errored_instruments,
+        "data_date": newest_saved_date.isoformat() if newest_saved_date else None,
     }

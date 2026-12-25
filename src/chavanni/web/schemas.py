@@ -1047,23 +1047,68 @@ class HoldingDto(BaseModel):
     cost_basis: str | None = Field(description="None when any open lot's cost is unknown.")
     latest_price: str | None
     price_date: str | None
+    fx_rate: str | None = Field(
+        default=None,
+        description="Exchange rate (INR per 1 unit of native currency) used to convert this foreign holding's value to rupees.",
+    )
     fx_rate_date: str | None = Field(
         default=None,
         description="Date of the exchange rate used to convert a foreign holding's value to rupees.",
     )
     price_source: str | None
     market_value: str | None = Field(
-        description="Market value when a price is available; None for a holding with no price."
+        description="Market value in INR when a price is available; None for a holding with no price."
     )
     day_change: str | None = Field(
         description=(
-            "Day change from the feed previous close, or for funds from the previous stored NAV "
-            "on a different date at most 5 calendar days earlier; None when unavailable."
+            "Day change in INR from the feed previous close (for foreign holdings, each session's "
+            "close is converted at that session's own FX rate), or for funds from the previous "
+            "stored NAV on a different date at most 5 calendar days earlier; None when unavailable."
         )
     )
     day_change_pct: str | None
     unrealized_gain: str | None
     unrealized_gain_pct: str | None
+    native_avg_cost: str | None = Field(
+        default=None,
+        description="Average cost per unit in the instrument's native currency (foreign holdings only).",
+    )
+    native_cost_basis: str | None = Field(
+        default=None,
+        description="Total cost basis in the instrument's native currency (foreign holdings only).",
+    )
+    native_latest_price: str | None = Field(
+        default=None,
+        description="Latest closing price in the instrument's native currency (foreign holdings only).",
+    )
+    native_market_value: str | None = Field(
+        default=None,
+        description="Market value in the instrument's native currency (foreign holdings only).",
+    )
+    native_day_change: str | None = Field(
+        default=None,
+        description="Day change in the instrument's native currency (foreign holdings only).",
+    )
+    native_day_change_pct: str | None = Field(
+        default=None,
+        description="Day change percentage in the instrument's native currency (foreign holdings only).",
+    )
+    native_unrealized_gain: str | None = Field(
+        default=None,
+        description="Unrealized gain in the instrument's native currency (foreign holdings only).",
+    )
+    native_unrealized_gain_pct: str | None = Field(
+        default=None,
+        description="Unrealized gain percentage in the instrument's native currency (foreign holdings only).",
+    )
+    share_gain_inr: str | None = Field(
+        default=None,
+        description="Part of INR unrealized gain from the share's own price movement at the current FX rate.",
+    )
+    fx_gain_inr: str | None = Field(
+        default=None,
+        description="Part of INR unrealized gain from currency movement (`unrealized_gain - share_gain_inr`).",
+    )
     xirr_pct: str | None
     xirr_annualised: bool
     xirr_left_out_reasons: list[str] = Field(
@@ -3335,7 +3380,26 @@ class InstrumentSearchDto(BaseModel):
     exchange: str | None
     name: str
     plan_type: str | None
+    currency: str = Field(
+        default="INR",
+        description="Native currency of the instrument (for example 'INR' or 'USD').",
+    )
     latest_price: str | None = None
+
+
+class ManualPriceRequest(BaseModel):
+    as_of: str = Field(description="Price date as YYYY-MM-DD (not after today).")
+    price: str = Field(
+        description="Closing price in the instrument's own currency as a plain decimal string."
+    )
+
+
+class ManualPriceResponse(BaseModel):
+    instrument_id: int
+    as_of: str
+    price: str
+    currency: str
+    source: str
 
 
 class McpTokenPanDto(BaseModel):

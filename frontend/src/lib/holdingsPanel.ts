@@ -43,11 +43,11 @@ export function showsEventAmount(
   return Number(ev.amount) !== 0;
 }
 
-/** What a fix link asks the holding panel to open: a cost, a newer value, or a 31 Jan 2018 value. */
-export type HoldingFix = "cost" | "value" | "fmv";
+/** What a fix link asks the holding panel to open: a cost, a newer value, a price, or a 31 Jan 2018 value. */
+export type HoldingFix = "cost" | "value" | "fmv" | "price";
 
 export function holdingFixIn(params: URLSearchParams): HoldingFix | null {
   if (params.get("fmv") === "1") return "fmv";
   const fix = params.get("fix");
-  return fix === "cost" || fix === "value" ? fix : null;
+  return fix === "cost" || fix === "value" || fix === "price" ? fix : null;
 }

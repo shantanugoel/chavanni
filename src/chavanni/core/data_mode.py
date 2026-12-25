@@ -363,6 +363,16 @@ def ensure_sample_database(config: Config, *, fresh: bool = False) -> Config:
     cfg = sample_config(real_cfg)
     if not fresh and _sample_is_usable(real_cfg):
         cfg.ensure_dirs()
+        try:
+            from chavanni.core.seed_demo import refresh_sample_us_data
+
+            conn = connect_rw(cfg.db_path)
+            try:
+                refresh_sample_us_data(conn)
+            finally:
+                conn.close()
+        except Exception:
+            log.debug("Could not top up sample US prices/rates", exc_info=True)
         return cfg
     _check_sample_folder_for_creation(real_cfg)
     _drop_sample_folder(real_cfg)

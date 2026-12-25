@@ -50,6 +50,7 @@ from chavanni.core.ledger.models import (
     CashBalanceState,
     ClosedLotMatch,
     CorporateAction,
+    ForeignHoldingBreakdown,
     FyInterestSplit,
     HoldingSummary,
     ImportCoverage,
@@ -1099,6 +1100,7 @@ def load_ledger(
             SELECT * FROM prices WHERE as_of <= ?{price_where_sql}
             ORDER BY instrument_id ASC, as_of ASC,
                      CASE source
+                         WHEN 'manual' THEN 4
                          WHEN 'amfi_nav' THEN 3
                          WHEN 'nse_bhavcopy' THEN 3
                          WHEN 'bse_bhavcopy' THEN 3
@@ -1428,6 +1430,9 @@ def load_ledger(
             eid: _convert_event_to_inr(ev, basis=effective_basis, fx_store=fx_store)
             for eid, ev in settled.remainders.items()
         }
+    from chavanni.core.feeds.lookups import per_holding_lookups_enabled
+
+    lookups_enabled = per_holding_lookups_enabled(conn)
     ledger = Ledger(
         as_of=effective_as_of,
         pans=pans,
@@ -1476,6 +1481,7 @@ def load_ledger(
         basis=effective_basis,
         fx_store=fx_store,
         has_foreign_currency=has_foreign_currency,
+        per_holding_lookups_enabled=lookups_enabled,
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
     for survivor in survivors:
@@ -9349,8 +9355,6 @@ def _convert_price_point(
     fx = fx_store.lookup(pt_ccy, fx_target) if fx_store is not None else None
     if fx is None:
         return None, fx_target
-    # Foreign day-change is deferred to #332 (needs session-matched prev_close FX); keep None here
-    # so day change shows `—` rather than mixing rupees and native dollars.
     return (
         replace(
             adj,
@@ -9362,6 +9366,7 @@ def _convert_price_point(
             fx_requested_date=fx_target,
             fx_source=fx.source,
             native_price=adj.price,
+            native_prev_close=adj.prev_close,
             native_currency=pt_ccy,
         ),
         None,
@@ -10360,7 +10365,49 @@ def compute_holdings(
             # previous close; without it there is no day change (an older stored price could be
             # from before a split or bonus, or a hand-entered/statement price).
             is_fund = inst.effective_kind == "mutual_fund" or display_pt.source == "amfi_nav"
-            if is_fund:
+            inst_native_ccy = normalize_currency(inst.currency)
+            if (
+                ledger.basis == LEDGER_BASIS_BOOK
+                and inst_native_ccy != "INR"
+                and not is_fund
+            ):
+                # Foreign day change converts each session's close at that session's own FX rate
+                # (#332): price(P) * fx(P) - prev_close_adj * fx(P_prev).
+                if (
+                    display_pt.native_prev_close is not None
+                    and display_pt.native_prev_close > ZERO
+                    and display_pt.native_price is not None
+                    and ledger.fx_store is not None
+                ):
+                    # Find P_prev only among stored rows from the same feed source so a typed
+                    # weekend price never picks the wrong session's FX rate.
+                    prev_session_d: date | None = None
+                    for cand in reversed(ledger.prices_by_inst.get(inst_id, ())):
+                        if cand.as_of >= display_pt.as_of:
+                            continue
+                        if cand.source != display_pt.source:
+                            continue
+                        if (display_pt.as_of - cand.as_of).days <= DAY_CHANGE_MAX_PREVIOUS_DAYS:
+                            prev_session_d = cand.as_of
+                        break
+                    if prev_session_d is None:
+                        prev_session_d = display_pt.as_of - timedelta(days=1)
+                    fx_curr = ledger.fx_store.lookup(inst_native_ccy, display_pt.as_of)
+                    fx_prev = ledger.fx_store.lookup(inst_native_ccy, prev_session_d)
+                    if fx_curr is not None and fx_prev is not None:
+                        ex_mult = _ex_date_prev_close_multiplier(ledger, inst_id, display_pt.as_of)
+                        nat_prev = (
+                            display_pt.native_prev_close / ex_mult
+                            if ex_mult > ZERO
+                            else display_pt.native_prev_close
+                        )
+                        inr_curr = display_pt.native_price * fx_curr.rate
+                        inr_prev = nat_prev * fx_prev.rate
+                        if inr_prev > ZERO:
+                            prev_price = inr_prev
+                            day_chg = (inr_curr - inr_prev) * valued_units
+                            day_chg_pct = (inr_curr - inr_prev) / inr_prev * HUNDRED
+            elif is_fund:
                 prev_pt = previous_distinct_price(ledger, inst_id, display_pt)
                 if prev_pt is not None and prev_pt.price > ZERO:
                     prev_price = prev_pt.price
@@ -10369,7 +10416,10 @@ def compute_holdings(
                 prev_price = (
                     display_pt.prev_close / ex_mult if ex_mult > ZERO else display_pt.prev_close
                 )
-            if prev_price is not None:
+            if (
+                prev_price is not None
+                and day_chg is None
+            ):
                 day_chg = (display_pt.price - prev_price) * valued_units
                 day_chg_pct = (display_pt.price - prev_price) / prev_price * HUNDRED
 
@@ -10476,6 +10526,75 @@ def compute_holdings(
 
     results.sort(key=lambda h: (h.market_value if h.market_value is not None else ZERO), reverse=True)
     return results
+
+
+def foreign_holding_breakdowns(
+    book_ledger: Ledger,
+    native_ledger: Ledger | None,
+    book_holdings: list[HoldingSummary],
+    *,
+    native_replay: ReplayResult | None = None,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> dict[int, ForeignHoldingBreakdown]:
+    """Join book-basis and native-basis holdings to produce USD figures and INR gain split (#332).
+
+    Shared by the web API and MCP so both emit identical native amounts and paisa-exact gain
+    splits (`share_gain_inr + fx_gain_inr == to_paisa(unrealized_gain)`).
+    """
+    if native_ledger is None or not book_ledger.has_foreign_currency or not book_holdings:
+        return {}
+    foreign_book = [
+        h
+        for h in book_holdings
+        if (inst := book_ledger.instruments.get(h.instrument_id)) is not None
+        and normalize_currency(inst.currency) != "INR"
+    ]
+    if not foreign_book:
+        return {}
+    native_holdings = compute_holdings(
+        native_ledger,
+        native_replay,
+        pan=pan,
+        bucket=bucket,
+    )
+    nat_by_id = {h.instrument_id: h for h in native_holdings}
+    out: dict[int, ForeignHoldingBreakdown] = {}
+    for bh in foreign_book:
+        nh = nat_by_id.get(bh.instrument_id)
+        if nh is None:
+            continue
+        inst = book_ledger.instruments[bh.instrument_id]
+        nat_ccy = normalize_currency(inst.currency)
+        share_inr: Decimal | None = None
+        fx_inr: Decimal | None = None
+        if (
+            bh.cost_known
+            and nh.cost_known
+            and bh.market_value is not None
+            and bh.tax_cost_basis is not None
+            and bh.unrealized_gain is not None
+            and bh.fx_rate is not None
+            and nh.market_value is not None
+            and nh.tax_cost_basis is not None
+        ):
+            total_inr = to_paisa(bh.unrealized_gain)
+            share_inr = to_paisa((nh.market_value - nh.tax_cost_basis) * bh.fx_rate)
+            fx_inr = total_inr - share_inr
+        out[bh.instrument_id] = ForeignHoldingBreakdown(
+            native_currency=nat_ccy,
+            native_avg_cost=nh.avg_cost,
+            native_cost_basis=nh.cost_basis,
+            native_latest_price=nh.latest_price,
+            native_market_value=nh.market_value,
+            native_day_change=nh.day_change,
+            native_day_change_pct=nh.day_change_pct,
+            native_unrealized_gain=nh.unrealized_gain,
+            native_unrealized_gain_pct=nh.unrealized_gain_pct,
+            share_gain_inr=share_inr,
+            fx_gain_inr=fx_inr,
+        )
+    return out
 
 
 def compute_reconcile(

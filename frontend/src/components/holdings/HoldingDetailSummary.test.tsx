@@ -63,5 +63,94 @@ describe("HoldingDetailSummary", () => {
       />
     );
     expect(screen.getByRole("note").textContent).toContain(note);
+    expect(screen.queryByTestId("foreign-price-summary")).toBeNull();
+    expect(screen.queryByTestId("foreign-gain-split")).toBeNull();
+  });
+
+  it("shows dollar figures, FX/price dates, gain split, and masks them in privacy mode", () => {
+    const usdDetail = {
+      ...detail(null),
+      holding: {
+        ...detail(null).holding,
+        instrument_id: 42,
+        isin: "US0378331005",
+        ticker: "AAPL",
+        name: "Apple Inc",
+        kind: "equity",
+        bucket: "equity",
+        currency: "USD",
+        units: "10.0000",
+        avg_cost: "15000.00",
+        cost_basis: "150000.00",
+        latest_price: "20000.00",
+        price_date: "2026-06-15",
+        price_source: "yahoo_us",
+        fx_rate: "86.0000",
+        fx_rate_date: "2026-06-15",
+        market_value: "200000.00",
+        day_change: "2500.00",
+        day_change_pct: "1.3",
+        unrealized_gain: "50000.00",
+        unrealized_gain_pct: "33.3",
+        native_avg_cost: "180.00",
+        native_cost_basis: "1800.00",
+        native_latest_price: "232.56",
+        native_market_value: "2325.58",
+        native_day_change: "25.00",
+        native_day_change_pct: "1.1",
+        native_unrealized_gain: "525.58",
+        native_unrealized_gain_pct: "29.2",
+        share_gain_inr: "45200.00",
+        fx_gain_inr: "4800.00",
+      },
+    } as unknown as Detail;
+
+    const { container, rerender } = render(
+      <HoldingDetailSummary
+        detail={usdDetail}
+        privacy={false}
+        isSoldOut={false}
+        unmatchedSales={[]}
+        fmvMissingDetail={false}
+        taxClassRef={{ current: null }}
+        fmvRef={{ current: null }}
+        fmvEditSignal={0}
+        onSgbDetailsChanged={vi.fn(async () => {})}
+        onTaxClassChanged={vi.fn(async () => {})}
+        onFmvChanged={vi.fn(async () => {})}
+        onQuickAddTransaction={vi.fn()}
+      />
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("$2,325.58");
+    expect(text).toContain("$1,800.00");
+    expect(text).toContain("$232.56");
+    expect(text).toContain("2026-06-15");
+    expect(text).toContain("Share price:");
+    expect(text).toContain("Rupee (FX):");
+    expect(text).toContain("45,200.00");
+    expect(text).toContain("4,800.00");
+
+    rerender(
+      <HoldingDetailSummary
+        detail={usdDetail}
+        privacy={true}
+        isSoldOut={false}
+        unmatchedSales={[]}
+        fmvMissingDetail={false}
+        taxClassRef={{ current: null }}
+        fmvRef={{ current: null }}
+        fmvEditSignal={0}
+        onSgbDetailsChanged={vi.fn(async () => {})}
+        onTaxClassChanged={vi.fn(async () => {})}
+        onFmvChanged={vi.fn(async () => {})}
+        onQuickAddTransaction={vi.fn()}
+      />
+    );
+    const masked = container.textContent ?? "";
+    expect(masked).not.toContain("2,325.58");
+    expect(masked).not.toContain("232.56");
+    expect(masked).not.toContain("45,200");
+    expect(masked).toContain("$ •••••");
   });
 });

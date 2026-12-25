@@ -488,6 +488,7 @@ def test_valuation_uses_valuation_date_fx_after_splits_and_preserves_both_dates(
     with write_tx(conn):
         acc = _add_account(conn)
         inst = _add_instrument(conn)
+        _add_fx(conn, "2024-01-11", "79.00")
         _add_fx(conn, "2024-01-12", "80.00")
         _add_fx(conn, "2024-01-15", "82.00")
         _add_event(
@@ -513,7 +514,8 @@ def test_valuation_uses_valuation_date_fx_after_splits_and_preserves_both_dates(
     assert fri_h.market_value == Decimal("80000.00")
     assert fri_h.price_date == date(2024, 1, 12)
     assert fri_h.fx_rate_date == date(2024, 1, 12)
-    assert fri_h.day_change is None
+    # Session-matched day change (#332): 10 * ($100 * 80 - $99 * 79) = ₹1,790.00
+    assert fri_h.day_change == Decimal("1790.00")
 
     # Monday: same Friday $100 price, converted at Monday's 82.00 rate -> ₹8,200/share.
     assert mon_h.latest_price == Decimal("8200.00")

@@ -190,12 +190,20 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
         """
     ).fetchall()
     out: list[int] = []
+    from chavanni.core.feeds.lookups import per_holding_lookups_enabled
+
+    lookups_on = per_holding_lookups_enabled(conn)
     for r in rows:
         iid = int(r["instrument_id"])
         if iid in attempted:
             continue
-        if r["kind"] in ("equity", "etf") and not _is_indian_listed_equity_row(r):
-            continue
+        if r["kind"] in ("equity", "etf"):
+            ccy = str(r["currency"] or "INR").strip().upper()
+            if ccy == "USD":
+                if not lookups_on or not _has_text(r["ticker"]):
+                    continue
+            elif not _is_indian_listed_equity_row(r):
+                continue
         out.append(iid)
     return out
 
@@ -256,13 +264,24 @@ def refresh_instruments(
         if _is_indian_listed_equity_row(r)
         and (_has_text(r["isin"]) or _has_text(r["ticker"]))
     )
+    from chavanni.core.feeds.lookups import per_holding_lookups_enabled
+
+    lookups_on = per_holding_lookups_enabled(conn)
+    us_candidates = sorted(
+        int(r["id"])
+        for r in rows
+        if lookups_on
+        and r["kind"] in ("equity", "etf")
+        and str(r["currency"] or "INR").strip().upper() == "USD"
+        and _has_text(r["ticker"])
+    )
     feed_on = get_app_settings(conn).get("nps_nav_feed_enabled", "false") == "true"
     nps_candidates = sorted(
         int(r["id"])
         for r in rows
         if feed_on and r["kind"] == "nps" and _has_text(r["ticker"])
     )
-    asked_ids = set(fund_candidates) | set(eq_candidates) | set(nps_candidates)
+    asked_ids = set(fund_candidates) | set(eq_candidates) | set(us_candidates) | set(nps_candidates)
     results: dict[str, Any] = {}
     errors: dict[str, str] = {}
     errored_ids: set[int] = set()
@@ -354,6 +373,26 @@ def refresh_instruments(
                     )
                     errored_ids.update(hist_errored)
 
+    if us_candidates:
+        # Never record this targeted immediate fetch as a `sync-us-prices` job_run so the daily
+        # scheduled job still runs for the whole portfolio after market close.
+        from chavanni.core.feeds.historical_equity import sync_us_equity_prices
+
+        ok_us, us_res = _run(
+            "sync_us_prices",
+            lambda: sync_us_equity_prices(conn, http=http, instrument_ids=us_candidates),
+        )
+        if not ok_us:
+            errored_ids.update(us_candidates)
+        else:
+            us_errored = {int(i) for i in (us_res or {}).get("errored_instruments", [])}
+            if us_errored:
+                errors["sync_us_prices"] = (
+                    f"Yahoo Finance gave no prices for {len(us_errored)} of "
+                    f"{len(us_candidates)} US shares it was asked about"
+                )
+                errored_ids.update(us_errored)
+
     if nps_candidates:
         ok_nps, _ = _run("sync_nps_nav", lambda: sync_nps_nav(conn, http=http))
         if not ok_nps:
@@ -367,7 +406,7 @@ def needs_fx_sync(conn: sqlite3.Connection) -> bool:
     """True when the ledger has a foreign trade, SBI FX sync is enabled, and no synced FX exists yet."""
     from chavanni.core.fx import has_foreign_trades
 
-    if not get_app_settings(conn).get("sched_sync_fx_rates_enabled", True):
+    if get_app_settings(conn).get("sched_sync_fx_rates_enabled", "true") != "true":
         return False
     if not has_foreign_trades(conn):
         return False

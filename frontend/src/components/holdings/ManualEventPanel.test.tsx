@@ -775,4 +775,47 @@ describe("ManualEventPanel foreign currency and dividend fields", () => {
     expect(currency.disabled).toBe(true);
     expect(currency.value).toBe("INR");
   });
+
+  it("displays USD symbol for foreign search results and preserves USD currency on select", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => [
+        {
+          id: 99,
+          kind: "equity",
+          isin: "US0378331005",
+          amfi_code: null,
+          ticker: "AAPL",
+          exchange: "NASDAQ",
+          name: "Apple Inc",
+          plan_type: null,
+          currency: "USD",
+          latest_price: "231.50",
+        },
+      ],
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(
+        <ManualEventPanel
+          open
+          pans={pans}
+          accounts={[]}
+          onClose={vi.fn()}
+          onAddManualEvent={vi.fn()}
+        />
+      );
+      fireEvent.change(screen.getByLabelText(/Search NSE \/ AMFI catalog/), {
+        target: { value: "AAPL" },
+      });
+      const resultBtn = await screen.findByRole("button", { name: /Apple Inc/ });
+      expect(resultBtn.textContent).toContain("$231.50");
+      expect(resultBtn.textContent).not.toContain("₹231.50");
+      fireEvent.click(resultBtn);
+      expect((screen.getByLabelText("Currency") as HTMLSelectElement).value).toBe("USD");
+      expect((screen.getByLabelText("Price / NAV") as HTMLInputElement).value).toBe("231.50");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

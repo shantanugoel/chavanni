@@ -745,6 +745,173 @@ def _add_plugin_card(conn: sqlite3.Connection, config: Config) -> None:
             toggle_plugin(conn, config, "asset_drift", enabled=False)
 
 
+def _add_us_share_example(conn: sqlite3.Connection, config: Config) -> None:
+    """Seed one USD US share with its own prices and SBI FX rates for Sample Data mode (#332)."""
+    if not config.sample_mode:
+        return
+    today = today_ist()
+    now = datetime.now(UTC).isoformat()
+    buy1_d = today - timedelta(days=365)
+    buy2_d = today - timedelta(days=120)
+    with write_tx(conn):
+        acc_id = int(
+            conn.execute(
+                """
+                INSERT INTO accounts (
+                    kind, institution, external_id, owner_pan, holding_pattern,
+                    owner_confirmed_at, status, created_at
+                ) VALUES ('broker', 'IBKR', 'IBKR-DEMO-01', 'ABCDE1234F', 'single', ?, 'active', ?)
+                """,
+                (now, now),
+            ).lastrowid
+        )
+        inst_id = int(
+            conn.execute(
+                """
+                INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata)
+                VALUES ('equity', 'US0378331005', 'AAPL', 'NASDAQ', 'Apple Inc', 'USD', '{}')
+                """
+            ).lastrowid
+        )
+        for idx, (d, qty, px, amt) in enumerate(
+            (
+                (buy1_d, "10.0000", "185.00", "1850.00"),
+                (buy2_d, "5.0000", "212.00", "1060.00"),
+            ),
+            start=1,
+        ):
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind, dedup_key,
+                    occurrence_index, detail, created_at
+                ) VALUES ('BUY', ?, ?, ?, ?, ?, ?, ?, '0', 'USD', 'manual', ?, 0, '{}', ?)
+                """,
+                (acc_id, inst_id, d.isoformat(), d.isoformat(), qty, px, amt, f"demo-us-aapl-{idx}", now),
+            )
+    refresh_sample_us_data(conn, today=today)
+
+
+def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = None) -> None:
+    """Keep Sample Data's US share prices and FX rates current so reopening never goes stale."""
+    cur_day = today or today_ist()
+    inst = conn.execute(
+        "SELECT id FROM instruments WHERE isin = 'US0378331005' AND currency = 'USD' LIMIT 1"
+    ).fetchone()
+    if inst is None:
+        return
+    inst_id = int(inst["id"])
+    latest_px = conn.execute(
+        "SELECT MAX(as_of) AS d FROM prices WHERE instrument_id = ? AND source = 'yahoo_us'",
+        (inst_id,),
+    ).fetchone()
+    latest_fx = conn.execute(
+        "SELECT MAX(as_of) AS d FROM fx_rates WHERE base = 'USD' AND quote = 'INR' AND source = 'sbi_tt_buy'"
+    ).fetchone()
+    px_d = date.fromisoformat(str(latest_px["d"])[:10]) if latest_px and latest_px["d"] else None
+    fx_d = date.fromisoformat(str(latest_fx["d"])[:10]) if latest_fx and latest_fx["d"] else None
+    if (
+        px_d is not None
+        and fx_d is not None
+        and (cur_day - px_d).days <= 2
+        and (cur_day - fx_d).days <= 2
+    ):
+        return
+
+    now = datetime.now(UTC).isoformat()
+    # Deterministic smooth series up to today: recent closes with prev_close + matching SBI FX rates.
+    buy_rows = conn.execute(
+        "SELECT trade_date FROM ledger_events WHERE instrument_id = ? AND event_type != 'REVERSAL'",
+        (inst_id,),
+    ).fetchall()
+    fx_points: list[tuple[date, str]] = []
+    for r in buy_rows:
+        try:
+            bd = date.fromisoformat(str(r["trade_date"])[:10])
+            days_ago = max(0, (cur_day - bd).days)
+            rate = Decimal("86.20") - Decimal(min(days_ago, 400)) * Decimal("0.008")
+            fx_points.append((bd, f"{rate:.4f}"))
+        except ValueError:
+            continue
+
+    recent_days = [cur_day - timedelta(days=offset) for offset in (10, 7, 5, 4, 3, 2, 1, 0)]
+    price_series = [
+        Decimal("224.50"),
+        Decimal("226.10"),
+        Decimal("227.80"),
+        Decimal("229.00"),
+        Decimal("228.40"),
+        Decimal("230.20"),
+        Decimal("231.50"),
+        Decimal("234.00"),
+    ]
+    fx_recent = [
+        Decimal("85.80"),
+        Decimal("85.85"),
+        Decimal("85.90"),
+        Decimal("85.95"),
+        Decimal("86.00"),
+        Decimal("86.05"),
+        Decimal("86.10"),
+        Decimal("86.20"),
+    ]
+    with write_tx(conn):
+        prev_px: Decimal | None = None
+        for d, px, fx_r in zip(recent_days, price_series, fx_recent, strict=True):
+            conn.execute(
+                """
+                INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
+                VALUES (?, ?, 'yahoo_us', ?, ?, 'USD')
+                ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
+                    price = excluded.price,
+                    prev_close = excluded.prev_close,
+                    currency = excluded.currency
+                """,
+                (
+                    inst_id,
+                    d.isoformat(),
+                    f"{px:.2f}",
+                    f"{prev_px:.2f}" if prev_px is not None else None,
+                ),
+            )
+            prev_px = px
+            fx_points.append((d, f"{fx_r:.4f}"))
+        for d, rate_str in fx_points:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate)
+                VALUES ('USD', 'INR', ?, 'sbi_tt_buy', ?)
+                """,
+                (d.isoformat(), rate_str),
+            )
+        conn.execute(
+            "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
+            "VALUES ('sync-us-prices', 'ok', ?, ?, ?)",
+            (
+                now,
+                now,
+                json.dumps(
+                    {
+                        "held_instruments": 1,
+                        "synced_instruments": 1,
+                        "prices_upserted": len(recent_days),
+                        "data_date": cur_day.isoformat(),
+                    }
+                ),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
+            "VALUES ('sync-fx-rates', 'ok', ?, ?, ?)",
+            (
+                now,
+                now,
+                json.dumps({"data_date": cur_day.isoformat(), "days_saved": len(fx_points)}),
+            ),
+        )
+
+
 def _add_alerts(conn: sqlite3.Connection, config: Config) -> None:
     evaluate_alert_rules(conn, config)
 
@@ -763,6 +930,7 @@ def add_sample_examples(conn: sqlite3.Connection, config: Config) -> None:
         _add_waiting_statement,
         _add_bonus_proposal,
         _add_plugin_card,
+        _add_us_share_example,
         _add_alerts,
     ):
         try:

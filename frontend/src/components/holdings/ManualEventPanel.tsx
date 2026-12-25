@@ -499,7 +499,10 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       )}
       {dropdownOpen && searchResults.length > 0 && (
         <div className="absolute z-(--z-lifted) mt-1 w-full max-h-56 overflow-y-auto rounded-popup border border-rule-strong bg-surface-raised shadow-raised divide-y divide-rule">
-          {searchResults.map((item) => (
+          {searchResults.map((item) => {
+            const itemCcy = (item.currency || "INR").toUpperCase();
+            const itemSym = itemCcy === "USD" ? "$" : itemCcy === "INR" ? "₹" : `${itemCcy} `;
+            return (
             <button
               key={item.id}
               type="button"
@@ -512,7 +515,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
                   const next = {
                     ...prev,
                     kind: item.kind,
-                    currency: "INR",
+                    currency: itemCcy,
                     name: item.name,
                     isin: item.isin || "",
                     ticker: item.ticker || "",
@@ -533,15 +536,17 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
                 <div className="font-semibold text-sm truncate">{item.name}</div>
                 <div className="font-mono-code text-xs text-ink-muted">
                   {instrumentKindLabel(item.kind)} · {item.isin || item.ticker || "—"}
+                  {itemCcy !== "INR" ? ` · ${itemCcy}` : ""}
                 </div>
               </div>
               {item.latest_price && (
                 <span className="font-mono-figure text-xs text-accent shrink-0">
-                  {privacy ? "₹ •••••" : `₹${Number(item.latest_price).toFixed(2)}`}
+                  {privacy ? `${itemSym} •••••` : `${itemSym}${Number(item.latest_price).toFixed(2)}`}
                 </span>
               )}
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

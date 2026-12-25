@@ -267,7 +267,9 @@ def test_derived_skips_late_result_and_evicts_with_ledger(tmp_path: Path) -> Non
         assert cache.derived(ledger, ("race",), lambda: calls.append(1) or 8) == 8
         assert calls == [1]
 
-        for day in (2, 3, 4, 5):
+        from chavanni.core.ledger.cache import _MAX_ENTRIES
+
+        for day in range(2, _MAX_ENTRIES + 2):
             cache.get(date(2026, 12, day))
         # The first ledger was evicted; its derived result is gone and misses do not store again.
         assert cache.derived(ledger, ("k",), lambda: 2) == 2

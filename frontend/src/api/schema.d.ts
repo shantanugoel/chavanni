@@ -470,6 +470,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/instruments/{instrument_id}/price": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Manual Instrument Price
+         * @description Save a hand-entered closing price for a holding in its own currency (#332).
+         */
+        put: operations["put_manual_instrument_price_api_instruments__instrument_id__price_put"];
+        post?: never;
+        /**
+         * Remove Manual Instrument Price
+         * @description Delete a hand-entered closing price for a holding on `as_of` (#332).
+         */
+        delete: operations["remove_manual_instrument_price_api_instruments__instrument_id__price_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nps/summary": {
         parameters: {
             query?: never;
@@ -6013,6 +6037,11 @@ export interface components {
             /** Price Date */
             price_date: string | null;
             /**
+             * Fx Rate
+             * @description Exchange rate (INR per 1 unit of native currency) used to convert this foreign holding's value to rupees.
+             */
+            fx_rate?: string | null;
+            /**
              * Fx Rate Date
              * @description Date of the exchange rate used to convert a foreign holding's value to rupees.
              */
@@ -6021,12 +6050,12 @@ export interface components {
             price_source: string | null;
             /**
              * Market Value
-             * @description Market value when a price is available; None for a holding with no price.
+             * @description Market value in INR when a price is available; None for a holding with no price.
              */
             market_value: string | null;
             /**
              * Day Change
-             * @description Day change from the feed previous close, or for funds from the previous stored NAV on a different date at most 5 calendar days earlier; None when unavailable.
+             * @description Day change in INR from the feed previous close (for foreign holdings, each session's close is converted at that session's own FX rate), or for funds from the previous stored NAV on a different date at most 5 calendar days earlier; None when unavailable.
              */
             day_change: string | null;
             /** Day Change Pct */
@@ -6035,6 +6064,56 @@ export interface components {
             unrealized_gain: string | null;
             /** Unrealized Gain Pct */
             unrealized_gain_pct: string | null;
+            /**
+             * Native Avg Cost
+             * @description Average cost per unit in the instrument's native currency (foreign holdings only).
+             */
+            native_avg_cost?: string | null;
+            /**
+             * Native Cost Basis
+             * @description Total cost basis in the instrument's native currency (foreign holdings only).
+             */
+            native_cost_basis?: string | null;
+            /**
+             * Native Latest Price
+             * @description Latest closing price in the instrument's native currency (foreign holdings only).
+             */
+            native_latest_price?: string | null;
+            /**
+             * Native Market Value
+             * @description Market value in the instrument's native currency (foreign holdings only).
+             */
+            native_market_value?: string | null;
+            /**
+             * Native Day Change
+             * @description Day change in the instrument's native currency (foreign holdings only).
+             */
+            native_day_change?: string | null;
+            /**
+             * Native Day Change Pct
+             * @description Day change percentage in the instrument's native currency (foreign holdings only).
+             */
+            native_day_change_pct?: string | null;
+            /**
+             * Native Unrealized Gain
+             * @description Unrealized gain in the instrument's native currency (foreign holdings only).
+             */
+            native_unrealized_gain?: string | null;
+            /**
+             * Native Unrealized Gain Pct
+             * @description Unrealized gain percentage in the instrument's native currency (foreign holdings only).
+             */
+            native_unrealized_gain_pct?: string | null;
+            /**
+             * Share Gain Inr
+             * @description Part of INR unrealized gain from the share's own price movement at the current FX rate.
+             */
+            share_gain_inr?: string | null;
+            /**
+             * Fx Gain Inr
+             * @description Part of INR unrealized gain from currency movement (`unrealized_gain - share_gain_inr`).
+             */
+            fx_gain_inr?: string | null;
             /** Xirr Pct */
             xirr_pct: string | null;
             /** Xirr Annualised */
@@ -6742,6 +6821,12 @@ export interface components {
             name: string;
             /** Plan Type */
             plan_type: string | null;
+            /**
+             * Currency
+             * @description Native currency of the instrument (for example 'INR' or 'USD').
+             * @default INR
+             */
+            currency: string;
             /** Latest Price */
             latest_price?: string | null;
         };
@@ -7145,6 +7230,32 @@ export interface components {
             as_of: string;
             /** Rate */
             rate: string;
+        };
+        /** ManualPriceRequest */
+        ManualPriceRequest: {
+            /**
+             * As Of
+             * @description Price date as YYYY-MM-DD (not after today).
+             */
+            as_of: string;
+            /**
+             * Price
+             * @description Closing price in the instrument's own currency as a plain decimal string.
+             */
+            price: string;
+        };
+        /** ManualPriceResponse */
+        ManualPriceResponse: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** As Of */
+            as_of: string;
+            /** Price */
+            price: string;
+            /** Currency */
+            currency: string;
+            /** Source */
+            source: string;
         };
         /** MappingQuestionsDto */
         MappingQuestionsDto: {
@@ -11657,6 +11768,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemoveInstrumentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_manual_instrument_price_api_instruments__instrument_id__price_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualPriceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualPriceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_manual_instrument_price_api_instruments__instrument_id__price_delete: {
+        parameters: {
+            query: {
+                as_of: string;
+            };
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
                 };
             };
             /** @description Validation Error */

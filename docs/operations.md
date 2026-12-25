@@ -65,7 +65,8 @@ Your ledger, statements, and PANs stay on your machine unless you connect someth
 | mfapi.in | `sync-benchmark` | Fixed Nifty 50 proxy scheme `120716` | No |
 | Yahoo Finance | `sync-benchmark` fallback; per-holding history if enabled | `^NSEI`, or held tickers | Only with per-holding lookups |
 | **mfapi.in** | `sync-historical-nav` (also `sync-all` and post-import refresh) | **AMFI scheme code of each held fund/ETF** | **Yes**, unless per-holding lookups are off |
-| **Yahoo Finance** | `sync-historical-equity` (also `sync-all` and post-import refresh) | **Ticker of each held stock/ETF/SGB** | **Yes**, unless per-holding lookups are off |
+| **Yahoo Finance** | `sync-historical-equity` (also `sync-all` and post-import refresh) | **Ticker of each held Indian stock/ETF/SGB** | **Yes**, unless per-holding lookups are off |
+| **Yahoo Finance** | `sync-us-prices` (daily at 05:00 IST Tue–Sat, `sync-all`, and post-import refresh) | **Ticker of each open US share/ETF** (sold-out shares only backfill history gaps up to sale) | **Yes** (can name an employer if your only foreign share is an RSU), unless per-holding lookups are off |
 
 Every service also sees your IP address and request time. None of these requests carries a PAN, name, amount, or quantity. Sample mode makes no network requests.
 
@@ -78,7 +79,7 @@ Both are off until you set them up.
 
 ### Turning off per-holding lookups
 
-In **Settings → Sync & Backups**, turn off **Per-holding price lookups** (API: `PATCH /api/settings/preferences` with `{"preferences": {"per_holding_lookups_enabled": "false"}}`). Fund history then comes only from the bulk `historical-mf-data` archive; stock/ETF/SGB history is not backfilled; daily prices still come from bhavcopy. It is on by default.
+In **Settings → Sync & Backups**, turn off **Per-holding price lookups** (API: `PATCH /api/settings/preferences` with `{"preferences": {"per_holding_lookups_enabled": "false"}}`). Fund history then comes only from the bulk `historical-mf-data` archive; Indian stock/ETF/SGB history is not backfilled (daily prices still come from bhavcopy); and US share prices are not fetched (you can type closing prices by hand in Holdings). It is on by default.
 
 ### PANs in URLs and logs
 

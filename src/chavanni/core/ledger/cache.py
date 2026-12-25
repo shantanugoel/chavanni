@@ -34,6 +34,7 @@ from chavanni.core.db.connect import connect_rw
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.models import (
     LEDGER_BASIS_BOOK,
+    LEDGER_BASIS_NATIVE,
     VALID_LEDGER_BASES,
     Ledger,
     ReplayResult,
@@ -41,7 +42,7 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.scope import instruments_that_matter
 
-_MAX_ENTRIES = 4
+_MAX_ENTRIES = 8
 _MAX_DERIVED = 128
 T = TypeVar("T")
 
@@ -144,6 +145,11 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
     _hash_query(
         h, conn, "statement_account_lists",
         'SELECT * FROM "statement_account_lists" ORDER BY rowid',
+        (),
+    )
+    _hash_query(
+        h, conn, "app_settings",
+        "SELECT key, value FROM app_settings WHERE key = 'per_holding_lookups_enabled'",
         (),
     )
     if foreign_bases:
@@ -302,6 +308,41 @@ class LedgerCache:
             finally:
                 conn.execute("COMMIT")
             return cached
+
+    def get_with_native(
+        self,
+        as_of: date | None = None,
+    ) -> tuple[Ledger, Ledger | None]:
+        """Return `(book_ledger, native_ledger)` from one consistent SQLite snapshot.
+
+        For rupee-only ledgers returns `(book_ledger, None)` with zero extra work.
+        """
+        day = as_of or today_ist()
+        with self._lock:
+            conn = self._connection()
+            conn.execute("BEGIN")
+            try:
+                self._refresh_fingerprint(conn)
+
+                def _get_or_load(basis: str) -> Ledger:
+                    key = (day, basis)
+                    entry = self._entries.get(key)
+                    if entry is None:
+                        entry = load_ledger(conn, as_of=day, basis=basis)
+                        if len(self._entries) >= _MAX_ENTRIES:
+                            old_ledger = self._entries.pop(next(iter(self._entries)))
+                            old_id = id(old_ledger)
+                            self._derived = OrderedDict(
+                                (k, v) for k, v in self._derived.items() if k[0] != old_id
+                            )
+                        self._entries[key] = entry
+                    return entry
+
+                book = _get_or_load(LEDGER_BASIS_BOOK)
+                native = _get_or_load(LEDGER_BASIS_NATIVE) if self._has_foreign else None
+            finally:
+                conn.execute("COMMIT")
+            return book, native
 
     def replay(self, ledger: Ledger) -> ReplayResult:
         """Return the replay for a ledger snapshot, sharing it across derived reports.

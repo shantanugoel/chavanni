@@ -20,6 +20,16 @@ export const INSTRUMENT_KIND_LABELS: Record<string, string> = {
   custom: "Custom asset",
 };
 
+export const PRICE_SOURCE_LABELS: Record<string, string> = {
+  nse_bhavcopy: "NSE Bhavcopy",
+  bse_bhavcopy: "BSE Bhavcopy",
+  amfi_nav: "AMFI NAV",
+  protean_nps_nav: "Protean NPS NAV",
+  yahoo_historical: "Yahoo Finance",
+  yahoo_us: "Yahoo Finance (US)",
+  manual: "Entered by hand",
+};
+
 function sentenceCase(code: string): string {
   const words = code.replace(/_/g, " ").toLowerCase().replace(/\b(sgb|rsu|nps)\b/g, (w) => w.toUpperCase());
   return words.charAt(0).toUpperCase() + words.slice(1);

@@ -658,6 +658,7 @@ def _holding_dto(
     staleness_days=None,
     left_out=None,
     event_breakdown_map=None,
+    foreign_breakdown=None,
 ) -> HoldingDto:
     inst = ledger.instruments.get(h.instrument_id)
     xirr_reasons = list(h.xirr_left_out_reasons)
@@ -675,6 +676,7 @@ def _holding_dto(
                 code for code in xirr_reasons if code != CORPORATE_ACTION_SIDE
             ]
             xirr_note = left_out_note(xirr_reasons)
+    fb = foreign_breakdown
     return HoldingDto(
         instrument_id=h.instrument_id,
         fd_reference_masked=(
@@ -700,6 +702,7 @@ def _holding_dto(
         cost_basis=_s(h.cost_basis),
         latest_price=_s(h.latest_price),
         price_date=h.price_date.isoformat() if h.price_date else None,
+        fx_rate=_s(getattr(h, "fx_rate", None), 4),
         fx_rate_date=h.fx_rate_date.isoformat() if getattr(h, "fx_rate_date", None) else None,
         price_source=h.price_source,
         market_value=_s(h.market_value),
@@ -707,6 +710,18 @@ def _holding_dto(
         day_change_pct=_s(h.day_change_pct, 1),
         unrealized_gain=_s(h.unrealized_gain),
         unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
+        native_avg_cost=_s(fb.native_avg_cost) if fb is not None else None,
+        native_cost_basis=_s(fb.native_cost_basis) if fb is not None else None,
+        native_latest_price=_s(fb.native_latest_price) if fb is not None else None,
+        native_market_value=_s(fb.native_market_value) if fb is not None else None,
+        native_day_change=_s(fb.native_day_change) if fb is not None else None,
+        native_day_change_pct=_s(fb.native_day_change_pct, 1) if fb is not None else None,
+        native_unrealized_gain=_s(fb.native_unrealized_gain) if fb is not None else None,
+        native_unrealized_gain_pct=(
+            _s(fb.native_unrealized_gain_pct, 1) if fb is not None else None
+        ),
+        share_gain_inr=_s(fb.share_gain_inr) if fb is not None else None,
+        fx_gain_inr=_s(fb.fx_gain_inr) if fb is not None else None,
         xirr_pct=_s(h.xirr_pct, 1),
         xirr_annualised=h.xirr_annualised,
         xirr_left_out_reasons=xirr_reasons,

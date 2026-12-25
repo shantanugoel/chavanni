@@ -182,6 +182,8 @@ from chavanni.web.schemas import (
     InstrumentSearchDto,
     LotDto,
     ManualEventRequest,
+    ManualPriceRequest,
+    ManualPriceResponse,
     MetaResponse,
     NoteActionRequest,
     OverviewResponse,
@@ -541,7 +543,7 @@ def get_holdings(
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    ledger = ledger_cache.get()
+    ledger, native_ledger = ledger_cache.get_with_native()
     staleness = _staleness_limits(conn, cfg)
 
     def key_check():
@@ -550,8 +552,19 @@ def get_holdings(
     key = ("holdings", pan, bucket, tuple(sorted(staleness.items())))
 
     def build() -> list[HoldingDto]:
+        from chavanni.core.ledger.engine import foreign_holding_breakdowns
+
         rep = ledger_cache.replay(ledger)
         rows = _scope_holdings(ledger_cache, ledger, pan, bucket)
+        native_rep = ledger_cache.replay(native_ledger) if native_ledger is not None else None
+        foreign_map = foreign_holding_breakdowns(
+            ledger,
+            native_ledger,
+            rows,
+            native_replay=native_rep,
+            pan=pan or None,
+            bucket=bucket,
+        )
         rec_rows = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
         left_out = returns_left_out(ledger, rep, pan=pan or None, bucket=bucket) if rows else None
         breakdowns = (
@@ -572,6 +585,7 @@ def get_holdings(
                 staleness_days=staleness,
                 left_out=left_out,
                 event_breakdown_map=breakdowns,
+                foreign_breakdown=foreign_map.get(h.instrument_id),
             )
             for h in rows
         ]
@@ -923,6 +937,25 @@ def get_holding_detail(
         )
 
         inst_obj = ledger.instruments.get(instrument_id)
+        foreign_bd = None
+        if (
+            inst_obj is not None
+            and (inst_obj.currency or "INR").strip().upper() != "INR"
+            and h.units > ZERO
+        ):
+            from chavanni.core.ledger.engine import foreign_holding_breakdowns
+
+            _b, native_ledger = ledger_cache.get_with_native(as_of=ledger.as_of)
+            if native_ledger is not None:
+                native_rep = ledger_cache.replay(native_ledger)
+                foreign_bd = foreign_holding_breakdowns(
+                    ledger,
+                    native_ledger,
+                    [h],
+                    native_replay=native_rep,
+                    pan=pan or None,
+                    bucket="all",
+                ).get(instrument_id)
         return HoldingDetailResponse(
             holding=_holding_dto(
                 ledger,
@@ -931,6 +964,7 @@ def get_holding_detail(
                 reconcile_rows=rec_rows,
                 pan=pan or None,
                 staleness_days=staleness,
+                foreign_breakdown=foreign_bd,
             ),
             listing_status=(
                 instrument_listing_status(inst_obj) if inst_obj is not None else "not_applicable"
@@ -2514,7 +2548,22 @@ def search_instruments(
         LEFT JOIN prices p ON p.rowid = (
             SELECT q.rowid FROM prices q
             WHERE q.instrument_id = i.id
-            ORDER BY q.as_of DESC LIMIT 1
+              AND (
+                  upper(trim(coalesce(i.currency, 'INR'))) = 'INR'
+                  OR upper(trim(coalesce(q.currency, 'INR'))) = upper(trim(coalesce(i.currency, 'INR')))
+              )
+            ORDER BY q.as_of DESC,
+                     CASE q.source
+                         WHEN 'manual' THEN 4
+                         WHEN 'amfi_nav' THEN 3
+                         WHEN 'nse_bhavcopy' THEN 3
+                         WHEN 'bse_bhavcopy' THEN 3
+                         WHEN 'protean_nps_nav' THEN 3
+                         WHEN 'mfapi_nifty50_tri' THEN 2
+                         ELSE 1
+                     END DESC,
+                     q.source DESC
+            LIMIT 1
         )
         WHERE i.kind != 'benchmark'
           AND NOT EXISTS (
@@ -2553,6 +2602,7 @@ def search_instruments(
                     exchange=r["exchange"],
                     name=r["name"],
                     plan_type=r["plan_type"],
+                    currency=str(r["currency"] or "INR").strip().upper() or "INR",
                     latest_price=_search_price(r, row_kind),
                 )
             )
@@ -2562,3 +2612,52 @@ def search_instruments(
             break
         offset += chunk_size
     return results
+
+
+@router.put(
+    "/api/instruments/{instrument_id}/price",
+    response_model=ManualPriceResponse,
+    tags=["portfolio"],
+)
+def put_manual_instrument_price(
+    instrument_id: SqliteId,
+    body: ManualPriceRequest,
+    request: Request,
+    conn: DbDep,
+) -> ManualPriceResponse:
+    """Save a hand-entered closing price for a holding in its own currency (#332)."""
+    from chavanni.core.ledger.mutations import set_manual_price
+
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    try:
+        saved = set_manual_price(conn, int(instrument_id), body.as_of, body.price)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ManualPriceResponse(**saved)
+
+
+@router.delete(
+    "/api/instruments/{instrument_id}/price",
+    tags=["portfolio"],
+)
+def remove_manual_instrument_price(
+    instrument_id: SqliteId,
+    as_of: str,
+    request: Request,
+    conn: DbDep,
+) -> dict[str, bool]:
+    """Delete a hand-entered closing price for a holding on `as_of` (#332)."""
+    from chavanni.core.ledger.mutations import delete_manual_price
+
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    try:
+        deleted = delete_manual_price(conn, int(instrument_id), as_of)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"deleted": deleted}

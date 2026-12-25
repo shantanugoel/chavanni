@@ -83,6 +83,14 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
         default_cron="0 20 * * 1-6",
     ),
     ScheduledJobSpec(
+        job_name="sync-us-prices",
+        slug="sync_us_prices",
+        label="US Share Prices (Yahoo Finance)",
+        description="Daily US closing prices after market close (requires per-holding lookups and a held US share)",
+        default_enabled="true",
+        default_cron="0 5 * * 2-6",
+    ),
+    ScheduledJobSpec(
         job_name="evaluate-alerts",
         slug="evaluate_alerts",
         label="Daily alert rules",

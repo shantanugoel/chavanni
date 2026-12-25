@@ -1,0 +1,575 @@
+"""Tests for US Yahoo prices, manual price entry, dollar holding figures, and gain split (#332)."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from chavanni.core.analytics.data_health import build_data_health
+from chavanni.core.analytics.returns import day_change_summary
+from chavanni.core.config import Config
+from chavanni.core.data_mode import ensure_sample_database
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.extensions.views import build_plugin_views
+from chavanni.core.feeds.historical_equity import (
+    US_PRICE_SOURCE,
+    HistoryUnavailableError,
+    _parse_yahoo_us_chart,
+    sync_us_equity_prices,
+    yahoo_us_symbol,
+)
+from chavanni.core.feeds.immediate import refresh_missing_prices
+from chavanni.core.jobs import AllSyncsFailed, _sync_all
+from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+from chavanni.core.ledger.engine import (
+    compute_holdings,
+    foreign_holding_breakdowns,
+    load_ledger,
+)
+from chavanni.core.ledger.quality import (
+    PRICE_MISSING,
+    PRICE_STALE,
+    UNRECORDED_US_SPLIT,
+    holding_quality,
+)
+from chavanni.core.seed_demo import refresh_sample_us_data
+from chavanni.core.settings import set_app_settings
+from chavanni.mcp.server import TokenScope, create_ext_read_service
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
+
+PAN_A = "ABCDE1234F"
+ET = ZoneInfo("America/New_York")
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _make_env(tmp_path: Path):
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Me', 1, '2026-01-01')",
+            (PAN_A,),
+        )
+    return cfg, conn
+
+
+def _add_fx(conn, as_of: str, rate: str) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate) "
+        "VALUES ('USD', 'INR', ?, 'manual', ?)",
+        (as_of, rate),
+    )
+
+
+def _add_us_holding(
+    conn,
+    *,
+    ticker: str = "AAPL",
+    isin: str = "US0378331005",
+    name: str = "Apple Inc",
+    trades: list[tuple[str, str, str, str, str]] = (
+        ("BUY", "2026-01-15", "10", "180.00", "1800.00"),
+    ),
+) -> tuple[int, int]:
+    acc_id = int(
+        conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, status, created_at) "
+            "VALUES ('broker', 'IBKR', ?, ?, 'active', '2026-01-01')",
+            (f"IB-{ticker}", PAN_A),
+        ).lastrowid
+    )
+    inst_id = int(
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+            "VALUES ('equity', ?, ?, 'NASDAQ', ?, 'USD', '{}')",
+            (isin, ticker, name),
+        ).lastrowid
+    )
+    for i, (etype, d, qty, px, amt) in enumerate(trades, start=1):
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '0', 'USD', 'manual', ?, 0, '{}', '2026-01-01')
+            """,
+            (etype, acc_id, inst_id, d, d, qty, px, amt, f"t-{ticker}-{i}"),
+        )
+    return acc_id, inst_id
+
+
+def _yahoo_payload(
+    bars: list[tuple[datetime, float | None]],
+    *,
+    currency: str = "USD",
+    tz_name: str = "America/New_York",
+    regular_start: datetime | None = None,
+    regular_end: datetime | None = None,
+    splits: dict[str, dict] | None = None,
+) -> dict:
+    meta: dict = {
+        "currency": currency,
+        "exchangeTimezoneName": tz_name,
+    }
+    if regular_start is not None and regular_end is not None:
+        meta["currentTradingPeriod"] = {
+            "regular": {
+                "start": int(regular_start.timestamp()),
+                "end": int(regular_end.timestamp()),
+            }
+        }
+    entry: dict = {
+        "meta": meta,
+        "timestamp": [int(dt.timestamp()) for dt, _ in bars],
+        "indicators": {"quote": [{"close": [px for _, px in bars]}]},
+    }
+    if splits:
+        entry["events"] = {"splits": splits}
+    return {"chart": {"result": [entry]}}
+
+
+def _mock_client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _client(cfg: Config, conn) -> TestClient:
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    return client
+
+
+def test_yahoo_us_session_close_half_day_timezone_dedup_and_currency() -> None:
+    """21:00 IST skips open US session; half-day respects regular.end; currency mismatch refused."""
+    assert yahoo_us_symbol("BRK.B") == "BRK-B"
+    assert yahoo_us_symbol("AAPL") == "AAPL"
+    assert yahoo_us_symbol("../bad") is None
+
+    # 2026-06-16 21:00 IST = 2026-06-16 11:30 EDT (US session open from 09:30 to 16:00 EDT).
+    # Note 16:00 EDT on 2026-06-15 is 01:30 IST on 2026-06-16 — must still be dated 2026-06-15!
+    now_21_ist = datetime(2026, 6, 16, 21, 0, tzinfo=IST).astimezone(UTC)
+    payload = _yahoo_payload(
+        [
+            (datetime(2026, 6, 12, 16, 0, tzinfo=ET), 200.00),
+            (datetime(2026, 6, 15, 16, 0, tzinfo=ET), 205.00),
+            # Duplicate timestamp on the same date must not set prev_close to itself.
+            (datetime(2026, 6, 15, 16, 0, 5, tzinfo=ET), 205.50),
+            # Intraday bar on open session 2026-06-16 must be skipped!
+            (datetime(2026, 6, 16, 11, 25, tzinfo=ET), 210.00),
+        ],
+        regular_start=datetime(2026, 6, 16, 9, 30, tzinfo=ET),
+        regular_end=datetime(2026, 6, 16, 16, 0, tzinfo=ET),
+    )
+    rows, splits, err = _parse_yahoo_us_chart(payload, {}, now_utc=now_21_ist)
+    assert err is None
+    assert splits == []
+    assert [d for d, _, _ in rows] == [date(2026, 6, 12), date(2026, 6, 15)]
+    assert rows[-1] == (date(2026, 6, 15), Decimal("205.50"), Decimal("200.00"))
+
+    # Half day (24 Dec 2026 closes at 13:00 EST): skipped at 12:30 EST, kept at 13:05 EST.
+    half_payload = _yahoo_payload(
+        [
+            (datetime(2026, 12, 23, 16, 0, tzinfo=ET), 220.00),
+            (datetime(2026, 12, 24, 13, 0, tzinfo=ET), 222.00),
+        ],
+        regular_start=datetime(2026, 12, 24, 9, 30, tzinfo=ET),
+        regular_end=datetime(2026, 12, 24, 13, 0, tzinfo=ET),
+    )
+    before_close = datetime(2026, 12, 24, 12, 30, tzinfo=ET).astimezone(UTC)
+    after_close = datetime(2026, 12, 24, 13, 5, tzinfo=ET).astimezone(UTC)
+    rows_before, _, _ = _parse_yahoo_us_chart(half_payload, {}, now_utc=before_close)
+    rows_after, _, _ = _parse_yahoo_us_chart(half_payload, {}, now_utc=after_close)
+    assert [d for d, _, _ in rows_before] == [date(2026, 12, 23)]
+    assert [d for d, _, _ in rows_after] == [date(2026, 12, 23), date(2026, 12, 24)]
+
+    # Null bar between two closes leaves prev_close=None on the next bar.
+    gap_payload = _yahoo_payload(
+        [
+            (datetime(2026, 6, 12, 16, 0, tzinfo=ET), 200.00),
+            (datetime(2026, 6, 15, 16, 0, tzinfo=ET), None),
+            (datetime(2026, 6, 16, 16, 0, tzinfo=ET), 208.00),
+        ],
+        regular_start=datetime(2026, 6, 16, 9, 30, tzinfo=ET),
+        regular_end=datetime(2026, 6, 16, 16, 0, tzinfo=ET),
+    )
+    rows_gap, _, _ = _parse_yahoo_us_chart(
+        gap_payload, {}, now_utc=datetime(2026, 6, 17, 1, 0, tzinfo=UTC)
+    )
+    assert rows_gap == [
+        (date(2026, 6, 12), Decimal("200.00"), None),
+        (date(2026, 6, 16), Decimal("208.00"), None),
+    ]
+
+    # Currency mismatch refuses all bars.
+    bad_ccy_payload = _yahoo_payload(
+        [(datetime(2026, 6, 15, 16, 0, tzinfo=ET), 1500.00)],
+        currency="INR",
+        regular_start=datetime(2026, 6, 15, 9, 30, tzinfo=ET),
+        regular_end=datetime(2026, 6, 15, 16, 0, tzinfo=ET),
+    )
+    rows_bad, _, err_bad = _parse_yahoo_us_chart(
+        bad_ccy_payload, {}, now_utc=datetime(2026, 6, 16, 1, 0, tzinfo=UTC)
+    )
+    assert rows_bad == []
+    assert err_bad is not None and "INR" in err_bad
+
+
+def test_unrecorded_us_split_withheld_then_recorded_and_spinoff_demerger_explained(
+    tmp_path: Path,
+) -> None:
+    """Unrecorded 10:1 US split withholds post-split prices and warns; recording split/demerger fixes it."""
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _add_fx(conn, "2026-01-15", "85.00")
+        _add_fx(conn, "2026-06-15", "86.00")
+        _, inst_id = _add_us_holding(
+            conn,
+            ticker="NVDA",
+            isin="US67066G1040",
+            name="NVIDIA Corp",
+            trades=[("BUY", "2026-01-15", "10", "1200.00", "12000.00")],
+        )
+
+    split_ts = int(datetime(2026, 6, 10, 9, 30, tzinfo=ET).timestamp())
+    # Yahoo returns split-adjusted pre-split closes (120.00) and post-split close (121.00).
+    payload = _yahoo_payload(
+        [
+            (datetime(2026, 1, 15, 16, 0, tzinfo=ET), 120.00),
+            (datetime(2026, 6, 9, 16, 0, tzinfo=ET), 120.50),
+            (datetime(2026, 6, 10, 16, 0, tzinfo=ET), 121.00),
+        ],
+        regular_start=datetime(2026, 6, 10, 9, 30, tzinfo=ET),
+        regular_end=datetime(2026, 6, 10, 16, 0, tzinfo=ET),
+        splits={"s1": {"date": split_ts, "numerator": 10, "denominator": 1}},
+    )
+    now_after = datetime(2026, 6, 11, 2, 0, tzinfo=UTC)
+
+    with _mock_client(lambda req: httpx.Response(200, json=payload)) as http:
+        res1 = sync_us_equity_prices(conn, http=http, as_of=date(2026, 6, 15), now_utc=now_after)
+    assert res1["synced_instruments"] == 1
+    stored_dates = [
+        r[0]
+        for r in conn.execute(
+            "SELECT as_of FROM prices WHERE instrument_id = ? AND source = ? ORDER BY as_of",
+            (inst_id, US_PRICE_SOURCE),
+        )
+    ]
+    # Post-split price on 2026-06-10 is withheld while split is unrecorded!
+    assert stored_dates == ["2026-01-15", "2026-06-09"]
+
+    ledger1 = load_ledger(conn, as_of=date(2026, 6, 15))
+    h1 = compute_holdings(ledger1)[0]
+    q1 = holding_quality(ledger1, h1)
+    assert any(r.code == UNRECORDED_US_SPLIT and "2026-06-10" in (r.detail or "") for r in q1.reasons)
+
+    # Record the 10:1 split and re-sync -> 2026-06-10 is now saved and warning clears!
+    with write_tx(conn):
+        create_action(
+            conn,
+            parse_draft(
+                instrument_id=inst_id,
+                action_kind="SPLIT",
+                ex_date="2026-06-10",
+                ratio_num="10",
+                ratio_den="1",
+            ),
+        )
+    with _mock_client(lambda req: httpx.Response(200, json=payload)) as http:
+        sync_us_equity_prices(conn, http=http, as_of=date(2026, 6, 15), now_utc=now_after)
+    stored_dates2 = [
+        r[0]
+        for r in conn.execute(
+            "SELECT as_of FROM prices WHERE instrument_id = ? AND source = ? ORDER BY as_of",
+            (inst_id, US_PRICE_SOURCE),
+        )
+    ]
+    assert stored_dates2 == ["2026-01-15", "2026-06-09", "2026-06-10"]
+    ledger2 = load_ledger(conn, as_of=date(2026, 6, 15))
+    h2 = compute_holdings(ledger2)[0]
+    q2 = holding_quality(ledger2, h2)
+    assert not any(r.code == UNRECORDED_US_SPLIT for r in q2.reasons)
+
+    # Spin-off with a recorded DEMERGER on Yahoo's split date is also accepted (not withheld).
+    with write_tx(conn):
+        _, ge_id = _add_us_holding(
+            conn,
+            ticker="GE",
+            isin="US3696043013",
+            name="GE Aerospace",
+            trades=[("BUY", "2026-01-15", "10", "160.00", "1600.00")],
+        )
+        create_action(
+            conn,
+            parse_draft(
+                instrument_id=ge_id,
+                action_kind="DEMERGER",
+                ex_date="2026-04-02",
+                ratio_num="1",
+                ratio_den="4",
+                new_isin="US36828A1016",
+                new_name="GE Vernova",
+                retained_cost_pct="80",
+                new_cost_pct="20",
+            ),
+        )
+    spinoff_ts = int(datetime(2026, 4, 2, 9, 30, tzinfo=ET).timestamp())
+    ge_payload = _yahoo_payload(
+        [
+            (datetime(2026, 1, 15, 16, 0, tzinfo=ET), 127.69),
+            (datetime(2026, 4, 2, 16, 0, tzinfo=ET), 140.00),
+        ],
+        regular_start=datetime(2026, 4, 2, 9, 30, tzinfo=ET),
+        regular_end=datetime(2026, 4, 2, 16, 0, tzinfo=ET),
+        splits={"sp": {"date": spinoff_ts, "numerator": 1253, "denominator": 1000}},
+    )
+    with _mock_client(lambda req: httpx.Response(200, json=ge_payload)) as http:
+        sync_us_equity_prices(
+            conn, http=http, as_of=date(2026, 6, 15), now_utc=now_after, instrument_ids=[ge_id]
+        )
+    ge_dates = [
+        r[0]
+        for r in conn.execute(
+            "SELECT as_of FROM prices WHERE instrument_id = ? AND source = ? ORDER BY as_of",
+            (ge_id, US_PRICE_SOURCE),
+        )
+    ]
+    assert "2026-04-02" in ge_dates
+    conn.close()
+
+
+def test_lookups_off_makes_zero_requests_and_sold_out_us_share_not_polled_daily(
+    tmp_path: Path,
+) -> None:
+    """With lookups off, zero requests are made; sold-out shares aren't polled daily."""
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _, aapl_id = _add_us_holding(conn)
+    set_app_settings(
+        conn,
+        {"per_holding_lookups_enabled": "false", "sched_sync_fx_rates_enabled": "false"},
+    )
+
+    calls: list[str] = []
+
+    def _boom(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url))
+        raise AssertionError(f"Unexpected network request: {req.url}")
+
+    with _mock_client(_boom) as http:
+        res = sync_us_equity_prices(conn, http=http)
+        assert res.get("skipped") is True
+        imm = refresh_missing_prices(conn, cfg, http=http)
+        assert "sync_us_prices" not in imm["results"]
+    assert calls == []
+
+    # Quality for missing US price when lookups are off links directly to fix=price.
+    ledger = load_ledger(conn, as_of=date(2026, 6, 15))
+    hq = holding_quality(ledger, compute_holdings(ledger)[0])
+    miss = next(r for r in hq.reasons if r.code == PRICE_MISSING)
+    assert miss.link_path == f"/holdings?instrument={aapl_id}&fix=price"
+
+    # With lookups on, an all-500 response raises HistoryUnavailableError so scheduler retries.
+    set_app_settings(conn, {"per_holding_lookups_enabled": "true"})
+    with _mock_client(lambda req: httpx.Response(500)) as http:
+        with pytest.raises(HistoryUnavailableError):
+            sync_us_equity_prices(conn, http=http, as_of=date(2026, 6, 15))
+
+    # Offline _sync_all with lookups off omits sync_us_prices and still raises AllSyncsFailed.
+    set_app_settings(
+        conn,
+        {"per_holding_lookups_enabled": "false", "sched_sync_fx_rates_enabled": "false"},
+    )
+    with pytest.raises(AllSyncsFailed) as exc_info:
+        _sync_all(conn, cfg)
+    assert "sync_us_prices" not in exc_info.value.partial_summary
+
+    # Sold-out US share with prices up to sale date is never queried again on daily sync.
+    set_app_settings(conn, {"per_holding_lookups_enabled": "true"})
+    with write_tx(conn):
+        acc_id = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()[0])
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('SELL', ?, ?, '2026-01-20', '2026-01-20', '10', '190', '1900', '0',
+                      'USD', 'manual', 'sell-aapl-1', 0, '{}', '2026-01-20')
+            """,
+            (acc_id, aapl_id),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) "
+            "VALUES (?, '2026-01-15', 'yahoo_us', '180', NULL, 'USD'), "
+            "(?, '2026-01-20', 'yahoo_us', '190', '180', 'USD')",
+            (aapl_id, aapl_id),
+        )
+    with _mock_client(_boom) as http:
+        res_sold = sync_us_equity_prices(conn, http=http, as_of=date(2026, 6, 15))
+    assert res_sold.get("skipped") is True
+    assert calls == []
+    conn.close()
+
+
+def test_foreign_day_change_gain_split_manual_price_mcp_parity_and_plugin_views(
+    tmp_path: Path,
+) -> None:
+    """Session-matched day change, share+FX gain split, manual price PUT/DELETE, MCP parity, plugin INR."""
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        # Two buys at different FX rates: 10 @ $100 (fx 80 -> ₹80,000) + 10 @ $120 (fx 85 -> ₹1,02,000).
+        # Total USD cost = $2,200; total INR cost = ₹1,82,000.
+        _add_fx(conn, "2025-01-10", "80.00")
+        _add_fx(conn, "2025-06-10", "85.00")
+        _add_fx(conn, "2026-06-12", "86.00")
+        _add_fx(conn, "2026-06-15", "88.00")
+        _add_fx(conn, "2026-06-16", "90.00")
+        _, aapl_id = _add_us_holding(
+            conn,
+            trades=[
+                ("BUY", "2025-01-10", "10", "100.00", "1000.00"),
+                ("BUY", "2025-06-10", "10", "120.00", "1200.00"),
+            ],
+        )
+        # Yahoo US closes: Fri 2026-06-12 ($140) and Mon 2026-06-15 ($150, prev_close=$140).
+        # Also insert a weekend manual price on Sat 2026-06-13? No, test normal Monday first,
+        # then test manual price override on 2026-06-15!
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency) VALUES "
+            "(?, '2026-06-12', 'yahoo_us', '140.00', '138.00', 'USD'), "
+            "(?, '2026-06-15', 'yahoo_us', '150.00', '140.00', 'USD')",
+            (aapl_id, aapl_id),
+        )
+
+    # Evaluate on 2026-06-16 (fx=90.00) while latest US close is 2026-06-15 ($150, fx=88.00; prev $140, fx=86.00):
+    # - Valuation uses today's rate (90): market_value = 20 * 150 * 90 = ₹2,70,000.
+    # - Total INR gain = 2,70,000 - 1,82,000 = ₹88,000.
+    # - Share-price gain = (3,000 - 2,200) * 90 = ₹72,000.
+    # - FX gain = 2,200 * 90 - 1,82,000 = ₹16,000 (72,000 + 16,000 == 88,000!).
+    # - Session day change uses session FX: (150 * 88 - 140 * 86) * 20 = (13200 - 12040) * 20 = ₹23,200!
+    book = load_ledger(conn, as_of=date(2026, 6, 16), basis="book")
+    native = load_ledger(conn, as_of=date(2026, 6, 16), basis="native")
+    book_hs = compute_holdings(book)
+    bds = foreign_holding_breakdowns(book, native, book_hs)
+    h = book_hs[0]
+    bd = bds[aapl_id]
+
+    assert h.market_value == Decimal("270000.00")
+    assert h.cost_basis == Decimal("182000.00")
+    assert h.unrealized_gain == Decimal("88000.00")
+    assert bd.native_market_value == Decimal("3000.00")
+    assert bd.native_cost_basis == Decimal("2200.00")
+    assert bd.native_unrealized_gain == Decimal("800.00")
+    assert bd.share_gain_inr == Decimal("72000.00")
+    assert bd.fx_gain_inr == Decimal("16000.00")
+    assert bd.share_gain_inr + bd.fx_gain_inr == Decimal("88000.00")
+    assert h.day_change == Decimal("23200.00")
+    assert bd.native_day_change == Decimal("200.00")
+
+    # day_change_summary aggregates book-basis USD holdings without tripping the native guard.
+    dc = day_change_summary(book_hs)
+    assert dc.change == Decimal("23200.00")
+    assert dc.holdings_count == 1
+
+    # Plugin views promise INR (never raw USD).
+    pviews = build_plugin_views(conn, ("holdings", "overview"), as_of=date(2026, 6, 16))
+    assert pviews["holdings"]["currency"] == "INR"
+    assert Decimal(pviews["holdings"]["items"][0]["market_value"]) == Decimal("270000.00")
+
+    # Web API and MCP return identical split figures & native USD amounts.
+    svc = create_ext_read_service(lambda: cfg, lambda: TokenScope(allowed_pan_ids=None))
+    mcp_row = svc.get_holdings(as_of="2026-06-16")["rows"][0]
+    assert mcp_row["currency"] == "USD"
+    assert mcp_row["native_market_value"] == "3000.00"
+    assert mcp_row["share_gain_inr"] == "72000.00"
+    assert mcp_row["fx_gain_inr"] == "16000.00"
+    assert mcp_row["day_change"] == "23200.00"
+
+    with _client(cfg, conn) as client:
+        # Search returns USD currency and USD price (never INR).
+        sr = client.get("/api/instruments/search?q=AAPL")
+        assert sr.status_code == 200
+        aapl_sr = next(item for item in sr.json() if item["id"] == aapl_id)
+        assert aapl_sr["currency"] == "USD"
+        assert Decimal(aapl_sr["latest_price"]) == Decimal("150.00")
+
+        # Manual price PUT overrides yahoo_us on the same date (rank 4), clearing day_change.
+        r_put = client.put(
+            f"/api/instruments/{aapl_id}/price",
+            json={"as_of": "2026-06-15", "price": "155.25"},
+            headers={"Origin": "https://localhost"},
+        )
+        assert r_put.status_code == 200
+        assert r_put.json()["currency"] == "USD"
+        assert r_put.json()["source"] == "manual"
+
+        book_after = load_ledger(conn, as_of=date(2026, 6, 16), basis="book")
+        h_manual = compute_holdings(book_after)[0]
+        assert h_manual.price_source == "manual"
+        assert h_manual.latest_price == Decimal("155.25") * Decimal("90.00")
+        assert h_manual.day_change is None  # manual price has no prev_close
+
+        # DELETE manual price restores yahoo_us.
+        r_del = client.delete(
+            f"/api/instruments/{aapl_id}/price?as_of=2026-06-15",
+            headers={"Origin": "https://localhost"},
+        )
+        assert r_del.status_code == 200 and r_del.json()["deleted"] is True
+        book_restored = load_ledger(conn, as_of=date(2026, 6, 16), basis="book")
+        assert compute_holdings(book_restored)[0].price_source == "yahoo_us"
+
+        # Stale price with lookups off links to fix=price.
+        set_app_settings(
+        conn,
+        {"per_holding_lookups_enabled": "false", "sched_sync_fx_rates_enabled": "false"},
+    )
+        stale_ledger = load_ledger(conn, as_of=date(2026, 6, 30), basis="book")
+        stale_q = holding_quality(stale_ledger, compute_holdings(stale_ledger)[0])
+        stale_r = next(r for r in stale_q.reasons if r.code == PRICE_STALE)
+        assert stale_r.link_path == f"/holdings?instrument={aapl_id}&fix=price"
+    conn.close()
+
+
+def test_sample_mode_includes_us_share_and_reopen_tops_up_rates(tmp_path: Path) -> None:
+    """Sample Data includes a USD share with prices & rates, clean Data Health, and tops up later."""
+    real_cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "config")
+    sample_cfg = ensure_sample_database(real_cfg, fresh=True)
+    conn = connect_rw(sample_cfg.db_path)
+    try:
+        ledger = load_ledger(conn)
+        hs = compute_holdings(ledger)
+        usd_hs = [
+            h
+            for h in hs
+            if (inst := ledger.instruments.get(h.instrument_id)) is not None
+            and inst.currency == "USD"
+        ]
+        assert len(usd_hs) == 1
+        h = usd_hs[0]
+        assert h.market_value is not None and h.market_value > Decimal("0")
+        assert h.day_change is not None
+        health = build_data_health(ledger, conn, sample_cfg)
+        us_feed = next(f for f in health["feeds"] if f["job_name"] == "sync-us-prices")
+        assert us_feed["stale"] is False
+
+        # Reopening 30 days in the future tops up sample US prices and FX rates so nothing breaks.
+        future_day = date(2027, 2, 15)
+        refresh_sample_us_data(conn, today=future_day)
+        future_ledger = load_ledger(conn, as_of=future_day)
+        future_usd = next(
+            fh for fh in compute_holdings(future_ledger) if fh.instrument_id == h.instrument_id
+        )
+        assert future_usd.market_value is not None and future_usd.fx_missing_date is None
+    finally:
+        conn.close()

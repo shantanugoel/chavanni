@@ -198,6 +198,7 @@ def _price_ratio_on_ex_date(
         SELECT price, prev_close FROM prices
         WHERE instrument_id IN ({ph}) AND as_of = ?
           AND prev_close IS NOT NULL
+          AND upper(trim(coalesce(currency, 'INR'))) = 'INR'
         ORDER BY CASE source WHEN 'nse_bhavcopy' THEN 1 WHEN 'bse_bhavcopy' THEN 2 ELSE 3 END ASC
         LIMIT 1
         """,

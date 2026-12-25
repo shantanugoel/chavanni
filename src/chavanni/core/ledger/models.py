@@ -614,6 +614,7 @@ class PricePoint:
     fx_requested_date: date | None = None
     fx_source: str | None = None
     native_price: Decimal | None = None
+    native_prev_close: Decimal | None = None
     native_currency: str | None = None
 
 
@@ -1037,6 +1038,7 @@ class Ledger:
     basis: str = "book"
     fx_store: Any = None
     has_foreign_currency: bool = False
+    per_holding_lookups_enabled: bool = True
 
     @property
     def listed_events(self) -> list[LedgerEvent]:
@@ -1226,6 +1228,23 @@ class HoldingSummary:
         if self.demat_link_note:
             out.append(DEMAT_LINK_UNVERIFIED)
         return tuple(out)
+
+
+@dataclass(frozen=True, slots=True)
+class ForeignHoldingBreakdown:
+    """Native-currency figures and paisa-exact INR gain split for a foreign holding (#332)."""
+
+    native_currency: str
+    native_avg_cost: Decimal | None
+    native_cost_basis: Decimal | None
+    native_latest_price: Decimal | None
+    native_market_value: Decimal | None
+    native_day_change: Decimal | None
+    native_day_change_pct: Decimal | None
+    native_unrealized_gain: Decimal | None
+    native_unrealized_gain_pct: Decimal | None
+    share_gain_inr: Decimal | None
+    fx_gain_inr: Decimal | None
 
 
 @dataclass(frozen=True, slots=True)

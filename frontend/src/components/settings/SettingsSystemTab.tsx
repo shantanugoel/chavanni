@@ -362,11 +362,15 @@ export const SettingsSystemTab: React.FC<{
                 <p className="text-base text-ink-muted leading-relaxed">
                   Most feeds download files that are the same for everyone (AMFI NAVs, NSE
                   bhavcopy, index lists, mutual-fund archives), so those servers learn nothing
-                  about what you hold. Two history backfills ask about one holding at a time:{" "}
-                  <strong>mfapi.in</strong> receives each held fund&apos;s scheme code and{" "}
-                  <strong>Yahoo Finance</strong> receives each held stock, ETF or SGB ticker. Turn
-                  this off and neither is asked; fund history then comes from the bulk archive
-                  only, and stock history fills from daily bhavcopies from now on.
+                  about what you hold. Per-holding lookups ask about one holding at a time:{" "}
+                  <strong>mfapi.in</strong> receives each held fund&apos;s scheme code, and{" "}
+                  <strong>Yahoo Finance</strong> receives each held Indian stock, ETF or SGB ticker
+                  (for history backfill) and each open US share ticker (daily after US market
+                  close). Note that sending a US ticker reveals which companies you hold — if your
+                  only foreign share is an employer RSU, that names your employer. Turn this off
+                  and neither server is asked; fund history then comes from the bulk archive only,
+                  Indian stock prices still come from daily bhavcopies, and US prices can be
+                  entered by hand in Holdings.
                 </p>
               </div>
               <Switch

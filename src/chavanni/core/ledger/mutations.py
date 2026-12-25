@@ -665,6 +665,81 @@ def parse_event_date(value: object, *, field_name: str = "trade_date") -> date:
     return trade_d
 
 
+MANUAL_PRICE_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb"})
+_MIN_PRICE_DATE = date(1900, 1, 1)
+
+
+def set_manual_price(
+    conn: sqlite3.Connection,
+    instrument_id: int,
+    as_of: object,
+    price: object,
+) -> dict[str, str | int]:
+    """Save a hand-entered closing price for a market-priced instrument in its own currency."""
+    row = conn.execute(
+        "SELECT id, kind, name, currency FROM instruments WHERE id = ?",
+        (int(instrument_id),),
+    ).fetchone()
+    if row is None:
+        raise KeyError(f"Instrument #{instrument_id} not found.")
+    kind = str(row["kind"] or "").strip().lower()
+    if kind not in MANUAL_PRICE_KINDS:
+        raise ValueError(
+            "Manual closing prices apply to shares, ETFs, mutual funds, and SGBs "
+            "(use valuations for custom assets and NPS NAVs for NPS schemes)."
+        )
+    price_date = _parse_strict_date(as_of, "as_of")
+    if price_date < _MIN_PRICE_DATE:
+        raise ValueError("The price date must be 1900-01-01 or later.")
+    if price_date > today_ist():
+        raise ValueError("The price date can't be after today.")
+    px_d = parse_event_decimal("price", price)
+    if px_d <= ZERO:
+        raise ValueError("The price must be greater than zero.")
+    currency = normalize_currency(row["currency"])
+    px_str = _plain_decimal(px_d)
+    with write_tx(conn):
+        conn.execute(
+            """
+            INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
+            VALUES (?, ?, 'manual', ?, NULL, ?)
+            ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
+                price = excluded.price,
+                prev_close = NULL,
+                currency = excluded.currency
+            """,
+            (int(row["id"]), price_date.isoformat(), px_str, currency),
+        )
+    return {
+        "instrument_id": int(row["id"]),
+        "as_of": price_date.isoformat(),
+        "price": px_str,
+        "currency": currency,
+        "source": "manual",
+    }
+
+
+def delete_manual_price(
+    conn: sqlite3.Connection,
+    instrument_id: int,
+    as_of: object,
+) -> bool:
+    """Remove a hand-entered price row for an instrument on `as_of`."""
+    row = conn.execute(
+        "SELECT id FROM instruments WHERE id = ?",
+        (int(instrument_id),),
+    ).fetchone()
+    if row is None:
+        raise KeyError(f"Instrument #{instrument_id} not found.")
+    price_date = _parse_strict_date(as_of, "as_of")
+    with write_tx(conn):
+        cur = conn.execute(
+            "DELETE FROM prices WHERE instrument_id = ? AND as_of = ? AND source = 'manual'",
+            (int(row["id"]), price_date.isoformat()),
+        )
+    return cur.rowcount > 0
+
+
 def validate_foreign_dividend_fields(
     *,
     event_type: str,
