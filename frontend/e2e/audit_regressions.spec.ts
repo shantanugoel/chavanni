@@ -250,8 +250,8 @@ test("events without traded units show a dash everywhere and edit without unit f
     await expect(await cellUnder(row, "Amount")).toContainText(ev.amount);
   }
   // A custom asset is counted in units, so its stated value keeps them; so does a purchase.
-  await expect(await cellUnder(eventRow(recent, PLOT, "VALUATION"), "Units")).toHaveText("3.000");
-  await expect(await cellUnder(eventRow(recent, SHARE, "BUY"), "Units")).toHaveText("4.000");
+  await expect(await cellUnder(eventRow(recent, PLOT, "VALUATION"), "Units")).toHaveText("3");
+  await expect(await cellUnder(eventRow(recent, SHARE, "BUY"), "Units")).toHaveText("4");
 
   await goTab(page, "Holdings");
   await page.getByRole("tab", { name: /^Ledger events \(/ }).click();

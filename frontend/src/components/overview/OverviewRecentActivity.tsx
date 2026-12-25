@@ -3,19 +3,11 @@ import type { components } from "../../api/schema";
 import { Money } from "../money/Money";
 import { hidesEventUnitsAndPrice, showsEventAmount } from "../../lib/holdingsPanel";
 import type { OverviewNavigate } from "../../lib/overview";
-import { Badge, Button, Card, type Tone } from "../ui";
+import { EventMark } from "../common/EventMark";
+import { Button, Card } from "../ui";
 import { formatDayMonth } from "../../lib/istDate";
 import { formatUnits } from "../../lib/units";
 import { eventTypeLabel } from "../../lib/labels";
-
-/** The same colours the ledger has always used for event types: buys gain, sells loss, income gold. */
-function eventTypeTone(eventType: string): Tone {
-  const t = eventType.toUpperCase();
-  if (t === "BUY" || t === "SWITCH_IN" || t === "OPENING_LOT" || t === "SGB_ISSUE" || t === "RSU_VEST") return "gain";
-  if (t === "SELL" || t === "SWITCH_OUT" || t === "REDEMPTION") return "loss";
-  if (t === "DIVIDEND" || t === "DIVIDEND_REINVEST" || t === "INTEREST") return "highlight";
-  return "neutral";
-}
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -55,17 +47,22 @@ export const OverviewRecentActivity: React.FC<{
                         {formatDayMonth(ev.trade_date)}
                       </td>
                       <td className="hidden md:table-cell">
-                        <Badge tone={eventTypeTone(ev.event_type)} mono caps>
+                        <span className="inline-flex items-center gap-2 text-sm whitespace-nowrap">
+                          <EventMark eventType={ev.event_type} size="sm" />
                           {eventTypeLabel(ev.event_type)}
-                        </Badge>
+                        </span>
                       </td>
                       <td className="font-semibold md:max-w-[240px] md:truncate">
-                        {ev.instrument_name}
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 font-normal md:hidden">
-                          <Badge tone={eventTypeTone(ev.event_type)} mono caps>
-                            {eventTypeLabel(ev.event_type)}
-                          </Badge>
-                          <span className="text-xs text-ink-muted">{formatDayMonth(ev.trade_date)}</span>
+                        <div className="flex items-center gap-3 md:contents">
+                          <span className="md:hidden">
+                            <EventMark eventType={ev.event_type} />
+                          </span>
+                          <div className="min-w-0 md:contents">
+                            {ev.instrument_name}
+                            <div className="mt-0.5 text-xs font-normal text-ink-muted md:hidden">
+                              {eventTypeLabel(ev.event_type)} · {formatDayMonth(ev.trade_date)}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="hidden md:table-cell text-ink-muted text-sm whitespace-nowrap">
@@ -74,7 +71,7 @@ export const OverviewRecentActivity: React.FC<{
                       <td className="num hidden md:table-cell">
                         <span className="inline-flex flex-col items-end">
                           <span>
-                            {hidesEventUnitsAndPrice(ev) ? "—" : formatUnits(ev.quantity, 3)}
+                            {hidesEventUnitsAndPrice(ev) ? "—" : formatUnits(ev.quantity)}
                           </span>
                           {ev.statement_note && (
                             <span className="text-2xs text-ink-muted text-right max-w-[180px] whitespace-normal leading-tight">
@@ -91,7 +88,17 @@ export const OverviewRecentActivity: React.FC<{
                         )}
                         {!hidesEventUnitsAndPrice(ev) && (
                           <div className="text-xs text-ink-muted whitespace-nowrap md:hidden">
-                            {formatUnits(ev.quantity, 3)} units
+                            {formatUnits(ev.quantity)}
+                            {Number(ev.price) > 0 && (
+                              <>
+                                {" × "}
+                                <Money
+                                  value={ev.price}
+                                  privacy={privacy}
+                                  decimals={Number.isInteger(Number(ev.price)) ? 0 : 2}
+                                />
+                              </>
+                            )}
                           </div>
                         )}
                       </td>
