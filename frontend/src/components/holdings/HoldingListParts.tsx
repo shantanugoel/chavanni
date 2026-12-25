@@ -52,20 +52,42 @@ export const HoldingName: React.FC<{
   weight: number | null;
   /** The newest price date in the list. A row says its own date only when it is older. */
   pricesAsOf: string | null;
+  /** Makes the name a button that opens the holding, for a list whose rows can't take focus. */
+  onOpen?: () => void;
   children?: React.ReactNode;
-}> = ({ holding: h, privacy, weight, pricesAsOf, children }) => {
+}> = ({ holding: h, privacy, weight, pricesAsOf, onOpen, children }) => {
   const kind = h.sub_category || instrumentKindLabel(h.kind);
   const balance = isBalanceAsset(h.kind);
   const price = h.latest_price;
+  const name = (
+    <>
+      <span className="font-semibold">{h.name}</span>{" "}
+      {h.nps_details?.locked && (
+        <span title="Locked" className="ml-0.5 inline-block align-[-0.1em] text-ink-muted [&_svg]:size-3.5">
+          <Lock aria-hidden />
+          <span className="sr-only">Locked</span>
+        </span>
+      )}
+    </>
+  );
   return (
     <div className="min-w-0">
       <div className="text-ink">
-        <div className="inline font-semibold">{h.name}</div>{" "}
-        {h.nps_details?.locked && (
-          <span title="Locked" className="ml-0.5 inline-block align-[-0.1em] text-ink-muted [&_svg]:size-3.5">
-            <Lock aria-hidden />
-            <span className="sr-only">Locked</span>
-          </span>
+        {onOpen ? (
+          <button
+            type="button"
+            aria-label={`View details for ${h.name}${h.nps_details?.locked ? ", locked" : ""}`}
+            onClick={(e) => {
+              // The row around it opens the holding too.
+              e.stopPropagation();
+              onOpen();
+            }}
+            className="cursor-pointer rounded-item text-left"
+          >
+            {name}
+          </button>
+        ) : (
+          name
         )}
       </div>
       <div className="mt-0.5 text-xs text-ink-muted">
@@ -105,9 +127,7 @@ export const HoldingName: React.FC<{
             Regular
           </Badge>
         )}
-        <span className="relative z-(--z-lifted) inline-flex max-w-full empty:hidden">
-          <QualityBadge quality={h.quality} subject={h.name} compact />
-        </span>
+        <QualityBadge quality={h.quality} subject={h.name} compact />
         {children}
       </div>
     </div>

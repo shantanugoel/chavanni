@@ -339,11 +339,18 @@ export const HoldingsPositionsTab: React.FC<{
                       <article
                         key={h.instrument_id}
                         data-selected={selected ? "true" : undefined}
-                        className={`relative flex items-center gap-3 px-3 py-2.5 ${selected ? "bg-accent-soft" : ""}`}
+                        onClick={() => onSelectInstrument(h.instrument_id)}
+                        className={`flex cursor-pointer items-center gap-3 px-3 py-2.5 ${selected ? "bg-accent-soft" : ""}`}
                       >
                         <HoldingMark holding={h} />
                         <div className="min-w-0 flex-1">
-                          <HoldingName holding={h} privacy={privacy} weight={weightOf(h)} pricesAsOf={pricesAsOf} />
+                          <HoldingName
+                            holding={h}
+                            privacy={privacy}
+                            weight={weightOf(h)}
+                            pricesAsOf={pricesAsOf}
+                            onOpen={() => onSelectInstrument(h.instrument_id)}
+                          />
                           {(h.unmatched_sales ?? []).length > 0 && (
                             <div className="mt-0.5 text-xs text-warning leading-snug">
                               {unmatchedBadgeLabel(h.unmatched_sales ?? [])}: {unmatchedNote(h, " ")}
@@ -356,13 +363,6 @@ export const HoldingsPositionsTab: React.FC<{
                         <div className="shrink-0">
                           <HoldingValue holding={h} privacy={privacy} />
                         </div>
-                        {/* The whole row opens the holding; the explain button on a warning sits above it. */}
-                        <button
-                          type="button"
-                          aria-label={`View details for ${h.name}`}
-                          onClick={() => onSelectInstrument(h.instrument_id)}
-                          className="absolute inset-0 cursor-pointer"
-                        />
                       </article>
                     );
                   })}
