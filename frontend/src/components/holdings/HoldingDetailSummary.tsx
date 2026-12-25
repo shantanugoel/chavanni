@@ -10,6 +10,7 @@ import { SgbDetailsPanel } from "./SgbDetailsPanel";
 import { TaxClassPanel } from "./TaxClassPanel";
 import { Button, Callout } from "../ui";
 import { eventTypeLabel } from "../../lib/labels";
+import { isBalanceAsset } from "../../lib/manualAccounts";
 export const HoldingDetailSummary: React.FC<{
   detail: components["schemas"]["HoldingDetailResponse"];
   privacy: boolean;
@@ -109,6 +110,11 @@ export const HoldingDetailSummary: React.FC<{
                   <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />
                 )}
               </div>
+              {!isSoldOut && detail.holding.avg_cost !== null && !isBalanceAsset(detail.holding.kind) && (
+                <div className="text-xs text-ink-muted">
+                  <Money value={detail.holding.avg_cost} privacy={privacy} decimals={2} /> a unit
+                </div>
+              )}
             </div>
             <div className="space-y-0.5 min-w-0">
               <div className="text-xs label-case tracking-wider font-semibold text-ink-muted">
