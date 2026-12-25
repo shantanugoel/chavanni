@@ -293,3 +293,68 @@ def test_redeemed_opening_balance_is_labelled_through_the_tax_calculation(tmp_pa
     assert [(r.term, r.section, r.tax_rate_pct) for r in rep.rows] == [("STCG", "50AA", None)]
     assert rep.rows[0].rule_note is not None
     assert rep.stcg_slab_gain == Decimal("30000.00")
+
+
+# --- Hardcoded leap-day and month-end boundary vectors (#377) ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "basis", "acq", "sell", "expected_term"),
+    [
+        # 2023-02-28 + 12m = 2024-02-28 (Feb 29 in leap year is day AFTER anniversary -> LTCG).
+        ("equity", "equity_oriented", date(2023, 2, 28), date(2024, 2, 28), "STCG"),
+        ("equity", "equity_oriented", date(2023, 2, 28), date(2024, 2, 29), "LTCG"),
+        # 2024-02-29 + 12m = 2025-02-28 (clamped); 2025-02-28 is STCG, 2025-03-01 is LTCG.
+        ("equity", "equity_oriented", date(2024, 2, 29), date(2025, 2, 28), "STCG"),
+        ("equity", "equity_oriented", date(2024, 2, 29), date(2025, 3, 1), "LTCG"),
+        # 2024-02-29 + 24m (unlisted MF from 23 Jul 2024) = 2026-02-28; 2026-03-01 is LTCG.
+        ("mutual_fund", "other", date(2024, 2, 29), date(2026, 2, 28), "STCG"),
+        ("mutual_fund", "other", date(2024, 2, 29), date(2026, 3, 1), "LTCG"),
+        # Month-end clamping: Jan 31 + 12m = Jan 31 (STCG) -> Feb 1 (LTCG); Mar 31 + 24m = Mar 31 -> Apr 1.
+        ("equity", "equity_oriented", date(2024, 1, 31), date(2025, 1, 31), "STCG"),
+        ("equity", "equity_oriented", date(2024, 1, 31), date(2025, 2, 1), "LTCG"),
+        ("mutual_fund", "other", date(2023, 3, 31), date(2025, 3, 31), "STCG"),
+        ("mutual_fund", "other", date(2023, 3, 31), date(2025, 4, 1), "LTCG"),
+    ],
+)
+def test_hardcoded_leap_day_and_month_end_holding_period_boundaries(
+    kind: str, basis: str, acq: date, sell: date, expected_term: str
+) -> None:
+    """Explicit hardcoded dates catch any leap-day clamping regression in clock.add_months (#377)."""
+    assert _classify(kind, basis, acq, sell).term == expected_term
+
+
+def test_hardcoded_bonus_stripping_leap_day_and_month_end_boundaries(tmp_path: Path) -> None:
+    """Record date 2024-05-31: -3m clamps to 2024-02-29 (leap day), +9m clamps to 2025-02-28 (#377)."""
+    from chavanni.core.clock import add_months
+
+    assert add_months(date(2024, 5, 31), -3) == date(2024, 2, 29)
+    assert add_months(date(2024, 5, 31), 9) == date(2025, 2, 28)
+
+    def run_case(root: Path, buy_day: date, sell_day: date) -> Decimal:
+        conn, acc = _db(root)
+        try:
+            with write_tx(conn):
+                inst = int(
+                    conn.execute(
+                        "INSERT INTO instruments (kind, isin, name) VALUES ('equity', 'INE000A01098', 'Leap Strip Co')"
+                    ).lastrowid
+                )
+                conn.execute(
+                    "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, record_date, allotment_date, ratio_num, ratio_den, created_at) "
+                    "VALUES (?, 'BONUS', '2024-05-30', '2024-05-31', '2024-06-05', '1', '1', '2026-01-01')",
+                    (inst,),
+                )
+                _event(conn, acc, inst, "BUY", buy_day, "100000")
+                _event(conn, acc, inst, "SELL", sell_day, "80000")
+            rep = realized_gains(load_ledger(conn, as_of=date(2026, 3, 31)), "2024-25", PAN)
+            return rep.rows[0].bonus_stripping_loss_ignored
+        finally:
+            conn.close()
+
+    # Inside both clamped boundaries (2024-02-29 .. 2025-02-28): loss ignored.
+    assert run_case(tmp_path / "in", date(2024, 2, 29), date(2025, 2, 28)) == Decimal("20000.00")
+    # One day before -3m boundary (2024-02-28): outside buy window -> loss allowed.
+    assert run_case(tmp_path / "early_buy", date(2024, 2, 28), date(2025, 2, 28)) == Decimal("0.00")
+    # One day after +9m boundary (2025-03-01): outside sale window -> loss allowed.
+    assert run_case(tmp_path / "late_sell", date(2024, 2, 29), date(2025, 3, 1)) == Decimal("0.00")

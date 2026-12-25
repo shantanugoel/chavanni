@@ -116,12 +116,16 @@
         "evidence": "Unverified"
       }
     ],
-    "totals": {}
+    "totals": {
+      "speculative": "0.00",
+      "units_held": "50",
+      "cost_held": null
+    }
   },
   "working": [
     "UNKCOST: opening balance on 2024-04-01 adds 100 units with cost_known=false and acquired_on=2022-05-01 (acquisition date known, cost unknown). Sold 50 units on 2024-08-01 at ₹3,000.00 = ₹150000.00; sale proceeds known and the purchase date is known, held from 2022-05-01 to 2024-08-01, more than 12 months, so term LTCG and section 112A at 12.5% (corrected, see issue #28). The cost is unknown, so gain is null. Never invent a cost; the remaining 50 units also have unknown cost. STT ₹150.00 is recorded separately and not used.",
     "NOPURCHASE: sold 10 units on 2024-08-02 at ₹400.00 = ₹4000.00 with no purchase, opening balance or transfer-in on record. Cost and acquisition date are unknown; gain null, term UNKNOWN. Do not invent a purchase price or date. STT ₹4.00 is recorded separately and not used.",
-    "No known capital gain, exemption or tax can be computed for either sale. Both rows are kept out of gain totals (totals empty); they must be completed with the missing cost/date before a gain can be worked out."
+    "No known capital gain, exemption or tax can be computed for either sale: both incomplete rows are excluded from every gain total (so capital-gain totals and estimated tax are unknown in tax-pack exports), while speculative is 0.00, units held is 50, and cost held is unknown/null."
   ],
   "working_b": [
     "t2: sale amount for 50 of 50 units = 150000.00 x 50/50 = 150000.00 (charges 0.00). STT 150.00 is recorded separately and not deducted from the sale amount.",
