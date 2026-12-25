@@ -4,6 +4,7 @@ import { Money } from "../money/Money";
 import { hidesEventUnitsAndPrice, showsEventAmount } from "../../lib/holdingsPanel";
 import type { OverviewNavigate } from "../../lib/overview";
 import { Badge, Button, Card, type Tone } from "../ui";
+import { formatDayMonth } from "../../lib/istDate";
 import { formatUnits } from "../../lib/units";
 import { eventTypeLabel } from "../../lib/labels";
 
@@ -51,7 +52,7 @@ export const OverviewRecentActivity: React.FC<{
                       className="cursor-pointer"
                     >
                       <td className="hidden md:table-cell font-mono-figure text-sm whitespace-nowrap">
-                        {ev.trade_date}
+                        {formatDayMonth(ev.trade_date)}
                       </td>
                       <td className="hidden md:table-cell">
                         <Badge tone={eventTypeTone(ev.event_type)} mono caps>
@@ -64,9 +65,7 @@ export const OverviewRecentActivity: React.FC<{
                           <Badge tone={eventTypeTone(ev.event_type)} mono caps>
                             {eventTypeLabel(ev.event_type)}
                           </Badge>
-                          <span className="font-mono-figure text-xs text-ink-muted">
-                            {ev.trade_date}
-                          </span>
+                          <span className="text-xs text-ink-muted">{formatDayMonth(ev.trade_date)}</span>
                         </div>
                       </td>
                       <td className="hidden md:table-cell text-ink-muted text-sm whitespace-nowrap">
