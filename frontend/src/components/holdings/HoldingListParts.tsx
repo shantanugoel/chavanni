@@ -59,10 +59,10 @@ export const HoldingName: React.FC<{
   const price = h.latest_price;
   return (
     <div className="min-w-0">
-      <div className="font-semibold text-ink">
-        {h.name}
+      <div className="text-ink">
+        <div className="inline font-semibold">{h.name}</div>{" "}
         {h.nps_details?.locked && (
-          <span title="Locked" className="ml-1.5 inline-block align-[-0.1em] text-ink-muted [&_svg]:size-3.5">
+          <span title="Locked" className="ml-0.5 inline-block align-[-0.1em] text-ink-muted [&_svg]:size-3.5">
             <Lock aria-hidden />
             <span className="sr-only">Locked</span>
           </span>
