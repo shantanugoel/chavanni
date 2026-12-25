@@ -13,7 +13,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { ApiError, apiBlob, apiJson } from "../../lib/api";
 import { downloadBlob } from "../../lib/download";
-import { formatIst } from "../../lib/istDate";
+import { formatDayMonth, formatIst } from "../../lib/istDate";
 import { isBalanceAsset } from "../../lib/manualAccounts";
 import { maskPan, maskPanText } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
@@ -25,6 +25,7 @@ import { Badge, Button, Callout, Card, Checkbox, Input, NativeSelect } from "../
 import type { Tone } from "../ui";
 import { formatUnits, groupDigits } from "../../lib/units";
 import { eventTypeLabel } from "../../lib/labels";
+import { HoldingImpactList } from "./HoldingImpactList";
 
 type PanDto = components["schemas"]["PanDto"];
 type ReviewItemSummaryDto = components["schemas"]["ReviewItemSummaryDto"];
@@ -1421,117 +1422,21 @@ export const InboxReviewTab: React.FC<{
                     )}
 
                     {(csPrev.account_impacts ?? []).length > 0 && (
-                      <div className="space-y-1.5">
-                        <h3 className="text-sm font-semibold uppercase tracking-wider text-ink-muted">
-                          Before → After impact (as of {csPrev.as_of})
-                        </h3>
-                        <div className="border border-rule rounded-box overflow-x-auto" tabIndex={0}>
-                          <table className="cv-ledger-table text-sm">
-                            <thead>
-                              <tr>
-                                <th rowSpan={2} className="hidden md:table-cell">Account</th>
-                                <th rowSpan={2}>Instrument</th>
-                                <th rowSpan={2} className="num md:hidden">
-                                  Before → After
-                                </th>
-                                <th colSpan={3} scope="colgroup" className="num hidden md:table-cell">
-                                  Units / balance
-                                </th>
-                                <th colSpan={2} scope="colgroup" className="num hidden md:table-cell">
-                                  Cost
-                                </th>
-                              </tr>
-                              <tr>
-                                <th className="num hidden md:table-cell">Before</th>
-                                <th className="num hidden md:table-cell">After</th>
-                                <th className="num hidden md:table-cell">Change</th>
-                                <th className="num hidden md:table-cell">Before</th>
-                                <th className="num hidden md:table-cell">After</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {(csPrev.account_impacts ?? []).map((imp) => {
-                                const units = (value: string) =>
-                                  imp.impact_kind === "cash" ? <Money value={value} privacy={privacy} /> : value;
-                                return (
-                                <tr key={`${imp.account_id}-${imp.instrument_id}`}>
-                                  <td className="hidden md:table-cell">
-                                    <div className="font-medium">{imp.account_label}</div>
-                                    <div className="text-xs text-ink-muted">
-                                      {imp.owner_pan_masked ? (
-                                        <PanText pan={imp.owner_pan_masked} privacy={privacy} />
-                                      ) : (
-                                        "Unassigned"
-                                      )}
-                                    </div>
-                                  </td>
-                                  <td>
-                                    <div className="font-medium">{imp.instrument_name}</div>
-                                    {imp.isin && (
-                                      <div className="font-mono-code text-xs text-ink-muted">
-                                        {imp.isin}
-                                      </div>
-                                    )}
-                                    <div className="mt-0.5 text-xs text-ink-muted md:hidden">
-                                      {imp.account_label}
-                                      {imp.owner_pan_masked && (
-                                        <div>
-                                          <PanText pan={imp.owner_pan_masked} privacy={privacy} />
-                                        </div>
-                                      )}
-                                    </div>
-                                    {imp.impact_kind === "custom" &&
-                                      (imp.before_value || imp.after_value) && (
-                                        <div className="text-xs text-ink-muted">
-                                          Stated value:{" "}
-                                          <Money
-                                            value={imp.before_value ?? "0.00"}
-                                            privacy={privacy}
-                                          />{" "}
-                                          →{" "}
-                                          <Money
-                                            value={imp.after_value ?? "0.00"}
-                                            privacy={privacy}
-                                          />
-                                        </div>
-                                      )}
-                                  </td>
-                                  <td className="num align-top md:hidden">
-                                    <div className="text-xs text-ink-muted">Units / balance</div>
-                                    <div>
-                                      {units(imp.before_units)} →{" "}
-                                      <span className="font-semibold">{units(imp.after_units)}</span>
-                                    </div>
-                                    <div className="mt-1 text-xs text-ink-muted">Cost</div>
-                                    <div>
-                                      <Money value={imp.before_cost} privacy={privacy} /> →
-                                    </div>
-                                    <div>
-                                      <Money value={imp.after_cost} privacy={privacy} />
-                                    </div>
-                                  </td>
-                                  <td className="num hidden md:table-cell font-mono-code">
-                                    {units(imp.before_units)}
-                                  </td>
-                                  <td className="num hidden md:table-cell font-mono-code font-semibold">
-                                    {units(imp.after_units)}
-                                  </td>
-                                  <td className="num hidden md:table-cell font-mono-code">
-                                    {units(imp.delta_units)}
-                                  </td>
-                                  <td className="num hidden md:table-cell">
-                                    <Money value={imp.before_cost} privacy={privacy} />
-                                  </td>
-                                  <td className="num hidden md:table-cell">
-                                    <Money value={imp.after_cost} privacy={privacy} />
-                                  </td>
-                                </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
+                      <section className="space-y-1.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                          <h3 className="text-sm font-semibold uppercase tracking-wider text-ink-muted">
+                            {detail.needs_details ? "What you hold now" : "What changes"}
+                          </h3>
+                          <span className="text-xs text-ink-muted">
+                            As of {formatDayMonth(csPrev.as_of)}
+                          </span>
                         </div>
-                      </div>
+                        <HoldingImpactList
+                          impacts={csPrev.account_impacts ?? []}
+                          privacy={privacy}
+                          currentOnly={detail.needs_details}
+                        />
+                      </section>
                     )}
                   </div>
                 )}
