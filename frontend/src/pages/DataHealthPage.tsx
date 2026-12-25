@@ -9,6 +9,7 @@ import {
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { BackupHealthSection } from "../components/datahealth/BackupHealthSection";
+import { InstrumentName, TwoLineRow } from "../components/common/TwoLineRow";
 import { Money } from "../components/money/Money";
 import { Badge, Button, buttonClass, Callout, Card } from "../components/ui";
 import {
@@ -135,6 +136,7 @@ const ItemRow: React.FC<{
   onChanged?: () => Promise<void>;
 }> = ({ item, privacy, ownerPan, onNavigate, onChanged }) => {
   const suggestion = isinSuggestionOf(item.link_path);
+  const [why, setWhy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
@@ -169,33 +171,56 @@ const ItemRow: React.FC<{
   };
 
   return (
-  <li className="p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
-    <div className="min-w-0 space-y-1">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold text-md text-ink break-words">
-          {item.subject}
-        </span>
-        {item.count > 1 && (
-          <Badge>{item.count} items</Badge>
-        )}
-      </div>
-      {item.account_label && (
-        <div className="text-sm text-ink-muted break-words">
-          {accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)}
-        </div>
-      )}
-      {item.detail && (
-        <div className="text-sm text-ink-muted break-words leading-relaxed">
-          {maskText(item.detail, privacy)}
-        </div>
-      )}
-      {item.link_path && !suggestion && (
-        <div className="pt-0.5">
+  <li className="px-3.5 py-2.5 sm:px-4 text-sm">
+    <TwoLineRow
+      title={
+        <>
+          <InstrumentName name={item.subject} />
+          {item.count > 1 && (
+            <span className="ml-1.5 text-xs font-normal whitespace-nowrap text-ink-muted">{item.count} entries</span>
+          )}
+        </>
+      }
+      value={
+        item.value !== null && item.value !== undefined ? (
+          <Money value={item.value} privacy={privacy} />
+        ) : (
+          <span className="text-xs font-normal text-ink-muted">{healthItemValueUnknownText()}</span>
+        )
+      }
+      note={
+        item.link_path && !suggestion ? (
           <LinkButton
             path={item.link_path}
             label={item.link_label || "Open the fix"}
             onNavigate={onNavigate}
           />
+        ) : item.account_label ? (
+          <span className="break-words">
+            {accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)}
+          </span>
+        ) : null
+      }
+      subvalue={
+        item.detail && (
+          <button
+            type="button"
+            aria-expanded={why}
+            aria-label={`Why ${item.subject} is listed`}
+            onClick={() => setWhy((open) => !open)}
+            className="cursor-pointer underline decoration-dotted underline-offset-2"
+          >
+            Why
+          </button>
+        )
+      }
+    >
+      {why && item.detail && (
+        <div className="mt-1 text-xs text-ink-muted break-words leading-relaxed">
+          {item.link_path && !suggestion && item.account_label && (
+            <div>{accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)}</div>
+          )}
+          {maskText(item.detail, privacy)}
         </div>
       )}
       {suggestion && (
@@ -240,16 +265,7 @@ const ItemRow: React.FC<{
           )}
         </div>
       )}
-    </div>
-    <div className="shrink-0 sm:text-right text-base font-semibold whitespace-nowrap">
-      {item.value !== null && item.value !== undefined ? (
-        <Money value={item.value} privacy={privacy} decimals={2} />
-      ) : (
-        <span className="text-sm font-normal text-ink-muted">
-          {healthItemValueUnknownText()}
-        </span>
-      )}
-    </div>
+    </TwoLineRow>
   </li>
   );
 };

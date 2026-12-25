@@ -124,7 +124,9 @@ export function LedgerTable<T>({
                   <X />
                 </IconButton>
               ) : (
-                <kbd className="cv-kbd pointer-events-none mr-1.5 max-md:hidden">/</kbd>
+                <span className="max-md:hidden">
+                  <kbd className="cv-kbd pointer-events-none mr-1.5">/</kbd>
+                </span>
               )
             }
           />

@@ -86,7 +86,9 @@ const Figure: React.FC<
     className={`flex items-baseline justify-between gap-3 ${columns ? "@2xl:block @2xl:w-44 @2xl:text-right" : ""}`}
   >
     <dt className="text-xs text-ink-muted">{label}</dt>
-    <dd className="text-right tabular-nums">
+    <dd
+      className={`flex flex-wrap items-baseline justify-end gap-x-2 text-right tabular-nums ${columns ? "@2xl:block" : ""}`}
+    >
       <BeforeAfter {...figure} />
     </dd>
   </div>
@@ -97,7 +99,11 @@ export const HoldingImpactList: React.FC<{
   impacts: HoldingImpactDto[];
   privacy: boolean;
   currentOnly?: boolean;
-}> = ({ impacts, privacy, currentOnly = false }) => (
+}> = ({ impacts, privacy, currentOnly = false }) => {
+  // The ISIN tells two holdings with one name apart. Otherwise the operation above already gives it.
+  const sameName = (imp: HoldingImpactDto) =>
+    impacts.some((o) => o.instrument_name === imp.instrument_name && o.isin !== imp.isin);
+  return (
   <ul className="@container border border-rule rounded-box bg-surface divide-y divide-rule text-sm">
     {impacts.map((imp) => {
       const cash = imp.impact_kind === "cash";
@@ -106,10 +112,15 @@ export const HoldingImpactList: React.FC<{
       const showUnits = !custom || imp.before_units !== imp.after_units;
       const columns = !(custom && showUnits);
       const figure = { privacy, currentOnly, columns };
+      const moves = (before: string | null | undefined, after: string | null | undefined) =>
+        currentOnly || num(before) !== num(after);
+      const unitsMove = showUnits && moves(imp.before_units, imp.after_units);
+      const valueMoves = custom && moves(imp.before_value ?? "0.00", imp.after_value ?? "0.00");
+      const costMoves = moves(imp.before_cost, imp.after_cost);
       return (
         <li
           key={`${imp.account_id}-${imp.instrument_id}`}
-          className={`p-3 space-y-3 ${columns ? "@2xl:flex @2xl:items-start @2xl:gap-6 @2xl:space-y-0" : ""}`}
+          className={`p-3 space-y-1.5 ${columns ? "@2xl:flex @2xl:items-start @2xl:gap-6 @2xl:space-y-0" : ""}`}
         >
           <div className="min-w-0 flex-1">
             <div className="font-semibold">{imp.instrument_name}</div>
@@ -120,13 +131,13 @@ export const HoldingImpactList: React.FC<{
               ) : (
                 <span>Unassigned</span>
               )}
-              {imp.isin && <span className="font-mono-code">{imp.isin}</span>}
+              {imp.isin && sameName(imp) && <span className="font-mono-code">{imp.isin}</span>}
             </div>
           </div>
           <dl
-            className={`space-y-2 ${columns ? "@2xl:flex @2xl:shrink-0 @2xl:gap-6 @2xl:space-y-0" : ""}`}
+            className={`space-y-1 ${columns ? "@2xl:flex @2xl:shrink-0 @2xl:gap-6 @2xl:space-y-0" : ""}`}
           >
-            {showUnits && (
+            {unitsMove && (
               <Figure
                 {...figure}
                 label={cash ? "Balance" : "Units"}
@@ -136,7 +147,7 @@ export const HoldingImpactList: React.FC<{
                 delta={imp.delta_units}
               />
             )}
-            {custom && (
+            {valueMoves && (
               <Figure
                 {...figure}
                 label="Stated value"
@@ -146,10 +157,16 @@ export const HoldingImpactList: React.FC<{
                 delta={imp.delta_value}
               />
             )}
-            <Figure {...figure} label="Cost" money before={imp.before_cost} after={imp.after_cost} />
+            {costMoves && (
+              <Figure {...figure} label="Cost" money before={imp.before_cost} after={imp.after_cost} />
+            )}
+            {!unitsMove && !valueMoves && !costMoves && (
+              <div className="text-xs text-ink-muted">No change</div>
+            )}
           </dl>
         </li>
       );
     })}
   </ul>
-);
+  );
+};

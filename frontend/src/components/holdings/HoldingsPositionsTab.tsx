@@ -1,9 +1,10 @@
 import { EmptyState } from "../common/EmptyState";
 import { InfoTip } from "../common/InfoTip";
 import { LedgerTable } from "../common/LedgerTable";
+import { TwoLineRow } from "../common/TwoLineRow";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
-import { HoldingMark, HoldingName, HoldingReturn, HoldingValue } from "./HoldingListParts";
+import { HoldingFlags, HoldingGain, HoldingMark, HoldingNote, HoldingReturn, HoldingTitle, HoldingValue } from "./HoldingListParts";
 import React, { useMemo } from "react";
 import type { ColumnDef, Table } from "@tanstack/react-table";
 import type { components } from "../../api/schema";
@@ -112,13 +113,17 @@ export const HoldingsPositionsTab: React.FC<{
             <div className="flex items-center gap-3">
               <HoldingMark holding={h} />
               <div className="min-w-0">
-                <HoldingName holding={h} privacy={privacy} weight={weightOf(h)} pricesAsOf={pricesAsOf}>
+                <HoldingTitle holding={h} />
+                <div className="mt-0.5 text-xs text-ink-muted">
+                  <HoldingNote holding={h} privacy={privacy} weight={weightOf(h)} pricesAsOf={pricesAsOf} />
+                </div>
+                <HoldingFlags holding={h}>
                   {(h.unmatched_sales ?? []).length > 0 && (
                     <Badge tone="warning" title={unmatchedNote(h, "\n")} className="shrink-0">
                       {unmatchedBadgeLabel(h.unmatched_sales ?? [])}
                     </Badge>
                   )}
-                </HoldingName>
+                </HoldingFlags>
                 {h.pending_bonus_note && (
                   <div className="mt-0.5 text-xs text-warning leading-snug">{h.pending_bonus_note}</div>
                 )}
@@ -340,17 +345,18 @@ export const HoldingsPositionsTab: React.FC<{
                         key={h.instrument_id}
                         data-selected={selected ? "true" : undefined}
                         onClick={() => onSelectInstrument(h.instrument_id)}
-                        className={`flex cursor-pointer items-center gap-3 px-3 py-2.5 ${selected ? "bg-accent-soft" : ""}`}
+                        className={`cursor-pointer px-3 py-2.5 ${selected ? "bg-accent-soft" : ""}`}
                       >
-                        <HoldingMark holding={h} />
-                        <div className="min-w-0 flex-1">
-                          <HoldingName
-                            holding={h}
-                            privacy={privacy}
-                            weight={weightOf(h)}
-                            pricesAsOf={pricesAsOf}
-                            onOpen={() => onSelectInstrument(h.instrument_id)}
-                          />
+                        <TwoLineRow
+                          mark={<HoldingMark holding={h} />}
+                          title={<HoldingTitle holding={h} onOpen={() => onSelectInstrument(h.instrument_id)} />}
+                          value={<Money value={h.market_value} privacy={privacy} />}
+                          note={
+                            <HoldingNote holding={h} privacy={privacy} weight={weightOf(h)} pricesAsOf={pricesAsOf} />
+                          }
+                          subvalue={<HoldingGain holding={h} privacy={privacy} />}
+                        >
+                          <HoldingFlags holding={h} />
                           {(h.unmatched_sales ?? []).length > 0 && (
                             <div className="mt-0.5 text-xs text-warning leading-snug">
                               {unmatchedBadgeLabel(h.unmatched_sales ?? [])}: {unmatchedNote(h, " ")}
@@ -359,10 +365,7 @@ export const HoldingsPositionsTab: React.FC<{
                           {h.pending_bonus_note && (
                             <div className="mt-0.5 text-xs text-warning leading-snug">{h.pending_bonus_note}</div>
                           )}
-                        </div>
-                        <div className="shrink-0">
-                          <HoldingValue holding={h} privacy={privacy} />
-                        </div>
+                        </TwoLineRow>
                       </article>
                     );
                   })}

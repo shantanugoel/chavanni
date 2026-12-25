@@ -157,13 +157,15 @@ test("Reconcile shows both unit figures of a mismatch at 390 px without a sidewa
   await expect(
     page.getByRole("heading", { name: "Reconcile statements vs computed ledger" })
   ).toBeVisible();
-  const row = page.locator("tbody tr").first();
-  await expect(row.getByText("Statement", { exact: true })).toBeVisible();
-  await expect(row.getByText("Computed", { exact: true })).toBeVisible();
-  const wrapper = page.locator(".overflow-x-auto").filter({ has: row }).first();
-  const room = await wrapper.evaluate((el) => el.scrollWidth - el.clientWidth);
-  expect(room).toBeLessThanOrEqual(1);
-  expect(await wrapper.getAttribute("tabindex")).toBe("0");
+  const list = page.getByLabel("Reconcile statement balances");
+  const row = list.getByRole("listitem").first();
+  await expect(row).toContainText("+60");
+  await expect(row).toContainText("700 on the statement, 640 in your ledger");
+  await expect(row.getByRole("button", { name: /Inspect \/ fix/ })).toBeVisible();
+  // Rows that match fold into one line, and open with a tap.
+  await list.getByText(/match(es)? (its|their) statements?$/).click();
+  await expect(list.getByRole("listitem").last()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });
 
 test("Overview Unrealized P&L stays inside its cell, also for crores", async ({ page }) => {

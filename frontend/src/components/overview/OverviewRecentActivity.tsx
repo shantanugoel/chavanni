@@ -4,6 +4,7 @@ import { Money } from "../money/Money";
 import { hidesEventUnitsAndPrice, showsEventAmount } from "../../lib/holdingsPanel";
 import type { OverviewNavigate } from "../../lib/overview";
 import { EventMark } from "../common/EventMark";
+import { InstrumentName, TwoLineRow } from "../common/TwoLineRow";
 import { Button, Card } from "../ui";
 import { formatDayMonth } from "../../lib/istDate";
 import { formatUnits } from "../../lib/units";
@@ -38,42 +39,44 @@ export const OverviewRecentActivity: React.FC<{
                       onClick={() => onNavigate("holdings", { instrumentId: ev.instrument_id })}
                       className="cursor-pointer"
                     >
-                      <td>
-                        <div className="flex items-center gap-3">
-                          <EventMark eventType={ev.event_type} />
-                          <div className="min-w-0">
-                            <div className="font-semibold">{ev.instrument_name}</div>
-                            <div className="mt-0.5 text-xs text-ink-muted">
+                      <td colSpan={2}>
+                        <TwoLineRow
+                          mark={<EventMark eventType={ev.event_type} />}
+                          title={<InstrumentName name={ev.instrument_name} />}
+                          value={
+                            showsEventAmount(ev) ? (
+                              <Money value={ev.amount} privacy={privacy} />
+                            ) : (
+                              <span className="text-ink-muted">—</span>
+                            )
+                          }
+                          note={
+                            <>
                               {eventTypeLabel(ev.event_type)} · {formatDayMonth(ev.trade_date)}
                               <span className="hidden md:inline"> · {ev.account_label}</span>
                               {ev.statement_note && ` · ${ev.statement_note}`}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="num">
-                        {showsEventAmount(ev) ? (
-                          <Money value={ev.amount} privacy={privacy} />
-                        ) : (
-                          <span className="text-ink-muted">—</span>
-                        )}
-                        {!hidesEventUnitsAndPrice(ev) && (
-                          <div className="text-xs text-ink-muted whitespace-nowrap">
-                            {formatUnits(ev.quantity)}
-                            {Number(ev.price) > 0 ? (
+                            </>
+                          }
+                          subvalue={
+                            !hidesEventUnitsAndPrice(ev) && (
                               <>
-                                {" × "}
-                                <Money
-                                  value={ev.price}
-                                  privacy={privacy}
-                                  decimals={Number.isInteger(Number(ev.price)) ? 0 : 2}
-                                />
+                                {formatUnits(ev.quantity)}
+                                {Number(ev.price) > 0 ? (
+                                  <>
+                                    {" × "}
+                                    <Money
+                                      value={ev.price}
+                                      privacy={privacy}
+                                      decimals={Number.isInteger(Number(ev.price)) ? 0 : 2}
+                                    />
+                                  </>
+                                ) : (
+                                  " units"
+                                )}
                               </>
-                            ) : (
-                              " units"
-                            )}
-                          </div>
-                        )}
+                            )
+                          }
+                        />
                       </td>
                     </tr>
                   ))}

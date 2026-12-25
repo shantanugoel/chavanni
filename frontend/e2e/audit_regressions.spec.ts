@@ -247,11 +247,11 @@ test("events without traded units show a dash everywhere and edit without unit f
   for (const ev of nonUnit) {
     const row = eventRow(recent, ev.name, ev.type);
     await expect(row).not.toContainText("×");
-    await expect(await cellUnder(row, "Amount")).toContainText(ev.amount);
+    await expect(row).toContainText(ev.amount);
   }
   // A custom asset is counted in units, so its stated value keeps them; so does a purchase.
-  await expect(await cellUnder(eventRow(recent, PLOT, "VALUATION"), "Amount")).toContainText("3 ×");
-  await expect(await cellUnder(eventRow(recent, SHARE, "BUY"), "Amount")).toContainText("4 ×");
+  await expect(eventRow(recent, PLOT, "VALUATION")).toContainText("3 ×");
+  await expect(eventRow(recent, SHARE, "BUY")).toContainText("4 ×");
 
   await goTab(page, "Holdings");
   await page.getByRole("tab", { name: /^Ledger events \(/ }).click();

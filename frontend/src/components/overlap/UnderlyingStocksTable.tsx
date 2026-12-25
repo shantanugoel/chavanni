@@ -2,6 +2,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
+import { OpensUp, TwoLineRow } from "../common/TwoLineRow";
 import { Money } from "../money/Money";
 import { Card } from "../ui";
 
@@ -132,37 +133,29 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
               <div className="p-4 text-center text-sm text-ink-muted">No matching records.</div>
             ) : (
               rows.map((r) => (
-                <article key={r.isin ?? r.name} className="p-3 space-y-1 text-sm">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="font-semibold break-words">{r.name}</div>
-                      <div className="text-xs text-ink-muted">
+                <article key={r.isin ?? r.name} className="px-3 py-2.5 text-sm">
+                  <OpensUp
+                    summary={
+                      <TwoLineRow
+                        title={r.name}
+                        value={`${r.total_pct}%`}
+                        note={
+                          r.via_names.length > 0
+                            ? `${Number(r.direct_pct) > 0 ? `${r.direct_pct}% direct · ` : ""}${r.fund_pct}% in funds`
+                            : "Direct only"
+                        }
+                        subvalue={<Money value={r.total_value} privacy={privacy} />}
+                      />
+                    }
+                  >
+                    <div className="mt-2 space-y-0.5 text-xs text-ink-muted">
+                      <div>
                         {r.sector} · {r.market_cap}
                       </div>
+                      {r.via_names.length > 0 && <div>Through {r.via_names.join(", ")}</div>}
                     </div>
-                    <div className="shrink-0 text-right">
-                      <div className="font-semibold">{r.total_pct}%</div>
-                      <div className="text-xs text-ink-muted">
-                        <Money value={r.total_value} privacy={privacy} />
-                      </div>
-                    </div>
-                  </div>
-                  {r.via_names.length > 0 ? (
-                    <details className="text-xs text-ink-muted">
-                      <summary className="cursor-pointer">
-                        Direct {r.direct_pct}% · Via {r.via_names.length}{" "}
-                        {r.via_names.length === 1 ? "fund or ETF" : "funds & ETFs"} {r.fund_pct}%
-                      </summary>
-                      <ul className="mt-1 space-y-0.5 pl-3.5">
-                        {r.via_names.map((name) => (
-                          <li key={name}>{name}</li>
-                        ))}
-                      </ul>
-                    </details>
-                  ) : (
-                    <div className="text-xs text-ink-muted">Direct only</div>
-                  )}
-                  {r.note && <div className="text-xs text-warning leading-snug">{r.note}</div>}
+                  </OpensUp>
+                  {r.note && <div className="mt-1 text-xs text-warning leading-snug">{r.note}</div>}
                 </article>
               ))
             )}

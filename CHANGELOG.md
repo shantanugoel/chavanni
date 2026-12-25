@@ -6,7 +6,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ### Changed
 - **Holdings** is a shorter list on computers and phones: each holding with its units and price, its yearly return, and its value with the gain under it. Sorting is by value, gain, return or name, and the average cost per unit is in the holding's panel. By [Vijay Singh](https://github.com/vijayksingh).
-- **Reconcile** marks only the rows that don't match, and lists them first. By [Vijay Singh](https://github.com/vijayksingh).
+- **Reconcile** lists what needs a look and folds the holdings that match into one line, in place of the count boxes and the filter. By [Vijay Singh](https://github.com/vijayksingh).
 - **Inbox → To review** says what changes when you approve: each figure before and after, with the difference, and "No change" for the rest. By [Vijay Singh](https://github.com/vijayksingh).
 
 ### Fixed
