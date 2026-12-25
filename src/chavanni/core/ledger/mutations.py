@@ -672,6 +672,7 @@ def validate_foreign_dividend_fields(
     foreign_tax_withheld: object = None,
     dividend_tax_date: object = None,
     dividend_tax_country: object = None,
+    allow_future_date: bool = False,
 ) -> dict[str, str]:
     """Validate optional foreign-dividend withholding metadata.
 
@@ -699,7 +700,7 @@ def validate_foreign_dividend_fields(
         out["foreign_tax_withheld"] = format(withheld, "f")
     if raw_tax_date:
         parsed_date = _parse_strict_date(raw_tax_date, "dividend_tax_date")
-        if parsed_date > today_ist():
+        if not allow_future_date and parsed_date > today_ist():
             raise ValueError("The dividend tax date can't be after today.")
         out["dividend_tax_date"] = parsed_date.isoformat()
     if raw_country:
@@ -2036,6 +2037,9 @@ def edit_event(
                 "employer_amount": employer_amount,
                 "voluntary_amount": voluntary_amount,
                 "taxable_corpus": taxable_corpus,
+                "foreign_tax_withheld": foreign_tax_withheld,
+                "dividend_tax_date": dividend_tax_date,
+                "dividend_tax_country": dividend_tax_country,
             }
             origin = f"e{record_row_action(conn, 'edit', still_active, meta=action_metadata, **{k: v for k, v in sent.items() if v is not None})}"
         from chavanni.core.ledger.models import validate_event_currency_and_detail

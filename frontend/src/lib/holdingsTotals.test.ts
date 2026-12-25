@@ -105,6 +105,9 @@ describe("quality wording helpers", () => {
     );
     expect(qualityExplanation(quality, true)).not.toContain("391,600");
     expect(qualityExplanation(quality, true)).toContain("₹••••");
+    expect(maskQualityText("Dividend of USD 25.50 on 2025-08-15.", true)).toBe(
+      "Dividend of USD •••• on 2025-08-15."
+    );
   });
 
   it("shows a badge only when the figure is not exact and has reasons", () => {

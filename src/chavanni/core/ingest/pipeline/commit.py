@@ -212,21 +212,38 @@ def _upsert_instrument(
         if inst.isin and not str(row["isin"] or "").strip():
             # An incoming ISIN confirmed for an existing ISIN-less holding saves the ISIN and
             # records it on the commit so undo can clear it if no other import supports it (#327).
+            # Exception: during undo replay onto a dead row whose ISIN was released to another
+            # currency (`metadata.released_isin`), leave the live other-currency instrument's ISIN
+            # untouched so historical imports can still be undone cleanly (#330).
             clean_in = inst.isin.strip().upper()
-            from chavanni.core.ingest.pipeline.common import check_or_release_isin_currency_conflict
-
-            check_or_release_isin_currency_conflict(conn, clean_in, inst.currency, release=True)
-            conflict = conn.execute(
-                "SELECT id FROM instruments WHERE upper(trim(coalesce(isin, ''))) = ? AND id != ?",
-                (clean_in, int(row["id"])),
-            ).fetchone()
-            if conflict is None:
-                conn.execute(
-                    "UPDATE instruments SET isin = ? WHERE id = ?",
-                    (clean_in, int(row["id"])),
+            released_match = False
+            if pinned_id is not None and row["metadata"]:
+                try:
+                    row_meta = json.loads(str(row["metadata"]))
+                except (TypeError, ValueError):
+                    row_meta = {}
+                if (
+                    isinstance(row_meta, dict)
+                    and str(row_meta.get("released_isin") or "").strip().upper() == clean_in
+                ):
+                    released_match = True
+            if not released_match:
+                from chavanni.core.ingest.pipeline.common import (
+                    check_or_release_isin_currency_conflict,
                 )
-                if populated_isins is not None:
-                    populated_isins[int(row["id"])] = clean_in
+
+                check_or_release_isin_currency_conflict(conn, clean_in, inst.currency, release=True)
+                conflict = conn.execute(
+                    "SELECT id FROM instruments WHERE upper(trim(coalesce(isin, ''))) = ? AND id != ?",
+                    (clean_in, int(row["id"])),
+                ).fetchone()
+                if conflict is None:
+                    conn.execute(
+                        "UPDATE instruments SET isin = ? WHERE id = ?",
+                        (clean_in, int(row["id"])),
+                    )
+                    if populated_isins is not None:
+                        populated_isins[int(row["id"])] = clean_in
         stored_kind = str(row["kind"] or "")
         corrected = kind_for_isin(stored_kind, inst.isin or row["isin"])
         if corrected != stored_kind:

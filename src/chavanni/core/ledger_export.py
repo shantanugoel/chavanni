@@ -1612,6 +1612,7 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             and int(ev["id"]) not in reversed_event_ids
         ):
             from chavanni.core.ledger.models import validate_event_currency_and_detail
+            from chavanni.core.ledger.mutations import validate_foreign_dividend_fields
 
             inst_row = instrument_rows[int(ev["instrument_id"])]
             try:
@@ -1621,7 +1622,19 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
                     instrument_kind=str(inst_row.get("kind") or ""),
                     detail=detail_obj if isinstance(detail_obj, dict) else None,
                 )
-            except ValueError as exc:
+                if isinstance(detail_obj, dict) and any(
+                    k in detail_obj
+                    for k in ("foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country")
+                ):
+                    validate_foreign_dividend_fields(
+                        event_type=str(ev.get("event_type") or ""),
+                        gross_amount=Decimal(str(ev.get("amount") or "0")),
+                        foreign_tax_withheld=detail_obj.get("foreign_tax_withheld"),
+                        dividend_tax_date=detail_obj.get("dividend_tax_date"),
+                        dividend_tax_country=detail_obj.get("dividend_tax_country"),
+                        allow_future_date=True,
+                    )
+            except (ValueError, InvalidOperation) as exc:
                 raise IngestionError(f"The ledger archive is damaged: {exc}") from exc
         if isinstance(detail_obj, dict):
             for key in ("_row_index", "row_index"):

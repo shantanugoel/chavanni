@@ -1155,6 +1155,10 @@ def _catalogue_index(
         entries.append(entry)
         if entry.isin:
             by_isin[entry.isin] = entry
+        # Column-mapped broker files are INR-only (#330): never auto-match or suggest a
+        # non-INR holding by ticker or name (e.g. a US ADR with the same ticker as an Indian stock).
+        if entry.currency.strip().upper() != "INR":
+            continue
         ticker_key = _norm_key(entry.ticker or "")
         if ticker_key:
             by_ticker[ticker_key].append(entry)

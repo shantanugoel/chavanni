@@ -310,7 +310,16 @@ def _epf_duplicate_reason(
         if str(detail.get(key) or "").strip()
     ]
     has_taxable = str(detail.get("taxable_corpus") or "").strip() != ""
-    if not split_keys and not has_taxable:
+    foreign_div_keys = (
+        [
+            key
+            for key in ("foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country")
+            if str(detail.get(key) or "").strip()
+        ]
+        if ev.event_type == "DIVIDEND"
+        else []
+    )
+    if not split_keys and not has_taxable and not foreign_div_keys:
         return base_reason
     row = conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (held_id,)).fetchone()
     try:
@@ -346,6 +355,36 @@ def _epf_duplicate_reason(
                 "The taxable-corpus part in this file won't be saved because this opening "
                 "balance is already in your ledger. Edit the opening balance under "
                 f"Holdings → Ledger events to {verb} it."
+            )
+    if foreign_div_keys:
+        same_div = True
+        for key in foreign_div_keys:
+            if key not in existing:
+                same_div = False
+                break
+            if key == "foreign_tax_withheld":
+                if not _same_decimal(existing.get(key), detail.get(key)):
+                    same_div = False
+                    break
+            else:
+                if str(existing.get(key) or "").strip() != str(detail.get(key) or "").strip():
+                    same_div = False
+                    break
+        if same_div:
+            notes.append("The foreign tax withheld details match the saved dividend.")
+        else:
+            verb = (
+                "change"
+                if any(
+                    k in existing
+                    for k in ("foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country")
+                )
+                else "add"
+            )
+            notes.append(
+                "The foreign tax withheld details in this file won't be saved because this "
+                "dividend is already in your ledger. Edit the dividend under "
+                f"Holdings → Ledger events to {verb} them."
             )
     return f"Duplicate: {base_reason[0].lower() + base_reason[1:]} {' '.join(notes)}"
 
@@ -1588,19 +1627,23 @@ def preview_statement(
         ev_ccy = normalize_currency(d.event.currency)
         fx_fields: dict[str, object] = {"currency": ev_ccy}
         if ev_ccy != "INR" and fx_store is not None:
+            from chavanni.core.ledger.engine import ACQUISITION_EVENTS, acquisition_facts
             from chavanni.core.rounding import to_paisa
 
             ev = d.event
             ev_detail = ev.detail if isinstance(ev.detail, dict) else {}
             lookup_date: date | None = ev.trade_date
-            if ev.event_type in ("OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER"):
-                if ev_detail.get("acquired_known") is False:
+            if ev.event_type in ACQUISITION_EVENTS:
+                base_facts = acquisition_facts(ev.event_type, ev_detail, ev.amount, ev.fees)
+                if not base_facts.acquired_known:
                     lookup_date = None
-                elif ev_detail.get("original_acq_date"):
-                    try:
-                        lookup_date = date.fromisoformat(str(ev_detail["original_acq_date"]))
-                    except ValueError:
-                        lookup_date = ev.trade_date
+                else:
+                    raw_acq = ev_detail.get("acquired_on") or ev_detail.get("original_acq_date")
+                    if raw_acq:
+                        try:
+                            lookup_date = date.fromisoformat(str(raw_acq))
+                        except ValueError:
+                            lookup_date = ev.trade_date
             if lookup_date is not None:
                 hit = fx_store.lookup(ev_ccy, lookup_date)
                 if hit is not None:

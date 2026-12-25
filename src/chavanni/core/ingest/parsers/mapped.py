@@ -1390,14 +1390,14 @@ def _evaluate(
                     if row_ticker:
                         opts = [
                             c for c in index.by_ticker.get(_norm_key(row_ticker), [])
-                            if not c.isin
+                            if not c.isin and c.currency.strip().upper() == "INR"
                         ]
                         if len(opts) == 1:
                             existing_by_ticker = opts[0]
                     if existing_by_ticker is None and row_name:
                         opts = [
                             c for c in index.by_name.get(_norm_key(row_name), [])
-                            if not c.isin
+                            if not c.isin and c.currency.strip().upper() == "INR"
                         ]
                         if len(opts) == 1:
                             existing_by_name = opts[0]

@@ -1364,7 +1364,7 @@ def dividend_cash_received(ev: LedgerEvent) -> Decimal:
                 withheld = Decimal(str(raw_w))
                 if withheld > ZERO:
                     base -= withheld
-            except Exception:
+            except (DecimalException, ValueError, TypeError):
                 pass
     return max(ZERO, base)
 

@@ -180,27 +180,50 @@ def commit_blockers(
     return missing
 
 
-def instrument_has_live_rows(conn: sqlite3.Connection, instrument_id: int) -> bool:
-    """True when an instrument has any unreversed non-reversal event or any snapshot."""
+def _instrument_live_record_kinds(conn: sqlite3.Connection, instrument_id: int) -> list[str]:
+    """Return active record categories keeping an instrument (or its ISIN-link group) live."""
+    from chavanni.core.ledger.isin_history import instrument_group_ids
+
+    group = sorted(instrument_group_ids(conn, instrument_id))
+    placeholders = ",".join("?" for _ in group)
+    kinds: list[str] = []
     live_ev = conn.execute(
-        """
+        f"""
         SELECT 1 FROM ledger_events le
-        WHERE le.instrument_id = ? AND le.event_type != 'REVERSAL'
+        WHERE le.instrument_id IN ({placeholders}) AND le.event_type != 'REVERSAL'
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events r
               WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
           )
         LIMIT 1
         """,
-        (instrument_id,),
+        tuple(group),
     ).fetchone()
     if live_ev is not None:
-        return True
+        kinds.append("transactions")
     snap = conn.execute(
-        "SELECT 1 FROM statement_snapshots WHERE instrument_id = ? LIMIT 1",
-        (instrument_id,),
+        f"SELECT 1 FROM statement_snapshots WHERE instrument_id IN ({placeholders}) LIMIT 1",
+        tuple(group),
     ).fetchone()
-    return snap is not None
+    if snap is not None:
+        kinds.append("statement balances")
+    action = conn.execute(
+        f"""
+        SELECT 1 FROM corporate_actions
+        WHERE retired_at IS NULL
+          AND (instrument_id IN ({placeholders}) OR new_instrument_id IN ({placeholders}))
+        LIMIT 1
+        """,
+        tuple(group) + tuple(group),
+    ).fetchone()
+    if action is not None:
+        kinds.append("corporate actions")
+    return kinds
+
+
+def instrument_has_live_rows(conn: sqlite3.Connection, instrument_id: int) -> bool:
+    """True when an instrument (or its ISIN-link group) has active events, snapshots, or actions."""
+    return bool(_instrument_live_record_kinds(conn, instrument_id))
 
 
 def check_or_release_isin_currency_conflict(
@@ -212,9 +235,11 @@ def check_or_release_isin_currency_conflict(
 ) -> bool:
     """Handle an existing instrument carrying `isin` in another currency.
 
-    - If it still has active events or snapshots, refuse with a plain message.
-    - If every prior row was undone/deleted, optionally clear its ISIN (when `release=True`)
-      so a fresh instrument in `wanted_currency` can claim that ISIN without altering trigger 012.
+    - If it (or its ISIN-link group) still has active events, snapshots, or unretired corporate
+      actions, refuse with a plain message naming what remains.
+    - If every prior row was undone/deleted, optionally clear its ISIN (when `release=True`) and
+      record `released_isin` in metadata so undo replay of dead imports still recognises the row
+      without altering trigger 012.
     Returns True if a dead other-currency row was found (and released when `release=True`).
     """
     clean_isin = str(isin or "").strip().upper()
@@ -227,13 +252,31 @@ def check_or_release_isin_currency_conflict(
     want_ccy = str(wanted_currency or "INR").strip().upper() or "INR"
     if row_ccy == want_ccy:
         return False
-    if instrument_has_live_rows(conn, int(row["id"])):
+    live_kinds = _instrument_live_record_kinds(conn, int(row["id"]))
+    if live_kinds:
+        if len(live_kinds) == 1:
+            what = live_kinds[0]
+        else:
+            what = ", ".join(live_kinds[:-1]) + f" and {live_kinds[-1]}"
         raise IngestionError(
-            f"{row['name']} ({clean_isin}) is already recorded in {row_ccy}. "
-            f"Delete or undo those {row_ccy} rows first, then add them in {want_ccy}."
+            f"{row['name']} ({clean_isin}) is already recorded in {row_ccy} "
+            f"(it still has active {what}). "
+            f"Remove or undo those {row_ccy} records first, then add it in {want_ccy}."
         )
     if release:
-        conn.execute("UPDATE instruments SET isin = NULL WHERE id = ?", (int(row["id"]),))
+        conn.execute(
+            """
+            UPDATE instruments
+            SET isin = NULL,
+                metadata = json_set(
+                    CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
+                    '$.released_isin',
+                    ?
+                )
+            WHERE id = ?
+            """,
+            (clean_isin, int(row["id"])),
+        )
     return True
 
 
@@ -243,15 +286,17 @@ def stored_instrument_matches_parsed(stored: sqlite3.Row | None, inst: ParsedIns
     Shared by undo replay and re-read pinning so both:
     - keep historical ticker-matched imports (including `-EQ`/`.NS`/`.BO` suffixes) pinned,
     - allow two fund ISINs sharing an AMFI code and legacy empty-ISIN rows matched by ticker/AMFI,
+    - recognise dead rows whose ISIN was released to another currency (`metadata.released_isin`),
     - refuse / unpin when currency changed or an ISIN-bearing file was filed onto a different ISIN.
     """
     if stored is None:
         return False
     from chavanni.core.ledger.listing import _normalize_ticker
 
+    keys = stored.keys()
     stored_ccy = (
         str(stored["currency"] or "INR").strip().upper()
-        if "currency" in stored.keys()
+        if "currency" in keys
         else "INR"
     ) or "INR"
     inst_ccy = str(inst.currency or "INR").strip().upper() or "INR"
@@ -260,14 +305,24 @@ def stored_instrument_matches_parsed(stored: sqlite3.Row | None, inst: ParsedIns
     stored_isin = str(stored["isin"] or "").strip().upper()
     stored_amfi = str(stored["amfi_code"] or "").strip()
     stored_ticker = _normalize_ticker(stored["ticker"])
+    released_isin = ""
+    if not stored_isin and "metadata" in keys and stored["metadata"]:
+        try:
+            meta = json.loads(str(stored["metadata"]))
+        except (TypeError, ValueError):
+            meta = {}
+        if isinstance(meta, dict):
+            released_isin = str(meta.get("released_isin") or "").strip().upper()
     if inst.isin:
         wanted_isin = inst.isin.strip().upper()
         if stored_isin:
             return stored_isin == wanted_isin or (
                 bool(inst.amfi_code) and stored_amfi == inst.amfi_code.strip()
             )
-        return (bool(inst.amfi_code) and stored_amfi == inst.amfi_code.strip()) or (
-            bool(inst.ticker) and stored_ticker == _normalize_ticker(inst.ticker)
+        return (
+            released_isin == wanted_isin
+            or (bool(inst.amfi_code) and stored_amfi == inst.amfi_code.strip())
+            or (bool(inst.ticker) and stored_ticker == _normalize_ticker(inst.ticker))
         )
     if inst.amfi_code:
         return stored_amfi == inst.amfi_code.strip()

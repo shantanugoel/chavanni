@@ -1,4 +1,5 @@
 import { fmtCompactInr } from "./overview.ts";
+import { maskInrText } from "./privacy.ts";
 import { plainTaxNote } from "./tax.ts";
 
 /** Pure wording/privacy helpers for the one shared data-quality badge (issue #17). */
@@ -24,11 +25,11 @@ export interface QualityLike {
   groups?: { left_out: boolean; count: number; value: string | null; labels: string[] }[] | null;
 }
 
-/** Hide every rupee amount in a quality sentence, including from screen readers. */
+/** Hide every money amount in a quality sentence, including from screen readers. */
 export function maskQualityText(text: string, privacy: boolean): string {
   const plain = plainTaxNote(text);
   if (!privacy) return plain;
-  return plain.replace(/₹\s*[\d,]+(?:\.\d+)?/g, "₹••••");
+  return maskInrText(plain);
 }
 
 /** The model's explanation (not the frontend's wording), masked in privacy mode. */

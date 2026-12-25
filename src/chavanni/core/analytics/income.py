@@ -393,7 +393,6 @@ def _compute_income(
             # list them as "work this out by hand" while keeping FX_RATE_MISSING if a rate lacks.
             from chavanni.core.ledger.quality import (
                 FOREIGN_INCOME_TAX_UNSUPPORTED,
-                FX_RATE_MISSING,
                 fx_missing_reason,
             )
 
@@ -495,72 +494,6 @@ def _compute_income(
             entry["cnt"] = int(entry["cnt"]) + 1
             entry["left_out"] = True
             entry["reasons"] = list(entry["reasons"]) + ev_reasons
-            continue
-        if ev_fx_missing is not None:
-            from chavanni.core.ledger.quality import FX_RATE_MISSING, fx_missing_reason
-
-            if _q2(ev.raw_amount) <= ZERO:
-                continue
-            saw_left_out_income = True
-            if is_div_ev:
-                saw_left_out_div = True
-                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["left_out_div"] = True
-                left_out_div_dates.add(ev.trade_date)
-            else:
-                saw_left_out_int = True
-                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["left_out_int"] = True
-            fx_reason = fx_missing_reason(ev_raw_ccy, ev_fx_missing)
-            report_reasons.append(fx_reason)
-            doubtful.append((True, ev.id, None, [FX_RATE_MISSING]))
-            ev_q = build_quality(
-                [fx_reason],
-                figure="income",
-                figure_known=False,
-                cap_unknown=False,
-            )
-            events_out.append(
-                IncomeEventRow(
-                    event_id=ev.id,
-                    trade_date=ev.trade_date,
-                    event_type=ev.event_type,
-                    instrument_id=inst.id,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    kind=inst.kind,
-                    account_label=format_account_label(
-                        acc.institution, acc.external_id, acc.kind
-                    ),
-                    owner_pan=acc.owner_pan,
-                    amount=None,
-                    taxable_amount=None,
-                    exempt_amount=None,
-                    tax_bucket="unknown",
-                    rule_section=None,
-                    rule_status=None,
-                    quality=ev_q,
-                    rule_ids=(),
-                    rule_evidence=None,
-                    assumptions=(),
-                    rule_version=RULE_VERSION,
-                )
-            )
-            entry = inst_acc.setdefault(
-                inst.id,
-                {
-                    "cnt": 0,
-                    "counted_cnt": 0,
-                    "total": ZERO,
-                    "tax": ZERO,
-                    "ex": ZERO,
-                    "unknown": False,
-                    "unknown_amt": ZERO,
-                    "left_out": False,
-                    "reasons": [],
-                },
-            )
-            entry["cnt"] = int(entry["cnt"]) + 1
-            entry["left_out"] = True
-            entry["reasons"] = list(entry["reasons"]) + [fx_reason]
             continue
         amt = _q2(ev.amount)
         if amt <= ZERO:

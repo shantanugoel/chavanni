@@ -830,6 +830,16 @@ def _resolve_target_company(
     _check_isin_prefix_join(source, target_isin, action_word=KIND_WORDS[draft.action_kind])
     name = draft.new_name or target_isin
     source_currency = str(source["currency"] or "INR").strip().upper() or "INR"
+    from chavanni.core.ledger.models import validate_instrument_currency_rules
+
+    try:
+        validate_instrument_currency_rules(
+            kind=str(source["kind"]),
+            currency=source_currency,
+            isin=target_isin,
+        )
+    except ValueError as exc:
+        raise CorporateActionError(str(exc)) from exc
     cur = conn.execute(
         """
         INSERT INTO instruments (kind, isin, exchange, name, currency)

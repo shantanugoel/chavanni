@@ -74,6 +74,12 @@ def _client(cfg: Config, conn) -> TestClient:
     return client
 
 
+def _commit_csv(conn, cfg: Config, raw: bytes, filename: str):
+    parsed = parse_chavanni_csv(raw)
+    prev = preview_statement(conn, parsed, _sha(raw), filename)
+    return commit_import(conn, cfg, prev, raw, confirm_foreign_isin_rupees=True)
+
+
 def test_inr_dedup_key_unchanged_and_usd_key_distinct() -> None:
     """INR dedup keys stay byte-identical; non-INR rows include currency so they never collide."""
     inr_key = compute_dedup_key(
@@ -130,7 +136,7 @@ def test_undo_inr_import_releases_isin_for_usd_reimport_while_live_inr_refuses(
 
     # While INR rows are live, importing the same ISIN in USD must be refused with a plain message.
     p_usd = parse_chavanni_csv(usd_csv)
-    with pytest.raises(IngestionError, match="Delete or undo those INR rows first"):
+    with pytest.raises(IngestionError, match="Remove or undo those INR records first"):
         preview_statement(conn, p_usd, _sha(usd_csv), "aapl_usd.csv")
 
     # After undoing the INR import, the dead INR row's ISIN is released and USD import succeeds!
@@ -793,4 +799,251 @@ def test_inr_save_fingerprint_stable_and_reread_old_ignored_currency_csv_explain
             instrument_pins={ikey: old_inst_id},
             is_reread=True,
         )
+    conn.close()
+
+
+def test_undo_preserves_foreign_dividend_edits_and_clears(tmp_path: Path) -> None:
+    """Editing or clearing foreign dividend tax fields survives undoing a later import."""
+    from chavanni.core.ledger.mutations import edit_event
+
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _add_fx(conn, "2024-06-10", "83.50")
+        _add_fx(conn, "2024-09-10", "84.00")
+        _add_fx(conn, "2024-11-10", "84.50")
+
+    csv1 = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,"
+        "currency,foreign_tax_withheld,dividend_tax_date,dividend_tax_country\n"
+        f"ET-1,{PAN_A},equity,US0378331005,AAPL,Apple Inc,BUY,2024-06-10,5,200,1000,0,USD,,,\n"
+        f"ET-1,{PAN_A},equity,US0378331005,AAPL,Apple Inc,DIVIDEND,2024-09-10,1,10,10,0,USD,2,2024-09-10,US\n"
+    ).encode()
+    _commit_csv(conn, cfg, csv1, "aapl1.csv")
+
+    div_id = int(
+        conn.execute(
+            "SELECT id FROM ledger_events WHERE event_type = 'DIVIDEND' AND event_type != 'REVERSAL' "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+    )
+    # Edit withheld amount, lower gross, change country, and clear tax date with "".
+    edited = edit_event(
+        conn,
+        div_id,
+        amount="1",
+        foreign_tax_withheld="0.20",
+        dividend_tax_date="",
+        dividend_tax_country="IE",
+    )
+    assert edited["foreign_tax_withheld"] == "0.20"
+    assert edited["dividend_tax_date"] is None
+    assert edited["dividend_tax_country"] == "IE"
+
+    csv2 = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        f"ET-1,{PAN_A},equity,US0378331005,AAPL,Apple Inc,BUY,2024-11-10,2,220,440,0,USD\n"
+    ).encode()
+    res2 = _commit_csv(conn, cfg, csv2, "aapl2.csv")
+
+    undo_res = reverse_import(conn, res2.import_file_id)
+    assert undo_res.reversed_events >= 1
+
+    # Active dividend still carries the edited values after undo replay.
+    active_div = conn.execute(
+        """
+        SELECT amount, detail FROM ledger_events le
+        WHERE le.event_type = 'DIVIDEND'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events r
+              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+          )
+        """
+    ).fetchone()
+    assert active_div is not None
+    import json
+
+    det = json.loads(active_div["detail"] or "{}")
+    assert Decimal(str(active_div["amount"])) == Decimal("1")
+    assert det.get("foreign_tax_withheld") == "0.20"
+    assert "dividend_tax_date" not in det
+    assert det.get("dividend_tax_country") == "IE"
+    conn.close()
+
+
+def test_live_merger_target_blocks_other_currency_and_usd_merger_refuses_indian_isin(
+    tmp_path: Path,
+) -> None:
+    """Merger/demerger targets with zero direct events still block ISIN release to another currency."""
+    from chavanni.core.ledger.corporate_actions import CorporateActionError
+
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _add_fx(conn, "2024-06-10", "83.50")
+        _add_fx(conn, "2024-10-10", "84.00")
+
+    # Hold 4 AAPL in INR, then record a 1:2 merger into NewCo (US5949181045).
+    inr_csv = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        f"ET-1,{PAN_A},equity,US0378331005,AAPL,Apple Inc,BUY,2024-06-10,4,15000,60000,0,INR\n"
+    ).encode()
+    _commit_csv(conn, cfg, inr_csv, "aapl_inr.csv")
+    aapl_id = int(
+        conn.execute("SELECT id FROM instruments WHERE isin = 'US0378331005'").fetchone()[0]
+    )
+    with write_tx(conn):
+        create_action(
+            conn,
+            parse_draft(
+                instrument_id=aapl_id,
+                action_kind="MERGER",
+                ex_date="2024-08-01",
+                ratio_num="1",
+                ratio_den="2",
+                new_isin="US5949181045",
+                new_name="NewCo Corp",
+            ),
+        )
+
+    # Attempting to import USD NewCo must be refused and must NOT strip US5949181045!
+    usd_newco_csv = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        f"ET-1,{PAN_A},equity,US5949181045,NEWCO,NewCo Corp,BUY,2024-10-10,1,400,400,0,USD\n"
+    ).encode()
+    with pytest.raises(IngestionError, match="already recorded in INR.*corporate actions"):
+        _commit_csv(conn, cfg, usd_newco_csv, "newco_usd.csv")
+    # Confirm NewCo's ISIN is still intact on the INR row.
+    newco_row = conn.execute(
+        "SELECT isin, currency FROM instruments WHERE isin = 'US5949181045'"
+    ).fetchone()
+    assert newco_row is not None and newco_row["currency"] == "INR"
+
+    # Also verify a USD holding cannot merge into an Indian (IN*) ISIN.
+    usd_csv = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        f"ET-2,{PAN_A},equity,US02079K3059,GOOGL,Alphabet Inc,BUY,2024-06-10,2,180,360,0,USD\n"
+    ).encode()
+    _commit_csv(conn, cfg, usd_csv, "googl_usd.csv")
+    googl_id = int(
+        conn.execute("SELECT id FROM instruments WHERE isin = 'US02079K3059'").fetchone()[0]
+    )
+    with pytest.raises(CorporateActionError, match="Indian ISIN"):
+        with write_tx(conn):
+            create_action(
+                conn,
+                parse_draft(
+                    instrument_id=googl_id,
+                    action_kind="MERGER",
+                    ex_date="2024-09-01",
+                    ratio_num="1",
+                    ratio_den="1",
+                    new_isin="INE040A01034",
+                    new_name="HDFC Bank",
+                ),
+            )
+    conn.close()
+
+
+def test_dead_isin_release_allows_undoing_two_prior_tickerless_inr_imports(tmp_path: Path) -> None:
+    """Two deleted INR imports with the same ISIN and no ticker can both be undone after USD switch."""
+    from chavanni.core.ledger.mutations import delete_events
+
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _add_fx(conn, "2024-06-10", "83.50")
+
+    inr1 = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        f"ET-1,{PAN_A},equity,US0378331005,,Apple Inc,BUY,2024-06-10,2,15000,30000,0,INR\n"
+    ).encode()
+    inr2 = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        f"ET-1,{PAN_A},equity,US0378331005,,Apple Inc,BUY,2024-06-11,3,15100,45300,0,INR\n"
+    ).encode()
+    r1 = _commit_csv(conn, cfg, inr1, "inr1.csv")
+    r2 = _commit_csv(conn, cfg, inr2, "inr2.csv")
+
+    # Delete both INR rows by hand so the INR instrument has no live rows.
+    ev_ids = [
+        int(r[0])
+        for r in conn.execute(
+            "SELECT id FROM ledger_events WHERE event_type != 'REVERSAL'"
+        ).fetchall()
+    ]
+    delete_events(conn, ev_ids, reason="Wrong currency", confirm_shortfall=True)
+
+    # Import USD Apple claiming US0378331005 (releases ISIN from dead INR instrument).
+    usd_csv = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        f"ET-1,{PAN_A},equity,US0378331005,,Apple Inc,BUY,2024-06-10,2,185,370,0,USD\n"
+    ).encode()
+    _commit_csv(conn, cfg, usd_csv, "usd.csv")
+
+    # Both dead INR imports can still be undone in either order without disturbing USD Apple.
+    reverse_import(conn, r2.import_file_id)
+    reverse_import(conn, r1.import_file_id)
+
+    usd_inst = conn.execute(
+        "SELECT id, currency FROM instruments WHERE isin = 'US0378331005'"
+    ).fetchone()
+    assert usd_inst is not None and usd_inst["currency"] == "USD"
+    conn.close()
+
+
+def test_preview_unknown_acq_date_duplicate_withholding_and_mapped_isolation(tmp_path: Path) -> None:
+    """Preview omits fake FX on undated transfers, notes withheld diffs, and isolates mapped INR."""
+    from chavanni.core.ingest.parsers.mapped import analyze_mapping
+
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _add_fx(conn, "2024-06-10", "83.50")
+        _add_fx(conn, "2024-09-10", "84.00")
+
+    # 1. Undated USD TRANSFER_IN must NOT preview a converted rupee amount.
+    tr_csv = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency\n"
+        f"ET-1,{PAN_A},equity,US0378331005,AAPL,Apple Inc,TRANSFER_IN,2024-06-10,5,200,1000,0,USD\n"
+    ).encode()
+    tr_parsed = parse_chavanni_csv(tr_csv)
+    tr_prev = preview_statement(conn, tr_parsed, "sha-tr-1", "tr.csv")
+    assert len(tr_prev.diff_events) == 1
+    assert tr_prev.diff_events[0].inr_amount is None
+    assert tr_prev.diff_events[0].fx_rate is None
+
+    # 2. Re-importing a dividend with different withheld tax warns that it won't be saved.
+    div1 = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,"
+        "currency,foreign_tax_withheld,dividend_tax_date,dividend_tax_country\n"
+        f"ET-1,{PAN_A},equity,US0378331005,AAPL,Apple Inc,DIVIDEND,2024-09-10,1,10,10,0,USD,2,2024-09-10,US\n"
+    ).encode()
+    _commit_csv(conn, cfg, div1, "div1.csv")
+
+    div2_diff = (
+        "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,"
+        "currency,foreign_tax_withheld,dividend_tax_date,dividend_tax_country\n"
+        f"ET-1,{PAN_A},equity,US0378331005,AAPL,Apple Inc,DIVIDEND,2024-09-10,1,10,10,0,USD,2.50,2024-09-10,US\n"
+    ).encode()
+    prev_diff = preview_statement(
+        conn, parse_chavanni_csv(div2_diff), "sha-div-diff", "div2.csv"
+    )
+    assert prev_diff.diff_events[0].status == "duplicate"
+    assert "won't be saved" in (prev_diff.diff_events[0].reason or "")
+
+    # 3. Mapped INR CSV with ticker INFY does NOT auto-match an existing ISIN-less USD INFY ADR.
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+            "VALUES ('equity', NULL, 'INFY', NULL, 'Infosys ADR', 'USD', '{}')"
+        )
+    mapped_csv = (
+        b"Date,Symbol,Side,Qty,Price,Amount\n"
+        b"2024-06-10,INFY,BUY,10,1500,15000\n"
+    )
+    m_prev = analyze_mapping(conn, mapped_csv, "broker.csv")
+    # The ticker question for INFY must NOT have auto-selected the USD ADR.
+    iqs = m_prev.get("instrument_questions") or []
+    for q in iqs:
+        if str(q.get("label") or "").upper() == "INFY":
+            assert q.get("value") is None
+            for cand in q.get("candidates") or []:
+                assert cand.get("name") != "Infosys ADR"
     conn.close()

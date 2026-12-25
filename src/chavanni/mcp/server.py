@@ -1890,6 +1890,19 @@ def create_ext_read_service(
                     "employer_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYER_KEY),
                     "voluntary_amount": _exact_detail_amount(raw_detail, "voluntary_amount"),
                     "taxable_corpus": _exact_detail_amount(raw_detail, EPF_TAXABLE_CORPUS_KEY),
+                    "foreign_tax_withheld": _exact_detail_amount(
+                        raw_detail, "foreign_tax_withheld"
+                    ),
+                    "dividend_tax_date": (
+                        str(raw_detail.get("dividend_tax_date"))
+                        if raw_detail.get("dividend_tax_date")
+                        else None
+                    ),
+                    "dividend_tax_country": (
+                        str(raw_detail.get("dividend_tax_country"))
+                        if raw_detail.get("dividend_tax_country")
+                        else None
+                    ),
                     "nps_charge": bool(raw_detail.get("nps_charge")),
                     "nps_scheme_change": nps_sc,
                     "nps_change_id": (

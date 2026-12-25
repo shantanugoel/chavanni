@@ -16,4 +16,10 @@ describe("maskInrText", () => {
       "Gain ₹•••• over 12.5% and ₹•••• in ₹•••• units"
     );
   });
+
+  it("masks dollar and ISO currency amounts in free text", () => {
+    expect(
+      maskInrText("Dividend of USD 10.00 ($10.00) and EUR 1,234.56 on 2025-08-15.")
+    ).toBe("Dividend of USD •••• ($••••) and EUR •••• on 2025-08-15.");
+  });
 });

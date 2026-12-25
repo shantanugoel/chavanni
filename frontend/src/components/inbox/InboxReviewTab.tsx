@@ -1814,8 +1814,9 @@ export const InboxReviewTab: React.FC<{
                       <div className="p-3 bg-surface-raised border border-rule rounded-box space-y-1.5">
                         <div className="text-xs text-ink-muted">
                           Non-Indian ISIN holdings in this file (
-                          {(stmtPrev.foreign_isin_instruments ?? []).join(", ")}) will be read as
-                          rupees (₹) until foreign currency support lands.
+                          {(stmtPrev.foreign_isin_instruments ?? []).join(", ")}) have no currency
+                          column, so they will be saved as rupees (₹). To record them in USD,
+                          import them with a currency column in a Chavanni CSV.
                         </div>
                         <Checkbox
                           checked={confirmForeignRupees}
