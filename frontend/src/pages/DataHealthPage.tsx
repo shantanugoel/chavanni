@@ -450,14 +450,12 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
     () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
     [accounts]
   );
-  const typedGroups = useMemo(
-    () =>
-      groups.map((g) => ({
-        ...g,
-        items: g.items as DataHealthItemDto[],
-      })),
-    [groups]
-  );
+  // What a person can fix comes first. Each half keeps the API's order, by affected value.
+  const typedGroups = useMemo(() => {
+    const all = groups.map((g) => ({ ...g, items: g.items as DataHealthItemDto[] }));
+    const fixable = (g: (typeof all)[number]) => g.items.some((item) => item.link_path);
+    return [...all.filter(fixable), ...all.filter((g) => !fixable(g))];
+  }, [groups]);
 
   if (data.empty) {
     return (
@@ -638,7 +636,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-lg font-semibold text-ink">What to fix first</h2>
             <span className="text-sm text-ink-muted">
-              Ordered by affected value; unknown values last
+              Fixable items first, then by affected value
             </span>
           </div>
           <div className="space-y-3">
