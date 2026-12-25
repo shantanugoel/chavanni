@@ -48,7 +48,7 @@ export const OverviewHero: React.FC<{
 
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mt-1.5">
             <h1 className="font-serif-display text-4xl sm:text-5xl font-semibold tracking-tight leading-none text-ink">
-              <Money value={data.net_worth} privacy={privacy} short />
+              <Money value={data.net_worth} privacy={privacy} />
             </h1>
             <span className="inline-flex items-baseline gap-2 text-sm font-mono-figure">
               <span className="text-ink-muted">1D</span>

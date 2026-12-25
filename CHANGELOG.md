@@ -12,7 +12,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Reconcile** lists what needs a look and folds the holdings that match into one line, in place of the count boxes and the filter. By [Vijay Singh](https://github.com/vijayksingh) (#373).
 - **Inbox → To review** says what changes when you approve: each figure before and after, with the difference, and "No change" for the rest. By [Vijay Singh](https://github.com/vijayksingh) (#373).
 - **Icons** stand in for words that repeated on every row, such as Buy, Dividend and Mutual fund. Point at one, or tap it on a phone, to see what it means. By [Vijay Singh](https://github.com/vijayksingh) (#373).
-- **Summary, Holdings, Look-through and Quality** show money as ₹5.50 K, ₹28.4 L or ₹4.60 Cr. Point at an amount to see every rupee. The ledger, Tax, Reconcile and a holding's panel stay exact. By [Vijay Singh](https://github.com/vijayksingh) (#373).
+- **Summary, Holdings, Look-through and Quality** show money as ₹5.50 K, ₹28.4 L or ₹4.60 Cr. Point at an amount to see every rupee. Your net worth, the ledger, Tax, Reconcile and a holding's panel stay exact. By [Vijay Singh](https://github.com/vijayksingh) (#373).
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed

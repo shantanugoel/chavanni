@@ -1,7 +1,7 @@
 import React from "react";
 import type { components } from "../../api/schema";
 import { groupDigits } from "../../lib/units";
-import { Money, formatIndianNumber } from "../money/Money";
+import { Money } from "../money/Money";
 import { PanText } from "../common/PanText";
 
 type HoldingImpactDto = components["schemas"]["ReviewAccountImpactDto"];
@@ -13,10 +13,17 @@ const num = (value: string | null | undefined) =>
 const rupeeDiff = (before: number, after: number) =>
   (Math.round(after * 100) - Math.round(before * 100)) / 100;
 
-/** Paise only when two different amounts would otherwise read as the same rupee figure. */
+/** An amount in whole rupees, as `Money` prints it. */
+const wholeRupees = (value: number) => Math.sign(value) * Math.round(Math.abs(value));
+
+/**
+ * Paise only when whole rupees would mislead: two different amounts that read the same, or a
+ * difference that isn't the one between the two printed figures (1,234.40 to 1,234.60 is not +₹0).
+ */
 function moneyDecimals(before: number | null, after: number | null): number {
   if (before === null || after === null || before === after) return 0;
-  return formatIndianNumber(before) === formatIndianNumber(after) ? 2 : 0;
+  const printed = wholeRupees(after) - wholeRupees(before);
+  return printed === 0 || printed !== wholeRupees(rupeeDiff(before, after)) ? 2 : 0;
 }
 
 /**
@@ -33,7 +40,9 @@ export const BeforeAfter: React.FC<{
   privacy: boolean;
   /** Nothing is being changed yet, so only the current figure means something. */
   currentOnly?: boolean;
-}> = ({ before, after, money = false, delta, privacy, currentOnly = false }) => {
+  /** What to say when the figure is unknown before and after. */
+  unknownNote?: string;
+}> = ({ before, after, money = false, delta, privacy, currentOnly = false, unknownNote = "Not known" }) => {
   const b = num(before);
   const a = num(after);
   const diff = delta != null ? Number(delta) : b !== null && a !== null ? (money ? rupeeDiff(b, a) : a - b) : null;
@@ -57,7 +66,7 @@ export const BeforeAfter: React.FC<{
       {!currentOnly && (
         <div className={`text-xs ${same ? "text-ink-muted" : "font-semibold"}`}>
           {same ? (
-            b === null ? "Not known" : "No change"
+            b === null ? unknownNote : "No change"
           ) : diff === null ? (
             a === null ? "No longer known" : "Now known"
           ) : (
@@ -118,7 +127,12 @@ export const HoldingImpactList: React.FC<{
           currentOnly || num(before) !== num(after);
         const unitsMove = showUnits && moves(imp.before_units, imp.after_units);
         const valueMoves = custom && moves(imp.before_value ?? "0.00", imp.after_value ?? "0.00");
-        const costMoves = moves(imp.before_cost, imp.after_cost);
+        // An unknown cost can't be compared, so it is always shown and never called unchanged.
+        const costUnknown = num(imp.before_cost) === null && num(imp.after_cost) === null;
+        const costMoves = costUnknown || moves(imp.before_cost, imp.after_cost);
+        // The server lists a holding only when something in it changes. When that is neither the
+        // units nor the value, it is the part of the cost that is known.
+        const unknownNote = unitsMove || valueMoves ? "Not known" : "Known part changes";
         return (
           <li
             key={`${imp.account_id}-${imp.instrument_id}`}
@@ -162,7 +176,14 @@ export const HoldingImpactList: React.FC<{
                 />
               )}
               {costMoves && (
-                <Figure {...figure} label="Cost" money before={imp.before_cost} after={imp.after_cost} />
+                <Figure
+                  {...figure}
+                  label="Cost"
+                  money
+                  before={imp.before_cost}
+                  after={imp.after_cost}
+                  unknownNote={unknownNote}
+                />
               )}
               {!unitsMove && !valueMoves && !costMoves && (
                 <div>
