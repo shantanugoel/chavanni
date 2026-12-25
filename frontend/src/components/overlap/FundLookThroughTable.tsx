@@ -31,7 +31,7 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         cell: ({ row }) => (
           <div className="flex items-center gap-3" title={row.original.isin ?? "No ISIN"}>
             <Mark
-              name={assetKind(row.original.kind === "etf" ? "etf" : row.original.kind, row.original.asset_class)}
+              name={assetKind(row.original.kind, row.original.asset_class)}
               label={`${instrumentKindLabel(row.original.kind)}, ${row.original.asset_class}`}
               row
             />

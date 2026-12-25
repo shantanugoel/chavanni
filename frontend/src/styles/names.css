@@ -236,9 +236,9 @@
   transition-duration: var(--cv-duration-base);
   transition-timing-function: var(--ease-out);
 }
-/* Things that travel or fill: a switch thumb, an arrow nudge, a progress bar (scale-x). */
+/* Things that travel, turn or fill: a switch thumb, an arrow, a progress bar (scale-x). */
 @utility motion-slide {
-  transition-property: translate, scale;
+  transition-property: translate, rotate, scale;
   transition-duration: var(--cv-duration-base);
   transition-timing-function: var(--ease-out);
 }

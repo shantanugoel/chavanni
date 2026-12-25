@@ -162,7 +162,7 @@ test("undo removes the trade from Ledger events and restores Holdings units", as
   await primaryNav(page).getByRole("button", { name: "Inbox" }).click();
   await page.getByRole("tab", { name: /^History \(/ }).click();
   const importRow = page.getByRole("row", { name: /chavanni-e2e-add\.csv/ });
-  await expect(importRow).toContainText("committed");
+  await expect(importRow).toContainText("Committed");
   await importRow.getByRole("button", { name: "Reverse" }).click();
   await importRow.getByRole("button", { name: "Reverse import" }).click();
   await expect(importRow).toContainText("reversed");
@@ -377,7 +377,7 @@ test("matches the columns of an unknown CSV by keyboard and imports it", async (
   await page.getByRole("tab", { name: /^History \(/ }).focus();
   await page.keyboard.press("Enter");
   const importRow = page.getByRole("row", { name: new RegExp(name) });
-  await expect(importRow).toContainText("committed");
+  await expect(importRow).toContainText("Committed");
   await importRow.getByRole("button", { name: "Reverse" }).focus();
   await page.keyboard.press("Enter");
   await expect(importRow.getByRole("button", { name: "Reverse import" })).toBeVisible();

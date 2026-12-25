@@ -54,7 +54,7 @@ export const BeforeAfter: React.FC<{
         <span className="font-semibold whitespace-nowrap">{show(after)}</span>
       </div>
       {!currentOnly && (
-        <div className={`text-xs ${same ? "text-ink-muted" : "font-medium"}`}>
+        <div className={`text-xs ${same ? "text-ink-muted" : "font-semibold"}`}>
           {same ? (
             b === null ? "Not known" : "No change"
           ) : diff === null ? (
@@ -105,74 +105,74 @@ export const HoldingImpactList: React.FC<{
   const sameName = (imp: HoldingImpactDto) =>
     impacts.some((o) => o.instrument_name === imp.instrument_name && o.isin !== imp.isin);
   return (
-  <ul className="@container border border-rule rounded-box bg-surface divide-y divide-rule text-sm">
-    {impacts.map((imp) => {
-      const cash = imp.impact_kind === "cash";
-      const custom = imp.impact_kind === "custom" && Boolean(imp.before_value || imp.after_value);
-      // A flat or a painting is always "1 unit": say so only when that changes.
-      const showUnits = !custom || num(imp.before_units) !== num(imp.after_units);
-      const columns = !(custom && showUnits);
-      const figure = { privacy, currentOnly, columns };
-      const moves = (before: string | null | undefined, after: string | null | undefined) =>
-        currentOnly || num(before) !== num(after);
-      const unitsMove = showUnits && moves(imp.before_units, imp.after_units);
-      const valueMoves = custom && moves(imp.before_value ?? "0.00", imp.after_value ?? "0.00");
-      const costMoves = moves(imp.before_cost, imp.after_cost);
-      return (
-        <li
-          key={`${imp.account_id}-${imp.instrument_id}`}
-          className={`p-3 space-y-1.5 ${columns ? "@2xl:flex @2xl:items-start @2xl:gap-6 @2xl:space-y-0" : ""}`}
-        >
-          <div className="min-w-0 flex-1">
-            <div className="font-semibold">{imp.instrument_name}</div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
-              <span>{imp.account_label}</span>
-              {imp.owner_pan_masked ? (
-                <PanText pan={imp.owner_pan_masked} privacy={privacy} />
-              ) : (
-                <span>Unassigned</span>
-              )}
-              {imp.isin && (sameName(imp) || !saidAbove.includes(imp.isin)) && (
-                <span className="font-mono-code">{imp.isin}</span>
-              )}
-            </div>
-          </div>
-          <dl
-            className={`space-y-1 ${columns ? "@2xl:flex @2xl:shrink-0 @2xl:gap-6 @2xl:space-y-0" : ""}`}
+    <ul className="@container border border-rule rounded-box bg-surface divide-y divide-rule text-sm">
+      {impacts.map((imp) => {
+        const cash = imp.impact_kind === "cash";
+        const custom = imp.impact_kind === "custom" && Boolean(imp.before_value || imp.after_value);
+        // A flat or a painting is always "1 unit": say so only when that changes.
+        const showUnits = !custom || num(imp.before_units) !== num(imp.after_units);
+        const columns = !(custom && showUnits);
+        const figure = { privacy, currentOnly, columns };
+        const moves = (before: string | null | undefined, after: string | null | undefined) =>
+          currentOnly || num(before) !== num(after);
+        const unitsMove = showUnits && moves(imp.before_units, imp.after_units);
+        const valueMoves = custom && moves(imp.before_value ?? "0.00", imp.after_value ?? "0.00");
+        const costMoves = moves(imp.before_cost, imp.after_cost);
+        return (
+          <li
+            key={`${imp.account_id}-${imp.instrument_id}`}
+            className={`p-3 space-y-1.5 ${columns ? "@2xl:flex @2xl:items-start @2xl:gap-6 @2xl:space-y-0" : ""}`}
           >
-            {unitsMove && (
-              <Figure
-                {...figure}
-                label={cash ? "Balance" : "Units"}
-                money={cash}
-                before={imp.before_units}
-                after={imp.after_units}
-                delta={imp.delta_units}
-              />
-            )}
-            {valueMoves && (
-              <Figure
-                {...figure}
-                label="Stated value"
-                money
-                before={imp.before_value ?? "0.00"}
-                after={imp.after_value ?? "0.00"}
-                delta={imp.delta_value}
-              />
-            )}
-            {costMoves && (
-              <Figure {...figure} label="Cost" money before={imp.before_cost} after={imp.after_cost} />
-            )}
-            {!unitsMove && !valueMoves && !costMoves && (
-              <div>
-                <dt className="sr-only">Figures</dt>
-                <dd className="text-xs text-ink-muted">No change</dd>
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold">{imp.instrument_name}</div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
+                <span>{imp.account_label}</span>
+                {imp.owner_pan_masked ? (
+                  <PanText pan={imp.owner_pan_masked} privacy={privacy} />
+                ) : (
+                  <span>Unassigned</span>
+                )}
+                {imp.isin && (sameName(imp) || !saidAbove.includes(imp.isin)) && (
+                  <span className="font-mono-code">{imp.isin}</span>
+                )}
               </div>
-            )}
-          </dl>
-        </li>
-      );
-    })}
-  </ul>
+            </div>
+            <dl
+              className={`space-y-1 ${columns ? "@2xl:flex @2xl:shrink-0 @2xl:gap-6 @2xl:space-y-0" : ""}`}
+            >
+              {unitsMove && (
+                <Figure
+                  {...figure}
+                  label={cash ? "Balance" : "Units"}
+                  money={cash}
+                  before={imp.before_units}
+                  after={imp.after_units}
+                  delta={imp.delta_units}
+                />
+              )}
+              {valueMoves && (
+                <Figure
+                  {...figure}
+                  label="Stated value"
+                  money
+                  before={imp.before_value ?? "0.00"}
+                  after={imp.after_value ?? "0.00"}
+                  delta={imp.delta_value}
+                />
+              )}
+              {costMoves && (
+                <Figure {...figure} label="Cost" money before={imp.before_cost} after={imp.after_cost} />
+              )}
+              {!unitsMove && !valueMoves && !costMoves && (
+                <div>
+                  <dt className="sr-only">Figures</dt>
+                  <dd className="text-xs text-ink-muted">No change</dd>
+                </div>
+              )}
+            </dl>
+          </li>
+        );
+      })}
+    </ul>
   );
 };

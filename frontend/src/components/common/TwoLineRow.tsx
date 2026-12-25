@@ -56,7 +56,7 @@ export const OpensUp: React.FC<{ summary: React.ReactNode; children: React.React
       <div className="min-w-0 flex-1">{summary}</div>
       <ChevronDown
         aria-hidden
-        className="size-3.5 shrink-0 text-ink-muted transition-transform [details[open]>summary>&]:rotate-180"
+        className="size-3.5 shrink-0 text-ink-muted motion-slide motion-reduce:transition-none [details[open]>summary>&]:rotate-180"
       />
     </summary>
     {children}

@@ -1,4 +1,4 @@
-import type { GlyphName } from "./glyphs";
+import { chartColour, type GlyphName } from "./glyphs";
 
 const EVENTS: Record<string, GlyphName> = {
   BUY: "buy",
@@ -44,10 +44,14 @@ const ASSETS: Record<string, GlyphName> = {
   fixed_deposit: "deposit",
 };
 
+/** `detail` refines a fund, an ETF or something entered by hand. A share stays a share: its industry can be gold too. */
 export function assetKind(kind: string, detail: string | null = null): GlyphName {
-  if (/\bgold\b/i.test(detail ?? "")) return ASSETS.gold;
-  if (/\b(liquid|debt|gilt|bond|overnight|money market)\b/i.test(detail ?? "") && kind !== "equity") return ASSETS.debt;
-  if (/\b(property|flat|land|plot|house)\b/i.test(detail ?? "")) return "property";
+  const text = detail ?? "";
+  if (["mutual_fund", "etf", "custom"].includes(kind)) {
+    if (/\bgold\b/i.test(text)) return ASSETS.gold;
+    if (/\b(liquid|debt|gilt|bond|overnight|money market)\b/i.test(text)) return ASSETS.debt;
+  }
+  if (kind === "custom" && /\b(property|flat|land|plot|house)\b/i.test(text)) return "property";
   return ASSETS[kind] ?? "asset";
 }
 
@@ -60,16 +64,20 @@ export function bucketGlyph(label: string): GlyphName {
   if (/deposit/i.test(label)) return "deposit";
   if (/etf/i.test(label)) return "etf";
   if (/stock|share/i.test(label)) return "share";
-  if (/fund/i.test(label)) return "fund";
+  if (/fund|\bmfs?\b/i.test(label)) return "fund";
   return "asset";
 }
+
+/** Each part of the asset mix has its own colour. Hybrid funds share the fund icon, so they need another. */
+export const bucketColour = (label: string): string =>
+  /hybrid/i.test(label) ? "oklch(0.6 0.11 125)" : chartColour(bucketGlyph(label));
 
 /** Where a record came from. */
 export function sourceGlyph(kind: string): GlyphName {
   const k = kind.toLowerCase();
   if (k.startsWith("manual")) return "byHand";
   if (/tradebook|broker|contract/.test(k)) return "broker";
-  if (/mcp|agent|app/.test(k)) return "app";
-  if (/mail|imap/.test(k)) return "email";
+  if (/^(mcp|agent|app)/.test(k)) return "app";
+  if (/^(e?mail|imap)/.test(k)) return "email";
   return "statement";
 }

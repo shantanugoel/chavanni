@@ -19,7 +19,7 @@ export const TIPS: Record<GlyphName, string> = {
   fund: "Many people's money in one pot. Priced once a day.",
   share: "Part of one company. Priced on the stock exchange.",
   etf: "A fund you buy and sell on the exchange, like a share.",
-  gold: "Its value follows the price of gold.",
+  gold: "Its value follows the price of the metal.",
   pension: "Provident fund savings that earn interest every year.",
   deposit: "Money kept with a bank for a fixed time, at a fixed rate.",
   liquid: "Lends money for interest. Usually steadier than shares.",
@@ -52,7 +52,7 @@ const EVENT_TIPS: Record<string, string> = {
 
 export function eventTip(eventType: string): string | undefined {
   const type = eventType.toUpperCase();
-  if (type.startsWith("SWITCH")) return "Moved from one fund to another.";
+  if (type.startsWith("SWITCH")) return "Moved from one fund or scheme to another.";
   if (type.startsWith("TRANSFER")) return "Moved between accounts. Nothing was bought or sold.";
   return EVENT_TIPS[type];
 }

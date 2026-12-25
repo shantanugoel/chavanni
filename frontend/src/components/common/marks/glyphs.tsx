@@ -373,4 +373,4 @@ const CHART: Partial<Record<GlyphName, string>> = {
   retirement: "oklch(0.5 0.115 305)",
 };
 
-export const chartColour = (name: GlyphName): string => CHART[name] ?? "oklch(0.52 0.105 160)";
+export const chartColour = (name: GlyphName): string => CHART[name] ?? "oklch(0.48 0.07 55)";

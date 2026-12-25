@@ -2,6 +2,9 @@ import { Tooltip } from "@base-ui/react/tooltip";
 import React, { useId, useRef } from "react";
 import { quickTip, type QuickTipContent } from "./tipHandle";
 
+/** A tapped tip has no pointer to leave it, so it closes when the page moves. One function, so taps don't add up. */
+const closeOnScroll = () => quickTip.close();
+
 /** The one tooltip all of them open. The app mounts it once. */
 export const QuickTipHost: React.FC = () => (
   <Tooltip.Root handle={quickTip}>
@@ -44,7 +47,7 @@ export const QuickTip: React.FC<
         e.preventDefault();
         e.stopPropagation();
         quickTip.open(id);
-        window.addEventListener("scroll", () => quickTip.close(), { once: true, capture: true, passive: true });
+        window.addEventListener("scroll", closeOnScroll, { once: true, capture: true, passive: true });
       }}
       render={render}
     >

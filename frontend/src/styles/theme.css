@@ -105,13 +105,14 @@
   /* -code is for what a person copies (a PAN, an ISIN, a command); -figure is for dates and amounts,
      which some themes set in their text face. */
   .font-mono-code,
-  /* The K, L or Cr after a short amount: smaller than its figure, in the same colour. */
-  .cv-unit {
-    font-size: max(0.82em, 11px);
-  }
   .font-mono-figure {
     font-family: var(--cv-font-code);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* The K, L or Cr after a short amount: smaller than its figure, in the same colour. */
+  .cv-unit {
+    font-size: max(0.82em, 11px);
   }
 
   /* Tailwind leaves buttons with the arrow cursor. The systems' base.css covers buttons too, but not

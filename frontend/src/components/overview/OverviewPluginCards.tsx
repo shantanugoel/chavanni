@@ -222,7 +222,7 @@ export const PluginCardView: React.FC<PluginCardViewProps> = ({
               </div>
               {m.subtext && (
                 <div className="text-xs text-ink-muted">
-                  {privacy ? "•••••" : m.subtext && shortenInrText(m.subtext)}
+                  {privacy ? "•••••" : shortenInrText(m.subtext)}
                 </div>
               )}
             </div>

@@ -96,6 +96,6 @@ test("a broker and demat file in one batch re-reads the later file and waits for
     .getByRole("button", { name: "Inbox" })
     .click();
   await page.getByRole("tab", { name: /^History \(/ }).click();
-  await expect(page.getByRole("row", { name: /a_zerodha_sep\.csv/ })).toContainText("committed");
-  await expect(page.getByRole("row", { name: /b_cdsl_sep\.csv/ })).toContainText("committed");
+  await expect(page.getByRole("row", { name: /a_zerodha_sep\.csv/ })).toContainText("Committed");
+  await expect(page.getByRole("row", { name: /b_cdsl_sep\.csv/ })).toContainText("Committed");
 });

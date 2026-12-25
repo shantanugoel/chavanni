@@ -6,8 +6,7 @@ import { LedgerChart } from "../../charts/LedgerChart";
 import { plain, readChartTokens } from "../../charts/theme";
 import { Money } from "../money/Money";
 import { fmtCompactInr, chartSwatches } from "../../lib/overview";
-import { bucketGlyph } from "../common/marks/kinds";
-import { chartColour } from "../common/marks/glyphs";
+import { bucketColour, bucketGlyph } from "../common/marks/kinds";
 import { Mark } from "../common/marks/Mark";
 import { buildSectorBarOption } from "../../lib/overviewCharts";
 import { Button, Card, SegmentedControl } from "../ui";
@@ -177,7 +176,7 @@ export const OverviewAllocation: React.FC<{
               data: assetMix.map((s) => ({
                 name: s.label,
                 value: Number(s.value),
-                itemStyle: { color: plain(chartColour(bucketGlyph(s.label))) },
+                itemStyle: { color: plain(bucketColour(s.label)) },
               })),
             },
           ],
@@ -257,7 +256,7 @@ export const OverviewAllocation: React.FC<{
                             <span
                               aria-hidden
                               className="h-4 w-1 shrink-0 rounded-full"
-                              style={{ background: chartColour(bucketGlyph(s.label)) }}
+                              style={{ background: bucketColour(s.label) }}
                             />
                             <Mark name={bucketGlyph(s.label)} className="text-lg" />
                             <span className="min-w-0 leading-tight text-ink">{s.label}</span>
