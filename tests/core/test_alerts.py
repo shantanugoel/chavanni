@@ -748,3 +748,135 @@ def test_secret_decryption_failure_is_permanent_sanitized_error(tmp_path):
         assert "decrypted" in str(row["last_error"]).lower()
     finally:
         conn.close()
+
+
+def test_webhook_429_retry_after_clamping_backoff_and_max_attempts_exhaustion(
+    tmp_path, monkeypatch
+):
+    from chavanni.core.alerts import BACKOFF_SECONDS, MAX_DELIVERY_ATTEMPTS
+
+    cfg, conn = _make_cfg(tmp_path)
+    try:
+        save_webhook_config(
+            conn,
+            cfg,
+            {
+                "enabled": True,
+                "preset": "discord",
+                "min_severity": "info",
+                "discord_url": "https://discord.com/api/webhooks/12345/abcdefTOKEN",
+            },
+        )
+        ingest_alerts(
+            conn,
+            cfg,
+            [
+                AlertInput(
+                    source=BUILTIN_SOURCE,
+                    dedup_key="rate-limit-1",
+                    rule_id="statement_stale",
+                    severity="warning",
+                    title="Rate-limited alert",
+                    body="Retry me carefully.",
+                )
+            ],
+        )
+    finally:
+        conn.close()
+
+    # Test lowercase retry-after inside range (120s), below clamp (5s -> 30s), above clamp (9999s -> 1800s),
+    # then final 4th attempt exhausting MAX_DELIVERY_ATTEMPTS -> terminal 'failed'.
+    responses = [
+        SafeHttpResponse(status_code=429, headers={"retry-after": "120"}, body=b"slow down"),
+        SafeHttpResponse(status_code=429, headers={"retry-after": "5"}, body=b"slow down"),
+        SafeHttpResponse(status_code=429, headers={"retry-after": "9999"}, body=b"slow down"),
+        SafeHttpResponse(status_code=429, headers={"retry-after": "60"}, body=b"slow down"),
+    ]
+    expected_delays = [120, 30, 1800]
+    calls = 0
+
+    def fake_send(*_a, **_kw):
+        nonlocal calls
+        calls += 1
+        return responses[calls - 1]
+
+    monkeypatch.setattr("chavanni.core.alerts.safe_request", fake_send)
+
+    for attempt_idx in range(1, MAX_DELIVERY_ATTEMPTS + 1):
+        before = datetime.now(UTC)
+        res = deliver_due_alerts(cfg)
+        after = datetime.now(UTC)
+        conn = connect_rw(cfg.db_path)
+        try:
+            row = conn.execute(
+                "SELECT status, attempt_count, http_status, next_attempt_at FROM alert_deliveries"
+            ).fetchone()
+            assert row["attempt_count"] == attempt_idx
+            assert row["http_status"] == 429
+            if attempt_idx < MAX_DELIVERY_ATTEMPTS:
+                assert res["retried"] == 1 and res["failed"] == 0
+                assert row["status"] == "pending"
+                next_at = datetime.fromisoformat(row["next_attempt_at"])
+                expected = expected_delays[attempt_idx - 1]
+                assert before + timedelta(seconds=expected - 2) <= next_at <= after + timedelta(seconds=expected + 2)
+                # Rewind next_attempt_at so the next loop iteration is due immediately.
+                with write_tx(conn):
+                    conn.execute(
+                        "UPDATE alert_deliveries SET next_attempt_at = ?",
+                        ((datetime.now(UTC) - timedelta(seconds=5)).isoformat(),),
+                    )
+            else:
+                assert res["failed"] == 1 and res["retried"] == 0
+                assert row["status"] == "failed"
+                assert row["next_attempt_at"] is None
+        finally:
+            conn.close()
+
+    # A fifth sweep must make zero further network attempts.
+    assert deliver_due_alerts(cfg)["attempted"] == 0
+    assert calls == MAX_DELIVERY_ATTEMPTS
+
+    # Also verify HTTP 429 without Retry-After uses BACKOFF_SECONDS (60, 300, 900).
+    conn = connect_rw(cfg.db_path)
+    try:
+        ingest_alerts(
+            conn,
+            cfg,
+            [
+                AlertInput(
+                    source=BUILTIN_SOURCE,
+                    dedup_key="rate-limit-2",
+                    rule_id="statement_stale",
+                    severity="warning",
+                    title="Backoff alert",
+                    body="No Retry-After header.",
+                )
+            ],
+        )
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(
+        "chavanni.core.alerts.safe_request",
+        lambda *_a, **_kw: SafeHttpResponse(status_code=429, headers={}, body=b"limit"),
+    )
+    for attempt_idx, expected_backoff in enumerate(BACKOFF_SECONDS, start=1):
+        before = datetime.now(UTC)
+        res = deliver_due_alerts(cfg)
+        after = datetime.now(UTC)
+        assert res["retried"] == 1
+        conn = connect_rw(cfg.db_path)
+        try:
+            row = conn.execute(
+                "SELECT next_attempt_at, attempt_count FROM alert_deliveries ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            assert row["attempt_count"] == attempt_idx
+            next_at = datetime.fromisoformat(row["next_attempt_at"])
+            assert before + timedelta(seconds=expected_backoff - 2) <= next_at <= after + timedelta(seconds=expected_backoff + 2)
+            with write_tx(conn):
+                conn.execute(
+                    "UPDATE alert_deliveries SET next_attempt_at = ? WHERE status = 'pending'",
+                    ((datetime.now(UTC) - timedelta(seconds=5)).isoformat(),),
+                )
+        finally:
+            conn.close()

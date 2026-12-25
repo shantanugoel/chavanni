@@ -152,3 +152,46 @@ def test_restore_marks_running_job_rows_finished(tmp_path: Path) -> None:
         assert row["status"] != "running"
         assert row["finished_at"]
         assert "restore" in (row["error"] or "").lower()
+
+
+def test_enospc_on_migration_marker_write_cleans_up_temp_and_backup_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed(db_path)
+    v_next = schema_after(SCHEMA_VERSION)
+    monkeypatch.setattr(
+        migrate_mod,
+        "MIGRATIONS_DIR",
+        _migrations_with(tmp_path, {f"{v_next:03d}_extra.sql": "CREATE TABLE extra_tbl (x TEXT);\n"}),
+    )
+    monkeypatch.setattr(migrate_mod, "SCHEMA_VERSION", v_next)
+
+    real_write_text = Path.write_text
+
+    def fail_enospc(self: Path, data: str, *args, **kwargs):
+        if self.name.endswith(".fingerprint.tmp"):
+            # Simulate a partial write followed by ENOSPC.
+            with self.open("wb") as fh:
+                fh.write(b"part")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_enospc)
+
+    for _ in range(3):
+        with pytest.raises(migrate_mod.MigrationError, match="No space left"):
+            migrate(db_path)
+
+    pre_dir = db_path.parent / "backups" / "pre-migration"
+    assert list(pre_dir.glob("*.tmp")) == []
+    assert list(pre_dir.glob("*.fingerprint")) == []
+    assert list(pre_dir.glob("*.db")) == []
+    conn = sqlite3.connect(str(db_path))
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    finally:
+        conn.close()

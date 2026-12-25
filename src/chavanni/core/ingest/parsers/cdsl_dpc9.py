@@ -24,6 +24,7 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ingest.parsers.csv_guard import decode_head_text, decode_statement_text
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.disclosure_rows import isin_security_kind
 from chavanni.core.ledger.quality import is_bonus_credit, normalize_demat_id
@@ -297,7 +298,7 @@ def _parse_dpc9_positional_fields(
 
 def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi DPC9 line-typed (~-separated) statement text."""
-    text = data.decode("utf-8-sig", errors="replace")
+    text = decode_statement_text(data, "CDSL DPC9 statement")
     cur_bo_id = normalize_demat_account("CDSL-DEMAT")
     cur_stmt_date = today_ist()
     cur_isin: str | None = None
@@ -780,7 +781,7 @@ def _iso_sot_narration(
 
 def parse_cdsl_csv(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi/Easiest UDiFF Transaction-cum-Holding CSV (SOT + SOH sections)."""
-    text = data.decode("utf-8-sig", errors="replace")
+    text = decode_statement_text(data, "CDSL CSV statement")
     rows = list(csv.reader(io.StringIO(text)))
     open_row = len(rows) if _ends_open(text) else None
     open_number = open_row is not None and not text.endswith('"')
@@ -1238,10 +1239,13 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
 
 
 def _is_cdsl_csv_head(head: str) -> bool:
-    for row in list(csv.reader(io.StringIO(head, newline="")))[:25]:
+    rows = list(csv.reader(io.StringIO(head, newline="")))[:25]
+    for row in rows:
         norm = [c.strip().lower() for c in row if c.strip()]
         if _detect_csv_section(norm) in ("sot_iso", "soh_iso"):
             return True
+    if not any(len(row) >= 3 for row in rows):
+        return False
     if "central depository services" in head or "bo id" in head or "boid" in head:
         if "isin" in head or "holding" in head or "debit/credit" in head or "dr/cr" in head:
             return True
@@ -1265,7 +1269,8 @@ def detect_dpc9(data: bytes, filename: str, source_kind: str | None = None) -> D
         return None
     if filename.lower().endswith(".dpc9"):
         return Detection(NAME_DPC9, "filename ends with .dpc9", 0.8)
-    if data.lstrip(b"\xef\xbb\xbf \t\r\n")[:3] == b"01~":
+    head = decode_head_text(data, 4096)
+    if head.lstrip(" \t\r\n").startswith("01~"):
         return Detection(NAME_DPC9, "file starts with 01~", 0.8)
     return None
 
@@ -1286,7 +1291,7 @@ def detect_csv(data: bytes, filename: str, source_kind: str | None = None) -> De
         return None
     lower = filename.lower()
     if lower.endswith(".csv") or lower.endswith(".txt"):
-        head = data[:32768].decode("utf-8-sig", errors="replace").lower()
+        head = decode_head_text(data, 32768).lower()
         if _is_cdsl_csv_head(head):
             return Detection(NAME_CSV, "CDSL CSV header found", 0.6)
     return None

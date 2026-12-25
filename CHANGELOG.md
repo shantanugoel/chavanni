@@ -12,6 +12,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed
+- **Feeds, Imports & Storage:** Protean NPS NAV downloads now use the safe-egress direct-HTTPS path and fail cleanly on invalid HTTP 200 error pages instead of skipping them, Zerodha and CDSL statements in UTF-16 or Windows-1252 decode cleanly without mangling non-ASCII names (and reject undecodable bytes with a clear message), and a disk-full error while writing a pre-migration backup fingerprint cleans up both its temp file and unused backup copy.
 - **Tax & Ledger:** multi-lot FIFO sales and partial lot disposals now conserve exact paise without ±₹0.01 rounding drift (and dividend/income rounding now uses half-up to match tax), segregated-fund cost warnings travel with affected lots across own transfers without leaking to new purchases, cancelled-unit NPS charge cost now carries into incoming scheme changes as well as contributions, and post-2026 SGB maturity exemption checks a 30-day pre-issue lower bound.
 - **Summary:** TWR now reports a total wipeout as -100.0% instead of skipping it (and marks zero-price gaps as unknown), hides the Nifty 50 headline when benchmark history covers only a short tail of the period, and XIRR finds close/extreme roots without warning when only one real root exists.
 - **Summary:** same-day NPS scheme changes involving a scheme with missing purchase history or missing NAV no longer distort portfolio TWR.

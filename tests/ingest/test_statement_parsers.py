@@ -1865,3 +1865,95 @@ def test_cdsl_udiff_iso_soh_parser_upgrade_and_legacy_to_iso_dedup(tmp_path: Pat
         assert sum(rep.units_by_acc_inst.values(), Decimal("0")) == Decimal("20")
     finally:
         conn.close()
+
+
+def test_zerodha_and_cdsl_decode_cp1252_utf16_and_reject_corrupt_bytes() -> None:
+    from chavanni.core.ingest.models import IngestionError
+    from chavanni.core.ingest.parsers import cdsl_dpc9, zerodha
+
+    # 1. Zerodha CSV in cp1252 and UTF-16 (with and without BOM) preserves non-ASCII text.
+    z_text = (
+        "symbol,isin,trade_date,exchange,segment,series,trade_type,quantity,price,trade_id,order_id\n"
+        "CAFÉ,INE000A01010,2025-05-10,NSE,EQ,EQ,buy,10,120.50,T1,O1\n"
+    )
+    for enc in ("cp1252", "utf-16", "utf-16-le", "utf-16-be"):
+        raw = z_text.encode(enc)
+        assert zerodha.detect(raw, "tradebook.csv") is not None, enc
+        parsed = zerodha.parse_zerodha_tradebook(raw, is_xlsx=False, filename="tradebook.csv")
+        assert len(parsed.events) == 1
+        inst = next(iter(parsed.instruments.values()))
+        assert inst.ticker == "CAFÉ"
+        assert "\ufffd" not in inst.name
+
+    # 2. CDSL DPC9 and CDSL CSV in cp1252 and UTF-16 (including .txt detection for UTF-16 DPC9).
+    dpc9_text = (
+        "01~1208160099990001~20251230~ABCDE1234F\n"
+        "02~INE040A01034~CAFÉ INDIA LTD\n"
+        "04~30-12-2025~Off market gift~CR~10~10\n"
+    )
+    for enc in ("cp1252", "utf-16", "utf-16-le", "utf-16-be"):
+        raw = dpc9_text.encode(enc)
+        assert cdsl_dpc9.detect_dpc9(raw, "statement.txt") is not None, enc
+        parsed = cdsl_dpc9.parse_cdsl_dpc9(raw)
+        assert len(parsed.events) == 1
+        assert next(iter(parsed.instruments.values())).name == "CAFÉ INDIA LTD"
+
+    cdsl_csv_text = (
+        "BO ID,ISIN,Security Description,Txn Date,Debit/Credit,Quantity,Description\n"
+        "1208160099990001,INE040A01034,CAFÉ INDIA LTD,2025-12-30,CR,10,Off market gift\n"
+    )
+    for enc in ("cp1252", "utf-16", "utf-16-le", "utf-16-be"):
+        raw = cdsl_csv_text.encode(enc)
+        assert cdsl_dpc9.detect_csv(raw, "cdsl.csv") is not None, enc
+        parsed = cdsl_dpc9.parse_cdsl_csv(raw)
+        assert len(parsed.events) == 1
+        assert next(iter(parsed.instruments.values())).name == "CAFÉ INDIA LTD"
+
+    # 3. Undecodable bytes (0x9d undefined in cp1252, lone UTF-16 surrogate) raise clear IngestionError
+    # both directly and via auto-detection (detect_and_parse).
+    from chavanni.core.ingest.pipeline.preview import detect_and_parse
+
+    bad_cp1252_zerodha = (
+        b"symbol,isin,trade_date,exchange,segment,series,trade_type,quantity,price,trade_id,order_id\n"
+        b"BAD\x9d,INE000A01010,2025-05-10,NSE,EQ,EQ,buy,1,10,T1,O1\n"
+    )
+    bad_cp1252_cdsl_csv = (
+        b"BO ID,ISIN,Security Description,Txn Date,Debit/Credit,Quantity,Description\n"
+        b"1208160099990001,INE040A01034,BAD\x9d LTD,2025-12-30,CR,10,Off market gift\n"
+    )
+    bad_cp1252_dpc9 = (
+        b"01~1208160099990001~20251230~ABCDE1234F\n"
+        b"02~INE040A01034~BAD\x9d LTD\n"
+        b"04~30-12-2025~Off market gift~CR~10~10\n"
+    )
+    for bad_raw, bad_name in (
+        (bad_cp1252_zerodha, "bad_zerodha.csv"),
+        (bad_cp1252_cdsl_csv, "bad_cdsl.csv"),
+        (bad_cp1252_dpc9, "bad_dpc9.txt"),
+    ):
+        with pytest.raises(IngestionError, match="UTF-8"):
+            detect_and_parse(bad_raw, bad_name)
+
+    bad_utf16_surrogate = b"\xff\xfe\x00\xd8\x61\x00"
+    with pytest.raises(IngestionError, match="UTF-8"):
+        cdsl_dpc9.parse_cdsl_dpc9(bad_utf16_surrogate)
+    with pytest.raises(IngestionError, match="UTF-8"):
+        cdsl_dpc9.parse_cdsl_csv(bad_utf16_surrogate)
+
+    # 4. Bare-CR (\r-only) CDSL CSV and Zerodha CSV decode and parse cleanly, and a single stray
+    # NUL byte inside a UTF-8 file is not misclassified as UTF-16.
+    cr_cdsl = cdsl_csv_text.replace("\n", "\r").encode("utf-8")
+    assert cdsl_dpc9.detect_csv(cr_cdsl, "cr_cdsl.csv") is not None
+    assert len(cdsl_dpc9.parse_cdsl_csv(cr_cdsl).events) == 1
+    cr_zerodha = z_text.replace("\n", "\r").encode("utf-8")
+    assert zerodha.detect(cr_zerodha, "cr_zerodha.csv") is not None
+    assert len(zerodha.parse_zerodha_tradebook(cr_zerodha, is_xlsx=False, filename="cr_zerodha.csv").events) == 1
+    stray_nul_zerodha = z_text.replace("CAFÉ", "CAFE\x00").encode("utf-8")
+    assert zerodha.detect(stray_nul_zerodha, "stray_nul.csv") is not None
+    assert len(zerodha.parse_zerodha_tradebook(stray_nul_zerodha, is_xlsx=False, filename="stray_nul.csv").events) == 1
+
+    # 5. Tab-separated Excel Unicode Text (UTF-16) must not be silently claimed by comma-only parsers.
+    tsv_zerodha = z_text.replace(",", "\t").encode("utf-16")
+    tsv_cdsl = cdsl_csv_text.replace(",", "\t").encode("utf-16")
+    assert zerodha.detect(tsv_zerodha, "excel_unicode.txt") is None
+    assert cdsl_dpc9.detect_csv(tsv_cdsl, "excel_unicode.txt") is None

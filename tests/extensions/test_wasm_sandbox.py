@@ -356,3 +356,52 @@ def test_waiting_for_another_plugin_is_not_counted_as_running_time() -> None:
     waited_and_ran = time.monotonic() - began
     timer.join()
     assert result.duration_ms <= (waited_and_ran - held) * 1000 + 100
+
+
+def test_wasm_json_nesting_depth_boundary_and_stdin_size_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _wat_printing(payload: str) -> bytes:
+        raw = payload.encode("utf-8")
+        escaped = "".join(f"\\{b:02x}" for b in raw)
+        n = len(raw)
+        n_le = "".join(f"\\{b:02x}" for b in n.to_bytes(4, "little"))
+        wat = f"""
+        (module
+          (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\\10\\00\\00\\00{n_le}")
+          (data (i32.const 16) "{escaped}")
+          (func (export "_start")
+            (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))))
+        """
+        return _wat_to_wasm_in_subprocess(wat)
+
+    # Top-level object is depth 1; 31 nested arrays around a scalar = depth 32 (allowed).
+    ok_payload = '{"o":' + ("[" * 31) + "1" + ("]" * 31) + "}"
+    ok_res = run_wasm_plugin(
+        plugin_id="depth_ok", wasm_bytes=_wat_printing(ok_payload), input_payload={}
+    )
+    assert "o" in ok_res.output
+
+    # 32 nested arrays around a scalar inside top-level object = depth 33 (rejected).
+    too_deep_payload = '{"o":' + ("[" * 32) + "1" + ("]" * 32) + "}"
+    with pytest.raises(WasmSandboxError, match="nesting exceeds") as excinfo:
+        run_wasm_plugin(
+            plugin_id="depth_bad",
+            wasm_bytes=_wat_printing(too_deep_payload),
+            input_payload={},
+        )
+    assert excinfo.value.error_kind == "invalid_output"
+
+    # Stdin exceeding MAX_PLUGIN_STDIN_BYTES (8 MiB) must fail before spawning a child process.
+    minimal_wasm = _wat_printing("{}")
+
+    def fail_popen(*_a, **_kw):
+        raise AssertionError("subprocess.Popen must not run when stdin exceeds MAX_PLUGIN_STDIN_BYTES")
+
+    monkeypatch.setattr(wasm_runner.subprocess, "Popen", fail_popen)
+    oversized = {"blob": "x" * (wasm_runner.MAX_PLUGIN_STDIN_BYTES + 1024)}
+    with pytest.raises(WasmSandboxError, match="8 MiB") as stdin_exc:
+        run_wasm_plugin(plugin_id="big_stdin", wasm_bytes=minimal_wasm, input_payload=oversized)
+    assert stdin_exc.value.error_kind == "input_limit"

@@ -557,3 +557,121 @@ def test_a_bad_answer_from_chavanni_is_an_error_of_the_check(answer: str) -> Non
     )
     code = "submit_http_error" if answer == "a page of another site" else "submit_network_error"
     assert result.errors == (code,)
+
+
+@pytest.mark.parametrize("status_code", [429, 500, 502, 503, 504])
+def test_submitter_retries_transient_statuses_and_exhausts_bounded_attempts(status_code: int) -> None:
+    priv, txt = _generate_rsa_pair()
+    pdf = b"%PDF-1.4\n%retry-cas\n"
+    signed = _GMAIL_TWO_DKIM_PASSES + _sign_email(
+        _sign_email(
+            _build_mime_email("donotreply@camsonline.com", pdf_bytes=pdf),
+            priv_pem=priv,
+            domain=b"camsonline.com",
+            selector=b"s2",
+        ),
+        priv_pem=priv,
+        domain=b"camsonline.com",
+    )
+    dns_map = {b"s2._domainkey.camsonline.com.": txt}
+    expected_key = deterministic_retry_key(pdf).encode("ascii")
+
+    # 1. Fails twice with status_code, succeeds on 3rd attempt with identical retry_key and [1.0, 2.0] backoff.
+    submit_tries: list[bytes] = []
+    sleeps: list[float] = []
+
+    def recover_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ext/submit/file":
+            body = request.read()
+            submit_tries.append(body)
+            assert expected_key in body
+            if len(submit_tries) < 3:
+                return httpx.Response(status_code, json={"detail": "transient"})
+            return httpx.Response(200, json={"submission_id": 7, "state": "queued", "deduplicated": False})
+        return httpx.Response(200, json={"recorded": True})
+
+    res_ok = run_once(
+        _cfg(),
+        imap_factory=lambda *a, **kw: FakeImapClient({"1": signed}),
+        dnsfunc=lambda name, timeout=5.0: dns_map.get(name),
+        transport=httpx.MockTransport(recover_handler),
+        sleep_fn=sleeps.append,
+    )
+    assert res_ok.submitted == 1
+    assert res_ok.errors == ()
+    assert len(submit_tries) == 3
+    assert sleeps == [1.0, 2.0]
+
+    # 2. Fails all 3 attempts -> stops after 3 tries with status-specific error code.
+    fail_tries = 0
+    fail_sleeps: list[float] = []
+
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal fail_tries
+        if request.url.path == "/api/ext/submit/file":
+            fail_tries += 1
+            return httpx.Response(status_code, json={"detail": "still down"})
+        return httpx.Response(200, json={"recorded": True})
+
+    res_fail = run_once(
+        _cfg(),
+        imap_factory=lambda *a, **kw: FakeImapClient({"1": signed}),
+        dnsfunc=lambda name, timeout=5.0: dns_map.get(name),
+        transport=httpx.MockTransport(fail_handler),
+        sleep_fn=fail_sleeps.append,
+    )
+    expected_code = "submit_rate_limited" if status_code == 429 else "submit_http_error"
+    assert res_fail.submitted == 0
+    assert fail_tries == 3
+    assert fail_sleeps == [1.0, 2.0]
+    assert expected_code in res_fail.errors
+
+
+def test_attachment_size_and_per_message_count_limits() -> None:
+    from email import policy
+    from email.message import EmailMessage
+
+    priv, txt = _generate_rsa_pair()
+    msg = EmailMessage(policy=policy.SMTP)
+    msg["From"] = "donotreply@camsonline.com"
+    msg["To"] = "investor@example.com"
+    msg["Subject"] = "Multi CAS"
+    msg.set_content("Attached.")
+    # Oversized attachment first (must not consume max_attachments_per_message),
+    # then two valid attachments (kept up to limit=2), then a 3rd oversized attachment past the limit.
+    msg.add_attachment(b"%PDF-1.4\n" + b"A" * 500, maintype="application", subtype="pdf", filename="big1.pdf")
+    msg.add_attachment(b"%PDF-1.4\n%one\n", maintype="application", subtype="pdf", filename="ok1.pdf")
+    msg.add_attachment(b"%PDF-1.4\n%two\n", maintype="application", subtype="pdf", filename="ok2.pdf")
+    msg.add_attachment(b"%PDF-1.4\n" + b"B" * 500, maintype="application", subtype="pdf", filename="big_after_cap.pdf")
+    raw = msg.as_bytes()
+    signed = _GMAIL_TWO_DKIM_PASSES + _sign_email(
+        _sign_email(raw, priv_pem=priv, domain=b"camsonline.com", selector=b"s2"),
+        priv_pem=priv,
+        domain=b"camsonline.com",
+    )
+    dns_map = {b"s2._domainkey.camsonline.com.": txt}
+
+    submitted_filenames: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ext/submit/file":
+            body = request.read()
+            for name in ("big1.pdf", "ok1.pdf", "ok2.pdf", "big_after_cap.pdf"):
+                if f'filename="{name}"'.encode("ascii") in body:
+                    submitted_filenames.append(name)
+            return httpx.Response(200, json={"submission_id": len(submitted_filenames), "state": "queued"})
+        return httpx.Response(200, json={"recorded": True})
+
+    cfg = replace(_cfg(), max_attachment_bytes=200, max_attachments_per_message=2)
+    res = run_once(
+        cfg,
+        imap_factory=lambda *a, **kw: FakeImapClient({"1": signed}),
+        dnsfunc=lambda name, timeout=5.0: dns_map.get(name),
+        transport=httpx.MockTransport(handler),
+        sleep_fn=lambda _: None,
+    )
+    assert submitted_filenames == ["ok1.pdf", "ok2.pdf"]
+    assert res.attachments_found == 2
+    assert res.submitted == 2
+    assert res.skipped_too_large == 1
+    assert "attachment_too_large" in res.errors
