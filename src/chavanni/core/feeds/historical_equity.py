@@ -788,10 +788,37 @@ def _own_trade_prices(conn: sqlite3.Connection, ids: Collection[int]) -> list[tu
     return sorted(out)
 
 
+def _matches_split_adjusted_close(
+    day: date,
+    own: Decimal,
+    near: Decimal,
+    unexplained: list[date],
+    yahoo_splits: Mapping[date, float],
+    *,
+    min_split_date: date | None = None,
+) -> bool:
+    """True if `own` matches `near / (product of unexplained split factors after day up to some t)`."""
+    cum_factor = Decimal("1")
+    for u in unexplained:
+        if u <= day:
+            continue
+        raw_factor = yahoo_splits.get(u)
+        if raw_factor is None or raw_factor <= 0:
+            continue
+        cum_factor *= Decimal(str(raw_factor))
+        if min_split_date is not None and u < min_split_date:
+            continue
+        expected = near / cum_factor
+        if expected * Decimal("0.65") <= own <= expected * Decimal("1.5"):
+            return True
+    return False
+
+
 def _matches_own_prices_for_exchange(
     parsed: list[tuple[date, Decimal, Decimal | None]],
     trade_prices: list[tuple[date, Decimal]],
-    unexplained_splits: set[date],
+    yahoo_splits: Mapping[date, float],
+    explained_dates: set[date],
     *,
     isin: str | None,
     exchange: str | None,
@@ -805,6 +832,7 @@ def _matches_own_prices_for_exchange(
         return True
     if not trade_prices or not parsed:
         return True
+    unexplained = [s for s in sorted(yahoo_splits) if s not in explained_dates]
     closes = {d: px for d, px, _ in parsed}
     compared = 0
     matched = 0
@@ -818,11 +846,12 @@ def _matches_own_prices_for_exchange(
         if near is None or near <= Decimal("0"):
             continue
         compared += 1
-        if near * Decimal("0.65") <= own <= near * Decimal("1.5"):
+        if (
+            near * Decimal("0.65") <= own <= near * Decimal("1.5")
+            or _matches_split_adjusted_close(day, own, near, unexplained, yahoo_splits)
+        ):
             matched += 1
-    if compared == 0 or matched > 0:
-        return True
-    return any(s > day for s in unexplained_splits for day, _ in trade_prices)
+    return compared == 0 or matched > 0
 
 
 def _unrecorded_pre_split_cutoff(
@@ -841,7 +870,7 @@ def _unrecorded_pre_split_cutoff(
     - Exempts split `s` only when a pre-split BUY/SELL trade price (never OPENING_LOT average
       cost) matches `near / (product of unexplained split factors after the trade up to some
       t >= s)`. That recognises both forward and reverse splits already folded into imported lots
-      without letting discounted ESPP or option buys turn the guard off.
+      while rejecting discounted buys whose price does not fit the split ratio.
     """
     unexplained = [s for s in sorted(yahoo_splits) if s not in explained_dates]
     if not unexplained:
@@ -875,20 +904,10 @@ def _unrecorded_pre_split_cutoff(
             if near * Decimal("0.65") <= own <= near * Decimal("1.5"):
                 saw_pre_split_match = True
                 break
-            cum_factor = Decimal("1")
-            for u in unexplained:
-                if u <= day:
-                    continue
-                raw_factor = yahoo_splits.get(u)
-                if raw_factor is None or raw_factor <= 0:
-                    continue
-                cum_factor *= Decimal(str(raw_factor))
-                if u < s:
-                    continue
-                expected = near / cum_factor
-                if expected * Decimal("0.65") <= own <= expected * Decimal("1.5"):
-                    saw_post_split_price = True
-                    break
+            if _matches_split_adjusted_close(
+                day, own, near, unexplained, yahoo_splits, min_split_date=s
+            ):
+                saw_post_split_price = True
         if saw_post_split_price and not saw_pre_split_match:
             continue
         blocking.append(s)
@@ -1130,14 +1149,50 @@ def sync_us_equity_prices(
                     errored_instruments.append(inst_id)
                 continue
 
+            # If an incremental window sees an unexplained split, refetch full history so the
+            # split guard can compare pre-split trade prices instead of missing them and blocking.
+            if is_incremental and any(s not in explained_dates for s in yahoo_splits_map):
+                full_p1 = int(
+                    datetime.combine(
+                        first_trade - timedelta(days=7), datetime.min.time(), tzinfo=UTC
+                    ).timestamp()
+                )
+                full_url = YAHOO_CHART_URL.format(symbol=sym, period1=full_p1, period2=period2)
+                full_parsed: list[tuple[date, Decimal, Decimal | None]] = []
+                full_splits_map: dict[date, float] = {}
+                try:
+                    full_resp = client.get(full_url)
+                    if full_resp.status_code != 200:
+                        if full_resp.status_code in (401, 403, 429) or full_resp.status_code >= 500:
+                            had_network_error = True
+                    else:
+                        full_parsed, full_splits_map, full_ccy_err = _parse_yahoo_us_chart(
+                            full_resp.json(),
+                            recorded_splits,
+                            expected_currency=str(r["currency"] or "USD"),
+                            now_utc=now_utc,
+                        )
+                        if full_ccy_err is not None:
+                            full_parsed = []
+                except Exception:
+                    had_network_error = True
+                if not full_parsed:
+                    failed_tickers.append(ticker)
+                    if had_network_error:
+                        errored_instruments.append(inst_id)
+                    continue
+                parsed = full_parsed
+                yahoo_splits_map = full_splits_map
+                is_incremental = False
+
             yahoo_splits = sorted(yahoo_splits_map)
             own_px = _own_prices(conn, group)
             trade_px = _own_trade_prices(conn, group)
-            unexplained_splits = set(yahoo_splits) - explained_dates
             if not _matches_own_prices_for_exchange(
                 parsed,
                 trade_px,
-                unexplained_splits,
+                yahoo_splits_map,
+                explained_dates,
                 isin=r["isin"],
                 exchange=r["exchange"],
             ):

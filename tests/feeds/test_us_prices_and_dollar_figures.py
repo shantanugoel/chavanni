@@ -1285,4 +1285,105 @@ def test_split_ratio_guard_espp_two_splits_reverse_split_and_non_us_exchanges(
     q_lse = holding_quality(lg_lse, hg_lse)
     assert any("skips LSE listings" in r.detail and "by hand" in r.detail for r in q_lse.reasons)
     assert not any("Run the US price sync" in r.detail for r in q_lse.reasons)
+
+    # 5. Follow-up incremental sync near a split refetches full history instead of wiping valid
+    # post-split prices on lots already entered in post-split units.
+    with write_tx(conn):
+        for d in ("2024-06-13", "2024-06-14"):
+            _add_fx(conn, d, "83.00")
+        _, inc_id = _add_us_holding(
+            conn,
+            ticker="INCSPL",
+            isin="US0000003003",
+            name="Inc Split Co",
+            trades=[
+                ("BUY", "2024-01-10", "50", "54.35", "2717.50"),
+                ("BUY", "2024-06-12", "10", "125.00", "1250.00"),
+            ],
+        )
+
+    full_bars = [
+        (datetime(2024, 1, 10, 16, 0, tzinfo=ET), 54.35),
+        (datetime(2024, 6, 7, 16, 0, tzinfo=ET), 120.89),
+        (datetime(2024, 6, 12, 16, 0, tzinfo=ET), 125.00),
+        (datetime(2024, 6, 13, 16, 0, tzinfo=ET), 129.60),
+    ]
+    full_bars_day2 = [*full_bars, (datetime(2024, 6, 14, 16, 0, tzinfo=ET), 131.88)]
+
+    def _window_handler(all_bars, reg_day: date):
+        def _handle(req: httpx.Request) -> httpx.Response:
+            p1 = int(req.url.params["period1"])
+            filtered = [(dt, px) for dt, px in all_bars if int(dt.timestamp()) >= p1]
+            splits = (
+                {str(split_2024_ts): {"date": split_2024_ts, "numerator": 10, "denominator": 1}}
+                if split_2024_ts >= p1
+                else None
+            )
+            return httpx.Response(
+                200,
+                json=_yahoo_payload(
+                    filtered,
+                    splits=splits,
+                    regular_start=datetime(reg_day.year, reg_day.month, reg_day.day, 9, 30, tzinfo=ET),
+                    regular_end=datetime(reg_day.year, reg_day.month, reg_day.day, 16, 0, tzinfo=ET),
+                ),
+            )
+        return _handle
+
+    with _mock_client(_window_handler(full_bars, date(2024, 6, 13))) as http:
+        sync_us_equity_prices(
+            conn,
+            http=http,
+            as_of=date(2024, 6, 13),
+            now_utc=datetime(2024, 6, 14, 1, 0, tzinfo=UTC),
+            instrument_ids=[inc_id],
+        )
+    # Day 2 incremental sync: window starts ~14d before June 13 (covers June 10 split, misses Jan 10).
+    with _mock_client(_window_handler(full_bars_day2, date(2024, 6, 14))) as http:
+        sync_us_equity_prices(
+            conn,
+            http=http,
+            as_of=date(2024, 6, 14),
+            now_utc=datetime(2024, 6, 15, 1, 0, tzinfo=UTC),
+            instrument_ids=[inc_id],
+        )
+    lg_inc = load_ledger(conn, as_of=date(2024, 6, 14))
+    hg_inc = next(h for h in compute_holdings(lg_inc) if h.instrument_id == inc_id)
+    assert hg_inc.market_value == Decimal("60") * Decimal("131.88") * Decimal("83.00")
+    assert not any(r.code == UNRECORDED_US_SPLIT for r in holding_quality(lg_inc, hg_inc).reasons)
+
+    # 6. Wrong listing (LSEETF at $15) is still refused even when the US ticker later split 10:1.
+    with write_tx(conn):
+        lse_split_id = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                "VALUES ('etf', 'IE000OJ5TQ88', 'NVDA', 'LSEETF', 'LSEETF Split', 'USD', '{}')"
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, settle_date,
+                quantity, price, amount, fees, currency, source_kind, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('BUY', ?, ?, '2024-01-10', '2024-01-10', '10', '15.00', '150.00', '0',
+                      'USD', 'manual', 'lse-split-1', 0, '{}', '2024-01-10')
+            """,
+            (acc, lse_split_id),
+        )
+    with _mock_client(lambda req: httpx.Response(200, json=nvda_payload)) as http:
+        sync_us_equity_prices(
+            conn,
+            http=http,
+            as_of=date(2024, 7, 10),
+            now_utc=now_after,
+            instrument_ids=[lse_split_id],
+        )
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM prices WHERE instrument_id = ? AND source = ?",
+            (lse_split_id, US_PRICE_SOURCE),
+        ).fetchone()[0]
+        == 0
+    )
     conn.close()
