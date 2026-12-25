@@ -752,10 +752,15 @@ def test_missing_fx_on_purchase_sale_valuation_and_dividend(tmp_path: Path) -> N
     assert inc_row.status == "needs_fx_rate"
     assert inc_row.fx_missing_date == date(2020, 5, 31)
 
-    # Missing dividend rate in FY 2020-21: not silently dropped; income quality is unknown.
+    # Missing dividend rate in FY 2020-21: not silently dropped; row is kept with unknown amount.
     inc = compute_income(ledger, "2020-21", pan=PAN_A, replay=rep)
     assert inc.quality.state == "unknown"
     assert any(r.code == FX_RATE_MISSING for r in inc.quality.reasons)
+    assert len(inc.events) == 1
+    assert inc.events[0].amount is None
+    assert inc.total_income is None
+    assert inc.taxable_dividend is None
+    assert inc.total_dividend is None
 
     # Missing valuation rate on gap day 2020-05-31 for inst_sell (if held on 2020-05-31):
     # create a held foreign share priced on 2020-05-29 and valued on 2020-05-31.
@@ -1152,3 +1157,417 @@ def test_currency_consistency_trigger_writes_links_archive_and_legacy_delete(
                 now="2026-01-01T00:00:00Z",
             )
     conn.close()
+
+
+def test_twr_surfaces_fx_exclusion_on_unrelated_rupee_flow_gap_day(tmp_path: Path) -> None:
+    """An unrelated rupee flow on an FX gap day must never leave TWR 'exact' with 0 excluded."""
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        us_acc = _add_account(conn, institution="E*TRADE", external_id="ET-TWR")
+        in_acc = _add_account(conn, institution="Zerodha", external_id="ZR-TWR")
+        us_inst = _add_instrument(
+            conn, name="US Giant", ticker="USGIANT", isin="US0000000401", currency="USD"
+        )
+        in_inst = _add_instrument(
+            conn, name="Infosys", ticker="INFY", isin="INE009A01021", currency="INR"
+        )
+        # US holding bought before the Aug 2021 gap (~97% of portfolio)
+        _add_event(
+            conn,
+            account_id=us_acc,
+            instrument_id=us_inst,
+            event_type="BUY",
+            trade_date="2021-07-01",
+            quantity="100",
+            price="100",
+            amount="10000",
+            currency="USD",
+        )
+        _add_price(conn, instrument_id=us_inst, as_of="2021-07-01", price="100", currency="USD")
+        _add_price(conn, instrument_id=us_inst, as_of="2021-08-31", price="150", currency="USD")
+        # Unrelated rupee Infosys buy right inside the bundled SBI Aug 2021 gap (2021-08-10)
+        _add_event(
+            conn,
+            account_id=in_acc,
+            instrument_id=in_inst,
+            event_type="BUY",
+            trade_date="2021-08-10",
+            quantity="10",
+            price="1700",
+            amount="17000",
+            currency="INR",
+        )
+        _add_price(conn, instrument_id=in_inst, as_of="2021-08-10", price="1700", currency="INR")
+        _add_price(conn, instrument_id=in_inst, as_of="2021-08-31", price="1700", currency="INR")
+
+    ledger = load_ledger(conn, as_of=date(2021, 8, 31), basis="book")
+    rep = replay_lots(ledger)
+    twr_res = twr_and_series(
+        ledger,
+        date(2021, 7, 1),
+        date(2021, 8, 31),
+        replay=rep,
+    )
+    assert us_inst in twr_res.fx_excluded_ids
+    assert us_inst in twr_res.fx_missing_dates
+
+    ov = compute_overview(
+        ledger,
+        conn,
+        cfg,
+        pan=PAN_A,
+        bucket="all",
+        period="ALL",
+        today=date(2021, 8, 31),
+        replay=rep,
+    )
+    assert ov.twr_excluded_count >= 1
+    assert ov.twr_quality.state != "exact"
+    assert any(r.code == FX_RATE_MISSING for r in ov.twr_quality.reasons)
+    assert any(
+        code == FX_RATE_MISSING and count >= 1 and affects_twr
+        for code, _label, count, affects_twr in ov.returns_left_out
+    )
+    conn.close()
+
+
+def test_mcp_list_events_returns_native_amounts_and_unknown_cost_when_fx_missing(
+    tmp_path: Path,
+) -> None:
+    """MCP / ext list_events must return raw native amounts + currency and never fake 0.00."""
+    from chavanni.mcp.server import TokenScope, create_ext_read_service
+
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        inst = _add_instrument(
+            conn, name="MCP Foreign", ticker="MCPF", isin="US0000000402", currency="USD"
+        )
+        _add_fx(conn, "2024-01-15", "82.00")
+        ev_missing = _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2019-06-15",
+            quantity="10",
+            price="50",
+            amount="500",
+            currency="USD",
+        )
+        ev_rated = _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2024-01-15",
+            quantity="2",
+            price="50",
+            amount="100",
+            currency="USD",
+        )
+    conn.close()
+
+    reads = create_ext_read_service(lambda: cfg, lambda: TokenScope(allowed_pan_ids=None))
+    payload = reads.list_events(instrument_id=inst, limit=10)
+    by_id = {row["id"]: row for row in payload["rows"]}
+
+    row_missing = by_id[ev_missing]
+    assert row_missing["currency"] == "USD"
+    assert row_missing["price"] == "50.00"
+    assert row_missing["amount"] == "500.00"
+    assert row_missing["cost_known"] is False
+
+    row_rated = by_id[ev_rated]
+    assert row_rated["currency"] == "USD"
+    assert row_rated["price"] == "50.00"
+    assert row_rated["amount"] == "100.00"
+    assert row_rated["cost_known"] is True
+
+
+def test_merger_and_demerger_inherit_currency_refuse_mismatch_and_keep_missing_fx(
+    tmp_path: Path,
+) -> None:
+    """Mergers/demergers inherit source currency, refuse cross-currency targets, and keep FX gaps."""
+    _cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        usd_src = _add_instrument(
+            conn, name="US Target Co", ticker="USTG", isin="US0000000403", currency="USD"
+        )
+        inr_existing = _add_instrument(
+            conn, name="Indian Co", ticker="INDCO", isin="INE009A01021", currency="INR"
+        )
+        _add_fx(conn, "2024-01-15", "82.00")
+        _add_fx(conn, "2024-06-15", "83.00")
+        # 1 share bought with missing FX (2019-06-15) so a 1:2 merger yields < 1 share (cash out).
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=usd_src,
+            event_type="BUY",
+            trade_date="2019-06-15",
+            quantity="1",
+            price="100",
+            amount="100",
+            currency="USD",
+        )
+
+    # Cross-currency merger into an existing INR instrument must be refused.
+    with pytest.raises(CorporateActionError, match="different currencies"):
+        bad_draft = parse_draft(
+            instrument_id=usd_src,
+            action_kind="MERGER",
+            ex_date="2024-06-15",
+            ratio_num="1",
+            ratio_den="2",
+            new_isin="INE009A01021",
+        )
+        create_action(conn, bad_draft)
+
+    # Merging into a brand-new ISIN inherits USD (not INR!).
+    ok_draft = parse_draft(
+        instrument_id=usd_src,
+        action_kind="MERGER",
+        ex_date="2024-06-15",
+        ratio_num="1",
+        ratio_den="2",
+        new_isin="US0000000404",
+        new_name="US Acquirer Co",
+    )
+    created = create_action(conn, ok_draft)
+    target_row = conn.execute(
+        "SELECT id, currency FROM instruments WHERE isin = 'US0000000404'"
+    ).fetchone()
+    assert target_row is not None
+    assert target_row["currency"] == "USD"
+    assert created > 0
+
+    # A subsequent USD trade on the newly created target succeeds under the currency trigger.
+    with write_tx(conn):
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=int(target_row["id"]),
+            event_type="BUY",
+            trade_date="2024-06-15",
+            quantity="2",
+            price="200",
+            amount="400",
+            currency="USD",
+        )
+
+    # The <1 share merger cash-out on the 2019-06-15 lot must preserve cost_fx_missing_date!
+    ledger = load_ledger(conn, as_of=date(2024, 7, 1), basis="book")
+    rep = replay_lots(ledger)
+    assert len(rep.closed_matches) == 1
+    assert rep.closed_matches[0].cost_fx_missing_date == date(2019, 6, 15)
+    gains = realized_gains(ledger, "2024-25", PAN_A, replay=rep)
+    assert any(
+        r.instrument_id == usd_src
+        and FX_RATE_MISSING in r.reasons
+        and r.fx_missing_date == date(2019, 6, 15)
+        for r in gains.incomplete_rows
+    )
+    # Keep inr_existing referenced for lint clarity
+    assert inr_existing > 0
+    conn.close()
+
+
+def test_legacy_mismatched_trade_price_and_archive_roundtrip_after_delete(
+    tmp_path: Path,
+) -> None:
+    """Legacy INR event on a USD share is not double-converted and exports/restores after delete."""
+    from chavanni.core.ledger_export import build_export_preview, commit_ledger_export
+
+    _cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        usd_inst = _add_instrument(
+            conn, name="Legacy US", ticker="LEGUS", isin="US0000000405", currency="USD"
+        )
+        _add_fx(conn, "2024-02-01", "82.63")
+        conn.execute("DROP TRIGGER trg_ledger_events_currency_match")
+        legacy_id = _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=usd_inst,
+            event_type="BUY",
+            trade_date="2024-02-01",
+            quantity="1",
+            price="8000",
+            amount="8000",
+            currency="INR",
+        )
+        trigger_sql = (
+            Path(__file__).resolve().parents[2]
+            / "src/chavanni/core/db/migrations/012_currency_consistency.sql"
+        ).read_text(encoding="utf-8").split("CREATE TRIGGER trg_instruments_currency_match")[0]
+        conn.execute(trigger_sql)
+
+    # Trade-price fallback must keep the INR trade at ₹8,000, NEVER ₹8,000 * 82.63!
+    from chavanni.core.ledger.engine import price_on_status
+
+    ledger = load_ledger(conn, as_of=date(2024, 2, 1), basis="book")
+    pt, fx_missing = price_on_status(ledger, usd_inst, date(2024, 2, 1), pan=PAN_A)
+    assert pt is not None
+    assert fx_missing is None
+    assert pt.price == Decimal("8000.00")
+
+    # After reversing/deleting the legacy row, archive export AND restore into a fresh DB succeed!
+    delete_events(conn, [legacy_id])
+    archive_bytes = export_ledger_archive(conn)
+    conn.close()
+
+    fresh_dir = tmp_path / "fresh"
+    fresh_cfg = Config.load(data_dir=fresh_dir / "data", config_dir=fresh_dir / "config")
+    fresh_cfg.ensure_dirs()
+    migrate(fresh_cfg.db_path)
+    fresh_conn = connect_rw(fresh_cfg.db_path)
+    parsed_archive = parse_ledger_export(archive_bytes)
+    preview = build_export_preview(fresh_conn, parsed_archive, archive_bytes, "legacy.zip")
+    commit_ledger_export(fresh_conn, preview, parsed_archive)
+    # Trigger must be restored and still enforce currency consistency on new live inserts.
+    restored_acc = fresh_conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"]
+    restored_inst = fresh_conn.execute("SELECT id FROM instruments LIMIT 1").fetchone()["id"]
+    with pytest.raises(sqlite3.IntegrityError, match="currency"):
+        with write_tx(fresh_conn):
+            _add_event(
+                fresh_conn,
+                account_id=int(restored_acc),
+                instrument_id=int(restored_inst),
+                event_type="BUY",
+                trade_date="2024-03-01",
+                quantity="1",
+                price="100",
+                amount="100",
+                currency="INR",
+            )
+    fresh_conn.close()
+
+
+def test_moved_foreign_shares_with_missing_fx_report_only_fx_missing(tmp_path: Path) -> None:
+    """Moving a share with missing purchase FX must not emit false cost/date/disposal errors."""
+    from chavanni.core.ledger.quality import (
+        DISPOSAL_VALUE_UNKNOWN,
+        event_quality,
+    )
+
+    _cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        broker_a = _add_account(conn, institution="E*TRADE", external_id="ET-MV")
+        broker_b = _add_account(conn, institution="Schwab", external_id="SC-MV")
+        inst = _add_instrument(
+            conn, name="Moved US Co", ticker="MVUS", isin="US0000000406", currency="USD"
+        )
+        _add_fx(conn, "2024-03-10", "83.00")
+        _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date="2019-06-15",
+            quantity="10",
+            price="50",
+            amount="500",
+            currency="USD",
+        )
+        out_id = _add_event(
+            conn,
+            account_id=broker_a,
+            instrument_id=inst,
+            event_type="TRANSFER_OUT",
+            trade_date="2024-03-10",
+            quantity="4",
+            price="0",
+            amount="0",
+            currency="USD",
+        )
+        in_id = _add_event(
+            conn,
+            account_id=broker_b,
+            instrument_id=inst,
+            event_type="TRANSFER_IN",
+            trade_date="2024-03-10",
+            quantity="4",
+            price="0",
+            amount="0",
+            currency="USD",
+        )
+        _add_price(conn, instrument_id=inst, as_of="2024-03-10", price="80", currency="USD")
+
+    ledger = load_ledger(conn, as_of=date(2024, 3, 15), basis="book")
+    rep = replay_lots(ledger)
+    ev_out = next(e for e in ledger.events if e.id == out_id)
+    ev_in = next(e for e in ledger.events if e.id == in_id)
+
+    for ev in (ev_out, ev_in):
+        eq = event_quality(ledger, ev, replay=rep)
+        codes = {r.code for r in eq.reasons}
+        assert COST_UNKNOWN not in codes
+        assert PURCHASE_DATE_UNKNOWN not in codes
+        assert DISPOSAL_VALUE_UNKNOWN not in codes
+
+    h = compute_holdings(ledger, rep)[0]
+    hq = holding_quality(ledger, h, replay=rep, pan=PAN_A)
+    h_codes = {r.code for r in hq.reasons}
+    assert FX_RATE_MISSING in h_codes
+    assert COST_UNKNOWN not in h_codes
+    assert PURCHASE_DATE_UNKNOWN not in h_codes
+    assert DISPOSAL_VALUE_UNKNOWN not in h_codes
+    conn.close()
+
+
+def test_foreign_dividend_missing_fx_csv_api_and_eur_reason_link(tmp_path: Path) -> None:
+    """Missing-FX dividend stays in events/CSV/API with unknown totals; EUR omits USD Settings link."""
+    from chavanni.core.analytics.income import export_income_csv
+    from chavanni.core.ledger.quality import fx_missing_reason
+
+    eur_reason = fx_missing_reason("EUR", date(2024, 1, 15))
+    assert eur_reason.link_path is None
+    assert "EUR" in eur_reason.detail
+
+    cfg, conn = _make_db(tmp_path)
+    with write_tx(conn):
+        acc = _add_account(conn)
+        inst = _add_instrument(
+            conn, name="US Div Co", ticker="USDIV", isin="US0000000407", currency="USD"
+        )
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="DIVIDEND",
+            trade_date="2020-05-31",
+            quantity="1",
+            price="25",
+            amount="25",
+            currency="USD",
+        )
+    ledger = load_ledger(conn, as_of=date(2021, 3, 31), basis="book")
+    inc = compute_income(ledger, "2020-21", pan=PAN_A)
+    assert len(inc.events) == 1
+    assert inc.events[0].amount is None
+    assert inc.total_income is None
+    assert inc.taxable_dividend is None
+    assert inc.total_dividend is None
+    assert len(inc.by_instrument) == 1
+    assert inc.by_instrument[0].total_amount is None
+    csv_text = export_income_csv(inc)
+    assert "US Div Co" in csv_text
+    assert ",unknown,unknown,unknown," in csv_text
+
+    sess = create_session(conn, scope="full")
+    conn.close()
+    with TestClient(create_app(cfg), base_url="https://localhost") as client:
+        client.cookies.set(session_cookie_name(cfg), sess.session_id)
+        resp = client.get("/api/income?fy=2020-21")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total_income"] is None
+        assert body["taxable_dividend"] is None
+        assert body["total_dividend"] is None
+        assert len(body["events"]) == 1
+        assert body["events"][0]["amount"] is None
+        assert len(body["by_instrument"]) == 1
+        assert body["by_instrument"][0]["total_amount"] is None

@@ -32,7 +32,7 @@ export interface MoneyProps {
   pct?: string | number | null;
   /** Let the percentage move to its own line when the amount is too wide for one line. */
   wrapPct?: boolean;
-  currency?: "INR" | "USD";
+  currency?: string;
   neutralZero?: boolean;
   className?: string;
 }
@@ -66,7 +66,9 @@ export const Money: React.FC<MoneyProps> = ({
     return <span className={`text-ink-muted whitespace-nowrap ${className}`}>—</span>;
   }
 
-  const symbol = currency === "USD" ? "$" : "₹";
+  const currencyCode = (currency || "INR").toUpperCase();
+  const isInr = currencyCode === "INR";
+  const symbol = isInr ? "₹" : currencyCode === "USD" ? "$" : `${currencyCode} `;
   const isPos = num > 0.0001;
   const isNeg = num < -0.0001;
   const isZero = !isPos && !isNeg;
@@ -114,7 +116,12 @@ export const Money: React.FC<MoneyProps> = ({
   }
 
   const signPrefix = signed ? (isPos ? "+" : isNeg ? "−" : "") : isNeg ? "−" : "";
-  const formatted = formatIndianNumber(num, { decimals, compact });
+  const formatted = isInr
+    ? formatIndianNumber(num, { decimals, compact })
+    : Math.abs(num).toLocaleString("en-US", {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+      });
 
   return (
     <span className={`${lineClass} ${toneClass} ${className}`}>

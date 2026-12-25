@@ -188,6 +188,11 @@ export const HoldingsPositionsTab: React.FC<{
                   {row.original.price_date}
                 </div>
               )}
+              {row.original.fx_rate_date && (
+                <div className="text-2xs text-ink-muted whitespace-nowrap">
+                  FX {row.original.fx_rate_date}
+                </div>
+              )}
             </div>
           ),
       },

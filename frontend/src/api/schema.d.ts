@@ -6299,7 +6299,7 @@ export interface components {
             /** Owner Pan */
             owner_pan: string | null;
             /** Amount */
-            amount: string;
+            amount: string | null;
             /**
              * Taxable Amount
              * @description None when the EPF tax-year split is not recorded.
@@ -6338,11 +6338,11 @@ export interface components {
             /** Pan */
             pan: string | null;
             /** Total Income */
-            total_income: string;
+            total_income: string | null;
             /** Taxable Dividend */
-            taxable_dividend: string;
+            taxable_dividend: string | null;
             /** Exempt Dividend */
-            exempt_dividend: string;
+            exempt_dividend: string | null;
             /** Taxable Interest */
             taxable_interest: string | null;
             /** Exempt Interest */
@@ -6377,16 +6377,10 @@ export interface components {
              * @default
              */
             rule_version: string;
-            /**
-             * Total Dividend
-             * @default 0.00
-             */
-            total_dividend: string;
-            /**
-             * Gross Interest
-             * @default 0.00
-             */
-            gross_interest: string;
+            /** Total Dividend */
+            total_dividend?: string | null;
+            /** Gross Interest */
+            gross_interest?: string | null;
             /** Epf Taxable Interest */
             epf_taxable_interest?: string | null;
             /** Epf Exempt Interest */
@@ -6595,7 +6589,7 @@ export interface components {
             /** Events Count */
             events_count: number;
             /** Total Amount */
-            total_amount: string;
+            total_amount: string | null;
             /** Taxable Amount */
             taxable_amount: string | null;
             /** Exempt Amount */

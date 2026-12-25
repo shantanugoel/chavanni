@@ -1121,7 +1121,7 @@ _INCOME_CSV_HEADER: list[str] = [
 def _income_total_row(
     income: IncomeReport,
     label: str,
-    value: Decimal,
+    value: Decimal | None,
     rule_ids_text: str,
     assumption: str,
 ) -> list[object]:
@@ -2027,7 +2027,9 @@ def _summary_html(
             ),
             period_ids,
             rows=len(period_rows),
-            empty=income.total_dividend == ZERO,
+            empty=income.total_dividend == ZERO and not any(
+                e.event_type in ("DIVIDEND", "DIVIDEND_REINVEST") for e in income.events
+            ),
         )
     )
 

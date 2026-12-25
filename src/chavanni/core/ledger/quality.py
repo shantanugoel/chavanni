@@ -1939,12 +1939,21 @@ def event_facts_with_replay(ledger, ev, replay=None) -> AcquisitionFacts:
         return facts
     cost_known = facts.cost_known or all(mv.cost_known for mv in moves)
     acquired_known = facts.acquired_known or all(mv.acquired_known for mv in moves)
-    if cost_known == facts.cost_known and acquired_known == facts.acquired_known:
+    fx_only = all(mv.cost_known or getattr(mv, "fx_missing_only", False) for mv in moves) and not cost_known
+    if (
+        cost_known == facts.cost_known
+        and acquired_known == facts.acquired_known
+        and not fx_only
+    ):
         return facts
     return AcquisitionFacts(
         cost_known=cost_known,
         acquired_known=acquired_known,
-        note=None if cost_known and acquired_known else facts.note,
+        note=(
+            None
+            if (cost_known and acquired_known) or fx_only
+            else facts.note
+        ),
     )
 
 
@@ -2021,17 +2030,31 @@ def fx_missing_reason(
     value: Decimal | None = None,
     count: int = 1,
 ) -> QualityReason:
+    from chavanni.core.fx import SUPPORTED_FX_BASES
+
     ccy = (currency or "USD").strip().upper() or "USD"
+    if ccy in SUPPORTED_FX_BASES:
+        return make_reason(
+            FX_RATE_MISSING,
+            count=count,
+            value=value,
+            detail=(
+                f"No {ccy} to INR exchange rate is available for {missing_date.isoformat()}. "
+                "Enter a rate in Settings."
+            ),
+            link_path=fx_missing_link(missing_date),
+            link_label="Enter exchange rate",
+        )
     return make_reason(
         FX_RATE_MISSING,
         count=count,
         value=value,
         detail=(
-            f"No {ccy} to INR exchange rate is available for {missing_date.isoformat()}. "
-            "Enter a rate in Settings."
+            f"No {ccy} to INR exchange rate is available for {missing_date.isoformat()} "
+            "(only USD rates are supported yet)."
         ),
-        link_path=fx_missing_link(missing_date),
-        link_label="Enter exchange rate",
+        link_path=None,
+        link_label=None,
     )
 
 
@@ -2065,7 +2088,14 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
                     reasons.append(cause)
     elif ev.event_type in ACQUISITION_EVENTS:
         facts = event_facts_with_replay(ledger, ev, replay)
-        if not facts.cost_known and ev_fx_missing is None:
+        in_moves = _matched_move_map(ledger, replay).get(ev.id, ())
+        fx_carried_only = bool(in_moves) and all(
+            mv.in_event_id == ev.id
+            and mv.kind in ("own_transfer", "fund_merger")
+            and (mv.cost_known or getattr(mv, "fx_missing_only", False))
+            for mv in in_moves
+        )
+        if not facts.cost_known and ev_fx_missing is None and not fx_carried_only:
             reasons.append(make_reason(COST_UNKNOWN, value=None, detail=facts.note))
         if not facts.acquired_known:
             reasons.append(
@@ -2079,7 +2109,9 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
         reasons.append(make_reason(SALE_PRICE_UNKNOWN))
     elif ev.event_type == "TRANSFER_OUT" and getattr(ev, "raw_amount", ev.amount) == _ZERO and not detail.get("merger") and not detail.get("nps_charge"):
         if not any(
-            mv.kind in ("own_transfer", "nps_scheme_change") and mv.cost_known and mv.acquired_known
+            mv.kind in ("own_transfer", "nps_scheme_change")
+            and (mv.cost_known or getattr(mv, "fx_missing_only", False))
+            and mv.acquired_known
             for mv in _matched_move_map(ledger, replay).get(ev.id, ())
         ):
             reasons.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
@@ -2375,7 +2407,14 @@ def event_reason_breakdowns(
             transfer_ids.setdefault(ev.instrument_id, set()).add(ev.id)
         if ev.event_type in ACQUISITION_EVENTS:
             facts = event_facts_with_replay(ledger, ev, rep)
-            if not facts.cost_known and ev_fx_missing is None:
+            in_moves = _matched_move_map(ledger, rep).get(ev.id, ())
+            fx_carried_only = bool(in_moves) and all(
+                mv.in_event_id == ev.id
+                and mv.kind in ("own_transfer", "fund_merger")
+                and (mv.cost_known or getattr(mv, "fx_missing_only", False))
+                for mv in in_moves
+            )
+            if not facts.cost_known and ev_fx_missing is None and not fx_carried_only:
                 cost_ids.setdefault(ev.instrument_id, set()).add(ev.id)
             if not facts.acquired_known:
                 date_ids.setdefault(ev.instrument_id, set()).add(ev.id)
@@ -3340,17 +3379,27 @@ def returns_quality(
     pan_id: str | None = None,
     has_events: bool = True,
     old_price_ids: Collection[int] = (),
+    extra_fx_excluded_dates: Mapping[int, date] | None = None,
 ) -> Quality:
     """Quality of XIRR or TWR from the one `returns_left_out` rule (#17 decision 2).
 
     XIRR/TWR carry what `returns_left_out` gives for that figure, plus old prices and
     units_mismatch for what is counted, sold-out holdings included. Nothing tax-only or cost-only spreads here.
     `old_price_ids` are the instruments `TwrSeries` valued with a much older price.
+    `extra_fx_excluded_dates` are instruments TWR excluded because a required date lacked an FX rate.
     """
     if empty:
         return empty_quality("No holdings yet — there is nothing to judge.")
     figure = "twr" if mode == "twr" else "xirr"
-    mode_reasons = left_out.twr_reasons if mode == "twr" else left_out.reasons
+    mode_reasons: dict[int, tuple[str, ...]] = dict(
+        left_out.twr_reasons if mode == "twr" else left_out.reasons
+    )
+    extra_fx = dict(extra_fx_excluded_dates or {})
+    if mode == "twr" and extra_fx:
+        for iid in extra_fx:
+            existing_codes = tuple(mode_reasons.get(iid, ()))
+            if FX_RATE_MISSING not in existing_codes:
+                mode_reasons[iid] = (*existing_codes, FX_RATE_MISSING)
     excluded_ids = set(mode_reasons)
     holdings_by_id = {h.instrument_id: h for h in holdings}
     raw: list[QualityReason] = []
@@ -3362,6 +3411,11 @@ def returns_quality(
             match = next((r for r in q.reasons if r.code == code), None) if q else None
             if match is not None:
                 raw.append(match)
+            elif code == FX_RATE_MISSING and inst_id in extra_fx:
+                inst_obj = ledger.instruments.get(inst_id)
+                inst_ccy = getattr(inst_obj, "currency", "USD") if inst_obj is not None else "USD"
+                val = holdings_by_id[inst_id].market_value if inst_id in holdings_by_id else None
+                raw.append(fx_missing_reason(inst_ccy, extra_fx[inst_id], value=val))
             else:
                 val = holdings_by_id.get(inst_id).market_value if inst_id in holdings_by_id else None
                 raw.append(make_reason(code, count=1, value=None if code == PRICE_MISSING else val))

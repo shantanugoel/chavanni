@@ -76,11 +76,9 @@ from chavanni.core.ledger.mutations import (
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
-    KNOWN,
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
     UNITS_MISMATCH,
-    acquisition_facts,
     event_facts_with_replay,
     event_quality,
     figure_quality,
@@ -1829,23 +1827,30 @@ def create_ext_read_service(
                 raw_ev_type = str(raw_row["event_type"])
             else:
                 raw_qty = ev.quantity
-                raw_px = ev.price
-                raw_amt = ev.amount
-                raw_fees = ev.fees
-                raw_detail = ev.detail if isinstance(ev.detail, dict) else {}
+                raw_px = ev.raw_price
+                raw_amt = ev.raw_amount
+                raw_fees = ev.raw_fees
+                raw_detail = ev.raw_detail if isinstance(ev.raw_detail, dict) else {}
                 raw_ev_type = ev.event_type
 
-            stored_facts = (
-                acquisition_facts(raw_ev_type, raw_detail, raw_amt, raw_fees)
-                if raw_ev_type in ACQUISITION_EVENTS
-                else KNOWN
-            )
+            ev_facts = event_facts_with_replay(ledger, ev)
             acq_on_raw = (
                 raw_detail.get(ACQUIRED_ON_KEY)
                 if raw_ev_type in ACQUIRED_ON_EVENT_TYPES
                 else None
             )
             nps_sc = bool(raw_detail.get("nps_scheme_change"))
+            display_raw_amt = (
+                ev.raw_amount
+                if (
+                    isinstance(ev.raw_detail, dict)
+                    and ev.raw_detail.get("entered_for_units") is not None
+                )
+                or ev.source_kind == "manual_edit"
+                else statement_display_amount(
+                    ev.statement_units, abs(ev.quantity), ev.raw_amount
+                )
+            ) if ev.event_type == "OPENING_LOT" and ev.statement_units is not None else ev.raw_amount
             out.append(
                 {
                     "id": ev.id,
@@ -1857,29 +1862,16 @@ def create_ext_read_service(
                     "account_label": format_account_label(acc.institution, acc.external_id, acc.kind),
                     "owner_pan": mask_pan(acc.owner_pan) if acc.owner_pan else None,
                     "quantity": f"{ev.quantity:.4f}",
-                    "price": f"{to_paisa(ev.price):.2f}",
-                    "amount": (
-                        f"{to_paisa(
-                            ev.amount
-                            if (
-                                isinstance(ev.detail, dict)
-                                and ev.detail.get('entered_for_units') is not None
-                            )
-                            or ev.source_kind == 'manual_edit'
-                            else statement_display_amount(
-                                ev.statement_units, abs(ev.quantity), ev.amount
-                            )
-                        ):.2f}"
-                        if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
-                        else f"{to_paisa(ev.amount):.2f}"
-                    ),
-                    "fees": f"{to_paisa(ev.fees):.2f}",
+                    "price": f"{to_paisa(ev.raw_price):.2f}",
+                    "amount": f"{to_paisa(display_raw_amt):.2f}",
+                    "fees": f"{to_paisa(ev.raw_fees):.2f}",
+                    "currency": ev.raw_currency,
                     "exact_quantity": plain_units(raw_qty),
                     "exact_price": plain_units(raw_px),
                     "exact_amount": plain_units(raw_amt),
                     "exact_fees": plain_units(raw_fees),
-                    "cost_known": stored_facts.cost_known,
-                    "acquired_known": stored_facts.acquired_known,
+                    "cost_known": ev_facts.cost_known,
+                    "acquired_known": ev_facts.acquired_known,
                     "acquired_on": str(acq_on_raw) if acq_on_raw else None,
                     "employee_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYEE_KEY),
                     "employer_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYER_KEY),
@@ -2511,9 +2503,15 @@ def create_ext_read_service(
         return {
             "fy": rep.fy,
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
-            "total_income": f"{to_paisa(rep.total_income):.2f}",
-            "taxable_dividend": f"{to_paisa(rep.taxable_dividend):.2f}",
-            "exempt_dividend": f"{to_paisa(rep.exempt_dividend):.2f}",
+            "total_income": (
+                None if rep.total_income is None else f"{to_paisa(rep.total_income):.2f}"
+            ),
+            "taxable_dividend": (
+                None if rep.taxable_dividend is None else f"{to_paisa(rep.taxable_dividend):.2f}"
+            ),
+            "exempt_dividend": (
+                None if rep.exempt_dividend is None else f"{to_paisa(rep.exempt_dividend):.2f}"
+            ),
             "taxable_interest": (
                 None if rep.taxable_interest is None else f"{to_paisa(rep.taxable_interest):.2f}"
             ),
@@ -2522,8 +2520,12 @@ def create_ext_read_service(
             ),
             "unknown_interest": f"{to_paisa(rep.unknown_interest):.2f}",
             "rule_version": rep.rule_version,
-            "total_dividend": f"{to_paisa(rep.total_dividend):.2f}",
-            "gross_interest": f"{to_paisa(rep.gross_interest):.2f}",
+            "total_dividend": (
+                None if rep.total_dividend is None else f"{to_paisa(rep.total_dividend):.2f}"
+            ),
+            "gross_interest": (
+                None if rep.gross_interest is None else f"{to_paisa(rep.gross_interest):.2f}"
+            ),
             "epf_taxable_interest": (
                 None
                 if rep.epf_taxable_interest is None

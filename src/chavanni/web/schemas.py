@@ -3180,7 +3180,7 @@ class IncomeEventDto(BaseModel):
     kind: str
     account_label: str
     owner_pan: str | None
-    amount: str
+    amount: str | None
     taxable_amount: str | None = Field(description="None when the EPF tax-year split is not recorded.")
     exempt_amount: str | None = Field(description="None when the EPF tax-year split is not recorded.")
     tax_bucket: str
@@ -3208,7 +3208,7 @@ class InstrumentIncomeDto(BaseModel):
     isin: str | None
     kind: str
     events_count: int
-    total_amount: str
+    total_amount: str | None
     taxable_amount: str | None
     exempt_amount: str | None
     quality: QualityDto
@@ -3241,9 +3241,9 @@ class MonthlyIncomePointDto(BaseModel):
 class IncomeResponse(BaseModel):
     fy: str
     pan: str | None
-    total_income: str
-    taxable_dividend: str
-    exempt_dividend: str
+    total_income: str | None
+    taxable_dividend: str | None
+    exempt_dividend: str | None
     taxable_interest: str | None
     exempt_interest: str | None
     not_verified: bool = Field(
@@ -3265,8 +3265,8 @@ class IncomeResponse(BaseModel):
         default="0.00", description="EPF interest left out of taxable_interest/exempt_interest because its split is unknown."
     )
     rule_version: str = ""
-    total_dividend: str = "0.00"
-    gross_interest: str = "0.00"
+    total_dividend: str | None = None
+    gross_interest: str | None = None
     epf_taxable_interest: str | None = None
     epf_exempt_interest: str | None = None
     epf_unknown_interest: str = "0.00"

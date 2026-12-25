@@ -1087,6 +1087,15 @@ def build_matched_moves(
         complete = carry_moves and bool(slices) and covered_units == out_qty
         known = complete and all(sl.cost_known for sl in slices)
         date_known = complete and all(sl.acquired_known for sl in slices)
+        fx_missing_only = (
+            complete
+            and not known
+            and date_known
+            and all(
+                sl.cost_known or getattr(sl, "cost_fx_missing_date", None) is not None
+                for sl in slices
+            )
+        )
         out.append(
             MatchedMove(
                 out_event_id=out_id,
@@ -1100,6 +1109,7 @@ def build_matched_moves(
                 cost_known=known,
                 acquired_known=date_known,
                 covered_units=covered_units,
+                fx_missing_only=fx_missing_only,
             )
         )
     out.sort(key=lambda m: (m.out_date, m.in_date, m.out_event_id, m.in_event_id))

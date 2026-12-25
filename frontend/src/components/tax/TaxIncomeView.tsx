@@ -100,10 +100,11 @@ export const TaxIncomeView: React.FC<{
   );
 
   if (!income) return null;
-    const exemptDivVal = Number(income.exempt_dividend || 0);
-    const exemptVal = Number(income.exempt_interest || 0);
+    const exemptDivVal = Number(income.exempt_dividend ?? 0);
+    const exemptVal = Number(income.exempt_interest ?? 0);
     const taxableUnknown =
-      income.taxable_interest === null && Number(income.taxable_dividend) === 0;
+      income.taxable_dividend === null ||
+      (income.taxable_interest === null && Number(income.taxable_dividend) === 0);
     return (
       <div className="relative space-y-4">
         <h2 className="sr-only">Totals</h2>

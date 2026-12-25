@@ -241,6 +241,10 @@ class TwrSeries:
     # Counted instruments whose value at the start or on a cash-flow day comes from a much older
     # price, as when their history was never downloaded. The days between don't change the return.
     old_price_ids: frozenset[int] = frozenset()
+    # Instruments excluded from TWR because an FX rate was missing on a required date (start, end,
+    # a flow date, or the day before an inflow), paired with each instrument's earliest missing date.
+    fx_excluded_ids: frozenset[int] = frozenset()
+    fx_missing_dates: Mapping[int, date] = field(default_factory=dict)
 
 
 def _xnpv_deriv_scaled(
@@ -822,7 +826,7 @@ def _internal_moves(ledger: Ledger, cutoff: date, moves: tuple[MatchedMove, ...]
     own_event_ids: set[int] = set()
     merger_pairs: list[tuple[MatchedMove, LedgerEvent, LedgerEvent]] = []
     for mv in moves:
-        if not mv.cost_known:
+        if not (mv.cost_known or getattr(mv, "fx_missing_only", False)):
             continue
         out_ev = events_by_id.get(mv.out_event_id)
         in_ev = events_by_id.get(mv.in_event_id)
@@ -1743,7 +1747,10 @@ def _twr_and_series_impl(
     replay: ReplayResult | None = None,
     twr_left_out: frozenset[int] = frozenset(),
     _retry_fx: bool = False,
+    _fx_excluded_dates: Mapping[int, date] = (),
 ) -> TwrSeries:
+    fx_excl_map: dict[int, date] = dict(_fx_excluded_dates) if _fx_excluded_dates else {}
+    fx_excl_ids = frozenset(fx_excl_map)
     twr_rep = replay or _replay_for(ledger, end)
     _twr_reasons, twr_internal = _scope_return_reasons(
         ledger,
@@ -1962,7 +1969,14 @@ def _twr_and_series_impl(
 
     if first_event_date is None:
         if first_any_date is None:
-            return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+            return TwrSeries(
+                twr_pct=None,
+                annualised=False,
+                benchmark_twr_pct=None,
+                points=[],
+                fx_excluded_ids=fx_excl_ids,
+                fx_missing_dates=fx_excl_map,
+            )
         # Everything in scope is left out: no return, but the value and invested amounts still chart.
         first_event_date = first_any_date
 
@@ -1975,7 +1989,16 @@ def _twr_and_series_impl(
             ledger, [end], pan=pan, bucket=bucket, fx_missing_by_date=end_fx_missing
         )[0]
         if end_fx_missing.get(0):
-            return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+            for iid in end_fx_missing[0]:
+                fx_excl_map.setdefault(iid, end)
+            return TwrSeries(
+                twr_pct=None,
+                annualised=False,
+                benchmark_twr_pct=None,
+                points=[],
+                fx_excluded_ids=frozenset(fx_excl_map),
+                fx_missing_dates=fx_excl_map,
+            )
         try:
             with localcontext() as ctx:
                 ctx.prec = 120
@@ -1989,12 +2012,21 @@ def _twr_and_series_impl(
                     benchmark_pct=None,
                 )
         except (DecimalException, OverflowError, ValueError):
-            return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+            return TwrSeries(
+                twr_pct=None,
+                annualised=False,
+                benchmark_twr_pct=None,
+                points=[],
+                fx_excluded_ids=fx_excl_ids,
+                fx_missing_dates=fx_excl_map,
+            )
         return TwrSeries(
             twr_pct=None,
             annualised=False,
             benchmark_twr_pct=None,
             points=[point],
+            fx_excluded_ids=fx_excl_ids,
+            fx_missing_dates=fx_excl_map,
         )
 
     # The day before new money arrives is valued too, so gains since the last sample are not
@@ -2071,13 +2103,21 @@ def _twr_and_series_impl(
                 chain_values = values
 
             # Exclude any instrument that lacks an FX rate on a required date (start, end, a flow
-            # date, or the day before an inflow). Non-flow monthly sample dates with a missing FX
-            # rate (e.g. an archive holiday gap) are simply skipped instead of failing TWR.
-            newly_excluded_fx: set[int] = set()
+            # date, or the day before an inflow). Record its missing date so callers (Summary TWR
+            # count and Quality) always report the exclusion rather than calling TWR exact.
+            # Non-flow monthly sample dates with a missing FX rate are simply skipped.
+            newly_excluded_fx: dict[int, date] = {}
             for idx_d, missing_ids in chain_fx_missing.items():
-                if dates[idx_d] in required_dates:
-                    newly_excluded_fx.update(missing_ids)
-            if _retry_fx and newly_excluded_fx - set(twr_left_out):
+                day_d = dates[idx_d]
+                if day_d in required_dates:
+                    for iid in missing_ids:
+                        if iid not in newly_excluded_fx or day_d < newly_excluded_fx[iid]:
+                            newly_excluded_fx[iid] = day_d
+            if _retry_fx and set(newly_excluded_fx) - set(twr_left_out):
+                merged_fx = dict(fx_excl_map)
+                for iid, day_d in newly_excluded_fx.items():
+                    if iid not in merged_fx or day_d < merged_fx[iid]:
+                        merged_fx[iid] = day_d
                 return _twr_and_series_impl(
                     ledger,
                     start,
@@ -2086,8 +2126,9 @@ def _twr_and_series_impl(
                     bucket=bucket,
                     max_points=max_points,
                     replay=replay,
-                    twr_left_out=frozenset(set(twr_left_out) | newly_excluded_fx),
+                    twr_left_out=frozenset(set(twr_left_out) | set(newly_excluded_fx)),
                     _retry_fx=False,
+                    _fx_excluded_dates=merged_fx,
                 )
 
             chain_seen_first = False
@@ -2166,6 +2207,8 @@ def _twr_and_series_impl(
                         )
                         for pt in (_downsample(points, max_points) if max_points else points)
                     ],
+                    fx_excluded_ids=fx_excl_ids,
+                    fx_missing_dates=fx_excl_map,
                 )
 
             span_days = (end - eff_start).days
@@ -2214,9 +2257,18 @@ def _twr_and_series_impl(
                 points=_downsample(points, max_points) if max_points else points,
                 benchmark_label=benchmark_label(bench_start.source) if bench_start else None,
                 old_price_ids=frozenset(old_price_ids - set(twr_left_out)),
+                fx_excluded_ids=fx_excl_ids,
+                fx_missing_dates=fx_excl_map,
             )
     except (DecimalException, OverflowError, ValueError):
-        return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+        return TwrSeries(
+            twr_pct=None,
+            annualised=False,
+            benchmark_twr_pct=None,
+            points=[],
+            fx_excluded_ids=fx_excl_ids,
+            fx_missing_dates=fx_excl_map,
+        )
 
 
 @dataclass(frozen=True, slots=True)

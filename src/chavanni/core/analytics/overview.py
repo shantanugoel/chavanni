@@ -490,6 +490,7 @@ def compute_overview(
         pan_id=ov_pid,
         has_events=has_events_ov,
         old_price_ids=twr_res.old_price_ids,
+        extra_fx_excluded_dates=twr_res.fx_missing_dates,
     )
     provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
 
@@ -924,6 +925,16 @@ def compute_overview(
         ledger, holdings_list
     )
 
+    extra_twr_fx = set(twr_res.fx_excluded_ids) - set(ov_left_out.twr_ids)
+    combined_twr_excluded_count = len(set(ov_left_out.twr_ids) | set(twr_res.fx_excluded_ids))
+    left_out_counts_map = dict(totals.left_out_counts)
+    if extra_twr_fx:
+        from chavanni.core.ledger.quality import FX_RATE_MISSING
+
+        left_out_counts_map[FX_RATE_MISSING] = (
+            left_out_counts_map.get(FX_RATE_MISSING, 0) + len(extra_twr_fx)
+        )
+
     return OverviewData(
         as_of=today.isoformat(),
         scope_label=scope_label,
@@ -982,10 +993,10 @@ def compute_overview(
         pending_bonus_note=(
             " ".join(h.pending_bonus_note for h in holdings_list if h.pending_bonus_note) or None
         ),
-        twr_excluded_count=totals.twr_excluded_count,
+        twr_excluded_count=combined_twr_excluded_count,
         returns_left_out=[
             (code, RETURN_LEFT_OUT_LABELS[code], n, code in TWR_LEFT_OUT_REASONS)
-            for code, n in totals.left_out_counts
+            for code, n in left_out_counts_map.items()
         ],
         net_worth_quality=net_quality,
         day_change_quality=day_quality,

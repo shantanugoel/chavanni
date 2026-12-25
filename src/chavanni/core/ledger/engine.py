@@ -2481,6 +2481,7 @@ def _apply_share_transition(
                             ),
                             transfer_rule_ids=lot.transfer_rule_ids,
                             fifo_key=_lot_fifo_key(lot),
+                            cost_fx_missing_date=lot.cost_fx_missing_date,
                         )
                     )
             share_effects.append(
@@ -8949,6 +8950,7 @@ def _custom_candidates(
     if cached is not None:
         return cached
     inst = ledger.instruments[instrument_id]
+    inst_ccy = normalize_currency(inst.currency)
     by_acc: dict[int, dict[date, dict[str, list]]] = defaultdict(
         lambda: defaultdict(lambda: {"stated": [], "trade": []})
     )
@@ -8977,6 +8979,7 @@ def _custom_candidates(
         if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
             continue
         detail = ev.raw_detail if isinstance(ev.raw_detail, dict) else {}
+        ev_ccy = normalize_currency(ev.raw_currency)
         day = ev.trade_date
         entry = by_acc[ev.account_id][day]
         units = abs(ev.quantity)
@@ -8988,7 +8991,7 @@ def _custom_candidates(
                 price = ev.raw_amount / units
             if price < ZERO:
                 continue
-            entry["stated"].append((order_of(detail, ev), price))
+            entry["stated"].append((order_of(detail, ev), price, ev_ccy))
             continue
         if ev.event_type == "OPENING_LOT" and (
             detail.get("demat_opening_balance")
@@ -9001,6 +9004,7 @@ def _custom_candidates(
             if q <= ZERO:
                 continue
             stated_price: Decimal | None = None
+            stated_ccy = ev_ccy
             raw_value = detail.get("statement_value")
             if raw_value not in (None, ""):
                 try:
@@ -9016,6 +9020,7 @@ def _custom_candidates(
                 snap = snap_by_key.get((ev.account_id, day))
                 if snap is not None and snap.reported_value is not None:
                     stated_price = abs(snap.reported_value) / q
+                    stated_ccy = inst_ccy
             if stated_price is None:
                 raw_price = detail.get("statement_price")
                 if raw_price not in (None, ""):
@@ -9036,11 +9041,11 @@ def _custom_candidates(
                 elif ev.raw_price > ZERO:
                     stated_price = ev.raw_price
             if stated_price is not None and stated_price >= ZERO:
-                entry["stated"].append((order_of(detail, ev), stated_price))
+                entry["stated"].append((order_of(detail, ev), stated_price, stated_ccy))
             continue
         if ev.event_type in _CUSTOM_PRICE_EVENTS and ev.event_type != "VALUATION":
             if ev.raw_price > ZERO:
-                entry["trade"].append(ev.raw_price)
+                entry["trade"].append((ev.raw_price, ev_ccy))
     cleaned: dict[int, dict[date, dict[str, list]]] = {}
     for aid, days in by_acc.items():
         kept = {d: e for d, e in days.items() if e["stated"] or e["trade"]}
@@ -9059,21 +9064,21 @@ def _resolve_custom_day(
 ) -> PricePoint | None:
     stated = entry.get("stated") or []
     if stated:
-        _order, price = max(stated, key=lambda item: item[0])
+        _order, price, chosen_ccy = max(stated, key=lambda item: item[0])
     else:
         trades = entry.get("trade") or []
         if not trades:
             return None
         # No stated value: one fixed choice among the day's purchases and sales, the highest
         # price, never an average and never dependent on import order.
-        price = max(trades)
+        price, chosen_ccy = max(trades, key=lambda item: item[0])
     return PricePoint(
         instrument_id=instrument_id,
         as_of=day,
         source="custom",
         price=price,
         prev_close=None,
-        currency=currency,
+        currency=chosen_ccy or currency,
     )
 
 
@@ -9464,7 +9469,6 @@ def _statement_price_points(ledger: Ledger, instrument_id: int) -> list[PricePoi
     if inst is None or inst.kind != "equity":
         ledger.memo[key] = []
         return []
-    inst_ccy = normalize_currency(inst.currency)
     by_day: dict[date, PricePoint] = {}
     for ev in events_for_instrument(ledger, instrument_id):
         acc = ledger.accounts.get(ev.account_id)
@@ -9498,7 +9502,7 @@ def _statement_price_points(ledger: Ledger, instrument_id: int) -> list[PricePoi
                 source="statement",
                 price=price,
                 prev_close=None,
-                currency=inst_ccy,
+                currency=normalize_currency(ev.raw_currency),
             )
     points = [by_day[d] for d in sorted(by_day)]
     ledger.memo[key] = points
@@ -9521,11 +9525,13 @@ def _statement_price_after(ledger: Ledger, instrument_id: int, target: date) -> 
 
 def _trade_price_pairs(
     ledger: Ledger, instrument_id: int, pan: str | None
-) -> list[tuple[date, Decimal]]:
+) -> list[tuple[date, Decimal, str]]:
     key = ("trade_price_series", instrument_id, pan)
     pairs = ledger.memo.get(key)
     if pairs is None:
-        totals: dict[date, tuple[Decimal, Decimal]] = {}
+        inst = ledger.instruments.get(instrument_id)
+        inst_ccy = normalize_currency(inst.currency) if inst is not None else "INR"
+        totals_by_day_ccy: dict[date, dict[str, tuple[Decimal, Decimal]]] = defaultdict(dict)
         for ev in events_for_instrument(ledger, instrument_id):
             if ev.event_type not in MARKET_PRICE_EVENTS or ev.raw_price <= ZERO:
                 continue
@@ -9537,23 +9543,31 @@ def _trade_price_pairs(
             weight = abs(ev.quantity)
             if weight <= ZERO:
                 continue
-            prev = totals.get(ev.trade_date)
+            ccy = normalize_currency(ev.raw_currency)
+            by_ccy = totals_by_day_ccy[ev.trade_date]
+            prev = by_ccy.get(ccy)
             if prev is None:
-                totals[ev.trade_date] = (ev.raw_price * weight, weight)
+                by_ccy[ccy] = (ev.raw_price * weight, weight)
             else:
-                totals[ev.trade_date] = (
+                by_ccy[ccy] = (
                     prev[0] + ev.raw_price * weight,
                     prev[1] + weight,
                 )
-        by_day = {d: amount / weight for d, (amount, weight) in totals.items()}
-        pairs = sorted(by_day.items())
+        pairs = []
+        for d in sorted(totals_by_day_ccy):
+            by_ccy = totals_by_day_ccy[d]
+            # Prefer the instrument's currency if trades exist in both (legacy mismatched rows);
+            # never average rupees and dollars together or double-convert a legacy INR trade.
+            chosen_ccy = inst_ccy if inst_ccy in by_ccy else sorted(by_ccy)[0]
+            amount, weight = by_ccy[chosen_ccy]
+            pairs.append((d, amount / weight, chosen_ccy))
         ledger.memo[key] = pairs
     return pairs
 
 
 def _trade_price_on(
     ledger: Ledger, instrument_id: int, target: date, pan: str | None
-) -> tuple[date, Decimal] | None:
+) -> tuple[date, Decimal, str] | None:
     """Latest trade price on or before target, from live accounts in scope.
 
     Several trade prices on one date are averaged weighted by units, so the chosen price comes
@@ -9567,7 +9581,7 @@ def _trade_price_on(
 
 def _trade_price_after(
     ledger: Ledger, instrument_id: int, target: date, pan: str | None
-) -> tuple[date, Decimal] | None:
+) -> tuple[date, Decimal, str] | None:
     """Earliest trade price strictly after target, from live accounts in scope."""
     pairs = _trade_price_pairs(ledger, instrument_id, pan)
     days = [p[0] for p in pairs]
@@ -9586,7 +9600,6 @@ def price_on_status(
     """Like `price_on`, also returning the missing FX date when a native price lacks a rate."""
     target = on_date
     inst = ledger.instruments.get(instrument_id)
-    inst_ccy = normalize_currency(inst.currency) if inst is not None else "INR"
     if inst is not None and inst.kind == "custom":
         raw_pt = _custom_price_on_raw(ledger, instrument_id, target, account_id, pan=pan)
         if raw_pt is None:
@@ -9617,7 +9630,7 @@ def price_on_status(
                     source="trade",
                     price=trade[1],
                     prev_close=None,
-                    currency=inst_ccy,
+                    currency=trade[2],
                 ),
                 True,
             )
@@ -9665,7 +9678,6 @@ def price_after_status(
 ) -> tuple[PricePoint | None, date | None]:
     """Like `price_after`, also returning the missing FX date when a native price lacks a rate."""
     inst = ledger.instruments.get(instrument_id)
-    inst_ccy = normalize_currency(inst.currency) if inst is not None else "INR"
     if inst is not None and inst.kind == "custom":
         raw_pt = _custom_price_on_raw(
             ledger, instrument_id, on_date, account_id, pan=pan, after=True
@@ -9698,7 +9710,7 @@ def price_after_status(
                     source="trade",
                     price=trade[1],
                     prev_close=None,
-                    currency=inst_ccy,
+                    currency=trade[2],
                 ),
             )
         )

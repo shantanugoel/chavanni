@@ -812,6 +812,8 @@ class MatchedMove:
     cost_known: bool
     acquired_known: bool = False
     covered_units: Decimal = ZERO
+    # True when cost is unknown ONLY because a source lot lacked an FX rate (not missing cost/date).
+    fx_missing_only: bool = False
 
 
 def moves_by_credit(moves: Iterable[MatchedMove]) -> dict[int, list[MatchedMove]]:
