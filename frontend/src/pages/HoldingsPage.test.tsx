@@ -215,9 +215,9 @@ describe("HoldingsPage positions", () => {
 
   it("shows the totals only when something is held", () => {
     const { unmount } = page([holding(1, "Winner Ltd", "200")]);
-    expect(screen.getByText("· click row")).toBeTruthy();
+    expect(screen.getByText("Current Value")).toBeTruthy();
     unmount();
     page([]);
-    expect(screen.queryByText("· click row")).toBeNull();
+    expect(screen.queryByText("Current Value")).toBeNull();
   });
 });

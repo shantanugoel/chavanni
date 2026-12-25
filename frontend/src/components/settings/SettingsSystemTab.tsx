@@ -1,8 +1,10 @@
 import { Clock, Play, RotateCcw } from "../ui/icons";
 import React, { useState } from "react";
+import { Mark } from "../common/marks/Mark";
+import { InfoTip } from "../common/InfoTip";
 import type { components } from "../../api/schema";
 import { apiJson } from "../../lib/api";
-import { Badge, Button, Card, Field, Input, Select, Switch } from "../ui";
+import { Button, Card, Field, Input, Select, Switch } from "../ui";
 import { BrokerRecipesCard } from "./BrokerRecipesCard";
 import { DatabaseBackupCard } from "./DatabaseBackupCard";
 import { DiagnosticsCard } from "./DiagnosticsCard";
@@ -12,7 +14,7 @@ import { SecondBackupCard } from "./SecondBackupCard";
 import { StatementFilesCard } from "./StatementFilesCard";
 import { SettingsThemeCard } from "./SettingsThemeCard";
 import { CRON_PRESETS } from "../../lib/cron";
-import { formatDayMonth, formatIst, formatIstDate } from "../../lib/istDate";
+import { formatDayMonth, formatIst, formatIstDate, formatIstTimeOrDay } from "../../lib/istDate";
 import { instrumentKindLabel } from "../../lib/labels";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
@@ -85,18 +87,14 @@ export const SettingsSystemTab: React.FC<{
                 <h2 className="text-lg font-semibold flex items-center gap-2">
                   <Clock className="w-4 h-4 text-accent" />
                   <span>Scheduled Sync &amp; Backup Jobs (IST)</span>
+                  <InfoTip
+                    label="Scheduled jobs"
+                    explanation="Turn a job on or off, or set its own 5-field cron schedule (Asia/Kolkata). Changes apply at once. A job missed while Chavanni wasn't running runs once when it starts again."
+                  />
                 </h2>
-                <p className="text-sm text-ink-muted mt-0.5">
-                  Toggle automated jobs or customize their 5-field cron schedules (Asia/Kolkata).
-                  Changes apply at once. A job missed while Chavanni wasn't running runs once when it
-                  starts again.
-                  {sampleMode && (
-                    <span className="block mt-1 text-ink">
-                      Feeds and scheduled jobs do not run with sample data; only the backup job is
-                      available.
-                    </span>
-                  )}
-                </p>
+                {sampleMode && (
+                  <p className="text-sm mt-1">Only the backup job runs with sample data.</p>
+                )}
               </div>
             </div>
 
@@ -121,19 +119,16 @@ export const SettingsSystemTab: React.FC<{
                       : "__custom__";
                     const isBusy = schedBusyJob === job.job_name;
                     return (
-                      <tr key={job.job_name}>
+                      <tr key={job.job_name} className="mk-play">
                         <td>
-                          <div className="font-semibold text-base">{job.label}</div>
-                          <div className="text-xs text-ink-muted">
-                            {job.description}
-                          </div>
+                          <div className="font-semibold text-base" title={job.description}>{job.label}</div>
                         </td>
                         <td>
                           <Switch
                             checked={job.enabled}
                             disabled={isBusy}
                             aria-label={`Toggle ${job.label}`}
-                            label={job.enabled ? "On" : "Paused"}
+                            label={job.enabled ? undefined : "Paused"}
                             onCheckedChange={async (next) => {
                               setSchedBusyJob(job.job_name);
                               setErrMsg(null);
@@ -216,27 +211,29 @@ export const SettingsSystemTab: React.FC<{
                         <td>
                           {job.last_status ? (
                             <div className="space-y-0.5">
-                              <Badge
-                                tone={
-                                  job.last_status === "ok"
-                                    ? "gain"
-                                    : job.last_status === "failed"
-                                    ? "error"
-                                    : "neutral"
-                                }
+                              <div
+                                className="flex items-center gap-1.5 whitespace-nowrap text-sm text-ink-muted"
+                                title={job.last_data_date ? `Data as of ${formatDayMonth(job.last_data_date)}` : undefined}
                               >
-                                {job.last_status}
-                              </Badge>
-                              {job.last_started_at && (
-                                <div className="font-mono-figure text-2xs text-ink-muted">
-                                  {formatIst(job.last_started_at)}
-                                </div>
-                              )}
-                              {job.last_data_date && (
-                                <div className="text-2xs text-ink-muted">
-                                  Data as of {formatDayMonth(job.last_data_date)}
-                                </div>
-                              )}
+                                <Mark
+                                  name={job.last_status === "ok" ? "good" : job.last_status === "failed" ? "problem" : "due"}
+                                  label={job.last_status === "ok" ? "Succeeded" : job.last_status}
+                                  tip={
+                                    job.last_status === "ok"
+                                      ? "The last run finished without errors."
+                                      : job.last_status === "failed"
+                                      ? "The last run stopped with an error."
+                                      : "The last run hasn't finished cleanly."
+                                  }
+                                  className="text-xl"
+                                />
+                                {" "}
+                                {job.last_started_at && formatIstTimeOrDay(job.last_started_at)}
+                                {job.last_data_date &&
+                                  job.last_started_at &&
+                                  job.last_data_date !== formatIstDate(job.last_started_at) &&
+                                  ` · data ${formatDayMonth(job.last_data_date)}`}
+                              </div>
                               {job.last_error && (
                                 <div
                                   title={job.last_error}
@@ -276,9 +273,6 @@ export const SettingsSystemTab: React.FC<{
                             >
                               {isBusy ? "Working…" : "Run now"}
                             </Button>
-                            {sampleMode && job.job_name !== "backup" && (
-                              <span className="text-xs text-ink-muted">Not available with sample data</span>
-                            )}
                           </div>
                         </td>
                       </tr>

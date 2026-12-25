@@ -86,7 +86,7 @@ export const InboxJobsTab: React.FC<{
                       )}
                     </div>
                     <div className="text-sm text-ink-muted mt-0.5">
-                      Schedule: {schedule} · Zero API cost
+                      {schedule}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -116,9 +116,6 @@ export const InboxJobsTab: React.FC<{
                     >
                       {runningJob === j.name ? "Running…" : "Run now"}
                     </Button>
-                    {sampleMode && j.name !== "backup" && (
-                      <span className="text-xs text-ink-muted">Not available with sample data</span>
-                    )}
                   </div>
                 </Card>
               );

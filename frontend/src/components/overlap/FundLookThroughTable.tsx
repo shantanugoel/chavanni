@@ -2,6 +2,8 @@ import type { ColumnDef } from "@tanstack/react-table";
 import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
+import { assetKind } from "../common/marks/kinds";
+import { Mark } from "../common/marks/Mark";
 import { Money } from "../money/Money";
 import { Badge, type Tone } from "../ui";
 import { instrumentKindLabel } from "../../lib/labels";
@@ -27,11 +29,13 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         accessorKey: "name",
         header: "Fund / ETF",
         cell: ({ row }) => (
-          <div>
+          <div className="flex items-center gap-3" title={row.original.isin ?? "No ISIN"}>
+            <Mark
+              name={assetKind(row.original.kind === "etf" ? "etf" : row.original.kind, row.original.asset_class)}
+              label={`${instrumentKindLabel(row.original.kind)}, ${row.original.asset_class}`}
+              row
+            />
             <div className="font-semibold">{row.original.name}</div>
-            <div className="font-mono-figure text-xs text-ink-muted">
-              <span className="font-mono-code">{row.original.isin ?? "No ISIN"}</span> · {instrumentKindLabel(row.original.kind)}
-            </div>
           </div>
         ),
       },
@@ -55,13 +59,13 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         header: "Looks through",
         cell: ({ row }) => (
           <div className="space-y-0.5">
-            <Badge tone={statusTone(row.original.status)}>
-              {row.original.status === "covered"
-                ? "Covered"
-                : row.original.status === "partial"
-                ? "Partial"
-                : "Uncovered"}
-            </Badge>
+            {row.original.status === "covered" ? (
+              <Mark name="good" label="Covered" tip="We know which companies this fund holds." className="text-xl" />
+            ) : (
+              <Badge tone={statusTone(row.original.status)}>
+                {row.original.status === "partial" ? "Partial" : "Uncovered"}
+              </Badge>
+            )}
             {row.original.status !== "covered" && row.original.reason_label && (
               <div className="text-xs text-ink-muted max-w-[240px] leading-snug">
                 {row.original.reason_label}
@@ -138,13 +142,11 @@ export const FundLookThroughTable: React.FC<{ data: LookThroughResponse; privacy
         <h2 className="text-lg font-semibold">
           Fund &amp; ETF look-through ({data.funds.length})
         </h2>
-        <span className="text-xs text-ink-muted">
-          Disclosure month per fund and the rest not in shares
-        </span>
       </div>
       <LedgerTable
         data={data.funds}
         columns={fundColumns}
+        hiddenColumnIds={["asset_class"]}
         searchPlaceholder="Search fund, class, disclosure month or reason…"
         numericColumnIds={[
           "market_value",

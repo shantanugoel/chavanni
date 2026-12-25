@@ -8,41 +8,15 @@ import { QualityBadge } from "../common/QualityBadge";
 import { InstrumentName } from "../common/TwoLineRow";
 import { Money } from "../money/Money";
 import { Badge } from "../ui";
-import { Building2, Coins, Landmark, Layers, Lock, PieChart, PiggyBank, Puzzle } from "../ui/icons";
+import { assetKind } from "../common/marks/kinds";
+import { Mark } from "../common/marks/Mark";
 
 type HoldingDto = components["schemas"]["HoldingDto"];
 
-const FUND = { tint: "bg-chart-1/12 text-chart-1", shape: <PieChart /> };
-const SHARE = { tint: "bg-chart-5/15 text-chart-5", shape: <Building2 /> };
-const ETF = { tint: "bg-chart-6/15 text-chart-6", shape: <Layers /> };
-const GOLD = { tint: "bg-highlight-soft text-highlight", shape: <Coins /> };
-const PENSION = { tint: "bg-chart-3/15 text-chart-3", shape: <PiggyBank /> };
-const DEPOSIT = { tint: "bg-surface-sunken text-ink-muted", shape: <Landmark /> };
-const OTHER = { tint: "bg-surface-sunken text-ink-muted", shape: <Puzzle /> };
-
-const MARKS: Record<string, typeof FUND> = {
-  mutual_fund: FUND,
-  equity: SHARE,
-  etf: ETF,
-  sgb: GOLD,
-  epf: PENSION,
-  ppf: PENSION,
-  nps: PENSION,
-  fixed_deposit: DEPOSIT,
-};
-
-/** What kind of thing a holding is, as a shape for scanning the list. */
+/** What kind of thing a holding is, as an icon in place of the word. */
 export const HoldingMark: React.FC<{ holding: HoldingDto }> = ({ holding: h }) => {
-  const gold = /\bgold\b/i.test(h.sub_category ?? "");
-  const { tint, shape } = gold ? GOLD : MARKS[h.kind] ?? OTHER;
-  return (
-    <span
-      aria-hidden
-      className={`inline-flex size-8 shrink-0 items-center justify-center rounded-full [&_svg]:size-4 ${tint}`}
-    >
-      {shape}
-    </span>
-  );
+  const name = assetKind(h.kind, `${h.sub_category ?? ""} ${h.kind === "custom" ? h.name : ""}`);
+  return <Mark name={name} label={isBalanceAsset(h.kind) ? undefined : instrumentKindLabel(h.kind)} row />;
 };
 
 /** The name, and "Locked" when the money can't be taken out yet. */
@@ -57,7 +31,7 @@ export const HoldingTitle: React.FC<{
       <InstrumentName name={h.name} />{" "}
       {locked && (
         <span className="ml-0.5 inline-flex items-center gap-1 align-[-0.1em] text-xs font-normal whitespace-nowrap text-ink-muted [&_svg]:size-3.5">
-          <Lock aria-hidden />
+          <Mark name="locked" plain />
           <span>Locked</span>
         </span>
       )}

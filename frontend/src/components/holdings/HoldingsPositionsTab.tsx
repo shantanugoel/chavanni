@@ -259,10 +259,7 @@ export const HoldingsPositionsTab: React.FC<{
                 Positions
               </div>
               <div className="text-lg font-semibold mt-0.5">
-                {holdings.length}{" "}
-                <span className="text-sm font-normal text-ink-muted">
-                  · click row
-                </span>
+                {holdings.length}
               </div>
             </div>
           </div>
@@ -345,7 +342,7 @@ export const HoldingsPositionsTab: React.FC<{
                         key={h.instrument_id}
                         data-selected={selected ? "true" : undefined}
                         onClick={() => onSelectInstrument(h.instrument_id)}
-                        className={`cursor-pointer px-3 py-2.5 ${selected ? "bg-accent-soft" : ""}`}
+                        className={`mk-play cursor-pointer px-3 py-2.5 ${selected ? "bg-accent-soft" : ""}`}
                       >
                         <TwoLineRow
                           mark={<HoldingMark holding={h} />}

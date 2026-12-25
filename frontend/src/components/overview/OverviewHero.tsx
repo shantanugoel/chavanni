@@ -4,7 +4,7 @@ import type { components } from "../../api/schema";
 import { InfoTip } from "../common/InfoTip";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
-import { formatDayMonth } from "../../lib/istDate";
+import { formatDayMonth, todayIst } from "../../lib/istDate";
 import { fmtCompactInr, type OverviewNavigate } from "../../lib/overview";
 import { maskInrText } from "../../lib/privacy";
 import { Button } from "../ui";
@@ -22,6 +22,7 @@ export const OverviewHero: React.FC<{
   onSyncAll: () => void;
 }> = ({ data, privacy, syncing, sampleMode = false, period, onNavigate, onSyncAll }) => {
   const dayChangeDates = data.day_change_dates ?? [];
+  const pricedEarlier = dayChangeDates.some((d) => d !== todayIst());
   const benchmarkDiffPp =
     data.twr_pct !== null && data.benchmark_twr_pct !== null
       ? Number(data.twr_pct) - Number(data.benchmark_twr_pct)
@@ -62,11 +63,15 @@ export const OverviewHero: React.FC<{
             <QualityBadge quality={data.net_worth_quality} subject="Net worth" compact />
           </div>
 
-          {data.holdings_count > 0 && (
+          {(pricedEarlier || data.day_change_holdings_count < data.holdings_count) && (
             <div className="text-sm text-ink-muted mt-1.5">
-              {dayChangeDates.length > 0
-                ? `Priced at ${dayChangeDates.map((d) => formatDayMonth(d)).join(", ")} · day change covers ${data.day_change_holdings_count} of ${data.holdings_count}`
-                : `Day change covers ${data.day_change_holdings_count} of ${data.holdings_count} ${holdingWord}`}
+              {[
+                pricedEarlier && `Priced ${dayChangeDates.map((d) => formatDayMonth(d)).join(", ")}`,
+                data.day_change_holdings_count < data.holdings_count &&
+                  `1D covers ${data.day_change_holdings_count} of ${data.holdings_count} ${holdingWord}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </div>
           )}
 
@@ -108,11 +113,6 @@ export const OverviewHero: React.FC<{
           >
             <span>{syncing ? "Syncing…" : "Sync feeds"}</span>
           </Button>
-          {sampleMode && (
-            <span className="text-xs text-ink-muted">
-              Feeds are off with sample data
-            </span>
-          )}
         </div>
       </div>
 
@@ -124,11 +124,9 @@ export const OverviewHero: React.FC<{
           <div className="text-lg min-[1560px]:text-xl font-semibold text-ink mt-1 tabular-nums">
             <Money value={data.total_invested} privacy={privacy} />
           </div>
-          <div className="text-sm text-ink-muted mt-1">
-            {fdSnapshotValue
-              ? `Leaves out ${fdSnapshotValue} of FD balances`
-              : "Cost basis across active lots"}
-          </div>
+          {fdSnapshotValue && (
+            <div className="text-sm text-ink-muted mt-1">Leaves out {fdSnapshotValue} of FD balances</div>
+          )}
         </div>
 
         <div className="py-3 pl-3 sm:pl-5 lg:pr-5 border-rule border-b lg:border-b-0 lg:border-r">
@@ -145,16 +143,14 @@ export const OverviewHero: React.FC<{
               wrapPct
             />
           </div>
-          <div className="text-sm text-ink-muted mt-1">
-            {Number(data.total_gain ?? 0) < 0 ? "Below cost" : "Above cost"}
-            {Number(data.bonus_stripping_adjustment ?? "0") > 0 && (
-              <span title="Ignored bonus-stripping losses are added to tax cost; invested stays what was paid.">
-                {" "}· includes{" "}
-                <Money value={data.bonus_stripping_adjustment} privacy={privacy} compact /> tax
-                adjustment
-              </span>
-            )}
-          </div>
+          {Number(data.bonus_stripping_adjustment ?? "0") > 0 && (
+            <div
+              className="text-sm text-ink-muted mt-1"
+              title="Ignored bonus-stripping losses are added to tax cost; invested stays what was paid."
+            >
+              Includes <Money value={data.bonus_stripping_adjustment} privacy={privacy} compact /> tax adjustment
+            </div>
+          )}
         </div>
 
         <div className="py-3 pr-3 sm:pr-5 lg:pl-5 border-rule border-r">
@@ -164,7 +160,7 @@ export const OverviewHero: React.FC<{
             <InfoTip term="TWR" />
           </div>
           <div className="mt-1">
-            <ReturnBadge kind="TWR" ratePct={data.twr_pct} annualised={data.twr_annualised} />
+            <ReturnBadge kind="TWR" ratePct={data.twr_pct} annualised={data.twr_annualised} compact />
           </div>
           <div className="text-sm text-ink-muted mt-1">
             {data.benchmark_twr_pct !== null ? (
@@ -202,15 +198,15 @@ export const OverviewHero: React.FC<{
             <InfoTip term="XIRR" />
           </div>
           <div className="mt-1">
-            <ReturnBadge kind="XIRR" ratePct={data.xirr_pct} annualised={data.xirr_annualised} />
+            <ReturnBadge kind="XIRR" ratePct={data.xirr_pct} annualised={data.xirr_annualised} compact />
           </div>
-          <div className="text-sm text-ink-muted mt-1">
-            {data.xirr_multi_root_warning
-              ? "Multi-root cashflows flagged"
-              : data.xirr_excluded_count > 0
-              ? `${data.xirr_excluded_count} of ${data.holdings_count} left out`
-              : "Money-weighted"}
-          </div>
+          {data.xirr_multi_root_warning ? (
+            <div className="text-sm text-warning mt-1">More than one answer fits</div>
+          ) : data.xirr_excluded_count > 0 ? (
+            <div className="text-sm text-ink-muted mt-1">
+              {data.xirr_excluded_count} of {data.holdings_count} left out
+            </div>
+          ) : null}
         </div>
       </div>
     </section>

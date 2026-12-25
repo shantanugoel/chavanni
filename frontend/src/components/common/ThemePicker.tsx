@@ -112,6 +112,7 @@ export function ThemePicker({ columns = "two" }: { columns?: "two" | "wide" }) {
             value={t.id}
             aria-labelledby={`${id}-${t.id}`}
             aria-describedby={`${id}-${t.id}-about`}
+            title={t.description}
             className={cx(
               "group flex cursor-pointer flex-col gap-1.5 rounded-box border border-rule p-1.5 text-left motion-colors",
               "hover:border-rule-control hover:bg-surface-hover",
@@ -128,7 +129,7 @@ export function ThemePicker({ columns = "two" }: { columns?: "two" | "wide" }) {
                   <Check aria-hidden className="size-3.5" />
                 </Radio.Indicator>
               </span>
-              <span id={`${id}-${t.id}-about`} className="block text-xs text-ink-muted">
+              <span id={`${id}-${t.id}-about`} className="sr-only">
                 {t.description}
               </span>
             </span>

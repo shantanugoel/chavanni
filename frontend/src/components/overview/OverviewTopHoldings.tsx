@@ -39,9 +39,6 @@ export const OverviewTopHoldings: React.FC<{
                   <h3 className="text-base font-semibold tracking-tight">
                     Top Holdings by Weight
                   </h3>
-                  <p className="text-xs text-ink-muted">
-                    Click any row to inspect lots &amp; transactions
-                  </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <Button variant="link" size="sm" onClick={() => onNavigate("holdings")}>

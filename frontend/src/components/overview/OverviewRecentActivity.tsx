@@ -3,12 +3,13 @@ import type { components } from "../../api/schema";
 import { Money } from "../money/Money";
 import { hidesEventUnitsAndPrice, showsEventAmount } from "../../lib/holdingsPanel";
 import type { OverviewNavigate } from "../../lib/overview";
+import { eventTypeLabel } from "../../lib/labels";
 import { EventMark } from "../common/EventMark";
+import { isEverydayEvent } from "../common/marks/kinds";
 import { InstrumentName, TwoLineRow } from "../common/TwoLineRow";
 import { Button, Card } from "../ui";
 import { formatDayMonth } from "../../lib/istDate";
 import { formatUnits } from "../../lib/units";
-import { eventTypeLabel } from "../../lib/labels";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -30,7 +31,7 @@ export const OverviewRecentActivity: React.FC<{
                   <li
                     key={ev.id}
                     onClick={() => onNavigate("holdings", { instrumentId: ev.instrument_id })}
-                    className="cursor-pointer px-3 py-2.5 hover:bg-surface-sunken/60"
+                    className="mk-play cursor-pointer px-3 py-2.5 hover:bg-surface-sunken/60"
                   >
                     <TwoLineRow
                       mark={<EventMark eventType={ev.event_type} />}
@@ -56,7 +57,8 @@ export const OverviewRecentActivity: React.FC<{
                       }
                       note={
                         <>
-                          {eventTypeLabel(ev.event_type)} · {formatDayMonth(ev.trade_date)}
+                          {!isEverydayEvent(ev.event_type) && `${eventTypeLabel(ev.event_type)} · `}
+                          {formatDayMonth(ev.trade_date)}
                           <span className="hidden md:inline"> · {ev.account_label}</span>
                           {ev.statement_note && ` · ${ev.statement_note}`}
                         </>

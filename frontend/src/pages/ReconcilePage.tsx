@@ -163,10 +163,6 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
           <h1 className="text-xl font-semibold tracking-tight">
             Reconcile statements vs computed ledger
           </h1>
-          <p className="text-base text-ink-muted">
-            Closing units on CAMS/KFintech/MFCentral and CDSL statements, against the units your transactions
-            add up to on that date.
-          </p>
         </div>
         <Badge tone={badgeTone}>
           {nothingChecked

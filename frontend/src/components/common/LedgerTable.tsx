@@ -223,7 +223,7 @@ export function LedgerTable<T>({
                             }
                           : undefined
                       }
-                      className={onRowClick ? "cursor-pointer" : ""}
+                      className={onRowClick ? "mk-play cursor-pointer" : "mk-play"}
                     >
                       {row.getVisibleCells().map((cell, idx) => {
                         const isNum = numSet.has(cell.column.id);

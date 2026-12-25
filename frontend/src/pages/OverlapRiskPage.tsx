@@ -131,9 +131,6 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
           <h1 className="text-xl font-semibold tracking-tight">
             Look-through
           </h1>
-          <p className="text-base text-ink-muted">
-            Direct shares plus ETF and fund disclosures under SEBI Feb-2026 overlap rules.
-          </p>
         </div>
         <EmptyState
           title="Nothing to look through yet"
@@ -164,17 +161,18 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
         <h1 className="text-xl font-semibold tracking-tight">
           Look-through
         </h1>
-        <p className="text-base text-ink-muted">
-          Direct shares plus ETF and fund disclosures under SEBI Feb-2026 overlap rules.
-        </p>
       </div>
 
       {/* Coverage headline: what is in the base, what is covered, what is not */}
       <Card as="section" className="p-4 space-y-3" aria-label="Look-through coverage">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
-            <div className="text-xs label-case tracking-wider font-semibold text-ink-muted">
-              Look-through coverage
+            <div className="flex items-center gap-1 text-xs label-case tracking-wider font-semibold text-ink-muted">
+              <span>Look-through coverage</span>
+              <InfoTip
+                label="Look-through coverage"
+                explanation={`${data.base_description} ${data.coverage_description} Company percentages below are shares of ${data.stock_pct_base}.`}
+              />
             </div>
             <div className="text-xl font-semibold flex flex-wrap items-center gap-2">
               {coverageKnown ? (
@@ -240,11 +238,6 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
             </div>
           </div>
         </div>
-        <div className="space-y-1 text-sm text-ink-muted leading-relaxed">
-          <p>{data.base_description}</p>
-          <p>{data.coverage_description}</p>
-          <p>Company percentages below are shares of {data.stock_pct_base}.</p>
-        </div>
       </Card>
 
       {/* Headline Metrics */}
@@ -260,9 +253,6 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
               decimals={2}
             />
           </div>
-          <div className="text-xs text-ink-muted">
-            Direct shares + fund share rows
-          </div>
         </Card>
 
         <Card className="p-4 space-y-1">
@@ -272,12 +262,10 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xl font-semibold">{data.effective_stocks ?? "—"}</span>
+            <span className="text-sm text-ink-muted">of {data.underlying_stocks.length}</span>
             {effHealth && (
               <Badge tone={effHealth.tone}>{effHealth.label}</Badge>
             )}
-          </div>
-          <div className="text-xs text-ink-muted">
-            {data.underlying_stocks.length} company exposures
           </div>
         </Card>
 
@@ -298,7 +286,6 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
               />
             </div>
           )}
-          <div className="text-xs text-ink-muted">Of company exposure</div>
         </Card>
 
         <Card className="p-4 space-y-1">
@@ -306,23 +293,13 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
             Regular-plan fee drag / yr
           </div>
           {feeDragNum > 0 ? (
-            <>
-              <div className="text-xl font-semibold text-warning">
-                <Money value={data.estimated_annual_commission_drag} privacy={privacy} />
-              </div>
-              <div className="text-xs text-ink-muted">
-                Switching to Direct saves this
-              </div>
-            </>
+            <div className="text-xl font-semibold text-warning">
+              <Money value={data.estimated_annual_commission_drag} privacy={privacy} />
+            </div>
           ) : (
-            <>
-              <div className="text-xl font-semibold text-gain">
-                ₹0 · All Direct ✓
-              </div>
-              <div className="text-xs text-ink-muted">
-                No plan commission drag
-              </div>
-            </>
+            <div className="text-xl font-semibold text-gain">
+              ₹0 · All Direct ✓
+            </div>
           )}
         </Card>
       </div>

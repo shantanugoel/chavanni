@@ -3,9 +3,12 @@ import type { ECharts } from "echarts";
 import type { components } from "../../api/schema";
 import { loadECharts } from "../../charts/echartsLoader";
 import { LedgerChart } from "../../charts/LedgerChart";
-import { readChartTokens } from "../../charts/theme";
+import { plain, readChartTokens } from "../../charts/theme";
 import { Money } from "../money/Money";
 import { fmtCompactInr, chartSwatches } from "../../lib/overview";
+import { bucketGlyph } from "../common/marks/kinds";
+import { chartColour } from "../common/marks/glyphs";
+import { Mark } from "../common/marks/Mark";
 import { buildSectorBarOption } from "../../lib/overviewCharts";
 import { Button, Card, SegmentedControl } from "../ui";
 import { RefreshCw } from "../ui/icons";
@@ -171,7 +174,11 @@ export const OverviewAllocation: React.FC<{
               center: ["50%", "50%"],
               label: { show: false },
               itemStyle: { borderColor: tokens.surfaceRaised, borderWidth: 2 },
-              data: assetMix.map((s) => ({ name: s.label, value: Number(s.value) })),
+              data: assetMix.map((s) => ({
+                name: s.label,
+                value: Number(s.value),
+                itemStyle: { color: plain(chartColour(bucketGlyph(s.label))) },
+              })),
             },
           ],
         });
@@ -195,9 +202,6 @@ export const OverviewAllocation: React.FC<{
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div>
                   <h3 className="text-base font-semibold tracking-tight">Asset Mix</h3>
-                  <p className="text-xs text-ink-muted">
-                    Across {assetMix.length} asset {assetMix.length === 1 ? "class" : "classes"}
-                  </p>
                 </div>
                 <Button
                   variant="ghost"
@@ -247,15 +251,16 @@ export const OverviewAllocation: React.FC<{
                       </div>
                     </div>
                     <div className="space-y-2 min-w-0">
-                      {assetMix.map((s, idx) => (
-                        <div key={s.label} className="flex items-center justify-between gap-2 text-sm min-w-0">
+                      {assetMix.map((s) => (
+                        <div key={s.label} className="mk-play flex items-center justify-between gap-2 text-sm min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${chartSwatches[idx % chartSwatches.length]}`}
+                              aria-hidden
+                              className="h-4 w-1 shrink-0 rounded-full"
+                              style={{ background: chartColour(bucketGlyph(s.label)) }}
                             />
-                            <span className="truncate text-ink" title={s.label}>
-                              {s.label}
-                            </span>
+                            <Mark name={bucketGlyph(s.label)} className="text-lg" />
+                            <span className="min-w-0 leading-tight text-ink">{s.label}</span>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span className="text-ink-muted font-mono-figure text-xs hidden min-[1520px]:inline">
@@ -286,7 +291,6 @@ export const OverviewAllocation: React.FC<{
             {breakdownMode === "sector" ? (
               <LedgerChart
                 title="Top Sector Exposure"
-                subtitle="Look-through equity sector breakdown"
                 ariaSummary="Equity breakdown by sector."
                 height={200}
                 headingLevel={2}
@@ -316,9 +320,6 @@ export const OverviewAllocation: React.FC<{
                     <h3 className="text-base font-semibold tracking-tight">
                       Equity Market Cap Mix
                     </h3>
-                    <p className="text-xs text-ink-muted">
-                      Direct stocks &amp; equity funds
-                    </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <SegmentedControl

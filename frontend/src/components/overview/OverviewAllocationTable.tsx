@@ -2,7 +2,8 @@ import React from "react";
 import type { components } from "../../api/schema";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
-import { chartSwatches } from "../../lib/overview";
+import { bucketGlyph } from "../common/marks/kinds";
+import { Mark } from "../common/marks/Mark";
 import { Card } from "../ui";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
@@ -26,17 +27,15 @@ export const OverviewAllocationTable: React.FC<{
                   </tr>
                 </thead>
                 <tbody>
-                  {data.allocation_rows.map((row, idx) => (
-                    <tr key={row.label}>
+                  {data.allocation_rows.map((row) => (
+                    <tr key={row.label} className="mk-play">
                       <td className="font-semibold">
                         <span className="inline-flex items-center gap-2">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${chartSwatches[idx % chartSwatches.length]}`}
-                          />
+                          <Mark name={bucketGlyph(row.label)} className="text-xl" />
                           <span>{row.label}</span>
                         </span>
-                        <div className="pl-4 text-xs font-normal text-ink-muted md:hidden">
-                          {row.pct !== null ? `${row.pct}% of the total ` : ""}
+                        <div className="pl-8.5 text-xs font-normal text-ink-muted md:hidden">
+                          {row.pct !== null ? `${row.pct}% ` : ""}
                           <QualityBadge
                             quality={row.quality}
                             subject={`${row.label} allocation`}
