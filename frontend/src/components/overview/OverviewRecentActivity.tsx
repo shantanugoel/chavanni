@@ -27,12 +27,7 @@ export const OverviewRecentActivity: React.FC<{
               <table className="cv-ledger-table">
                 <thead>
                   <tr>
-                    {/* Phones keep what happened and the amount; the rest sits under the name. */}
-                    <th className="hidden md:table-cell">Date</th>
-                    <th className="hidden md:table-cell">Type</th>
                     <th>Instrument</th>
-                    <th className="hidden md:table-cell">Account</th>
-                    <th className="num hidden md:table-cell">Units</th>
                     <th className="num">Amount</th>
                   </tr>
                 </thead>
@@ -43,42 +38,18 @@ export const OverviewRecentActivity: React.FC<{
                       onClick={() => onNavigate("holdings", { instrumentId: ev.instrument_id })}
                       className="cursor-pointer"
                     >
-                      <td className="hidden md:table-cell font-mono-figure text-sm whitespace-nowrap">
-                        {formatDayMonth(ev.trade_date)}
-                      </td>
-                      <td className="hidden md:table-cell">
-                        <span className="inline-flex items-center gap-2 text-sm whitespace-nowrap">
-                          <EventMark eventType={ev.event_type} size="sm" />
-                          {eventTypeLabel(ev.event_type)}
-                        </span>
-                      </td>
-                      <td className="font-semibold md:max-w-[240px] md:truncate">
-                        <div className="flex items-center gap-3 md:contents">
-                          <span className="md:hidden">
-                            <EventMark eventType={ev.event_type} />
-                          </span>
-                          <div className="min-w-0 md:contents">
-                            {ev.instrument_name}
-                            <div className="mt-0.5 text-xs font-normal text-ink-muted md:hidden">
+                      <td>
+                        <div className="flex items-center gap-3">
+                          <EventMark eventType={ev.event_type} />
+                          <div className="min-w-0">
+                            <div className="font-semibold">{ev.instrument_name}</div>
+                            <div className="mt-0.5 text-xs text-ink-muted">
                               {eventTypeLabel(ev.event_type)} · {formatDayMonth(ev.trade_date)}
+                              <span className="hidden md:inline"> · {ev.account_label}</span>
+                              {ev.statement_note && ` · ${ev.statement_note}`}
                             </div>
                           </div>
                         </div>
-                      </td>
-                      <td className="hidden md:table-cell text-ink-muted text-sm whitespace-nowrap">
-                        {ev.account_label}
-                      </td>
-                      <td className="num hidden md:table-cell">
-                        <span className="inline-flex flex-col items-end">
-                          <span>
-                            {hidesEventUnitsAndPrice(ev) ? "—" : formatUnits(ev.quantity)}
-                          </span>
-                          {ev.statement_note && (
-                            <span className="text-2xs text-ink-muted text-right max-w-[180px] whitespace-normal leading-tight">
-                              {ev.statement_note}
-                            </span>
-                          )}
-                        </span>
                       </td>
                       <td className="num">
                         {showsEventAmount(ev) ? (
@@ -87,7 +58,7 @@ export const OverviewRecentActivity: React.FC<{
                           <span className="text-ink-muted">—</span>
                         )}
                         {!hidesEventUnitsAndPrice(ev) && (
-                          <div className="text-xs text-ink-muted whitespace-nowrap md:hidden">
+                          <div className="text-xs text-ink-muted whitespace-nowrap">
                             {formatUnits(ev.quantity)}
                             {Number(ev.price) > 0 && (
                               <>

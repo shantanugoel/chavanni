@@ -60,6 +60,8 @@ import {
   ViewOff,
   VmdkDisk,
   WarningAlt,
+  ShoppingBag,
+  Tag,
 } from "@carbon/icons-react";
 import { Icon, type LimeIcon } from "./icon";
 
@@ -122,9 +124,11 @@ export const icons = {
   Settings: at(Settings),
   Shield: at(Security),
   ShieldCheck: at(Security),
+  ShoppingBag: at(ShoppingBag),
   Sliders: at(SettingsAdjust),
   Sparkles: at(MagicWand),
   SunMoon: at(Contrast),
+  Tag: at(Tag),
   Trash2: at(TrashCan),
   TrendingDown: at(ArrowDownRight),
   TrendingUp: at(Growth),
