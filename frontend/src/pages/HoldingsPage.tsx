@@ -101,13 +101,9 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     setConfirmBulkDelete,
   } = ev;
 
-  // Most people have no NPS, so the block comes first only for those who do. It keeps its place
-  // while they add their first contribution in it.
-  const npsScope = `${selectedPan ?? ""}|${bucket}`;
-  const hasNps = bucket === "nps" || holdings.some((h) => h.kind === "nps");
-  const [npsPlace, setNpsPlace] = useState({ scope: npsScope, first: hasNps });
-  if (npsPlace.scope !== npsScope) setNpsPlace({ scope: npsScope, first: hasNps });
-  const npsFirst = npsPlace.first;
+  // NPS schemes are rows in the holdings list too, so under All the list comes first and this
+  // block follows it. The NPS filter is where a person goes to manage NPS, so there it leads.
+  const npsFirst = bucket === "nps";
   const npsPanel = (bucket === "all" || bucket === "nps") && (
     <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
   );
