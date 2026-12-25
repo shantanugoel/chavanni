@@ -86,7 +86,8 @@ def _db(tmp_path: Path) -> sqlite3.Connection:
             (HELD_ISIN, HELD_SCHEME),
         ).lastrowid
         eq = conn.execute(
-            "INSERT INTO instruments (kind, name, ticker, exchange) VALUES ('equity', 'Test Corp', ?, 'NSE')",
+            "INSERT INTO instruments (kind, name, ticker, exchange, metadata) "
+            "VALUES ('equity', 'Test Corp', ?, 'NSE', '{\"indian_listed\": true}')",
             (HELD_TICKER,),
         ).lastrowid
         for i, inst in enumerate((mf, eq)):

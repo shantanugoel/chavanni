@@ -272,6 +272,10 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "unverified",
             "work this out by hand",
         ),
+        "listing_not_known_by_hand": (
+            "unverified",
+            "work this out by hand",
+        ),
     }
     assert set(expected) == set(TAX_RULES), (
         sorted(set(TAX_RULES) - set(expected)),
@@ -1595,20 +1599,25 @@ def test_long_term_equity_loss_in_fy_2017_18_is_never_set_off(tmp_path: Path, se
 def test_gold_bond_issue_entry_long_after_the_issue_date_is_not_an_original_subscription() -> None:
     details = effective_sgb_details(SGB_LATER)
     maturity = details.maturity_date
-    # An allotment shown a few days late is still the original subscription.
-    near = _sgb_classify(
-        isin=SGB_LATER, acq=details.issue_date + timedelta(days=7), sell=maturity, lot="SGB_ISSUE"
-    )
-    assert near.term == "EXEMPT"
-    for late_by in (8, 365, 2000):
-        late = _sgb_classify(
+    # An allotment dated within [-30d, +7d] of the tranche issue date is the original subscription
+    # (real RBI subscription windows can open up to ~3 weeks before allotment, e.g. 2018-19 Series I).
+    for offset in (-30, -18, -7, 0, 7):
+        near = _sgb_classify(
             isin=SGB_LATER,
-            acq=details.issue_date + timedelta(days=late_by),
+            acq=details.issue_date + timedelta(days=offset),
             sell=maturity,
             lot="SGB_ISSUE",
         )
-        assert late.term != "EXEMPT", late_by
-        assert "sgb_taxable_post_2026" in late.rule_ids
+        assert near.term == "EXEMPT", offset
+    for bad_offset in (-900, -31, 8, 365, 2000):
+        outside = _sgb_classify(
+            isin=SGB_LATER,
+            acq=details.issue_date + timedelta(days=bad_offset),
+            sell=maturity,
+            lot="SGB_ISSUE",
+        )
+        assert outside.term != "EXEMPT", bad_offset
+        assert "sgb_taxable_post_2026" in outside.rule_ids
 
 
 @pytest.mark.parametrize(

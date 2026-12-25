@@ -1625,3 +1625,112 @@ def test_segregated_units_keep_parent_date_and_cost_unknown_and_parent_cost_not_
         )
     finally:
         w.conn.close()
+
+
+def test_segregated_cost_warning_follows_lot_lineage_and_never_leaks_to_fresh_buys(
+    tmp_path: Path,
+) -> None:
+    """segregated_cost_not_split travels with affected lots across own transfers and skips fresh buys (#375)."""
+    from chavanni.core.ingest.pipeline import commit_import, preview_import
+
+    w = World(tmp_path)
+    try:
+        main_isin = "INF000A01AA1"
+        seg_isin = "INF000A01BB9"
+        raw = (
+            "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+            f"F1,{PAN},mutual_fund,{main_isin},,Bala Credit Risk Fund - Direct Growth,OPENING_LOT,2022-01-10,120,10,1200,0\n"
+            f"F1,{PAN},mutual_fund,{main_isin},,Bala Credit Risk Fund - Direct Growth,REDEMPTION,2022-04-10,20,11,220,0\n"
+            f"F1,{PAN},mutual_fund,{seg_isin},,Bala Credit Risk Fund Segregated Portfolio 1 - Direct Growth,SEGREGATION,2022-06-10,100,,,\n"
+            f"F1,{PAN},mutual_fund,{main_isin},,Bala Credit Risk Fund - Direct Growth,TRANSFER_OUT,2023-01-15,100,0,0,0\n"
+            f"F2,{PAN},mutual_fund,{main_isin},,Bala Credit Risk Fund - Direct Growth,TRANSFER_IN,2023-01-15,100,0,0,0\n"
+            f"F1,{PAN},mutual_fund,{main_isin},,Bala Credit Risk Fund - Direct Growth,BUY,2023-05-01,50,12,600,0\n"
+            f"F2,{PAN},mutual_fund,{main_isin},,Bala Credit Risk Fund - Direct Growth,REDEMPTION,2025-07-10,40,15,600,0\n"
+            f"F1,{PAN},mutual_fund,{main_isin},,Bala Credit Risk Fund - Direct Growth,REDEMPTION,2025-08-10,20,15,300,0\n"
+        ).encode()
+        prev = preview_import(w.conn, raw, "seg-lineage.csv")
+        commit_import(w.conn, w.cfg, prev, raw)
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        rep = replay_lots(ledger)
+        main_inst = next(i.id for i in ledger.instruments.values() if i.isin == main_isin)
+        acc_f1 = next(a.id for a in ledger.accounts.values() if a.external_id == "F1")
+        acc_f2 = next(a.id for a in ledger.accounts.values() if a.external_id == "F2")
+
+        # Pre-segregation redemption (Apr 2022 before Jun 2022 segregation) must NOT be stamped.
+        gains_22 = realized_gains(ledger, "2022-23", PAN, replay=rep)
+        pre_seg_row = next(r for r in gains_22.rows if r.instrument_id == main_inst)
+        assert "segregated_cost_not_split" not in pre_seg_row.rule_ids
+
+        # F2's transferred lot keeps segregated_cost_not_split on both remaining open lot and redemption.
+        f2_lots = [lot for lot in rep.open_lots if lot.account_id == acc_f2 and lot.instrument_id == main_inst]
+        assert len(f2_lots) == 1
+        assert "segregated_cost_not_split" in f2_lots[0].transfer_rule_ids
+        assert "own_account_transfer" in f2_lots[0].transfer_rule_ids
+
+        # F1's fresh post-segregation buy must NOT inherit segregated_cost_not_split.
+        f1_lots = [lot for lot in rep.open_lots if lot.account_id == acc_f1 and lot.instrument_id == main_inst]
+        assert len(f1_lots) == 1
+        assert "segregated_cost_not_split" not in f1_lots[0].transfer_rule_ids
+
+        gains = realized_gains(ledger, "2025-26", PAN, replay=rep)
+        f2_row = next(r for r in gains.rows if r.account_id == acc_f2 and r.instrument_id == main_inst)
+        f1_row = next(r for r in gains.rows if r.account_id == acc_f1 and r.instrument_id == main_inst)
+        assert "segregated_cost_not_split" in f2_row.rule_ids
+        assert "segregated_cost_not_split" not in f1_row.rule_ids
+    finally:
+        w.conn.close()
+
+
+def test_fifo_multi_lot_and_cross_fy_sales_conserve_paise(tmp_path: Path) -> None:
+    """FIFO partial disposals conserve lot cost+fees, multi-lot sale totals, and unmatched residuals (#375)."""
+    w = World(tmp_path)
+    try:
+        eq = w.instrument(isin="INE000A01099", name="Conserve Co")
+        # Lot 1: 2 units, cost 100.01 + fees 0.01 = 100.02 (half-paisa on BOTH cost and fees).
+        w.event(w.acc_a, eq, "BUY", "2023-06-01", "2", "100.01", fees="0.01")
+        # Lot 2: 3 units, cost 100.00 (1/3 repeating).
+        w.event(w.acc_a, eq, "BUY", "2023-07-01", "3", "100.00", fees="0.00")
+        # Sale 1 in FY 2023-24 closes 1 unit of Lot 1.
+        w.sell(w.acc_a, eq, "2024-02-01", "1", "60.00")
+        # Sale 2 in FY 2024-25 closes 1 unit of Lot 1 + 1 unit of Lot 2 (amount 190.33, fees 0.07, stt 0.19).
+        with write_tx(w.conn):
+            w.conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date,
+                    quantity, price, amount, fees, currency, source_kind,
+                    dedup_key, detail, created_at
+                ) VALUES ('SELL', ?, ?, '2024-08-05', '2', '95.165', '190.33', '0.07', 'INR', 'manual', 's2-375', '{"stt": "0.19"}', '2026-01-01')
+                """,
+                (w.acc_a, eq),
+            )
+        # Sale 3 in FY 2025-26 closes 2 units of Lot 2, plus 1 unit unmatched remainder (sell 3u when 2u left).
+        w.event(w.acc_a, eq, "SELL", "2025-06-01", "3", "300.01", fees="0.03")
+
+        ledger = load_ledger(w.conn, as_of=TODAY)
+        rep = replay_lots(ledger)
+        g24 = realized_gains(ledger, "2023-24", PAN, replay=rep)
+        g25 = realized_gains(ledger, "2024-25", PAN, replay=rep)
+        g26 = realized_gains(ledger, "2025-26", PAN, replay=rep)
+
+        # Lot 1 cost+fees across FY 2023-24 and FY 2024-25 sums to exact 100.02 (50.01 + 50.01).
+        lot1_rows = [r for r in (*g24.rows, *g25.rows) if r.acq_date == date(2023, 6, 1)]
+        assert len(lot1_rows) == 2
+        assert sum((r.actual_cost for r in lot1_rows), D("0")) == D("100.02")
+
+        # Multi-lot Sale 2 conserves sale consideration, fees, and STT to the exact paisa.
+        assert len(g25.rows) == 2
+        assert sum((r.sale_consideration for r in g25.rows), D("0")) == D("190.33")
+        assert sum((r.transfer_expenses for r in g25.rows), D("0")) == D("0.07")
+        assert sum((r.stt for r in g25.rows), D("0")) == D("0.19")
+
+        # Lot 2 across FY 2024-25 (1u) and FY 2025-26 (2u) sums to exact 100.00.
+        lot2_rows = [r for r in (*g25.rows, *g26.rows) if r.acq_date == date(2023, 7, 1)]
+        assert sum((r.actual_cost for r in lot2_rows), D("0")) == D("100.00")
+
+        # Sale 3 (2u matched + 1u unmatched) conserves 300.01 sale proceeds and 0.03 fees.
+        matched_s3 = sum((r.sale_consideration for r in g26.rows), D("0"))
+        unmatched_s3 = sum((r.sale_consideration for r in g26.incomplete_rows), D("0"))
+        assert matched_s3 + unmatched_s3 == D("300.01")
+    finally:
+        w.conn.close()

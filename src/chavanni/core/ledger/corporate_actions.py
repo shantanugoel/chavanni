@@ -1251,6 +1251,33 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
     target_id: int
     if target is not None:
         target_id = int(target["id"])
+        from chavanni.core.tax.fund_class import INDIAN_LISTED_METADATA_KEY, indian_listed_answer
+
+        try:
+            src_meta = json.loads(source["metadata"] or "{}")
+            tgt_meta = json.loads(target["metadata"] or "{}")
+        except (TypeError, ValueError):
+            src_meta = {}
+            tgt_meta = {}
+        if (
+            indian_listed_answer(src_meta if isinstance(src_meta, dict) else {}) is False
+            and indian_listed_answer(tgt_meta if isinstance(tgt_meta, dict) else {}) is None
+        ):
+            conn.execute(
+                """
+                UPDATE instruments
+                SET metadata = json_set(
+                    COALESCE(NULLIF(trim(metadata), ''), '{}'),
+                    ?,
+                    json('false')
+                )
+                WHERE id = ?
+                """,
+                (f"$.{INDIAN_LISTED_METADATA_KEY}", target_id),
+            )
+            target = conn.execute(
+                "SELECT * FROM instruments WHERE id = ?", (target_id,)
+            ).fetchone()
     else:
         name = draft.new_name or str(source["name"]).strip() or new_isin
         cur = conn.execute(

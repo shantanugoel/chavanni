@@ -43,6 +43,142 @@ export interface DataHealthPageProps {
   onChanged?: () => Promise<void>;
 }
 
+function ListingNotKnownGroup({
+  items,
+  privacy,
+  onChanged,
+}: {
+  items: DataHealthItemDto[];
+  privacy: boolean;
+  onChanged?: () => Promise<void>;
+}) {
+  const [choices, setChoices] = useState<Record<number, boolean>>({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const uniqueItems = useMemo(() => {
+    const seen = new Set<number>();
+    return items.filter((it) => {
+      if (it.instrument_id == null || seen.has(it.instrument_id)) return false;
+      seen.add(it.instrument_id);
+      return true;
+    });
+  }, [items]);
+
+  const answeredCount = uniqueItems.filter(
+    (it) => it.instrument_id != null && typeof choices[it.instrument_id] === "boolean"
+  ).length;
+
+  const setAll = (val: boolean) => {
+    const next: Record<number, boolean> = {};
+    for (const it of uniqueItems) {
+      if (it.instrument_id != null) next[it.instrument_id] = val;
+    }
+    setChoices(next);
+  };
+
+  const saveAll = async () => {
+    const answers = uniqueItems
+      .filter((it) => it.instrument_id != null && typeof choices[it.instrument_id] === "boolean")
+      .map((it) => ({
+        instrument_id: it.instrument_id as number,
+        indian_listed: choices[it.instrument_id as number],
+      }));
+    if (answers.length === 0) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const BATCH_LIMIT = 200;
+      for (let i = 0; i < answers.length; i += BATCH_LIMIT) {
+        await apiJson("/api/instruments/listing/batch", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ answers: answers.slice(i, i + BATCH_LIMIT) }),
+        });
+      }
+      setChoices({});
+      if (onChanged) await onChanged();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not save listing answers.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="divide-y divide-rule">
+      <div className="p-3.5 bg-surface flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={busy} onClick={() => setAll(true)}>
+            All listed in India
+          </Button>
+          <Button size="sm" disabled={busy} onClick={() => setAll(false)}>
+            All not listed in India
+          </Button>
+        </div>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={busy || answeredCount === 0}
+          onClick={() => void saveAll()}
+        >
+          {busy
+            ? "Saving…"
+            : answeredCount > 0
+              ? `Save ${answeredCount} answer${answeredCount === 1 ? "" : "s"}`
+              : "Save answers"}
+        </Button>
+      </div>
+      {err && (
+        <div className="p-3.5">
+          <Callout tone="error">{err}</Callout>
+        </div>
+      )}
+      <ul className="divide-y divide-rule">
+        {uniqueItems.map((item) => {
+          const iid = item.instrument_id as number;
+          const choice = choices[iid];
+          return (
+            <li
+              key={item.key}
+              className="p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-base font-medium text-ink">{item.subject}</div>
+                {item.detail && (
+                  <p className="text-sm text-ink-muted leading-snug">
+                    {maskText(item.detail, privacy)}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0" role="group" aria-label={`Is ${item.subject} listed in India?`}>
+                <Button
+                  size="sm"
+                  variant={choice === true ? "primary" : "secondary"}
+                  disabled={busy}
+                  aria-pressed={choice === true}
+                  onClick={() => setChoices((prev) => ({ ...prev, [iid]: true }))}
+                >
+                  Listed in India
+                </Button>
+                <Button
+                  size="sm"
+                  variant={choice === false ? "primary" : "secondary"}
+                  disabled={busy}
+                  aria-pressed={choice === false}
+                  onClick={() => setChoices((prev) => ({ ...prev, [iid]: false }))}
+                >
+                  Not listed
+                </Button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 interface IsinSuggestion {
   old_instrument_id: number;
   old_isin: string;
@@ -655,6 +791,13 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                       )}
                     </div>
                   </div>
+                  {group.code === "listing_not_known" ? (
+                    <ListingNotKnownGroup
+                      items={group.items}
+                      privacy={privacy}
+                      onChanged={onChanged}
+                    />
+                  ) : (
                   <ul className="divide-y divide-rule">
                     {visible.map((item) => (
                       <ItemRow
@@ -672,6 +815,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                       />
                     ))}
                   </ul>
+                  )}
                   {long && (
                     <div className="p-2.5 sm:px-4 border-t border-rule">
                       <Button

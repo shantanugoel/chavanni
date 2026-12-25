@@ -180,9 +180,51 @@ def commit_blockers(
     return missing
 
 
+def stored_instrument_matches_parsed(stored: sqlite3.Row | None, inst: ParsedInstrument) -> bool:
+    """Whether a stored `instruments` row still represents `inst` for undo / re-read pinning (#327).
+
+    Shared by undo replay and re-read pinning so both:
+    - keep historical ticker-matched imports (including `-EQ`/`.NS`/`.BO` suffixes) pinned,
+    - allow two fund ISINs sharing an AMFI code and legacy empty-ISIN rows matched by ticker/AMFI,
+    - refuse / unpin when an ISIN-bearing file was filed onto a row that now holds a different ISIN.
+    """
+    if stored is None:
+        return False
+    from chavanni.core.ledger.listing import _normalize_ticker
+
+    stored_isin = str(stored["isin"] or "").strip().upper()
+    stored_amfi = str(stored["amfi_code"] or "").strip()
+    stored_ticker = _normalize_ticker(stored["ticker"])
+    if inst.isin:
+        wanted_isin = inst.isin.strip().upper()
+        if stored_isin:
+            return stored_isin == wanted_isin or (
+                bool(inst.amfi_code) and stored_amfi == inst.amfi_code.strip()
+            )
+        return (bool(inst.amfi_code) and stored_amfi == inst.amfi_code.strip()) or (
+            bool(inst.ticker) and stored_ticker == _normalize_ticker(inst.ticker)
+        )
+    if inst.amfi_code:
+        return stored_amfi == inst.amfi_code.strip()
+    if inst.ticker:
+        return stored_ticker == _normalize_ticker(inst.ticker)
+    return True
+
+
 def _find_existing_instrument(
-    conn: sqlite3.Connection, inst: ParsedInstrument, fd_account_id: int | None = None,
+    conn: sqlite3.Connection,
+    inst: ParsedInstrument,
+    fd_account_id: int | None = None,
+    *,
+    pinned_id: int | None = None,
 ) -> sqlite3.Row | None:
+    if pinned_id is not None:
+        row = conn.execute(
+            "SELECT * FROM instruments WHERE id = ?",
+            (int(pinned_id),),
+        ).fetchone()
+        if row is not None:
+            return row
     if inst.kind == "fixed_deposit":
         from chavanni.core.ledger.fixed_deposits import (
             deposit_terms,
@@ -239,6 +281,47 @@ def _find_existing_instrument(
         if row:
             return row
     if inst.ticker:
+        if inst.kind in ("equity", "etf"):
+            from chavanni.core.tax.fund_class import (
+                indian_listed_answer,
+                is_foreign_isin,
+                is_indian_isin,
+            )
+
+            if inst.isin:
+                # Reverse match (#327): an incoming Indian ISIN attaches to an existing ISIN-less
+                # row ONLY when the user explicitly marked that row listed in India; an incoming
+                # foreign ISIN attaches ONLY when marked NOT listed in India. If contradictory,
+                # never attach; if unanswered, preview asks the user.
+                want_answer: bool | None = None
+                if is_indian_isin(inst.isin):
+                    want_answer = True
+                elif is_foreign_isin(inst.isin):
+                    want_answer = False
+                if want_answer is not None:
+                    row = conn.execute(
+                        "SELECT * FROM instruments WHERE upper(trim(coalesce(ticker, ''))) = ? "
+                        "AND kind = ? AND coalesce(trim(isin), '') = '' ORDER BY id LIMIT 1",
+                        (inst.ticker.strip().upper(), inst.kind),
+                    ).fetchone()
+                    if row is not None:
+                        try:
+                            meta = json.loads(row["metadata"] or "{}")
+                        except (TypeError, ValueError):
+                            meta = {}
+                        if indian_listed_answer(meta if isinstance(meta, dict) else {}) is want_answer:
+                            return row
+                return None
+            # Incoming row has no ISIN: only auto-match an existing ISIN-less row; never silently
+            # attach to an Indian-ISIN catalogue row (#327).
+            row = conn.execute(
+                "SELECT * FROM instruments WHERE upper(trim(coalesce(ticker, ''))) = ? "
+                "AND kind = ? AND coalesce(trim(isin), '') = '' ORDER BY id LIMIT 1",
+                (inst.ticker.strip().upper(), inst.kind),
+            ).fetchone()
+            if row:
+                return row
+            return None
         # A ticker stays when a split or merger changes the ISIN, so a share stored with another
         # ISIN isn't the file's: its units would be read as units of after the split.
         row = conn.execute(

@@ -7,7 +7,7 @@ import io
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date
-from decimal import Decimal, localcontext
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.ledger.engine import fy_bounds, indian_fy, replay_lots
@@ -206,7 +206,7 @@ def _q2(v: Decimal) -> Decimal:
         ctx.prec = 120
         ctx.Emax = 999_999_999
         ctx.Emin = -999_999_999
-        return v.quantize(Decimal("0.01"))
+        return v.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _income_assumptions(rule_ids: tuple[str, ...], extra: tuple[str, ...] = ()) -> tuple[str, ...]:

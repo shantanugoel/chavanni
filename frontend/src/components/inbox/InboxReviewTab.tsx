@@ -553,6 +553,9 @@ export const InboxReviewTab: React.FC<{
     (ownerChoices.depository_answers as Record<string, string> | undefined) ?? {};
   const conflictResolutions =
     (ownerChoices.conflict_resolutions as Record<string, string> | undefined) ?? {};
+  const instrumentAnswers =
+    (ownerChoices.instrument_answers as Record<string, string> | undefined) ?? {};
+  const confirmForeignRupees = Boolean(ownerChoices.confirm_foreign_isin_rupees);
   const missingPan = Boolean(
     (stmtPrev?.unconfirmed_accounts ?? []).some(
       (u) => !u.is_secondary_joint_copy && u.pan_required && !panConfirmations[u.account_key]
@@ -563,13 +566,24 @@ export const InboxReviewTab: React.FC<{
       (g) => g.needs_answer && !depositoryAnswers[g.group_key]
     )
   );
+  const missingInstrumentAnswers = Boolean(
+    (stmtPrev?.instrument_questions ?? []).some((q) => !instrumentAnswers[q.instrument_key])
+  );
+  const missingForeignRupees = Boolean(
+    stmtPrev?.foreign_isin_rupee_confirmation_needed && !confirmForeignRupees
+  );
   const canApprove =
     detail?.state === "pending" &&
     preview !== null &&
     !loadingDetail &&
     !staleMessage &&
     busyAction === null &&
-    (detail.kind === "statement" ? !missingPan && !missingDepository : Boolean(csPrev?.can_apply));
+    (detail.kind === "statement"
+      ? !missingPan &&
+        !missingDepository &&
+        !missingInstrumentAnswers &&
+        !missingForeignRupees
+      : Boolean(csPrev?.can_apply));
 
   return (
     <div className="space-y-4">
@@ -1674,6 +1688,93 @@ export const InboxReviewTab: React.FC<{
                               </NativeSelect>
                             </div>
                           ))}
+                      </div>
+                    )}
+
+                    {(stmtPrev.instrument_questions ?? []).length > 0 && (
+                      <div className="p-3 bg-surface-raised border border-rule rounded-box space-y-2.5">
+                        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
+                          Confirm matching shares
+                        </h3>
+                        {(stmtPrev.instrument_questions ?? []).map((q) => {
+                          const chosen = instrumentAnswers[q.instrument_key] || "";
+                          const useVal = `use_existing:${q.candidate_instrument_id}`;
+                          return (
+                            <div
+                              key={q.instrument_key}
+                              className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                            >
+                              <div>
+                                <div className="font-medium">
+                                  {q.ticker} ({q.row_count} row{q.row_count === 1 ? "" : "s"})
+                                </div>
+                                <div className="text-xs text-ink-muted">{q.prompt}</div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                  size="sm"
+                                  variant={chosen === useVal ? "primary" : "secondary"}
+                                  aria-pressed={chosen === useVal}
+                                  onClick={() => {
+                                    const nextAns = {
+                                      ...instrumentAnswers,
+                                      [q.instrument_key]: useVal,
+                                    };
+                                    const nextChoices = {
+                                      ...ownerChoices,
+                                      instrument_answers: nextAns,
+                                    };
+                                    setOwnerChoices(nextChoices);
+                                    void refreshPreview(nextChoices);
+                                  }}
+                                >
+                                  Use {q.candidate_name}
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant={chosen === "different_share" ? "primary" : "secondary"}
+                                  aria-pressed={chosen === "different_share"}
+                                  onClick={() => {
+                                    const nextAns = {
+                                      ...instrumentAnswers,
+                                      [q.instrument_key]: "different_share",
+                                    };
+                                    const nextChoices = {
+                                      ...ownerChoices,
+                                      instrument_answers: nextAns,
+                                    };
+                                    setOwnerChoices(nextChoices);
+                                    void refreshPreview(nextChoices);
+                                  }}
+                                >
+                                  Different share
+                                </Button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {stmtPrev.foreign_isin_rupee_confirmation_needed && (
+                      <div className="p-3 bg-surface-raised border border-rule rounded-box space-y-1.5">
+                        <div className="text-xs text-ink-muted">
+                          Non-Indian ISIN holdings in this file (
+                          {(stmtPrev.foreign_isin_instruments ?? []).join(", ")}) will be read as
+                          rupees (₹) until foreign currency support lands.
+                        </div>
+                        <Checkbox
+                          checked={confirmForeignRupees}
+                          onCheckedChange={(checked) => {
+                            const nextChoices = {
+                              ...ownerChoices,
+                              confirm_foreign_isin_rupees: Boolean(checked),
+                            };
+                            setOwnerChoices(nextChoices);
+                            void refreshPreview(nextChoices);
+                          }}
+                          label="I confirm these amounts are in rupees (₹)"
+                        />
                       </div>
                     )}
 

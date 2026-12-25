@@ -86,7 +86,20 @@ def unique_mapping(plan: dict, **overrides) -> dict:
     mapping = dict(plan["mapping"])
     mapping["fields"] = list(mapping["fields"])
     mapping["words"] = dict(mapping.get("words") or {})
-    mapping["instruments"] = dict(mapping.get("instruments") or {})
+    instruments = dict(mapping.get("instruments") or {})
+    # Issue #327: ticker-only share/ETF matches require explicit user confirmation rather than
+    # auto-filling. Accept single-candidate ticker questions here unless the caller overrides them.
+    for q in (plan.get("questions") or {}).get("instruments") or []:
+        cands = q.get("candidates") or []
+        if q.get("key") not in instruments and len(cands) == 1 and cands[0].get("isin"):
+            c = cands[0]
+            instruments[q["key"]] = {
+                "isin": c["isin"],
+                "name": c["name"],
+                "ticker": c.get("ticker"),
+                "kind": c.get("kind"),
+            }
+    mapping["instruments"] = instruments
     mapping.update(overrides)
     return mapping
 
@@ -466,8 +479,15 @@ def test_separate_buy_sell_quantity_columns_mdy_ticker_only(tmp_path: Path) -> N
         kind="shares_etf",
         account_name="Made Up Broker",
         type_source="buy_sell_columns",
+        instruments={
+            "ticker:chvne2e": {
+                "isin": REL,
+                "name": "Chavanni E2E Holding Ltd",
+                "ticker": "CHVNE2E",
+                "kind": "equity",
+            }
+        },
     )
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, SEPARATE_QTY_CSV.encode(), "qty.csv", mapping)
     assert prev.new_count == 2
     commit_import(
@@ -508,8 +528,15 @@ def test_quantity_sign_and_all_purchases_only_when_user_says_so(tmp_path: Path) 
         kind="shares_etf",
         account_name="Made Up Broker",
         type_source="quantity_sign",
+        instruments={
+            "ticker:madeup": {
+                "isin": REL,
+                "name": "Made Up Ltd",
+                "ticker": "MADEUP",
+                "kind": "equity",
+            }
+        },
     )
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "sign.csv", mapping)
     assert {d.event_type for d in prev.diff_events} == {"BUY", "SELL"}
     all_buy = unique_mapping(
@@ -518,7 +545,6 @@ def test_quantity_sign_and_all_purchases_only_when_user_says_so(tmp_path: Path) 
         account_name="Made Up Broker",
         type_source="all_purchases",
     )
-    all_buy["instruments"] = dict(plan["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw, "sign.csv", all_buy)
     assert "Row 3" in str(exc.value)
@@ -542,7 +568,6 @@ def test_ambiguous_date_order_is_asked_and_never_guessed(tmp_path: Path) -> None
     assert plan["questions"]["date_order"]["value"] is None
     assert any("date order" in m.lower() for m in plan["missing"])
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw, "dates.csv", mapping)
     assert "date order" in str(exc.value).lower()
@@ -570,7 +595,6 @@ def test_contradicting_dates_refuse_and_name_both_rows(tmp_path: Path) -> None:
     assert "Row 3" in text and "05/13/2026" in text
     assert plan["can_preview"] is False
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     mapping["date_order"] = "dmy"
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw, "bad-dates.csv", mapping)
@@ -589,7 +613,6 @@ def test_saved_date_order_contradicted_by_new_file_is_asked_again(tmp_path: Path
     )
     plan1 = plan_file(conn, first, "one.csv")
     mapping1 = unique_mapping(plan1, kind="shares_etf", account_name="Made Up Broker")
-    mapping1["instruments"] = dict(plan1["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, first, "one.csv", mapping1)
     second = (
         b"Date,Ticker,Type,Qty,Price\n"
@@ -602,7 +625,6 @@ def test_saved_date_order_contradicted_by_new_file_is_asked_again(tmp_path: Path
     assert plan2["saved_mapping"] is not None
     # The user can choose the file's order.
     mapping2 = unique_mapping(plan2, kind="shares_etf", account_name="Made Up Broker")
-    mapping2["instruments"] = dict(plan2["mapping"].get("instruments") or {})
     mapping2["date_order"] = "mdy"
     prev = preview_mapped(conn, second, "two.csv", mapping2)
     assert prev.diff_events[0].trade_date == date(2026, 5, 13)
@@ -632,7 +654,6 @@ def test_numbers_indian_and_western_separators_and_negatives(
     mapping = unique_mapping(
         plan, kind="shares_etf", account_name="Made Up Broker", date_order=None
     )
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "num.csv", mapping)
     assert prev.diff_events[0].price == abs(expected)
     conn.close()
@@ -650,7 +671,6 @@ def test_ambiguous_numbers_refused_with_row_and_column(tmp_path: Path, value: st
     plan = plan_file(conn, raw, "ambiguous.csv")
     assert any("Row 3, Price:" in e and "two ways" in e for e in plan["errors"])
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw, "ambiguous.csv", mapping)
     assert "Row 3, Price:" in str(exc.value)
@@ -674,7 +694,6 @@ def test_error_message_names_row_column_cuts_value_and_limits_to_20(tmp_path: Pa
     quoted = first.split("'")[1]
     assert len(quoted) <= 40
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw, "many.csv", mapping)
     text = str(exc.value)
@@ -693,7 +712,6 @@ def test_mismatching_amount_and_amount_after_charges(tmp_path: Path) -> None:
     plan = plan_file(conn, raw, "mismatch.csv")
     assert any("Row 2" in e and "Amount" in e for e in plan["errors"])
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw, "mismatch.csv", mapping)
     assert "Row 2" in str(exc.value) and "Amount" in str(exc.value)
@@ -709,7 +727,6 @@ def test_mismatching_amount_and_amount_after_charges(tmp_path: Path) -> None:
         account_name="Made Up Broker",
         amount_basis="after_charges",
     )
-    good["instruments"] = dict(plan2["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, with_fees, "fees.csv", good)
     event = prev.diff_events[0].event
     assert event.amount == Decimal("1000.00")
@@ -734,7 +751,6 @@ def test_type_words_unknown_blocks_and_restricted_can_only_be_left_out(tmp_path:
     assert words["Dividend"]["value"] == "leave_out"
     assert any("Magic Trade" in m for m in plan["missing"])
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw, "words.csv", mapping)
     assert "Magic Trade" in str(exc.value)
@@ -828,7 +844,6 @@ def test_identical_trades_stay_two_and_transaction_id_dedups(tmp_path: Path) -> 
     )
     plan = plan_file(conn, raw, "same.csv")
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, raw, "same.csv", mapping)
     assert holdings_units(conn, REL) == Decimal("20")
     again = preview_mapped(conn, raw, "same.csv", mapping)
@@ -894,7 +909,6 @@ def test_excel_multiple_sheets_asks_which_one_and_hidden_sheet_is_named(tmp_path
     assert hidden["hidden_sheet_notice"]
     assert "hidden" in hidden["hidden_sheet_notice"].lower()
     mapping = unique_mapping(hidden, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(hidden["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "book.xlsx", mapping)
     assert any("hidden" in w.lower() for w in prev.warnings)
     assert prev.new_count == 1
@@ -918,7 +932,6 @@ def test_formula_without_saved_value_is_said_not_read_silently(tmp_path: Path) -
     assert plan["formula_notice"]
     assert "formula" in plan["formula_notice"].lower()
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     # The formula has no cached value, so Amount is blank and is derived from quantity x price.
     prev = preview_mapped(conn, raw, "formula.xlsx", mapping)
     assert any("formula" in w.lower() for w in prev.warnings)
@@ -955,7 +968,6 @@ def test_odd_csv_files_utf16_semicolons_duplicate_headings_newlines_and_title_ro
     assert fields[0] == "date"
     assert fields[5] == "amount" or fields[6] == "amount"
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "odd.csv", mapping)
     assert prev.new_count == 1
     # Empty file is refused before mapping.
@@ -976,7 +988,6 @@ def test_huge_heading_is_safe_and_does_not_store_row_contents(tmp_path: Path) ->
     assert len(plan["columns"]) == 6
     assert len(plan["columns"][5]["name"]) <= 120
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, raw, "huge.csv", mapping)
     stored = conn.execute("SELECT mapping_json FROM column_mappings").fetchone()[0]
     assert "secret value" not in stored
@@ -996,7 +1007,6 @@ def test_20000_rows_take_no_more_time_per_row_than_a_small_file(tmp_path: Path) 
         start = time.process_time()
         plan = plan_file(conn, raw, "big.csv")
         mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-        mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
         prev = preview_mapped(conn, raw, "big.csv", mapping)
         assert prev.new_count == rows
         return time.process_time() - start
@@ -1023,7 +1033,6 @@ def test_saved_mapping_matches_columns_in_order_and_file_kind_and_is_archived(tm
     )
     plan = plan_file(conn, raw, "a.csv")
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, raw, "a.csv", mapping)
     saved = list_saved_mappings(conn)
     assert len(saved) == 1
@@ -1073,9 +1082,7 @@ def test_api_unknown_file_plan_preview_commit_and_saved_mapping(tmp_path: Path) 
         assert plan_resp.status_code == 200, plan_resp.text
         plan = plan_resp.json()
         assert plan["columns"][0]["name"] == "Date"
-        mapping = dict(plan["mapping"])
-        mapping["kind"] = "shares_etf"
-        mapping["account_name"] = "Made Up Broker"
+        mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
         # Continue to normal preview with the mapping.
         prev_resp = client.post(
             "/api/imports/preview",
@@ -1142,7 +1149,6 @@ def test_cli_unknown_says_match_yourself_and_uses_saved_mapping(
     # Commit once with a mapping so the CLI can use the saved one next time.
     plan = plan_file(conn, raw, "unknown.csv")
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, raw, "unknown.csv", mapping)
     conn.close()
 
@@ -1165,7 +1171,6 @@ def test_cli_saved_mapping_with_a_new_word_is_refused_with_the_same_list(
     path.write_bytes(raw)
     plan = plan_file(conn, raw, "unknown.csv")
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, raw, "unknown.csv", mapping)
     conn.close()
     new_raw = (
@@ -1199,7 +1204,6 @@ def test_saved_mapping_asks_a_new_instrument_name_and_lists_candidates(tmp_path:
     )
     plan1 = plan_file(conn, first, "one.csv")
     mapping1 = unique_mapping(plan1, kind="shares_etf", account_name="Made Up Broker")
-    mapping1["instruments"] = dict(plan1["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, first, "one.csv", mapping1)
     second = (
         b"Date,Ticker,Type,Qty,Price\n"
@@ -1269,7 +1273,6 @@ def test_empty_rows_and_subtotal_rows_are_shown_as_left_out(tmp_path: Path) -> N
     assert reasons["Subtotal row"] == 1
     assert reasons["Total row"] == 1
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "rows.csv", mapping)
     assert prev.new_count == 2
     warning = " ".join(prev.warnings)
@@ -1302,7 +1305,6 @@ def test_amount_after_charges_buy_and_sale_include_stt(tmp_path: Path) -> None:
         account_name="Made Up Broker",
         amount_basis=amount_q["value"],
     )
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "charges.csv", mapping)
     buy = next(d for d in prev.diff_events if d.event_type == "BUY")
     sell = next(d for d in prev.diff_events if d.event_type == "SELL")
@@ -1348,7 +1350,6 @@ def test_amount_basis_question_asked_without_price_and_blocks(tmp_path: Path) ->
     mapping = unique_mapping(
         plan, kind="shares_etf", account_name="Made Up Broker", amount_basis="after_charges"
     )
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     events = preview_mapped(conn, raw, "no-price.csv", mapping).diff_events
     buy = next(e for e in events if e.event_type == "BUY")
     sell = next(e for e in events if e.event_type == "SELL")
@@ -1587,7 +1588,6 @@ def test_kinds_etf_sgb_and_ordinary_mutual_fund(tmp_path: Path) -> None:
     )
     plan = plan_file(conn, raw_etf, "etf.csv")
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw_etf, "etf.csv", mapping)
     inst = prev.instruments[prev.diff_events[0].instrument_key]
     assert inst.kind == "etf"
@@ -1665,7 +1665,6 @@ def test_negative_buy_quantity_and_both_quantity_columns_are_errors(tmp_path: Pa
     mapping = unique_mapping(
         plan, kind="shares_etf", account_name="Made Up Broker", type_source="buy_sell_columns"
     )
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw, "neg-buy.csv", mapping)
     msg = str(exc.value)
@@ -1677,9 +1676,19 @@ def test_negative_buy_quantity_and_both_quantity_columns_are_errors(tmp_path: Pa
     )
     plan_sell = plan_file(conn, raw_sell, "neg-sell.csv")
     mapping_sell = unique_mapping(
-        plan_sell, kind="shares_etf", account_name="Made Up Broker", type_source="buy_sell_columns"
+        plan_sell,
+        kind="shares_etf",
+        account_name="Made Up Broker",
+        type_source="buy_sell_columns",
+        instruments={
+            "ticker:madeup": {
+                "isin": REL,
+                "name": "Made Up Ltd",
+                "ticker": "MADEUP",
+                "kind": "equity",
+            }
+        },
     )
-    mapping_sell["instruments"] = dict(plan_sell["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw_sell, "neg-sell.csv", mapping_sell)
     assert prev.diff_events[0].event_type == "SELL"
     assert prev.diff_events[0].quantity == Decimal("4")
@@ -1692,7 +1701,6 @@ def test_negative_buy_quantity_and_both_quantity_columns_are_errors(tmp_path: Pa
     mapping_both = unique_mapping(
         plan_both, kind="shares_etf", account_name="Made Up Broker", type_source="buy_sell_columns"
     )
-    mapping_both["instruments"] = dict(plan_both["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError) as exc2:
         preview_mapped(conn, raw_both, "both-qty.csv", mapping_both)
     assert "Row 2" in str(exc2.value) and "both" in str(exc2.value).lower()
@@ -1714,7 +1722,6 @@ def test_order_status_column_words_can_be_left_out_or_used(tmp_path: Path) -> No
     assert words["Completed"]["value"] == "use"
     assert words["Rejected"]["value"] == "leave_out"
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "status.csv", mapping)
     assert prev.new_count == 1
     warning = " ".join(prev.warnings)
@@ -1724,7 +1731,6 @@ def test_order_status_column_words_can_be_left_out_or_used(tmp_path: Path) -> No
     raw_unknown = raw.replace(b"Completed", b"Mystery")
     plan_u = plan_file(conn, raw_unknown, "status2.csv")
     mapping_u = unique_mapping(plan_u, kind="shares_etf", account_name="Made Up Broker")
-    mapping_u["instruments"] = dict(plan_u["mapping"].get("instruments") or {})
     assert any("Mystery" in m for m in plan_u["missing"])
     with pytest.raises(IngestionError) as exc:
         preview_mapped(conn, raw_unknown, "status2.csv", mapping_u)
@@ -1790,7 +1796,6 @@ def test_footnote_and_net_total_are_left_out_and_listed(tmp_path: Path) -> None:
     assert "Net Total row" in reasons
     assert "Footnote" in reasons
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "footnote.csv", mapping)
     assert prev.new_count == 1
     warning = " ".join(prev.warnings)
@@ -1811,7 +1816,6 @@ def test_utf16_without_bom_scientific_numbers_times_and_utc_dates(tmp_path: Path
     plan = plan_file(conn, raw, "utf16.csv")
     assert not plan["errors"]
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     prev = preview_mapped(conn, raw, "utf16.csv", mapping)
     dates = [d.trade_date for d in prev.diff_events]
     assert dates == [date(2025, 4, 10), date(2025, 4, 11), date(2025, 4, 10)]
@@ -1830,7 +1834,6 @@ def test_negative_charge_is_an_error_unless_marked_as_credit(tmp_path: Path) -> 
     plan = plan_file(conn, raw, "credit.csv")
     assert any("Row 2" in e and "Fees" in e and "negative charge" in e for e in plan["errors"])
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
-    mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
     with pytest.raises(IngestionError):
         preview_mapped(conn, raw, "credit.csv", mapping)
     mapping_credit = dict(mapping)
@@ -2255,7 +2258,6 @@ def random_layout_case(seed: int, conn) -> dict:
     mapping["charges_are_credits"] = credit_charges
     mapping["words"] = dict(plan0["mapping"].get("words") or {})
     mapping["status_words"] = dict(plan0["mapping"].get("status_words") or {})
-    mapping["instruments"] = dict(plan0["mapping"].get("instruments") or {})
 
     expected = []
     for trade in trades:
@@ -2286,6 +2288,9 @@ def _check_random_case(seed: int, conn, cfg) -> None:
     raw = case["raw"]
     mapping = case["mapping"]
     plan = plan_file(conn, raw, case["filename"], mapping=mapping)
+    if plan["questions"]["instruments"]:
+        mapping = unique_mapping(plan)
+        plan = plan_file(conn, raw, case["filename"], mapping=mapping)
     assert plan["errors"] == [], (seed, plan["errors"][:3])
     assert plan["missing"] == [], (seed, plan["missing"][:3])
     assert plan["can_preview"], seed
@@ -2792,6 +2797,11 @@ def test_a_share_held_by_ticker_without_an_isin_is_the_same_share(
         conn, cfg, first, csv,
         pan_confirmations={u.account_key: PAN for u in first.unconfirmed_accounts},
     )
+    # Mark the ISIN-less holding listed in India so an incoming Indian ISIN attaches and saves it (#327).
+    from chavanni.core.ledger.listing import set_indian_listed
+
+    tcsx_id = int(conn.execute("SELECT id FROM instruments WHERE ticker = 'TCSX'").fetchone()["id"])
+    set_indian_listed(conn, tcsx_id, True)
     raw = (
         "Date,Name,ISIN,Ticker,Folio,Type,Qty,Price\n"
         f"2026-04-10,Made Up Ltd,INE860A01027,TCSX,ACC1,{row}\n"

@@ -252,6 +252,8 @@ def _resolve_feed_row_instrument(
     if raw_isin and valid_isin_format(raw_isin):
         inst_row = resolve_isin_row(conn, raw_isin)
     if inst_row is None and row["symbol"]:
+        from chavanni.core.tax.fund_class import indian_listed_answer, is_indian_isin
+
         sym = str(row["symbol"]).strip().upper()
         matches = conn.execute(
             """
@@ -261,7 +263,17 @@ def _resolve_feed_row_instrument(
             """,
             (sym,),
         ).fetchall()
-        canon_ids = {canonical_instrument_id(conn, int(m["id"])) for m in matches}
+        canon_ids: set[int] = set()
+        for m in matches:
+            if not is_indian_isin(m["isin"]):
+                continue
+            try:
+                meta = json.loads(m["metadata"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            if indian_listed_answer(meta if isinstance(meta, dict) else {}) is False:
+                continue
+            canon_ids.add(canonical_instrument_id(conn, int(m["id"])))
         if len(canon_ids) == 1:
             cid = next(iter(canon_ids))
             inst_row = conn.execute("SELECT * FROM instruments WHERE id = ?", (cid,)).fetchone()

@@ -227,6 +227,7 @@ export function useInboxImport({
   // people/accounts/instruments it created stay.
   const [undoResult, setUndoResult] = useState<UndoResult | null>(null);
   const [confirmLostEdits, setConfirmLostEdits] = useState(false);
+  const [confirmForeignRupees, setConfirmForeignRupees] = useState(false);
   // One number for all files and choices (PAN, links, matching). Every change raises it, and a
   // preview answer is applied only when it was made for the current number.
   const [previewStateVersion, setPreviewStateVersion] = useState(0);
@@ -347,6 +348,9 @@ export function useInboxImport({
         fd.append("account_overrides", JSON.stringify(links));
       }
     }
+    if (item.instrumentAnswers && Object.keys(item.instrumentAnswers).length > 0) {
+      fd.append("instrument_answers", JSON.stringify(item.instrumentAnswers));
+    }
     if (item.rereadImportId != null) {
       fd.append("use_saved_choices", "false");
       fd.append("conflict_resolutions", JSON.stringify(item.conflictResolutions));
@@ -376,6 +380,7 @@ export function useInboxImport({
     );
     // The list of hand edits that would be lost can change, so an earlier tick doesn't count.
     setConfirmLostEdits(false);
+    setConfirmForeignRupees(false);
     const patched: Record<string, ImportPreviewResponse> = {};
     const failed: Record<
       string,
@@ -831,7 +836,7 @@ export function useInboxImport({
   // A re-read shows the units before and after, which depend on every answer: work them out again.
   const setAnswers = (
     itemId: string,
-    answers: Partial<Pick<BatchItem, "conflictResolutions" | "depositoryAnswers">>
+    answers: Partial<Pick<BatchItem, "conflictResolutions" | "depositoryAnswers" | "instrumentAnswers">>
   ) => {
     if (latestRef.current.committing) return;
     const next = latestRef.current.batchItems.map((it) =>
@@ -840,15 +845,19 @@ export function useInboxImport({
             ...it,
             conflictResolutions: { ...it.conflictResolutions, ...answers.conflictResolutions },
             depositoryAnswers: { ...it.depositoryAnswers, ...answers.depositoryAnswers },
+            instrumentAnswers: { ...(it.instrumentAnswers ?? {}), ...answers.instrumentAnswers },
             answerNotice: null,
           }
         : it
     );
     latestRef.current.batchItems = next;
+    const instrumentChanged = Boolean(
+      answers.instrumentAnswers && Object.keys(answers.instrumentAnswers).length > 0
+    );
     const rereadChanged = next.some((it) => it.id === itemId && it.rereadImportId != null);
-    if (rereadChanged) bumpPreviewState();
+    if (rereadChanged || instrumentChanged) bumpPreviewState();
     setBatchItems(next);
-    if (rereadChanged) {
+    if (rereadChanged || instrumentChanged) {
       void repreviewWithPanMap(latestRef.current.panMap, latestRef.current.accountOverrides, next);
     }
   };
@@ -881,6 +890,7 @@ export function useInboxImport({
     setPanBeforeLink({});
     setAccountErrors({});
     setConfirmLostEdits(false);
+    setConfirmForeignRupees(false);
     setStepText(null);
   };
 
@@ -918,6 +928,7 @@ export function useInboxImport({
     setPanBeforeLink({});
     setAccountErrors({});
     setConfirmLostEdits(false);
+    setConfirmForeignRupees(false);
     setError(null);
     setCommitResult(null);
     setStepText(null);
@@ -1147,6 +1158,7 @@ export function useInboxImport({
         setCustomPanAccounts((prev) => ({ ...nextCustom, ...prev }));
       }
       setConfirmLostEdits(false);
+      setConfirmForeignRupees(false);
       await repreviewOtherBatchItems(itemId, version, mergedPanMap);
       setStepText(`Ready to review (${maskPanText(target.fileName ?? target.file.name)})`);
       completed = true;
@@ -1260,6 +1272,7 @@ export function useInboxImport({
       setPanMap((prev) => ({ ...prev, ...filled.panMap }));
       setCustomPanAccounts((prev) => ({ ...filled.customPan, ...prev }));
       setConfirmLostEdits(false);
+      setConfirmForeignRupees(false);
       // Other previews may have been made before this matching change raised the state number;
       // ask again with the same choices so the whole batch carries the current number.
       await repreviewOtherBatchItems(itemId, version, mergedPanMap);
@@ -1461,6 +1474,7 @@ export function useInboxImport({
       setAccountOverrides({});
       setPanBeforeLink({});
       setConfirmLostEdits(false);
+      setConfirmForeignRupees(false);
       const ready = results.filter((r) => r.preview !== null).length;
       const failed = results.length - ready;
       setStepText(
@@ -1568,6 +1582,7 @@ export function useInboxImport({
       setAccountOverrides(rereadOverrides);
       setPanBeforeLink({});
       setConfirmLostEdits(false);
+      setConfirmForeignRupees(false);
       setDiffFilter({});
       setStepText("Ready to review (1 file)");
       setPreviewFocusTick((n) => n + 1);
@@ -1607,6 +1622,7 @@ export function useInboxImport({
     }
     if (batchMissingPoints(batchItems, panMap, accountOverrides, accountErrors).length > 0) return;
     if (lostEditMessages.length > 0 && !confirmLostEdits) return;
+    if (needsForeignRupeeConfirmation) return;
 
     setError(null);
     setCommitResult(null);
@@ -1649,7 +1665,9 @@ export function useInboxImport({
             item.depositoryAnswers,
             choicesForFile(item.preview, accountOverrides),
             confirmLostEdits,
-            true
+            true,
+            item.instrumentAnswers,
+            confirmForeignRupees
           );
           updated[i] = { ...item, commitResult: res, commitError: null, previewNotice: null };
           totalInserted += res.inserted_events;
@@ -1736,6 +1754,12 @@ export function useInboxImport({
           }
           if (Object.keys(links).length > 0) {
             fd.append("account_overrides", JSON.stringify(links));
+          }
+          if (
+            updated[i].instrumentAnswers &&
+            Object.keys(updated[i].instrumentAnswers!).length > 0
+          ) {
+            fd.append("instrument_answers", JSON.stringify(updated[i].instrumentAnswers));
           }
           if (updated[i].rereadImportId != null) {
             fd.append("use_saved_choices", "false");
@@ -1830,6 +1854,7 @@ export function useInboxImport({
         );
         setAccountErrors({});
         setConfirmLostEdits(false);
+        setConfirmForeignRupees(false);
       } else {
         setFiles([]);
         if (fileInputRef.current) {
@@ -1841,6 +1866,7 @@ export function useInboxImport({
         setPanBeforeLink({});
         setAccountErrors({});
         setConfirmLostEdits(false);
+        setConfirmForeignRupees(false);
       }
       setStepText(null);
     } finally {
@@ -1881,6 +1907,14 @@ export function useInboxImport({
     (it) => it.preview?.reread?.lost_edits.map((edit) => edit.message) ?? []
   );
   const needsLostEditConfirmation = lostEditMessages.length > 0 && !confirmLostEdits;
+  const foreignRupeeInstruments = Array.from(
+    new Set(
+      committableItems.flatMap((it) => it.preview?.foreign_isin_instruments ?? [])
+    )
+  );
+  const needsForeignRupeeConfirmation =
+    committableItems.some((it) => it.preview?.foreign_isin_rupee_confirmation_needed) &&
+    !confirmForeignRupees;
   const rereadNothingChanges =
     committableItems.length > 0 &&
     committableItems.every((it) => it.preview?.reread?.nothing_changes === true);
@@ -1996,6 +2030,10 @@ export function useInboxImport({
     setConfirmLostEdits,
     lostEditMessages,
     needsLostEditConfirmation,
+    confirmForeignRupees,
+    setConfirmForeignRupees,
+    foreignRupeeInstruments,
+    needsForeignRupeeConfirmation,
     rereadNothingChanges,
     rereadHasChanges,
     repreviewWithPanMap,

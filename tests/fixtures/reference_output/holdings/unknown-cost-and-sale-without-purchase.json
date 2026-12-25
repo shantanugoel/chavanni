@@ -27,7 +27,7 @@
       "balance_only": false,
       "cost_unknown_units": "50",
       "pending_bonus_units": "0",
-      "bonus_stripping_adjustment": "0.0",
+      "bonus_stripping_adjustment": "0",
       "unmatched_sales": [],
       "scheme_basis": "equity_oriented",
       "scheme_basis_source": "kind",
@@ -46,13 +46,13 @@
       "original_units": "100",
       "remaining_units": "50",
       "unit_cost": "0",
-      "remaining_cost": "0.0",
-      "remaining_fees": "0.0",
+      "remaining_cost": "0",
+      "remaining_fees": "0",
       "cost_known": false,
       "acquired_known": true,
       "moved_in": null,
       "fmv_2018_per_unit": null,
-      "bonus_stripping_adjustment": "0.0"
+      "bonus_stripping_adjustment": "0"
     }
   ],
   "unmatched_sales": [

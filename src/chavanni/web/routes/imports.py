@@ -94,6 +94,7 @@ from chavanni.web.schemas import (
     ImportFileDto,
     ImportPreviewErrorResponse,
     ImportPreviewResponse,
+    InstrumentMatchQuestionDto,
     LostEditDto,
     OwnerConflictDto,
     PreviewOutdatedDto,
@@ -522,6 +523,25 @@ def _cache_preview_response(
             prev.depository_groups, public_by_internal.__getitem__
         ),
         settled_depository=settled_depository_dtos(prev.settled_depository),
+        instrument_questions=[
+            InstrumentMatchQuestionDto(
+                instrument_key=q.instrument_key,
+                ticker=q.ticker,
+                incoming_name=q.incoming_name,
+                incoming_isin=q.incoming_isin,
+                kind=q.kind,
+                question_kind=q.question_kind,
+                prompt=q.prompt,
+                candidate_instrument_id=q.candidate_instrument_id,
+                candidate_name=q.candidate_name,
+                candidate_isin=q.candidate_isin,
+                candidate_exchange=q.candidate_exchange,
+                row_count=q.row_count,
+            )
+            for q in prev.instrument_questions
+        ],
+        foreign_isin_rupee_confirmation_needed=prev.foreign_isin_rupee_confirmation_needed,
+        foreign_isin_instruments=list(prev.foreign_isin_instruments),
         warnings=[_file_text(w, known) for w in prev.warnings],
         used_saved_mapping=prev.used_saved_mapping,
         column_mapping=prev.column_mapping,
@@ -560,6 +580,7 @@ def api_import_preview(
     force_reparse: Annotated[bool, Form()] = False,
     pan_confirmations: Annotated[str | None, Form()] = None,
     account_overrides: Annotated[str | None, Form()] = None,
+    instrument_answers: Annotated[str | None, Form()] = None,
     mapping: Annotated[str | None, Form()] = None,
     recipe_id: Annotated[str | None, Form()] = None,
 ) -> ImportPreviewResponse:
@@ -567,6 +588,11 @@ def api_import_preview(
     require_full_session(request, conn, cfg)
     parsed_confirmations = _parse_confirmations(pan_confirmations)
     parsed_overrides = _parse_account_overrides(account_overrides)
+    parsed_instrument_answers = {
+        k: str(v)
+        for k, v in _parse_form_object(instrument_answers, "instrument_answers").items()
+        if str(v).strip()
+    }
     parsed_mapping = _parse_form_object(mapping, "mapping") if mapping else None
     raw = file.file.read(_MAX_IMPORT_BYTES + 1)
     if len(raw) > _MAX_IMPORT_BYTES:
@@ -586,6 +612,7 @@ def api_import_preview(
             force_reparse=force_reparse,
             pan_confirmations=parsed_confirmations,
             account_overrides=parsed_overrides,
+            instrument_answers=parsed_instrument_answers or None,
             mapping=parsed_mapping or None,
             recipe_id=recipe_id or None,
         )
@@ -916,6 +943,8 @@ def _commit_preview(
                     conflict_resolutions=body.conflict_resolutions,
                     depository_answers=depository_answers,
                     account_overrides=account_overrides,
+                    instrument_answers=body.instrument_answers or None,
+                    confirm_foreign_isin_rupees=body.confirm_foreign_isin_rupees,
                 )
     except CommitBlockedError as exc:
         raise HTTPException(

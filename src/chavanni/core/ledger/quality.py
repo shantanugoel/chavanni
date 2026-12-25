@@ -58,6 +58,8 @@ PROVIDENT_INVESTED_UNKNOWN = "provident_invested_unknown"
 GIFT_MATCH_AMBIGUOUS = "gift_match_ambiguous"
 # The app has no tax rule for custom assets or bonds; each sale is left out, to be worked out by hand.
 CUSTOM_ASSET_TAX_UNSUPPORTED = "custom_asset_tax_unsupported"
+# A share or ETF has no Indian ISIN and the user has not answered whether it is listed in India.
+LISTING_NOT_KNOWN = "listing_not_known"
 # A custom asset's latest price is from an earlier date than today.
 CUSTOM_PRICE_OLD = "custom_price_old"
 # An open fixed deposit has passed maturity or has no interest recorded in over a year.
@@ -680,6 +682,14 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    LISTING_NOT_KNOWN: ReasonSpec(
+        LISTING_NOT_KNOWN,
+        "Listing not known",
+        "Chavanni does not know whether this share or ETF is listed in India. Answer in Quality or Holdings, or work this sale out by hand.",
+        UNKNOWN,
+        "/data-health",
+        "Answer in Quality",
+    ),
     CUSTOM_PRICE_OLD: ReasonSpec(
         CUSTOM_PRICE_OLD,
         "Price not from today",
@@ -937,6 +947,7 @@ REASON_ORDER: tuple[str, ...] = (
     UNMATCHED_DISPOSAL,
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
+    LISTING_NOT_KNOWN,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
     POSSIBLE_DOUBLE_COUNT,
@@ -1023,6 +1034,7 @@ _REALIZED_CODES = frozenset(
         SGB_MATURITY_UNKNOWN,
         TAX_RULE_UNSUPPORTED,
         NPS_TAX_UNSUPPORTED,
+        LISTING_NOT_KNOWN,
         CUSTOM_ASSET_TAX_UNSUPPORTED,
     }
 )
@@ -1033,6 +1045,7 @@ _TAX_CODES = _REALIZED_CODES | frozenset(
         FMV_2018_MISSING,
         TAX_RULE_UNSUPPORTED,
         NPS_TAX_UNSUPPORTED,
+        LISTING_NOT_KNOWN,
         CUSTOM_ASSET_TAX_UNSUPPORTED,
     }
 )
@@ -1719,9 +1732,9 @@ def fmv_2018_applies(
     inst = ledger.instruments.get(instrument_id)
     if inst is None:
         return False
-    from chavanni.core.tax.fund_class import requires_manual_tax
+    from chavanni.core.tax.fund_class import instrument_requires_manual_tax
 
-    if requires_manual_tax(inst.kind, inst.isin):
+    if instrument_requires_manual_tax(inst):
         return False
     # Section 112A equity LTCG: listed equity/ETF or an equity-oriented fund. The engine's own
     # scheme basis decides (one place); gold/debt funds are not 112A.
@@ -2900,7 +2913,7 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
     if getattr(row, "unsupported", False) and not (
-        {NPS_TAX_UNSUPPORTED, CUSTOM_ASSET_TAX_UNSUPPORTED}
+        {NPS_TAX_UNSUPPORTED, CUSTOM_ASSET_TAX_UNSUPPORTED, LISTING_NOT_KNOWN}
         & set(getattr(row, "reasons", ()))
     ):
         reasons.append(

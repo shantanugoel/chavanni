@@ -63,7 +63,11 @@ def _instrument(conn: sqlite3.Connection, *, name: str, kind: str) -> int:
             (kind, name),
         ).lastrowid
     else:
-        inst = conn.execute("INSERT INTO instruments (kind, name) VALUES (?, ?)", (kind, name)).lastrowid
+        meta = '{"indian_listed": true}' if kind in ("equity", "etf") else "{}"
+        inst = conn.execute(
+            "INSERT INTO instruments (kind, name, metadata) VALUES (?, ?, ?)",
+            (kind, name, meta),
+        ).lastrowid
     conn.execute(
         "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
         " VALUES (?, '1990-01-01', 'equity_oriented', 'user')",

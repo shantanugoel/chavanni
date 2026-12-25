@@ -195,15 +195,35 @@ def _upsert_account(
 
 
 def _upsert_instrument(
-    conn: sqlite3.Connection, inst: ParsedInstrument, fd_account_id: int | None = None,
+    conn: sqlite3.Connection,
+    inst: ParsedInstrument,
+    fd_account_id: int | None = None,
+    *,
+    pinned_id: int | None = None,
+    populated_isins: dict[int, str] | None = None,
 ) -> int:
     wanted_kind = kind_for_isin(inst.kind, inst.isin)
     if wanted_kind != inst.kind:
         inst = replace(inst, kind=wanted_kind)
-    row = _find_existing_instrument(conn, inst, fd_account_id)
+    row = _find_existing_instrument(conn, inst, fd_account_id, pinned_id=pinned_id)
     if inst.fd_account_key is not None and row is None:
         return create_deposit(conn, inst.name, deposit_terms(inst.metadata))
     if row is not None:
+        if inst.isin and not str(row["isin"] or "").strip():
+            # An incoming ISIN confirmed for an existing ISIN-less holding saves the ISIN and
+            # records it on the commit so undo can clear it if no other import supports it (#327).
+            clean_in = inst.isin.strip().upper()
+            conflict = conn.execute(
+                "SELECT id FROM instruments WHERE upper(trim(coalesce(isin, ''))) = ? AND id != ?",
+                (clean_in, int(row["id"])),
+            ).fetchone()
+            if conflict is None:
+                conn.execute(
+                    "UPDATE instruments SET isin = ? WHERE id = ?",
+                    (clean_in, int(row["id"])),
+                )
+                if populated_isins is not None:
+                    populated_isins[int(row["id"])] = clean_in
         stored_kind = str(row["kind"] or "")
         corrected = kind_for_isin(stored_kind, inst.isin or row["isin"])
         if corrected != stored_kind:
@@ -470,6 +490,80 @@ def prepare_commit(
     return resolutions, group_answers, overrides, confirmations
 
 
+def validate_commit_gates(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    *,
+    instrument_answers: Mapping[str, str] | None = None,
+    confirm_foreign_isin_rupees: bool = False,
+) -> dict[str, int]:
+    """Shared commit gate for instrument match answers and foreign-ISIN rupee confirmation (#327).
+
+    Used by both `commit_import` and `approve_review_item`. Any `use_existing:<id>` answer must
+    already have been previewed (present in `preview.instrument_pins`), otherwise duplicates and
+    conflicts wouldn't have been checked against that existing holding and `PreviewOutdatedError`
+    is raised.
+    """
+    preview_pins = dict(preview.instrument_pins or {})
+    pins = dict(preview_pins)
+    answered_different: set[str] = set()
+    question_keys = {q.instrument_key for q in preview.instrument_questions}
+    for raw_k, raw_ans in (instrument_answers or {}).items():
+        key = str(raw_k)
+        ans = str(raw_ans or "").strip()
+        if ans == "different_share":
+            if key in preview_pins:
+                raise PreviewOutdatedError(
+                    "An instrument choice changed since the preview. Preview the file again so "
+                    "duplicates and conflicts are checked."
+                )
+            answered_different.add(key)
+        elif ans.startswith("use_existing:"):
+            try:
+                target_id = int(ans.split(":", 1)[1])
+            except ValueError as exc:
+                raise IngestionError(f"Invalid instrument answer '{raw_ans}' for {key}.") from exc
+            if target_id < 1 or target_id > (1 << 63) - 1:
+                raise IngestionError(f"Invalid instrument id in answer '{raw_ans}' for {key}.")
+            exists = conn.execute("SELECT id FROM instruments WHERE id = ?", (target_id,)).fetchone()
+            if exists is None:
+                raise IngestionError(f"Chosen instrument #{target_id} no longer exists.")
+            if preview_pins.get(key) != target_id:
+                raise PreviewOutdatedError(
+                    "An instrument match was chosen after the preview. Preview the file again with "
+                    "that choice so duplicates and conflicts are checked."
+                )
+            pins[key] = target_id
+        else:
+            raise IngestionError(f"Unsupported instrument answer '{raw_ans}' for {key}.")
+
+    missing: list[str] = []
+    for q in preview.instrument_questions:
+        if q.instrument_key in answered_different:
+            continue
+        if q.instrument_key in pins and (
+            not instrument_answers or q.instrument_key in instrument_answers
+        ):
+            continue
+        if q.instrument_key in preview_pins and q.instrument_key not in answered_different:
+            continue
+        missing.append(q.prompt)
+
+    for key in list(preview_pins):
+        if key in question_keys and instrument_answers and key not in instrument_answers:
+            raise PreviewOutdatedError(
+                "An instrument choice changed since the preview. Preview the file again."
+            )
+
+    if preview.foreign_isin_rupee_confirmation_needed and not confirm_foreign_isin_rupees:
+        missing.append(
+            "Confirm that amounts for non-Indian ISIN holding(s) will be read as rupees (₹)."
+        )
+    if missing:
+        raise CommitBlockedError([redact_text_keep_example(m) for m in missing])
+    return pins
+
+
 def commit_import(
     conn: sqlite3.Connection,
     config: Config,
@@ -481,6 +575,8 @@ def commit_import(
     conflict_resolutions: Mapping[int, str] | None = None,
     depository_answers: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
+    instrument_answers: Mapping[str, str] | None = None,
+    confirm_foreign_isin_rupees: bool = False,
     force_reparse: bool = False,
     extra_summary: Mapping[str, object] | None = None,
 ) -> ImportResult:
@@ -507,6 +603,12 @@ def commit_import(
         depository_answers=depository_answers,
         account_overrides=account_overrides,
     )
+    inst_pins = validate_commit_gates(
+        conn,
+        preview,
+        instrument_answers=instrument_answers,
+        confirm_foreign_isin_rupees=confirm_foreign_isin_rupees,
+    )
 
     # Imported here because the review queue itself imports this module.
     from chavanni.core.review_queue import resolve_items_for_imported_file
@@ -522,6 +624,7 @@ def commit_import(
             resolutions=resolutions,
             group_answers=group_answers,
             account_overrides=overrides,
+            instrument_pins=inst_pins or None,
             force_reparse=force_reparse,
             extra_summary=extra_summary,
         )
@@ -545,6 +648,7 @@ def _import_transaction(
     group_answers: Mapping[str, str],
     account_overrides: Mapping[str, int],
     account_pins: Mapping[str, int] | None = None,
+    instrument_pins: Mapping[str, int] | None = None,
     force_reparse: bool,
     dry_run: bool = False,
     dry_run_answer: str | None = None,
@@ -808,6 +912,7 @@ def _import_transaction(
         )
 
     instrument_ids: dict[str, int] = {}
+    populated_isins: dict[int, str] = {}
     new_fd_ids: dict[tuple[int, str, str], tuple[int, str | None]] = {}
     problem_inst_keys = {
         d.instrument_key for d in preview.diff_events if d.status == "problem"
@@ -836,7 +941,14 @@ def _import_transaction(
             new_fd_ids[identity] = (iid, terms.get("dedup_basis"))
             instrument_ids[inst_key] = iid
         else:
-            instrument_ids[inst_key] = _upsert_instrument(conn, inst, fd_account_id)
+            effective_inst_pins = instrument_pins if instrument_pins is not None else preview.instrument_pins
+            instrument_ids[inst_key] = _upsert_instrument(
+                conn,
+                inst,
+                fd_account_id,
+                pinned_id=effective_inst_pins.get(inst_key) if effective_inst_pins else None,
+                populated_isins=populated_isins,
+            )
 
     active_count_cache: dict[tuple[str, int, str], int] = {}
     # Kept up to date with the rows written below.
@@ -1517,6 +1629,7 @@ def _import_transaction(
                 if expected_by_current[gkey].question_kind is not None
             },
             force_reparse=force_reparse,
+            populated_isins=populated_isins,
         )
         is_recipe_import = preview.recipe is not None or (
             isinstance(preview.column_mapping, dict)
@@ -1804,6 +1917,7 @@ def _store_commit(
     account_overrides: Mapping[str, int],
     answers: Mapping[str, str],
     force_reparse: bool,
+    populated_isins: Mapping[int, str] | None = None,
 ) -> None:
     """Save the parsed statement and every choice needed to commit it again (`import_commits`).
 
@@ -1897,6 +2011,7 @@ def _store_commit(
         "held": held,
         "ignored": list_ignored_instruments(conn),
         "force_reparse": force_reparse,
+        "populated_isins": {str(iid): isin for iid, isin in (populated_isins or {}).items()},
     }
     assert seq == next_seq(conn, "import_commits")
     instruments = json.dumps(sorted(set(instrument_ids.values())))

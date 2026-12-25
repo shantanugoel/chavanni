@@ -470,7 +470,6 @@ def test_saved_use_answer_for_closed_word_is_asked_again(tmp_path) -> None:
     )
     plan1 = plan_file(conn, raw1, "one.csv")
     mapping1 = unique_mapping(plan1, kind="shares_etf", account_name="Made Up Broker")
-    mapping1["instruments"] = dict(plan1["mapping"].get("instruments") or {})
     mapping1["status_words"] = {"Remarks": {"rejected": "use"}}
     commit_mapped(conn, cfg, raw1, "one.csv", mapping1)
 

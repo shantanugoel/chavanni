@@ -75,6 +75,14 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
         default_cron="15 19 * * 1-5",
     ),
     ScheduledJobSpec(
+        job_name="sync-fx-rates",
+        slug="sync_fx_rates",
+        label="SBI Exchange Rates (USD → INR)",
+        description="Daily SBI TT buying rates (only fetches when you have a foreign trade)",
+        default_enabled="true",
+        default_cron="0 20 * * 1-6",
+    ),
+    ScheduledJobSpec(
         job_name="evaluate-alerts",
         slug="evaluate_alerts",
         label="Daily alert rules",

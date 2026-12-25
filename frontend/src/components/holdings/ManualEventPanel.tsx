@@ -32,6 +32,8 @@ export interface ManualPrefill {
   isin: string;
   ticker: string;
   price: string;
+  /** The existing instrument this form was opened from, if any (#327). */
+  instrumentId?: number;
   /** The kind of entry to start with. */
   eventType?: string;
   /** The account to start with. */
@@ -45,7 +47,18 @@ export interface ManualPrefill {
   returnTo?: { tab: "holdings" | "tax"; instrumentId: number };
 }
 
-export type ManualPayload = Record<string, string | boolean | string[]>;
+export type ManualPayload = Record<string, string | boolean | number | string[]>;
+
+interface TickerMatchNotice {
+  message: string;
+  matches: Array<{
+    id: number;
+    name: string;
+    isin: string;
+    ticker: string;
+    exchange: string;
+  }>;
+}
 
 function emptyForm(pan: string): ManualFormState {
   return {
@@ -108,6 +121,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     message: string;
   } | null>(null);
   const [sharedFolio, setSharedFolio] = useState<string | null>(null);
+  const [tickerMatch, setTickerMatch] = useState<TickerMatchNotice | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<InstrumentSearchDto[]>([]);
   // The text that the catalogue has nothing for.
@@ -274,6 +288,19 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     if (showsInstrumentIdentifiers(mForm.kind)) {
       payload.isin = mForm.isin;
       payload.ticker = mForm.ticker;
+      // When opened from an existing holding, pin that holding unless the user edited its identity,
+      // so adding a trade on a foreign share with an Indian-matching ticker never prompts for the
+      // Indian company (#327).
+      const prefillInstId = prefill?.instrumentId ?? prefill?.returnTo?.instrumentId;
+      if (
+        prefillInstId != null &&
+        mForm.kind === prefill?.kind &&
+        mForm.isin.trim().toUpperCase() === (prefill.isin || "").trim().toUpperCase() &&
+        mForm.ticker.trim().toUpperCase() === (prefill.ticker || "").trim().toUpperCase() &&
+        mForm.name.trim() === (prefill.name || "").trim()
+      ) {
+        payload.existing_instrument_id = prefillInstId;
+      }
     } else {
       // EPF/PPF rows hidden in the form still carry trusted identifiers when opened from an
       // existing holding, so the backend reuses that holding instead of creating a duplicate.
@@ -352,6 +379,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       if (accountLabel) onSaved?.(`Saved in ${accountLabel}`);
       setManualShortfall(null);
       setSharedFolio(null);
+      setTickerMatch(null);
       setMForm((prev) => ({
         ...prev,
         name: "",
@@ -380,8 +408,24 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         typeof (detail as { message?: unknown }).message === "string"
           ? (detail as { message: string }).message
           : null;
+      const tickerCollision =
+        err instanceof ApiError &&
+        err.status === 409 &&
+        detail !== null &&
+        typeof detail === "object" &&
+        (detail as { code?: unknown }).code === "ticker_matches_indian_share" &&
+        typeof (detail as { message?: unknown }).message === "string" &&
+        Array.isArray((detail as { matches?: unknown }).matches)
+          ? (detail as TickerMatchNotice)
+          : null;
       if (shared) {
         setSharedFolio(shared);
+        setTickerMatch(null);
+        setFormErr(null);
+        setManualShortfall(null);
+      } else if (tickerCollision) {
+        setTickerMatch(tickerCollision);
+        setSharedFolio(null);
         setFormErr(null);
         setManualShortfall(null);
       } else if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
@@ -401,6 +445,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     e.preventDefault();
     setManualShortfall(null);
     setSharedFolio(null);
+    setTickerMatch(null);
     await sendManual(buildManualPayload());
   };
 
@@ -515,6 +560,48 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
             }
             onCancel={() => setManualShortfall(null)}
           />
+        )}
+
+        {tickerMatch && (
+          <div role="alert">
+            <Callout tone="warning" title={tickerMatch.message}>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {tickerMatch.matches.slice(0, 3).map((m) => (
+                  <Button
+                    key={m.id}
+                    size="sm"
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() =>
+                      sendManual({
+                        ...buildManualPayload(),
+                        existing_instrument_id: m.id,
+                        isin: m.isin,
+                        name: m.name,
+                      })
+                    }
+                  >
+                    {busy ? "Saving…" : `Use ${m.name}`}
+                  </Button>
+                ))}
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    sendManual({
+                      ...buildManualPayload(),
+                      confirm_different_instrument: true,
+                    })
+                  }
+                >
+                  {busy ? "Saving…" : "Save as a different share"}
+                </Button>
+                <Button size="sm" disabled={busy} onClick={() => setTickerMatch(null)}>
+                  Cancel
+                </Button>
+              </div>
+            </Callout>
+          </div>
         )}
 
         {sharedFolio && (

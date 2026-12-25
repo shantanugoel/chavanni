@@ -1238,6 +1238,7 @@ const AppRoot: React.FC = () => {
               isin: holding.isin || "",
               ticker: holding.ticker || "",
               price: holding.latest_price || "",
+              instrumentId: holding.instrument_id,
               ...(fdAccountId !== undefined && fdPan ? {
                 fixedDeposit: { instrumentId: holding.instrument_id, accountId: fdAccountId, pan: fdPan },
               } : {}),
@@ -1257,6 +1258,7 @@ const AppRoot: React.FC = () => {
               isin: holding.isin || "",
               ticker: holding.ticker || "",
               price: "",
+              instrumentId: holding.instrument_id,
               duplicate: duplicateForm(ev, holding, todayIst()),
               takenDates: holdingDetail.events
                 .filter((e) => e.account_id === ev.account_id && e.event_type === ev.event_type)
@@ -1924,7 +1926,9 @@ const AppRoot: React.FC = () => {
                 depositoryAnswers,
                 accountOverrides,
                 confirmLostEdits,
-                skipRefresh
+                skipRefresh,
+                instrumentAnswers,
+                confirmForeignIsinRupees
               ) => {
                 const res = await apiJson<{
                   already_imported: boolean;
@@ -1944,6 +1948,8 @@ const AppRoot: React.FC = () => {
                     depository_answers: depositoryAnswers,
                     account_overrides: accountOverrides,
                     confirm_lost_edits: confirmLostEdits ?? false,
+                    instrument_answers: instrumentAnswers ?? {},
+                    confirm_foreign_isin_rupees: confirmForeignIsinRupees ?? false,
                   }),
                 });
                 if (!skipRefresh) {

@@ -297,9 +297,11 @@ def _dated_instrument_isin_for_symbol(
     conn: sqlite3.Connection, symbol: str, on_date: date
 ) -> str | None:
     """Fallback dated ISIN lookup from `instruments` using `stored_instrument_on_date`."""
+    from chavanni.core.tax.fund_class import indian_listed_answer, is_indian_isin
+
     rows = conn.execute(
         """
-        SELECT id, isin FROM instruments
+        SELECT id, isin, metadata FROM instruments
         WHERE upper(trim(coalesce(ticker, ''))) = ?
           AND kind IN ('equity', 'etf')
           AND isin IS NOT NULL AND trim(isin) != ''
@@ -309,11 +311,19 @@ def _dated_instrument_isin_for_symbol(
     ).fetchall()
     resolved_isins: set[str] = set()
     for r in rows:
+        if not is_indian_isin(r["isin"]):
+            continue
+        try:
+            meta = json.loads(r["metadata"] or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        if indian_listed_answer(meta if isinstance(meta, dict) else {}) is False:
+            continue
         dated_id = stored_instrument_on_date(conn, int(r["id"]), on_date)
         drow = conn.execute("SELECT isin FROM instruments WHERE id = ?", (dated_id,)).fetchone()
         if drow is not None and drow["isin"]:
             cleaned = clean_isin(str(drow["isin"]))
-            if valid_isin_format(cleaned):
+            if valid_isin_format(cleaned) and is_indian_isin(cleaned):
                 resolved_isins.add(cleaned)
     if len(resolved_isins) == 1:
         return next(iter(resolved_isins))

@@ -37,7 +37,6 @@ from chavanni.core.ingest.pipeline.common import (
     _chunks,
     _copy_rows,
     _detail_dict,
-    _find_existing_instrument,
 )
 from chavanni.core.ingest.pipeline.preview import (
     preview_statement,
@@ -594,18 +593,26 @@ class _Replay:
             "SELECT sha256, filename FROM import_files WHERE id = ?", (c.import_file_id,)
         ).fetchone()
         _save_ignored_instruments(self.db, c.ignored, now=self.now)
-        # Each instrument is found again by what the statement says of it; if that is now another
-        # instrument (or none), the rows would be filed to the wrong one.
+        # Pin instruments from the saved commit so undo stays on the exact instruments the import
+        # was originally filed to (including old ticker-matched imports under #327), while still
+        # refusing if the stored instrument was overwritten to a different ISIN or ticker.
+        from chavanni.core.ingest.pipeline.common import stored_instrument_matches_parsed
+
+        undo_inst_pins: dict[str, int] = {}
         for key, inst in parsed.instruments.items():
-            if ids[key] in self.scope:
-                found = _find_existing_instrument(self.db, inst)
-                if found is None or int(found["id"]) != int(ids[key]):
+            if key in ids and ids[key] in self.scope:
+                stored = self.db.execute(
+                    "SELECT id, isin, amfi_code, ticker FROM instruments WHERE id = ?",
+                    (int(ids[key]),),
+                ).fetchone()
+                if not stored_instrument_matches_parsed(stored, inst):
                     raise IngestionError(
                         f"Import #{c.import_file_id} would have to be imported again for this undo, "
                         f"and {inst.name} is no longer the same instrument it was filed to. "
                         f"Undo import #{c.import_file_id} first, then undo this one. "
                         "Nothing was changed."
                     )
+                undo_inst_pins[key] = int(ids[key])
         self._restore_accounts(c.account_states)
         active = {
             int(r[0]) for r in self.db.execute("SELECT id FROM accounts WHERE status = 'active'")
@@ -625,6 +632,8 @@ class _Replay:
                 for key, target in c.account_ids.items()
                 if key not in c.joint_copies and int(target) in active
             },
+            instrument_pins=undo_inst_pins,
+            is_reread=True,
             joint_primary_account_ids=self._joint_primary_account_ids,
         )
         resolutions: dict[int, str] = {}
@@ -773,6 +782,7 @@ class _Replay:
                     resolutions=resolutions,
                     group_answers=answers,
                     account_overrides=c.account_ids,
+                    instrument_pins=undo_inst_pins,
                     force_reparse=c.force_reparse,
                     record=False,
                     capture_live=False,
@@ -1411,7 +1421,83 @@ def reverse_import_in_transaction(
         _save_answers(conn, replay.revised)
     finally:
         replay.db.close()
+    # If this import populated an ISIN on a previously ISIN-less instrument (#327), clear that ISIN
+    # on undo unless another remaining committed import still supplies that ISIN for the instrument.
+    undone_commit = conn.execute(
+        "SELECT content FROM import_commits WHERE import_file_id = ?", (import_file_id,)
+    ).fetchone()
+    populated_to_check: dict[int, str] = {}
+    if undone_commit is not None:
+        try:
+            ucontent = json.loads(undone_commit["content"] or "{}")
+            raw_pop = ucontent.get("populated_isins") if isinstance(ucontent, dict) else None
+            if isinstance(raw_pop, dict):
+                for raw_iid, raw_isin in raw_pop.items():
+                    if raw_isin:
+                        populated_to_check[int(raw_iid)] = str(raw_isin).strip().upper()
+        except (TypeError, ValueError):
+            populated_to_check = {}
     conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
+    if populated_to_check:
+        supporting_commit: dict[tuple[int, str], tuple[int, int, str, dict[str, Any]]] = {}
+        for rem in conn.execute(
+            "SELECT seq, import_file_id, instruments, content FROM import_commits ORDER BY seq ASC"
+        ).fetchall():
+            try:
+                rc = json.loads(rem["content"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(rc, dict):
+                continue
+            r_inst_ids = rc.get("instrument_ids") or {}
+            r_stmt = rc.get("statement") or {}
+            r_insts = r_stmt.get("instruments") or {}
+            for ikey, iid in r_inst_ids.items():
+                try:
+                    iid_int = int(iid)
+                except (TypeError, ValueError):
+                    continue
+                if iid_int not in populated_to_check:
+                    continue
+                spec = r_insts.get(ikey) if isinstance(r_insts, dict) else None
+                in_isin = (
+                    str(spec.get("isin") or "").strip().upper()
+                    if isinstance(spec, dict)
+                    else ""
+                )
+                if in_isin == populated_to_check[iid_int]:
+                    supporting_commit.setdefault(
+                        (iid_int, in_isin),
+                        (int(rem["seq"]), int(rem["import_file_id"]), str(rem["instruments"]), rc),
+                    )
+        # Hand off `populated_isins` to the earliest remaining supporting commit so if that commit
+        # is later undone too, the ISIN is cleared once no supporting import remains (#327).
+        transfers_by_seq: dict[int, tuple[int, str, dict[str, Any]]] = {}
+        for iid_int, pop_isin in populated_to_check.items():
+            sup = supporting_commit.get((iid_int, pop_isin))
+            if sup is None:
+                conn.execute(
+                    "UPDATE instruments SET isin = NULL WHERE id = ? "
+                    "AND upper(trim(coalesce(isin, ''))) = ?",
+                    (iid_int, pop_isin),
+                )
+            else:
+                seq, sup_ifid, sup_insts, sup_rc = sup
+                if seq not in transfers_by_seq:
+                    transfers_by_seq[seq] = (sup_ifid, sup_insts, sup_rc)
+                rc_ref = transfers_by_seq[seq][2]
+                pop_map = rc_ref.get("populated_isins")
+                if not isinstance(pop_map, dict):
+                    pop_map = {}
+                    rc_ref["populated_isins"] = pop_map
+                pop_map[str(iid_int)] = pop_isin
+        for seq, (sup_ifid, sup_insts, sup_rc) in transfers_by_seq.items():
+            new_text = json.dumps(sup_rc)
+            new_sha = content_checksum(new_text)
+            conn.execute(
+                "UPDATE import_commits SET content = ?, content_sha = ?, checksum = ? WHERE seq = ?",
+                (new_text, new_sha, commit_checksum(seq, sup_ifid, sup_insts, new_sha), seq),
+            )
     conn.execute("DELETE FROM skipped_conflicts WHERE import_file_id = ?", (import_file_id,))
     conn.execute("DELETE FROM column_mappings WHERE import_file_id = ?", (import_file_id,))
     forget_saved(conn, commits_scope(import_file_id))

@@ -595,6 +595,13 @@ _RULES: tuple[TaxRule, ...] = (
         ("No rate, holding period or exemption is applied by the app to these sales.",),
         unsupported=True,
     ),
+    TaxRule(
+        "listing_not_known_by_hand", None, None, None, None, "work this out by hand",
+        "unverified", "custom-assets-and-bonds",
+        "Chavanni does not know whether this share or ETF is listed in India; answer in Quality or Holdings, or work this sale out by hand.",
+        ("No rate, holding period or exemption is applied by the app until the listing is known.",),
+        unsupported=True,
+    ),
 )
 TAX_RULES: dict[str, TaxRule] = {rule.id: rule for rule in _RULES}
 
@@ -854,6 +861,7 @@ BEFORE_FY2017_18_NOTE = (
 )
 SGB_REDEMPTION_FROM_2026 = date(2026, 4, 1)
 # How late an original subscription may be recorded (a statement can show the credit some days later).
+SGB_ISSUE_PRE_GRACE = timedelta(days=30)
 SGB_ISSUE_ENTRY_GRACE = timedelta(days=7)
 
 
@@ -1222,9 +1230,14 @@ def classify_disposal(
                             incomplete_reason="sgb_maturity_unknown",
                             incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
                         )
-                    # Bonds are allotted on the issue date. An entry dated well after it can't be the
-                    # original subscription, whatever it was recorded as.
-                    if sell_date < maturity or acq_date > issue + SGB_ISSUE_ENTRY_GRACE:
+                    # Bonds are allotted on the issue date (subscription opens up to ~3 weeks
+                    # earlier for some RBI tranches, e.g. 2018-19 Series I). Entries outside
+                    # [-30d, +7d] of the tranche issue date cannot be an original subscription.
+                    if (
+                        sell_date < maturity
+                        or acq_date < issue - SGB_ISSUE_PRE_GRACE
+                        or acq_date > issue + SGB_ISSUE_ENTRY_GRACE
+                    ):
                         sgb_extra_rule = "sgb_taxable_post_2026"
                     else:
                         return TaxRuleDecision(

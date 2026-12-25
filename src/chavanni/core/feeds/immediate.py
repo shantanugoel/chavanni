@@ -91,6 +91,61 @@ def _record_attempted(conn: sqlite3.Connection, instrument_ids: set[int] | list[
         _attempted[key] = (day, current)
 
 
+def clear_attempted_instruments(
+    conn: sqlite3.Connection, instrument_ids: set[int] | list[int] | tuple[int, ...]
+) -> None:
+    """Forget today's attempt record for these instruments (e.g. after marking listed in India)."""
+    ids = {int(i) for i in instrument_ids}
+    if not ids:
+        return
+    key = _db_key(conn)
+    with _attempted_lock:
+        entry = _attempted.get(key)
+        if entry is None:
+            return
+        day, current = entry
+        remaining = current - ids
+        if remaining:
+            _attempted[key] = (day, remaining)
+        else:
+            _attempted.pop(key, None)
+
+
+def _is_indian_listed_equity_row(r: sqlite3.Row) -> bool:
+    from chavanni.core.ledger.models import effective_instrument_kind
+    from chavanni.core.tax.fund_class import LISTING_STATUS_INDIAN, listing_status
+
+    kind = str(r["kind"])
+    if kind == "sgb":
+        return True
+    if kind not in ("equity", "etf"):
+        return False
+    try:
+        meta = json.loads(r["metadata"] or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    meta_dict = meta if isinstance(meta, dict) else {}
+    eff_kind = effective_instrument_kind(
+        kind=kind,
+        isin=r["isin"],
+        ticker=r["ticker"],
+        name=str(r["name"] or ""),
+        category=r["category"],
+        sub_category=r["sub_category"],
+        metadata=meta_dict,
+    )
+    return (
+        listing_status(
+            kind,
+            r["isin"],
+            metadata=meta_dict,
+            effective_kind=eff_kind,
+            amfi_code=r["amfi_code"],
+        )
+        == LISTING_STATUS_INDIAN
+    )
+
+
 def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
     """Feed-backed instruments with ledger events, identifiers and no price not tried today.
 
@@ -108,7 +163,8 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
     )
     rows = conn.execute(
         f"""
-        SELECT DISTINCT le.instrument_id
+        SELECT DISTINCT le.instrument_id, i.kind, i.isin, i.amfi_code, i.ticker, i.name,
+                        i.category, i.sub_category, i.metadata
         FROM ledger_events le
         JOIN instruments i ON i.id = le.instrument_id
         WHERE (
@@ -131,7 +187,15 @@ def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
         ORDER BY le.instrument_id
         """
     ).fetchall()
-    return [int(r[0]) for r in rows if int(r[0]) not in attempted]
+    out: list[int] = []
+    for r in rows:
+        iid = int(r["instrument_id"])
+        if iid in attempted:
+            continue
+        if r["kind"] in ("equity", "etf") and not _is_indian_listed_equity_row(r):
+            continue
+        out.append(iid)
+    return out
 
 
 def _error_text(exc: Exception) -> str:
@@ -144,7 +208,8 @@ def _read_rows(conn: sqlite3.Connection, ids: list[int]) -> list[sqlite3.Row]:
         return []
     return conn.execute(
         f"""
-        SELECT id, kind, ticker, amfi_code, isin FROM instruments
+        SELECT id, kind, ticker, amfi_code, isin, name, category, sub_category, metadata
+        FROM instruments
         WHERE id IN ({','.join('?' for _ in ids)})
         """,
         tuple(ids),
@@ -177,13 +242,16 @@ def refresh_instruments(
     fund_candidates = sorted(
         int(r["id"])
         for r in rows
-        if r["kind"] in ("mutual_fund", "etf")
+        if (
+            r["kind"] == "mutual_fund"
+            or (r["kind"] == "etf" and _is_indian_listed_equity_row(r))
+        )
         and (_has_text(r["amfi_code"]) or _has_text(r["isin"]))
     )
     eq_candidates = sorted(
         int(r["id"])
         for r in rows
-        if r["kind"] in ("equity", "etf", "sgb")
+        if _is_indian_listed_equity_row(r)
         and (_has_text(r["isin"]) or _has_text(r["ticker"]))
     )
     feed_on = get_app_settings(conn).get("nps_nav_feed_enabled", "false") == "true"
@@ -264,7 +332,7 @@ def refresh_instruments(
         eq_hist_ids = sorted(
             int(r["id"])
             for r in after_bhav
-            if r["kind"] in ("equity", "etf", "sgb") and _has_text(r["ticker"])
+            if _is_indian_listed_equity_row(r) and _has_text(r["ticker"])
         )
         if eq_hist_ids:
             ok_hist, hist_res = _run(

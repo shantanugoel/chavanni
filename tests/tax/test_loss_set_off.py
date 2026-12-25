@@ -451,7 +451,11 @@ def _db(tmp_path: Path) -> tuple[sqlite3.Connection, dict[str, int]]:
 def _round_trip(
     conn: sqlite3.Connection, acc: int, *, kind: str, basis: str, buy: date, sell: date, gain: str
 ) -> None:
-    inst = conn.execute("INSERT INTO instruments (kind, name) VALUES (?, ?)", (kind, f"Test {next(_dedup)}")).lastrowid
+    meta = '{"indian_listed": true}' if kind in ("equity", "etf") else "{}"
+    inst = conn.execute(
+        "INSERT INTO instruments (kind, name, metadata) VALUES (?, ?, ?)",
+        (kind, f"Test {next(_dedup)}", meta),
+    ).lastrowid
     conn.execute(
         "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
         " VALUES (?, '1990-01-01', ?, 'user')",

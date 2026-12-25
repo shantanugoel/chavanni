@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -26,6 +28,8 @@ from chavanni.core.ingest.models import (
 from chavanni.core.ingest.parsers.csv_guard import (
     CSV_FIX_HELP,
     CsvRecord,
+    decode_head_text,
+    decode_statement_text,
     heading_column_is_strict,
     normalize_heading_cells,
     read_csv_strict,
@@ -244,7 +248,7 @@ def _rows_from_csv(
     bool,
     list[str],
 ]:
-    text = data.decode("utf-8-sig", errors="replace")
+    text = decode_statement_text(data, "Zerodha tradebook")
     records = read_csv_strict(text, ",", "Zerodha tradebook")
     sections: list[tuple[list[str], list[Any]]] = []
     detected_client_id: str | None = None
@@ -959,8 +963,11 @@ def detect(data: bytes, filename: str, source_kind: str | None = None) -> Detect
     if lower.endswith(".xls"):
         return Detection(NAME, "filename ends with .xls", 0.8)
     if lower.endswith(".csv") or lower.endswith(".txt"):
-        head = data[:32768].decode("utf-8-sig", errors="replace").lower()
-        if _is_tradebook_csv_head(head):
+        head = decode_head_text(data, 32768).lower()
+        if any(
+            len(row) >= 4 and _is_tradebook_csv_head(",".join(row))
+            for row in list(csv.reader(io.StringIO(head, newline="")))[:40]
+        ):
             return Detection(NAME, "tradebook CSV header found", 0.6)
     return None
 

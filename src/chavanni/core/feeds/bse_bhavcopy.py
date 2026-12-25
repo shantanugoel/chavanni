@@ -162,12 +162,16 @@ def held_equity_instruments(
                 continue
         units_by_inst[inst_id] = units_by_inst.get(inst_id, ZERO) + open_u
 
+    from chavanni.core.tax.fund_class import LISTING_STATUS_INDIAN, instrument_listing_status
+
     out: list[HeldEquitySummary] = []
     for inst_id, units in sorted(units_by_inst.items()):
         if units <= ZERO:
             continue
         inst = ledger.instruments.get(inst_id)
         if inst is None or inst.effective_kind not in ("equity", "etf"):
+            continue
+        if instrument_listing_status(inst) != LISTING_STATUS_INDIAN:
             continue
         if not inst.isin or not valid_isin_format(inst.isin):
             continue

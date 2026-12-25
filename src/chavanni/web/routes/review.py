@@ -18,6 +18,7 @@ from chavanni.core.ingest.models import (
     ColumnMappingSuggestedError,
     IngestionError,
     PasswordRequiredError,
+    PreviewOutdatedError,
     RecipeAmbiguousError,
 )
 from chavanni.core.ingest.parsers.mapped import MappingQuestionsError
@@ -56,6 +57,7 @@ from chavanni.web.routes.common import (
 )
 from chavanni.web.routes.imports import depository_group_dtos, settled_depository_dtos
 from chavanni.web.schemas import (
+    InstrumentMatchQuestionDto,
     ReviewApproveRequest,
     ReviewChangeSetPreviewDto,
     ReviewItemDetailDto,
@@ -94,6 +96,11 @@ def _review_action_error(
         return JSONResponse(
             status_code=400,
             content={"detail": str(exc), "code": "password_required"},
+        )
+    if isinstance(exc, PreviewOutdatedError):
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(exc), "code": "preview_stale"},
         )
     if isinstance(exc, ReviewConflictError):
         return JSONResponse(
@@ -388,6 +395,27 @@ def api_preview_review_item(
             settled_depository=settled_depository_dtos(
                 prev.settled_depository, redact_reason=True
             ),
+            instrument_questions=[
+                InstrumentMatchQuestionDto(
+                    instrument_key=q.instrument_key,
+                    ticker=q.ticker,
+                    incoming_name=q.incoming_name,
+                    incoming_isin=q.incoming_isin,
+                    kind=q.kind,
+                    question_kind=q.question_kind,
+                    prompt=redact_text(q.prompt),
+                    candidate_instrument_id=q.candidate_instrument_id,
+                    candidate_name=q.candidate_name,
+                    candidate_isin=q.candidate_isin,
+                    candidate_exchange=q.candidate_exchange,
+                    row_count=q.row_count,
+                )
+                for q in prev.instrument_questions
+            ],
+            foreign_isin_rupee_confirmation_needed=bool(
+                prev.foreign_isin_rupee_confirmation_needed
+            ),
+            foreign_isin_instruments=list(prev.foreign_isin_instruments),
             auto_apply_reasons=list(res.get("auto_apply_reasons") or []),
             warnings=list(prev.warnings),
         )

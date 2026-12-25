@@ -8,7 +8,7 @@
     "cost_unknown_value": "6725.00",
     "unpriced_count": 0,
     "fd_snapshot_value": null,
-    "bonus_stripping_adjustment": "0.0",
+    "bonus_stripping_adjustment": "0",
     "xirr": {
       "rate_pct": null,
       "annualised": false,

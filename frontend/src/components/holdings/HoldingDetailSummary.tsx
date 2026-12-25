@@ -1,6 +1,7 @@
 import { Plus } from "../ui/icons";
-import React from "react";
+import React, { useState } from "react";
 import type { components } from "../../api/schema";
+import { apiJson } from "../../lib/api";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import { unmatchedSectionTitle } from "../../lib/unmatched";
@@ -11,6 +12,86 @@ import { TaxClassPanel } from "./TaxClassPanel";
 import { Button, Callout } from "../ui";
 import { eventTypeLabel } from "../../lib/labels";
 import { isBalanceAsset } from "../../lib/manualAccounts";
+
+const IndianListingControl: React.FC<{
+  instrumentId: number;
+  isin: string | null;
+  listingStatus: string;
+  indianListed: boolean | null;
+  onChanged: () => Promise<void>;
+}> = ({ instrumentId, isin, listingStatus, indianListed, onChanged }) => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  if (listingStatus === "not_applicable") return null;
+
+  const isForeignIsin = Boolean(isin && !isin.toUpperCase().startsWith("IN"));
+
+  const save = async (next: boolean | null) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await apiJson(`/api/instruments/${instrumentId}/listing`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ indian_listed: next }),
+      });
+      await onChanged();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not update Indian listing status.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const label =
+    listingStatus === "listed_in_india"
+      ? "Listed in India"
+      : listingStatus === "not_listed_in_india"
+        ? "Not listed in India"
+        : "Listing not known";
+
+  return (
+    <div
+      className="p-3 rounded-box border border-rule bg-surface-sunken/50 space-y-2"
+      data-testid="indian-listing-control"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm">
+          <span className="font-medium text-ink">Indian exchange listing:</span>{" "}
+          <span className="text-ink-muted">{label}</span>
+        </div>
+        {!isForeignIsin && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant={listingStatus === "listed_in_india" ? "primary" : "secondary"}
+              disabled={busy || listingStatus === "listed_in_india"}
+              onClick={() => void save(true)}
+            >
+              Listed in India
+            </Button>
+            <Button
+              size="sm"
+              variant={listingStatus === "not_listed_in_india" ? "primary" : "secondary"}
+              disabled={busy || listingStatus === "not_listed_in_india"}
+              onClick={() => void save(false)}
+            >
+              Not listed
+            </Button>
+            {indianListed !== null && (
+              <Button size="sm" disabled={busy} onClick={() => void save(null)}>
+                Reset
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+      {err && <Callout tone="error">{err}</Callout>}
+    </div>
+  );
+};
+
 export const HoldingDetailSummary: React.FC<{
   detail: components["schemas"]["HoldingDetailResponse"];
   privacy: boolean;
@@ -261,6 +342,16 @@ export const HoldingDetailSummary: React.FC<{
             >
               <span>Record transaction for this holding</span>
             </Button>
+          )}
+
+          {detail.listing_status && detail.listing_status !== "not_applicable" && (
+            <IndianListingControl
+              instrumentId={detail.holding.instrument_id}
+              isin={detail.holding.isin ?? null}
+              listingStatus={detail.listing_status}
+              indianListed={detail.indian_listed ?? null}
+              onChanged={onTaxClassChanged}
+            />
           )}
 
           {(detail.fmv_2018_applicable ||

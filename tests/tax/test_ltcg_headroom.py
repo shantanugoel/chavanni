@@ -59,7 +59,11 @@ def _db(tmp_path: Path) -> tuple[sqlite3.Connection, int]:
 
 
 def _instrument(conn: sqlite3.Connection, *, name: str, kind: str, basis: str) -> int:
-    inst = conn.execute("INSERT INTO instruments (kind, name) VALUES (?, ?)", (kind, name)).lastrowid
+    meta = '{"indian_listed": true}' if kind in ("equity", "etf") else "{}"
+    inst = conn.execute(
+        "INSERT INTO instruments (kind, name, metadata) VALUES (?, ?, ?)",
+        (kind, name, meta),
+    ).lastrowid
     conn.execute(
         "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
         " VALUES (?, '1990-01-01', ?, 'user')",

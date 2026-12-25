@@ -603,7 +603,8 @@ def test_table_driven_categories_match_main_answers(tmp_path: Path) -> None:
         ("sgb_as_equity", "equity", "IN0020150085", "SGB 2015-I", None, None, False, "112"),
         ("sgb_as_custom", "custom", "IN0020150085", "SGB 2015-I", None, None, False, "112"),
         ("foreign", "equity", "US02079K3059", "Alphabet Inc", None, None, True, None),
-        ("no_isin", "equity", None, "Sample Shares Ltd", None, None, False, "112A"),
+        # Under #327 an equity without an Indian ISIN is left out as "Listing not known" until answered.
+        ("no_isin", "equity", None, "Sample Shares Ltd", None, None, True, None),
         ("bond_debenture", "equity", "INE999A07012", "850TESTNCD28", None, None, True, None),
         ("bond_gs", "equity", "IN0020200153", "Sample Government Bond", None, None, True, None),
         ("state_loan", "equity", "IN1620170150", "Sample State Loan", None, None, True, None),
@@ -986,7 +987,16 @@ def test_sgb_isin_is_an_sgb_whatever_the_file_says(tmp_path: Path, kind: str) ->
             ("SELL", "2024-12-10", 1100, 110000),
         )
     )
-    import_file(conn, cfg, {"raw": (CHAV_HEADER + rows).encode(), "name": "t.csv", "pan": PAN})
+    import_file(
+        conn,
+        cfg,
+        {
+            "raw": (CHAV_HEADER + rows).encode(),
+            "name": "t.csv",
+            "pan": PAN,
+            "confirm_foreign_isin_rupees": True,
+        },
+    )
     assert conn.execute("SELECT kind FROM instruments WHERE isin='IN0020150085'").fetchone()[0] == "sgb"
     g = realized_gains(load_ledger(conn, as_of=date(2026, 12, 20)), "2024-25", PAN)
     assert [(r.section, r.gain) for r in g.rows] == [("112", D("10000.00"))]
@@ -999,7 +1009,16 @@ def test_foreign_share_is_worked_out_by_hand(tmp_path: Path) -> None:
         f"Broker,{PAN},equity,US02079K3059,,Alphabet Inc,BUY,2023-05-10,100,1000,100000,0\n"
         f"Broker,{PAN},equity,US02079K3059,,Alphabet Inc,SELL,2024-12-10,60,1100,66000,0\n"
     )
-    import_file(conn, cfg, {"raw": (CHAV_HEADER + rows).encode(), "name": "t.csv", "pan": PAN})
+    import_file(
+        conn,
+        cfg,
+        {
+            "raw": (CHAV_HEADER + rows).encode(),
+            "name": "t.csv",
+            "pan": PAN,
+            "confirm_foreign_isin_rupees": True,
+        },
+    )
     ledger = load_ledger(conn, as_of=date(2026, 12, 20))
     g = realized_gains(ledger, "2024-25", PAN)
     assert g.rows == [] and g.totals_complete is False

@@ -225,6 +225,7 @@ PART_JOB_NAMES: dict[str, str] = {
     "sync_equity_metadata": "sync-equity-metadata",
     "sync_historical_nav": "sync-historical-nav",
     "sync_historical_equity": "sync-historical-equity",
+    "sync_fx_rates": "sync-fx-rates",
 }
 
 
@@ -305,6 +306,7 @@ PART_LABELS: dict[str, str] = {
     "sync_historical_nav": "Older NAVs",
     "sync_historical_equity": "Older share prices",
     "sync_corporate_actions": "Corporate actions",
+    "sync_fx_rates": "SBI exchange rates",
 }
 
 
@@ -475,10 +477,27 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
                 err_part = {**partial, **err_part}
             out["sync_corporate_actions"] = err_part
 
+    from chavanni.core.feeds.sbi_fx import fx_rate_feed_enabled, sync_sbi_fx_rates
+    from chavanni.core.fx import has_foreign_trades
+
+    if fx_rate_feed_enabled(conn) and has_foreign_trades(conn):
+        try:
+            out["sync_fx_rates"] = _call_part(
+                conn, "sync_fx_rates", lambda: sync_sbi_fx_rates(conn)
+            )
+        except Exception as exc:
+            out["sync_fx_rates"] = _error_summary(exc)
+
     feeds = [part for key in FEED_JOBS.values() if isinstance(part := out.get(key), dict)]
     if feeds and all("error" in part for part in feeds):
         raise AllSyncsFailed(out)
     return out
+
+
+def _run_sync_fx_rates(conn: sqlite3.Connection, _cfg: Config) -> dict[str, object]:
+    from chavanni.core.feeds.sbi_fx import sync_sbi_fx_rates
+
+    return sync_sbi_fx_rates(conn)
 
 
 def _run_sync_corporate_actions(conn: sqlite3.Connection, _cfg: Config) -> dict[str, object]:
@@ -629,6 +648,7 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-historical-equity": lambda conn, _cfg: sync_historical_equity_prices(conn),
     "sync-bhavcopy": lambda conn, _cfg: sync_nse_bhavcopy(conn),
     "sync-corporate-actions": _run_sync_corporate_actions,
+    "sync-fx-rates": _run_sync_fx_rates,
     "propose-corporate-actions": _run_propose_corporate_actions,
     "evaluate-alerts": _run_evaluate_alerts,
     "deliver-alerts": _run_deliver_alerts,
@@ -646,6 +666,7 @@ FEED_JOBS: dict[str, str] = {
     "sync-nav": "sync_nav",
     "sync-bhavcopy": "sync_bhavcopy",
     "sync-corporate-actions": "sync_corporate_actions",
+    "sync-fx-rates": "sync_fx_rates",
     "sync-benchmark": "sync_benchmark",
 }
 
@@ -767,9 +788,26 @@ def latest_feed_data_date(conn: sqlite3.Connection, job_name: str) -> date | Non
     """One data-date definition shared by Overview freshness chips and Settings schedules.
 
     For the benchmark feed, a database with seeded prices but no benchmark job run falls back to
-    the newest stored benchmark price date.
+    the newest stored benchmark price date. For SBI exchange rates, returns the newest date across
+    the latest sync run, stored `sbi_tt_buy` rows, and the bundled copy so an older sync run never
+    hides a newer bundled archive after an upgrade.
     """
     check = latest_feed_check(conn, job_name)
+    if job_name == "sync-fx-rates":
+        from chavanni.core.fx import DEFAULT_QUOTE, SOURCE_SBI_TT_BUY, load_bundled_sbi_usd_rates
+
+        row = conn.execute(
+            """
+            SELECT MAX(as_of) AS d FROM fx_rates
+            WHERE base = 'USD' AND quote = ? AND source = ?
+            """,
+            (DEFAULT_QUOTE, SOURCE_SBI_TT_BUY),
+        ).fetchone()
+        db_d = _parse_data_date(str(row["d"])) if row is not None and row["d"] else None
+        bundled = load_bundled_sbi_usd_rates()
+        bundled_d = max(bundled) if bundled else None
+        candidates = [d for d in (check.data_date, db_d, bundled_d) if d is not None]
+        return max(candidates) if candidates else None
     if check.data_date is not None:
         return check.data_date
     if job_name == "sync-benchmark":

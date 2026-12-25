@@ -1,14 +1,14 @@
 {
   "portfolio_totals": {
     "net_worth": "9282.50",
-    "invested": "6050.000",
-    "gain": "3232.500",
+    "invested": "6050.00",
+    "gain": "3232.50",
     "gain_pct": "53.4297520661157024793388429752066115702479338842975206611570247933884297520661157024793388429752066115702479338842975207",
     "cost_unknown_count": 0,
     "cost_unknown_value": "0",
     "unpriced_count": 0,
     "fd_snapshot_value": null,
-    "bonus_stripping_adjustment": "0.0",
+    "bonus_stripping_adjustment": "0",
     "xirr": {
       "rate_pct": "24.4",
       "annualised": true,

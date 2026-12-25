@@ -46,7 +46,11 @@ from chavanni.core.ingest.parsers.cas_pdf import (
     CORE_CAS_SOURCE_KINDS,
 )
 from chavanni.core.ingest.parsers.standard_statement import parse_standard_statement_dict
-from chavanni.core.ingest.pipeline.commit import _import_transaction, prepare_commit
+from chavanni.core.ingest.pipeline.commit import (
+    _import_transaction,
+    prepare_commit,
+    validate_commit_gates,
+)
 from chavanni.core.ingest.pipeline.common import _detail_dict, pan_confirmation_required
 from chavanni.core.ingest.pipeline.preview import (
     parse_import_with_auto_unlock,
@@ -549,6 +553,10 @@ def evaluate_cas_auto_apply(
         reasons.append("non_new_transactions")
     if preview.depository_groups or preview.settled_depository:
         reasons.append("depository_questions")
+    if preview.instrument_questions:
+        reasons.append("instrument_confirmation_needed")
+    if preview.foreign_isin_rupee_confirmation_needed:
+        reasons.append("foreign_isin_rupee_confirmation_needed")
     if preview.blocking_warnings:
         reasons.append("blocking_warnings")
 
@@ -1892,6 +1900,12 @@ def _normalize_owner_choices(
         out["account_overrides"] = {
             str(k): int(v) for k, v in merged["account_overrides"].items()
         }
+    if isinstance(merged.get("instrument_answers"), Mapping):
+        out["instrument_answers"] = {
+            str(k): str(v) for k, v in merged["instrument_answers"].items() if str(v).strip()
+        }
+    if "confirm_foreign_isin_rupees" in merged:
+        out["confirm_foreign_isin_rupees"] = bool(merged["confirm_foreign_isin_rupees"])
     if "include_conflicts" in merged:
         out["include_conflicts"] = bool(merged["include_conflicts"])
     if isinstance(merged.get("mapping"), Mapping):
@@ -1949,6 +1963,7 @@ def _build_statement_preview(
 
     pan_conf = owner_choices.get("pan_confirmations") or None
     acc_over = owner_choices.get("account_overrides") or None
+    inst_ans = owner_choices.get("instrument_answers") or None
     preview = preview_statement(
         conn,
         parsed,
@@ -1956,6 +1971,7 @@ def _build_statement_preview(
         filename,
         pan_confirmations=pan_conf,
         account_overrides=acc_over,
+        instrument_answers=inst_ans,
     )
     if unlocked_by_saved and secret_name:
         preview.unlocked_by_saved_secret = True
@@ -2288,6 +2304,14 @@ def approve_review_item(
                     depository_answers=stable_choices.get("depository_answers") or None,
                     account_overrides=stable_choices.get("account_overrides") or None,
                 )
+                inst_pins = validate_commit_gates(
+                    conn,
+                    imp_preview,
+                    instrument_answers=stable_choices.get("instrument_answers") or None,
+                    confirm_foreign_isin_rupees=bool(
+                        stable_choices.get("confirm_foreign_isin_rupees", False)
+                    ),
+                )
                 outcome = _import_transaction(
                     conn,
                     imp_preview,
@@ -2297,6 +2321,7 @@ def approve_review_item(
                     resolutions=resolutions,
                     group_answers=group_answers,
                     account_overrides=overrides,
+                    instrument_pins=inst_pins or None,
                     force_reparse=False,
                     extra_summary={
                         "transcribed_by_agent": bool(

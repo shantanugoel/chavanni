@@ -2,9 +2,9 @@
   "fy": "2024-25",
   "pan": "ABCDE1234F",
   "totals": {
-    "total_income": "261.01",
-    "total_dividend": "261.01",
-    "taxable_dividend": "261.01",
+    "total_income": "261.02",
+    "total_dividend": "261.02",
+    "taxable_dividend": "261.02",
     "exempt_dividend": "0.00",
     "dividend_115bbda_taxable": "0.00",
     "gross_interest": "0.00",
@@ -32,9 +32,9 @@
       "quarter": "P2",
       "start_date": "2024-06-16",
       "end_date": "2024-09-15",
-      "taxable_dividend": "250.50",
+      "taxable_dividend": "250.51",
       "exempt_dividend": "0.00",
-      "total_dividend": "250.50"
+      "total_dividend": "250.51"
     },
     {
       "quarter": "P3",
@@ -67,8 +67,8 @@
       "isin": "INE000A01092",
       "kind": "equity",
       "events_count": 1,
-      "total_amount": "250.50",
-      "taxable_amount": "250.50",
+      "total_amount": "250.51",
+      "taxable_amount": "250.51",
       "exempt_amount": "0.00",
       "unknown_interest": "0.00"
     },
@@ -106,8 +106,8 @@
       "instrument_name": "Old Shares Ltd",
       "isin": "INE000A01092",
       "kind": "equity",
-      "amount": "250.50",
-      "taxable_amount": "250.50",
+      "amount": "250.51",
+      "taxable_amount": "250.51",
       "exempt_amount": "0",
       "tax_bucket": "taxable_ifos",
       "rule_section": "IFOS",

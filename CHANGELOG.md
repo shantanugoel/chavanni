@@ -5,6 +5,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 ## [Unreleased]
 
 ### Added
+- **Exchange rates:** daily USD → INR rates from State Bank of India's TT buying rate (via `sbi-fx-ratekeeper`, with a bundled copy and manual overrides in **Settings → Sync & Backups**), ready for upcoming foreign-currency share support. The download runs only when your ledger has a foreign-currency trade.
 - **NPS:** Import a scheme change from several schemes into one, even when the credit arrives up to 30 days later, by [Himanshu Garg](https://github.com/himanshugarg574) (#370).
 
 ### Changed
@@ -17,9 +18,12 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ### Fixed
 - **On phones,** Summary, Look-through and Reconcile no longer cut off the figures you opened them for, by [Vijay Singh](https://github.com/vijayksingh) (#373).
+- **Feeds, Imports & Storage:** Protean NPS NAV downloads now use the safe-egress direct-HTTPS path and fail cleanly on invalid HTTP 200 error pages instead of skipping them, Zerodha and CDSL statements in UTF-16 or Windows-1252 decode cleanly without mangling non-ASCII names (and reject undecodable bytes with a clear message), and a disk-full error while writing a pre-migration backup fingerprint cleans up both its temp file and unused backup copy.
+- **Tax & Ledger:** multi-lot FIFO sales and partial lot disposals now conserve exact paise without ±₹0.01 rounding drift (and dividend/income rounding now uses half-up to match tax), segregated-fund cost warnings travel with affected lots across own transfers without leaking to new purchases, cancelled-unit NPS charge cost now carries into incoming scheme changes as well as contributions, and post-2026 SGB maturity exemption checks a 30-day pre-issue lower bound.
 - **Summary:** TWR now reports a total wipeout as -100.0% instead of skipping it (and marks zero-price gaps as unknown), hides the Nifty 50 headline when benchmark history covers only a short tail of the period, and XIRR finds close/extreme roots without warning when only one real root exists.
 - **Summary:** same-day NPS scheme changes involving a scheme with missing purchase history or missing NAV no longer distort portfolio TWR.
 - **Summary:** Portfolio TWR no longer shows a large false gain or loss when you buy much more than you already held, or trade within a day, by [Karan Sharma](https://github.com/mr-karan) (#369).
+- **Tax & Holdings:** shares and ETFs without an Indian ISIN no longer get Indian listed-share tax rates (s.111A/s.112A), intraday speculative matching, or Indian price/sector lookups until you confirm whether they are listed in India. You will be asked once in **Quality** for any holding saved without an ISIN (price updates pause for those until answered), and if you previously entered a foreign share by a ticker that also exists on NSE (such as `INFY`), check it in **Holdings** (and any saved column mappings in **Settings → Sync & Backups**) in case it was matched to the Indian company.
 - **Summary:** Monthly Cashflows no longer counts a repeat statement with unchanged holdings as new money in, by [AjanRaj](https://github.com/ajanraj) (#348).
 - **Inbox:** in Quartz, Glaze and Sodium, the note saying what an import still needs is readable again instead of one letter per line.
 - **Column matching:** headings such as "Unit Price" and "NAV per unit" are now suggested as the price, not the quantity, by [AjanRaj](https://github.com/ajanraj) (#357).

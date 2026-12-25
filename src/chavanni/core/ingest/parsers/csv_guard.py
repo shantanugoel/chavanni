@@ -23,6 +23,100 @@ class CsvRecord:
     unquoted_quotes: tuple[int, ...] = ()
 
 
+def _utf16_without_bom_encoding(probe: bytes) -> str | None:
+    """Return 'utf-16-le' or 'utf-16-be' if `probe` has UTF-16 NUL-byte structure, else None.
+
+    Requires a meaningful NUL-byte share in one parity lane so a single stray NUL in a UTF-8 file
+    is not misclassified as UTF-16.
+    """
+    if not probe or b"\x00" not in probe:
+        return None
+    even = probe[0::2].count(0)
+    odd = probe[1::2].count(0)
+    dominant = max(even, odd)
+    if dominant < 2 or dominant * 4 < len(probe):
+        return None
+    return "utf-16-le" if odd >= even else "utf-16-be"
+
+
+def decode_statement_text(data: bytes, label: str) -> str:
+    """Decode text statements strictly: UTF-16 (BOM or NUL-byte parity), UTF-8, or Windows-1252.
+
+    Checks UTF-16 before UTF-8 because ASCII UTF-16-LE/BE without a BOM contains legal UTF-8
+    NUL bytes and would otherwise decode as garbled NUL-interleaved UTF-8.
+    """
+    text: str | None = None
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            text = data.decode("utf-16", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise IngestionError(
+                f"{label} is not valid UTF-16 text. Save the file as UTF-8 and try again."
+            ) from exc
+    elif (utf16_enc := _utf16_without_bom_encoding(data[:400])) is not None:
+        if len(data) % 2 != 0:
+            raise IngestionError(
+                f"{label} looks like truncated UTF-16 text. Save the file as UTF-8 and try again."
+            )
+        try:
+            text = data.decode(utf16_enc, errors="strict")
+        except UnicodeDecodeError as exc:
+            raise IngestionError(
+                f"{label} is not valid UTF-16 text. Save the file as UTF-8 and try again."
+            ) from exc
+    else:
+        for encoding in ("utf-8-sig", "cp1252"):
+            try:
+                text = data.decode(encoding, errors="strict")
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            raise IngestionError(
+                f"{label} is not valid UTF-8, UTF-16, or Windows-1252 text. "
+                "Save the file as UTF-8 and try again."
+            )
+    if "\n" not in text:
+        text = text.replace("\r", "\n")
+    return text
+
+
+def decode_head_text(data: bytes, max_bytes: int = 32768) -> str:
+    """Best-effort prefix decode for format detection across UTF-16, UTF-8, and cp1252.
+
+    Falls back to `errors="replace"` for detection only so a file with a corrupt byte near the top
+    is still claimed by its parser and rejected with a clear encoding error during strict parsing.
+    """
+    chunk = data[:max_bytes]
+    if chunk.startswith((b"\xff\xfe", b"\xfe\xff")):
+        even_chunk = chunk[: len(chunk) - (len(chunk) % 2)]
+        text = even_chunk.decode("utf-16", errors="replace")
+    elif (utf16_enc := _utf16_without_bom_encoding(chunk[:400])) is not None:
+        even_chunk = chunk[: len(chunk) - (len(chunk) % 2)]
+        text = even_chunk.decode(utf16_enc, errors="replace")
+    else:
+        text = ""
+        max_trim = min(3, max(0, len(chunk) - 1)) if len(data) > max_bytes else 0
+        decoded = False
+        for encoding in ("utf-8-sig", "cp1252"):
+            trims = range(max_trim + 1) if encoding == "utf-8-sig" else (0,)
+            for trim in trims:
+                sample = chunk[: len(chunk) - trim] if trim else chunk
+                try:
+                    text = sample.decode(encoding, errors="strict")
+                    decoded = True
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if decoded:
+                break
+        if not decoded:
+            text = chunk.decode("utf-8-sig", errors="replace")
+    if "\n" not in text:
+        text = text.replace("\r", "\n")
+    return text
+
+
 def normalize_heading_cell(cell: object) -> str:
     """A heading with a line break inside quotes becomes one spaced heading."""
     text = "" if cell is None else str(cell)

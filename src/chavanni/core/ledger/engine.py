@@ -161,12 +161,15 @@ from chavanni.core.tax.bonus_stripping import (
     updated_bonus_cost_adjustment_note,
 )
 from chavanni.core.tax.fund_class import (
+    INDIAN_EQUITY_PRICE_SOURCES,
+    LISTING_STATUS_NOT_INDIAN,
     SOURCE_GUESS,
     SOURCE_KIND,
     SOURCE_USER,
     FundClass,
     automatic_class,
-    requires_manual_tax,
+    instrument_listing_status,
+    instrument_requires_manual_tax,
 )
 
 # See docs/tax-rules.md#epf-taxable-interest
@@ -585,7 +588,8 @@ def load_ledger(
             r = conn.execute("SELECT * FROM instruments WHERE id = ?", (sid,)).fetchone()
         if r is None:
             continue
-        instruments[sid] = Instrument(
+        raw_meta = _json_obj(r["metadata"])
+        raw_inst = Instrument(
             id=int(r["id"]),
             kind=r["kind"],
             isin=r["isin"],
@@ -602,8 +606,11 @@ def load_ledger(
             market_cap=r["market_cap"],
             ter=_dec(r["ter"]) if r["ter"] is not None else None,
             currency=r["currency"],
-            metadata=_json_obj(r["metadata"]),
+            metadata=raw_meta,
         )
+        if instrument_listing_status(raw_inst) == LISTING_STATUS_NOT_INDIAN:
+            raw_inst = replace(raw_inst, sector=None, market_cap=None)
+        instruments[sid] = raw_inst
 
     raw_events = conn.execute(
         f"""
@@ -987,10 +994,18 @@ def load_ledger(
             )
     prices_by_inst: dict[int, list[PricePoint]] = defaultdict(list)
     for canon, by_date in raw_price_series.items():
+        inst = instruments.get(canon)
+        hide_indian_prices = (
+            inst is not None and instrument_listing_status(inst) == LISTING_STATUS_NOT_INDIAN
+        )
         for day in sorted(by_date):
             by_stored = by_date[day]
             chosen_stored = canon if canon in by_stored else max(by_stored)
-            prices_by_inst[canon].extend(by_stored[chosen_stored])
+            pts = by_stored[chosen_stored]
+            if hide_indian_prices:
+                pts = [p for p in pts if p.source not in INDIAN_EQUITY_PRICE_SOURCES]
+            if pts:
+                prices_by_inst[canon].extend(pts)
 
     # SGB exchange prices are published dirty (accrued coupon included). Clean them in one place
     # when loaded for use, using the ISIN tranche table or later-entered user details, so stored
@@ -1502,6 +1517,44 @@ def is_statement_share_credit_event(ev: LedgerEvent) -> bool:
     # A broker or CAS purchase row at nil value can be the allotment itself; a priced purchase is
     # a real trade and stays.
     return ev.amount == ZERO and ev.fees == ZERO and ev.source_kind != "manual"
+
+
+def _allocate_paisa(remaining: Decimal, take: Decimal, total_qty: Decimal) -> Decimal:
+    """Allocate a pro-rata share of `remaining` rounded to paise and clamped by sign."""
+    if remaining == ZERO or take <= ZERO or total_qty <= ZERO:
+        return ZERO
+    if take >= total_qty:
+        return remaining
+    part = to_paisa(remaining * take / total_qty)
+    if remaining > ZERO:
+        return min(remaining, max(ZERO, part))
+    return max(remaining, min(ZERO, part))
+
+
+def _allocate_cost_and_fees(
+    rem_cost: Decimal, rem_fees: Decimal, take: Decimal, total_qty: Decimal
+) -> tuple[Decimal, Decimal]:
+    """Split remaining lot cost and fees to paise while conserving cost, fees, and their sum."""
+    if take >= total_qty:
+        return rem_cost, rem_fees
+    total_take = _allocate_paisa(rem_cost + rem_fees, take, total_qty)
+    fee_take = _allocate_paisa(rem_fees, take, total_qty)
+    cost_take = total_take - fee_take
+    if rem_cost >= ZERO:
+        if cost_take > rem_cost:
+            cost_take = rem_cost
+            fee_take = total_take - cost_take
+        elif cost_take < ZERO:
+            cost_take = ZERO
+            fee_take = total_take
+    if rem_fees >= ZERO:
+        if fee_take > rem_fees:
+            fee_take = rem_fees
+            cost_take = total_take - fee_take
+        elif fee_take < ZERO:
+            fee_take = ZERO
+            cost_take = total_take
+    return cost_take, fee_take
 
 
 def _split_new_part(total: Decimal, fraction: Decimal) -> Decimal:
@@ -3155,6 +3208,7 @@ def match_same_day_trades(
     *,
     instrument_kind: str,
     accounts: Mapping[int, Account],
+    manual_tax: bool = False,
 ) -> SameDayMatchResult:
     """Match a day's BUY and SELL fills in the same account and instrument (issue #16).
 
@@ -3180,7 +3234,7 @@ def match_same_day_trades(
     ``_split_fill_value``). Every matched event gets a remainder entry, with zero units when fully
     matched, so the replay skips it for FIFO.
     """
-    if instrument_kind not in ("equity", "etf"):
+    if instrument_kind not in ("equity", "etf") or manual_tax:
         return SameDayMatchResult()
 
     by_day: dict[tuple[int, int, date], list[LedgerEvent]] = defaultdict(list)
@@ -5643,6 +5697,22 @@ def _replay_core(
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[UnmatchedDisposal] = []
     events_by_id = {ev.id: ev for ev in ledger.events}
+    seg_dates_by_parent: dict[int, dict[int, set[date]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    for seg_ev in ledger.events:
+        if seg_ev.event_type != "SEGREGATION" or seg_ev.trade_date > cutoff:
+            continue
+        seg_acc = ledger.accounts.get(seg_ev.account_id)
+        if (
+            seg_acc is None
+            or seg_acc.status == "superseded"
+            or seg_acc.superseded_by is not None
+        ):
+            continue
+        parent_id = segregation_parent_instrument(ledger, seg_ev)
+        if parent_id is not None:
+            seg_dates_by_parent[parent_id][seg_ev.account_id].add(seg_ev.trade_date)
     carried_slices: dict[int, list[CarriedSlice]] = {}
     preset_slices = preset_nps_slices or {}
 
@@ -6077,12 +6147,14 @@ def _replay_core(
 
         # Same-day matching owns the speculative/intraday rule (issue #16). It is per account
         # and per pool, so #14 pan pooling does not net trades across accounts or brokers.
+        inst_manual_tax = instrument_requires_manual_tax(inst)
         remainders: dict[int, FillRemainder] = {}
         for _pkey, _p_acc, _pooled, events_pool in group_events_by_pool:
             intraday = match_same_day_trades(
                 events_pool,
                 instrument_kind=instrument_kind,
                 accounts=ledger.accounts,
+                manual_tax=inst_manual_tax,
             )
             speculative_matches.extend(intraday.matches)
             remainders.update(intraday.remainders)
@@ -6526,10 +6598,28 @@ def _replay_core(
                                 used_b.add(avail[idx].id)
             if drop_ids:
                 events_all = [ev for ev in events_all if ev.id not in drop_ids]
+        group_seg_dates: dict[date, set[int]] = defaultdict(set)
+        seg_dates_by_acc_for_group: dict[int, set[date]] = defaultdict(set)
+        parent_segs = seg_dates_by_parent.get(instrument_id)
+        if parent_segs:
+            for seg_aid, sdays in parent_segs.items():
+                if seg_aid not in all_account_ids:
+                    continue
+                gk_seg = known_group_of.get(seg_aid)
+                target_aids = (
+                    set(group_members.get(gk_seg, (seg_aid,)))
+                    if gk_seg is not None
+                    else {seg_aid}
+                )
+                for sday in sdays:
+                    group_seg_dates[sday].update(target_aids)
+                for target_aid in target_aids:
+                    seg_dates_by_acc_for_group[target_aid].update(sdays)
         timeline_dates = sorted(
             {ev.trade_date for ev in events_all}
             | {step.on for step in action_steps}
             | {entry[0] for entry in group_produced}
+            | set(group_seg_dates.keys())
             | (cps_set if n_cps else set())
             | (cut_meta.needed_dates if cut_meta is not None else set())
         )
@@ -6637,7 +6727,24 @@ def _replay_core(
                     if before.get(target, ZERO) > ZERO:
                         _assigned.away[target] = gone * after[target] / before[target]
 
+        def _stamp_segregation(
+            target_aids: set[int],
+            _lots_by_acc: dict[int, deque[OpenLot]] = lots_by_acc,
+        ) -> None:
+            for target_aid in target_aids:
+                for open_lot in _lots_by_acc.get(target_aid, ()):
+                    if (
+                        open_lot.remaining_units > ZERO
+                        and SEGREGATION_COST_RULE_ID not in open_lot.transfer_rule_ids
+                    ):
+                        open_lot.transfer_rule_ids = (
+                            *open_lot.transfer_rule_ids,
+                            SEGREGATION_COST_RULE_ID,
+                        )
+
         for day in timeline_dates:
+            if day in group_seg_dates:
+                _stamp_segregation(group_seg_dates[day])
             day_end = ev_idx
             while day_end < len(events_all) and events_all[day_end].trade_date == day:
                 day_end += 1
@@ -7067,27 +7174,55 @@ def _replay_core(
                         for lot in new_lots:
                             lot.moved_in = ev.id
                     if (
+                        ev.event_type == "OPENING_LOT"
+                        and aid in seg_dates_by_acc_for_group
+                    ):
+                        past_seg_days = [
+                            sday for sday in seg_dates_by_acc_for_group[aid] if sday <= day
+                        ]
+                        if past_seg_days:
+                            for lot in new_lots:
+                                if (
+                                    (
+                                        not lot.acquired_known
+                                        or any(lot.acq_date <= sday for sday in past_seg_days)
+                                    )
+                                    and SEGREGATION_COST_RULE_ID not in lot.transfer_rule_ids
+                                ):
+                                    lot.transfer_rule_ids = (
+                                        *lot.transfer_rule_ids,
+                                        SEGREGATION_COST_RULE_ID,
+                                    )
+                    if (
                         instrument_kind == "nps"
-                        and ev.event_type == "BUY"
                         and aid in pending_charge
                         and new_lots
                     ):
-                        p_cost, p_fees, p_adj, p_unknown = pending_charge.pop(aid)
-                        first = new_lots[0]
-                        first.remaining_cost += p_cost
-                        first.remaining_fees += p_fees
-                        first.bonus_stripping_adjustment += p_adj
-                        if p_unknown and first.cost_known:
-                            first.cost_known = False
-                            first.cost_unknown_from_charge = True
-                            first.quality_note = _join_notes(
-                                first.quality_note, CHARGE_UNKNOWN_NOTE
-                            )
-                        first.unit_cost = (
-                            first.remaining_cost / first.remaining_units
-                            if first.remaining_units > ZERO
-                            else ZERO
+                        target_lot = next(
+                            (
+                                lot
+                                for lot in new_lots
+                                if lot.remaining_units > ZERO and lot.cost_known
+                            ),
+                            None,
+                        ) or next(
+                            (lot for lot in new_lots if lot.remaining_units > ZERO),
+                            None,
                         )
+                        if target_lot is not None:
+                            p_cost, p_fees, p_adj, p_unknown = pending_charge.pop(aid)
+                            target_lot.remaining_cost += p_cost
+                            target_lot.remaining_fees += p_fees
+                            target_lot.bonus_stripping_adjustment += p_adj
+                            if p_unknown and target_lot.cost_known:
+                                target_lot.cost_known = False
+                                target_lot.cost_unknown_from_charge = True
+                                target_lot.quality_note = _join_notes(
+                                    target_lot.quality_note, CHARGE_UNKNOWN_NOTE
+                                )
+                            target_lot.unit_cost = (
+                                target_lot.remaining_cost / target_lot.remaining_units
+                            )
                     pooled_flag, _pool_aids, has_dep = pool_by_account[aid]
                     _insert_lots(
                         lots_by_acc, aid, new_lots, pooled_flag=pooled_flag, has_dep=has_dep
@@ -7096,13 +7231,11 @@ def _replay_core(
                     remainder = remainders.get(ev.id) if ev.event_type == "SELL" else None
                     if remainder is not None:
                         qty_to_close = remainder.units
-                        total_sell_qty = qty_to_close
                         total_sale_amt = remainder.amount
                         total_sell_fees = remainder.fees
                         total_stt = remainder.stt
                     else:
                         qty_to_close = abs(ev.quantity)
-                        total_sell_qty = qty_to_close
                         total_sale_amt = ev.amount
                         total_sell_fees = ev.fees
                         total_stt = _stt_from_detail(ev.detail)
@@ -7216,7 +7349,6 @@ def _replay_core(
                                 lots_by_acc[aid], lots_by_acc[twin], qty_to_close, next_lot_id
                             )
                     charge_event = is_nps_charge(ev.detail)
-                    nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
                     charge_carry_cost = ZERO
                     charge_carry_fees = ZERO
                     charge_carry_adj = ZERO
@@ -7312,28 +7444,26 @@ def _replay_core(
                             lot.bonus_stripping_adjustment = ZERO
                             source_lots.popleft()
                         else:
-                            frac = take / lot.remaining_units
-                            cost_amt = lot.remaining_cost * frac
-                            acq_fee = lot.remaining_fees * frac
-                            adj_amt = lot.bonus_stripping_adjustment * frac
-                            if nps_change_out:
-                                # NPS scheme changes carry cost in paise. Rounding each
-                                # partial slice to paise and subtracting that exact amount
-                                # keeps source + destination cost equal to what was paid,
-                                # with no sub-paise dust left on the source lot.
-                                cost_amt = to_paisa(cost_amt)
-                                acq_fee = to_paisa(acq_fee)
-                                adj_amt = to_paisa(adj_amt)
-                                if cost_amt > lot.remaining_cost:
-                                    cost_amt = lot.remaining_cost
-                                if acq_fee > lot.remaining_fees:
-                                    acq_fee = lot.remaining_fees
-                                if adj_amt > lot.bonus_stripping_adjustment:
-                                    adj_amt = lot.bonus_stripping_adjustment
+                            # Allocate partial cost, fees and bonus-stripping adjustments in
+                            # paise from the remaining balances so closed slices plus remaining
+                            # open cost always conserve the original lot totals without drift.
+                            cost_amt, acq_fee = _allocate_cost_and_fees(
+                                lot.remaining_cost,
+                                lot.remaining_fees,
+                                take,
+                                lot.remaining_units,
+                            )
+                            adj_amt = _allocate_paisa(
+                                lot.bonus_stripping_adjustment,
+                                take,
+                                lot.remaining_units,
+                            )
                             lot.remaining_units -= take
                             lot.remaining_cost -= cost_amt
                             lot.remaining_fees -= acq_fee
                             lot.bonus_stripping_adjustment -= adj_amt
+                            if lot.remaining_units > ZERO:
+                                lot.unit_cost = lot.remaining_cost / lot.remaining_units
                             if adj_amt > ZERO and lot.bonus_stripping_note:
                                 # The note quotes what is left on this lot, not what was sold,
                                 # even when the lot's cost is unknown (issue #125).
@@ -7353,10 +7483,9 @@ def _replay_core(
                             slice_sell_fee = sell_fees_rem
                             slice_stt = stt_rem
                         else:
-                            sell_frac = take / total_sell_qty
-                            slice_sale = total_sale_amt * sell_frac
-                            slice_sell_fee = total_sell_fees * sell_frac
-                            slice_stt = total_stt * sell_frac
+                            slice_sale = _allocate_paisa(sale_amt_rem, take, qty_to_close)
+                            slice_sell_fee = _allocate_paisa(sell_fees_rem, take, qty_to_close)
+                            slice_stt = _allocate_paisa(stt_rem, take, qty_to_close)
                             sale_amt_rem -= slice_sale
                             sell_fees_rem -= slice_sell_fee
                             stt_rem -= slice_stt
@@ -7537,6 +7666,9 @@ def _replay_core(
                             )
                         )
 
+            if day in group_seg_dates:
+                _stamp_segregation(group_seg_dates[day])
+
             if day in capture_dates:
                 boundary = _capture_boundary()
                 if not pre_taken and pre_boundary_sink is not None:
@@ -7640,40 +7772,6 @@ def _replay_core(
         _mark_sale_books(
             sale_books, book_matches, books_by_person, companies, closed_matches, moves
         )
-
-    segregation_links: dict[tuple[int, int], date] = {}
-    for seg_ev in ledger.events:
-        if (
-            seg_ev.event_type != "SEGREGATION"
-            or seg_ev.trade_date > cutoff
-        ):
-            continue
-        seg_acc = ledger.accounts.get(seg_ev.account_id)
-        if seg_acc is None or seg_acc.status == "superseded" or seg_acc.superseded_by is not None:
-            continue
-        parent_id = segregation_parent_instrument(ledger, seg_ev)
-        if parent_id is None:
-            continue
-        link_key = (seg_ev.account_id, parent_id)
-        prev = segregation_links.get(link_key)
-        if prev is None or seg_ev.trade_date < prev:
-            segregation_links[link_key] = seg_ev.trade_date
-    if segregation_links:
-        for lot in open_lots:
-            link_day = segregation_links.get((lot.account_id, lot.instrument_id))
-            if link_day is not None:
-                lot.transfer_rule_ids = tuple(
-                    dict.fromkeys((*lot.transfer_rule_ids, SEGREGATION_COST_RULE_ID))
-                )
-        for idx, match in enumerate(closed_matches):
-            link_day = segregation_links.get((match.account_id, match.instrument_id))
-            if link_day is not None and match.sell_date >= link_day:
-                closed_matches[idx] = replace(
-                    match,
-                    transfer_rule_ids=tuple(
-                        dict.fromkeys((*match.transfer_rule_ids, SEGREGATION_COST_RULE_ID))
-                    ),
-                )
 
     ledger.memo["_statement_action_mismatches"] = tuple(statement_action_mismatches)
     if cycle_instrument_ids:
@@ -8120,10 +8218,12 @@ def _prepare_simple_group(
         {ev.account_id for ev in live_events}, key=lambda aid: _account_order_key(ledger, aid)
     )
     instrument_id = next(iter(instruments))
+    inst = ledger.instruments[instrument_id]
     remainders = match_same_day_trades(
         live_events,
-        instrument_kind=ledger.instruments[instrument_id].effective_kind,
+        instrument_kind=inst.effective_kind,
         accounts=ledger.accounts,
+        manual_tax=instrument_requires_manual_tax(inst),
     ).remainders
     bonus_actions.sort(key=lambda ca: (ca.ex_date, ca.id))
     return live_events, account_ids, remainders, bonus_actions
@@ -8248,9 +8348,9 @@ def _simple_link_outcomes(
                         cost_piece = lot_cost
                         fee_piece = lot_fees
                     else:
-                        frac = piece / lot_units
-                        cost_piece = lot_cost * frac
-                        fee_piece = lot_fees * frac
+                        cost_piece, fee_piece = _allocate_cost_and_fees(
+                            lot_cost, lot_fees, piece, lot_units
+                        )
                         queue[0] = [
                             lot_day,
                             lot_units - piece,
@@ -9347,6 +9447,8 @@ def automatic_fund_class(ledger: Ledger, instrument_id: int) -> FundClass:
             sub_category=inst.sub_category,
             ticker=inst.ticker,
             isin=inst.isin,
+            metadata=inst.metadata,
+            amfi_code=inst.amfi_code,
         )
         ledger.memo[key] = found
     return found
@@ -9399,8 +9501,8 @@ def open_lot_tax_context(
         from chavanni.core.nps import NPS_TAX_NOTE
 
         return None, NPS_TAX_NOTE, cls
-    if requires_manual_tax(inst.kind, inst.isin):
-        # The app has no tax rule for custom assets or bonds; no term or rate is shown for them.
+    if instrument_requires_manual_tax(inst):
+        # The app has no tax rule for custom assets, bonds or shares with unknown/non-Indian listing.
         return None, None, cls
     mv = lot.remaining_units * price if price is not None else None
     cost = lot.cost_with_fees if lot.cost_known else None

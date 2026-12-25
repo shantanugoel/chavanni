@@ -31,6 +31,7 @@ from chavanni.core.ingest.models import (
     ImportPreview,
     ImportResult,
     IngestionError,
+    ParsedInstrument,
     UndoDecision,
 )
 from chavanni.core.ingest.pipeline.commit import (
@@ -98,6 +99,7 @@ class RereadContext:
     confirmations: dict[str, str] = field(default_factory=dict)
     account_overrides: dict[str, int] = field(default_factory=dict)
     account_pins: dict[str, int] = field(default_factory=dict)
+    instrument_pins: dict[str, int] = field(default_factory=dict)
     pin_saved_confirmations: dict[str, str] = field(default_factory=dict)
     pin_detected_pans: dict[str, str] = field(default_factory=dict)
     conflict_resolutions: dict[int, str] = field(default_factory=dict)
@@ -722,9 +724,11 @@ def reread_import_preview(
         saved_confirmations: dict[str, str] = {}
         saved_overrides: dict[str, int] = {}
         saved_account_ids: dict[str, int] = {}
+        saved_instrument_ids: dict[str, int] = {}
         saved_fd_instruments: dict[str, tuple[str | None, int]] = {}
         saved_detected_pans: dict[str, str] = {}
         saved_conflicts: dict[tuple[str, str], tuple[str, str | None]] = {}
+        saved_instruments: dict[str, tuple[ParsedInstrument, int]] = {}
         saved_answers: dict[str, str] = {}
         saved_event_keys: set[tuple[str, str]] = set()
         for commit in saved_commits:
@@ -733,11 +737,15 @@ def reread_import_preview(
                 if str(key) not in commit.joint_copies:
                     saved_account_ids[str(key)] = int(pack)
             for inst_key, inst in commit.statement.instruments.items():
-                if inst.kind == FIXED_DEPOSIT_KIND and inst_key in commit.instrument_ids:
-                    saved_fd_instruments[inst_key] = (
-                        inst.fd_account_key,
-                        int(commit.instrument_ids[inst_key]),
-                    )
+                if inst_key in commit.instrument_ids:
+                    if inst.kind == FIXED_DEPOSIT_KIND:
+                        saved_fd_instruments[inst_key] = (
+                            inst.fd_account_key,
+                            int(commit.instrument_ids[inst_key]),
+                        )
+                    else:
+                        saved_instrument_ids[str(inst_key)] = int(commit.instrument_ids[inst_key])
+                        saved_instruments[str(inst_key)] = (inst, int(commit.instrument_ids[inst_key]))
             for acc in commit.statement.accounts:
                 if acc.detected_pan:
                     saved_detected_pans[str(acc.account_key)] = acc.detected_pan.strip().upper()
@@ -866,6 +874,28 @@ def reread_import_preview(
                         continue
             fd_instrument_pins[inst_key] = inst_id
 
+        instrument_pins: dict[str, int] = {}
+        if saved_instrument_ids:
+            from chavanni.core.ingest.pipeline.common import stored_instrument_matches_parsed
+
+            stored_inst_rows = {
+                int(r["id"]): r
+                for r in conn.execute("SELECT id, isin, amfi_code, ticker FROM instruments")
+            }
+            for inst_key, inst_id in saved_instrument_ids.items():
+                stored_row = stored_inst_rows.get(inst_id)
+                if stored_row is None:
+                    continue
+                saved_pair = saved_instruments.get(inst_key)
+                if saved_pair is not None and not stored_instrument_matches_parsed(
+                    stored_row, saved_pair[0]
+                ):
+                    # If the file gave an ISIN that does not match the stored row's ISIN (for
+                    # example an old ticker bug filed it to the wrong company), do NOT pin so
+                    # re-read can move its rows to the right share (#327).
+                    continue
+                instrument_pins[inst_key] = inst_id
+
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
         undo_result = reverse_import_in_transaction(conn, import_file_id, now=now)
@@ -883,6 +913,8 @@ def reread_import_preview(
             mapping=saved_mapping,
             account_pins=account_pins or None,
             fd_instrument_pins=fd_instrument_pins or None,
+            instrument_pins=instrument_pins or None,
+            is_reread=True,
         )
         preview.transcribed_by_agent = bool(
             preview.transcribed_by_agent
@@ -913,8 +945,10 @@ def reread_import_preview(
         }
         matched_overrides = {k: v for k, v in merged_overrides.items() if k in account_keys}
         matched_pins = {k: v for k, v in account_pins.items() if k in account_keys}
+        matched_inst_pins = {k: v for k, v in instrument_pins.items() if k in preview.instruments}
         preview.account_overrides = dict(matched_overrides)
         preview.account_pins = dict(matched_pins)
+        preview.instrument_pins = dict(matched_inst_pins)
         starting_resolutions, starting_answers = _match_saved_choices(
             conn, preview, saved_conflicts, saved_answers, saved_event_keys
         )
@@ -950,6 +984,7 @@ def reread_import_preview(
                     group_answers=sim_answers,
                     account_overrides=matched_overrides,
                     account_pins=matched_pins,
+                    instrument_pins=matched_inst_pins or None,
                     force_reparse=False,
                     record=True,
                 )
@@ -973,6 +1008,7 @@ def reread_import_preview(
             confirmations=matched_confirmations,
             account_overrides=matched_overrides,
             account_pins=matched_pins,
+            instrument_pins=matched_inst_pins,
             pin_saved_confirmations={
                 k: saved_confirmations.get(k, "") for k in matched_pins
             },
@@ -1130,6 +1166,7 @@ def commit_reread_import(
             group_answers=group_answers,
             account_overrides=overrides,
             account_pins=effective_pins,
+            instrument_pins=context.instrument_pins or None,
             force_reparse=False,
             extra_summary=preserved_summary or None,
         )

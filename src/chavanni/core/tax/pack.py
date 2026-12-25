@@ -186,6 +186,8 @@ class TaxPackResult:
 
 def _what_to_enter_for_row(row: Any) -> str:
     status = row.status
+    if "listing_not_known" in tuple(getattr(row, "reasons", ()) or ()):
+        return "Answer whether this share or ETF is listed in India (in Quality or Holdings), or work this sale out by hand."
     if status == "needs_sale_price" and getattr(row, "sale_price_note", None) == MERGER_FRACTION_NOTE:
         return "Enter the cash received for the fraction (if any)."
     return _WHAT_TO_ENTER.get(status, "Enter the missing details for this sale.")
@@ -482,7 +484,10 @@ def _rule_ids_gains(
         for row in gains.incomplete_rows:
             if (
                 not include_work_by_hand
-                and "custom_asset_tax_by_hand" in row.rule_ids
+                and (
+                    "custom_asset_tax_by_hand" in row.rule_ids
+                    or "listing_not_known_by_hand" in row.rule_ids
+                )
             ):
                 # A custom asset sale is left out of every total, so its by-hand rule is not a
                 # rule behind a section total's counted figure.

@@ -12,7 +12,7 @@ and explain why in the PR.
 from __future__ import annotations
 
 import copy
-from decimal import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Decimal
 
 import pytest
 from tests.support.reference_output import (
@@ -24,7 +24,6 @@ from tests.support.reference_output import (
 
 from chavanni.core.analytics import income as analytics_income
 from chavanni.core.ledger import engine as ledger_engine
-from chavanni.core.tax import gains as tax_gains
 from chavanni.core.tax import rules as tax_rules
 
 _MIXED_SPEC = next(s for s in REFERENCE_SPECS if s.case_id == "mixed-rounding-and-rates")
@@ -70,10 +69,10 @@ def test_sensitivity_tax_rate_change_breaks_gains(monkeypatch: pytest.MonkeyPatc
 def test_sensitivity_rounding_step_breaks_reference(monkeypatch: pytest.MonkeyPatch) -> None:
     baseline = build_case_outputs(_MIXED_SPEC)
 
-    # 1. to_paisa half-up -> half-even in tax.gains
+    # 1. to_paisa half-up -> half-even in ledger FIFO allocation
     with monkeypatch.context() as mp:
         mp.setattr(
-            tax_gains,
+            ledger_engine,
             "to_paisa",
             lambda v: v.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN),
         )
@@ -109,8 +108,8 @@ def test_sensitivity_rounding_step_breaks_reference(monkeypatch: pytest.MonkeyPa
         baseline["gains/mixed-rounding-and-rates-2024-25.json"]
     )
 
-    # 4. Income _q2 rounding (half-even -> half-up and -> round-down)
-    for mode in (ROUND_HALF_UP, ROUND_DOWN):
+    # 4. Income _q2 rounding (half-up -> half-even and -> round-down)
+    for mode in (ROUND_HALF_EVEN, ROUND_DOWN):
         with monkeypatch.context() as mp:
             mp.setattr(
                 analytics_income,

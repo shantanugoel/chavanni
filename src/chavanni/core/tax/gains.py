@@ -40,6 +40,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
+    LISTING_NOT_KNOWN,
     NPS_TAX_UNSUPPORTED,
     OPENING_BONUS_UNVERIFIED_NOTE,
     PURCHASE_DATE_UNKNOWN,
@@ -67,7 +68,7 @@ from chavanni.core.tax.fund_class import (
     SOURCE_AMFI,
     SOURCE_GUESS,
     elss_status,
-    requires_manual_tax,
+    instrument_manual_tax_reason,
 )
 from chavanni.core.tax.rules import (
     ESTIMATE_OMISSION_ORDER,
@@ -300,7 +301,7 @@ class IncompleteGainRow:
         `needs_cost_and_purchase_date`, `nps_tax_unsupported` or `work_this_out_by_hand`."""
         if NPS_TAX_UNSUPPORTED in self.reasons:
             return "nps_tax_unsupported"
-        if CUSTOM_ASSET_TAX_UNSUPPORTED in self.reasons:
+        if CUSTOM_ASSET_TAX_UNSUPPORTED in self.reasons or LISTING_NOT_KNOWN in self.reasons:
             return "work_this_out_by_hand"
         if UNMATCHED_DISPOSAL in self.reasons:
             return "needs_earlier_purchase"
@@ -1504,9 +1505,11 @@ def realized_gains(
         acc = ledger.accounts[m.account_id]
         cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
         basis = cls.basis
-        if requires_manual_tax(inst.kind, inst.isin):
-            # The app has no tax rule for custom assets or bonds: list the sale with what is
-            # known, leave it out of every total and ask the person to work it out by hand.
+        manual_reason = instrument_manual_tax_reason(inst)
+        if manual_reason is not None:
+            # The app has no checked tax rule for custom assets, bonds, non-Indian/unlisted shares,
+            # or shares whose Indian listing is not yet known: list the sale with what is known,
+            # leave it out of every total and ask the person to answer or work it out by hand.
             custom_cost = (
                 to_paisa(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None
             )
@@ -1517,9 +1520,28 @@ def realized_gains(
                 if custom_cost is not None and custom_sale is not None
                 else None
             )
-            custom_note = (
-                "The app has no tax rule for custom assets or bonds; work this sale out by hand."
-            )
+            if manual_reason == LISTING_NOT_KNOWN:
+                custom_note = (
+                    "Listing not known — answer whether this share or ETF is listed in India, "
+                    "or work this sale out by hand."
+                )
+                manual_rule_ids = ("listing_not_known_by_hand",)
+                manual_possibly_112a = not (
+                    m.acquired_known and m.sell_date <= add_months(m.acq_date, 12)
+                )
+                manual_assumptions = (
+                    "Answer whether this share or ETF is listed in India; until then the sale "
+                    "is left out of every total and the estimated tax.",
+                )
+            else:
+                custom_note = (
+                    "The app has no tax rule for custom assets or bonds; work this sale out by hand."
+                )
+                manual_rule_ids = ("custom_asset_tax_by_hand",)
+                manual_possibly_112a = False
+                manual_assumptions = (
+                    "The sale is left out of every total, the estimated tax and Schedule 112A.",
+                )
             incomplete.append(
                 _incomplete_row(
                     sell_event_id=m.sell_event_id,
@@ -1538,16 +1560,14 @@ def realized_gains(
                     stt=to_paisa(m.stt),
                     term=None,
                     section=None,
-                    possibly_112a=False,
-                    reasons=(CUSTOM_ASSET_TAX_UNSUPPORTED,),
+                    possibly_112a=manual_possibly_112a,
+                    reasons=(manual_reason,),
                     note=custom_note,
-                    rule_ids=("custom_asset_tax_by_hand",),
+                    rule_ids=manual_rule_ids,
                     cost_source=_cost_source_for_match(
                         m, event=_origin_event(m, events_by_id)
                     ),
-                    assumptions=(
-                        "The sale is left out of every total, the estimated tax and Schedule 112A.",
-                    ),
+                    assumptions=manual_assumptions,
                     rule_evidence="unverified",
                     unsupported=True,
                     unsupported_note=custom_note,
@@ -1872,7 +1892,7 @@ def realized_gains(
         ):
             fmv_total = fmv_unit * m.units
             deemed = max(actual_cost, min(fmv_total, m.sale_amount))
-            if without_noise(deemed) > without_noise(actual_cost):
+            if to_paisa(deemed) > to_paisa(actual_cost):
                 grandfathered = True
             cost_of_acq = deemed
             if grandfathered and fmv_source == "nse_bse_low":
@@ -2027,13 +2047,32 @@ def realized_gains(
             continue
         ud_class = scheme_class_on(ledger, ud.instrument_id, ud.date)
         basis = ud_class.basis
-        if requires_manual_tax(inst.kind, inst.isin):
+        manual_reason = instrument_manual_tax_reason(inst)
+        if manual_reason is not None:
             custom_sale = to_paisa(ud.sale_amount) if ud.sale_price_known else None
             custom_fees = to_paisa(ud.sell_fees) if ud.sale_price_known else ZERO
             custom_stt = to_paisa(ud.stt) if ud.sale_price_known else ZERO
-            custom_note = (
-                "The app has no tax rule for custom assets or bonds; work this sale out by hand."
-            )
+            if manual_reason == LISTING_NOT_KNOWN:
+                custom_note = (
+                    "Listing not known — answer whether this share or ETF is listed in India, "
+                    "or work this sale out by hand."
+                )
+                manual_rule_ids = ("listing_not_known_by_hand",)
+                manual_possibly_112a = True
+                manual_assumptions = (
+                    custom_note,
+                    "Until answered, the sale is left out of every total and the estimated tax.",
+                )
+            else:
+                custom_note = (
+                    "The app has no tax rule for custom assets or bonds; work this sale out by hand."
+                )
+                manual_rule_ids = ("custom_asset_tax_by_hand",)
+                manual_possibly_112a = False
+                manual_assumptions = (
+                    custom_note,
+                    "The sale is left out of every total, the estimated tax and Schedule 112A.",
+                )
             incomplete.append(
                 _incomplete_row(
                     sell_event_id=ud.event_id,
@@ -2051,15 +2090,12 @@ def realized_gains(
                     stt=custom_stt,
                     term=None,
                     section=None,
-                    possibly_112a=False,
-                    reasons=(CUSTOM_ASSET_TAX_UNSUPPORTED,),
+                    possibly_112a=manual_possibly_112a,
+                    reasons=(manual_reason,),
                     note=custom_note,
-                    rule_ids=("custom_asset_tax_by_hand",),
+                    rule_ids=manual_rule_ids,
                     cost_source="unknown",
-                    assumptions=(
-                        custom_note,
-                        "The sale is left out of every total, the estimated tax and Schedule 112A.",
-                    ),
+                    assumptions=manual_assumptions,
                     rule_evidence="unverified",
                     unsupported=True,
                     unsupported_note=custom_note,
@@ -2229,6 +2265,7 @@ _STATUS_LABELS = {
     "needs_cost_and_purchase_date": "Needs cost and purchase date",
     "needs_sgb_details": "Needs SGB details",
     "needs_sgb_details_and_cost": "Needs cost and SGB details",
+    "work_this_out_by_hand": "Work this out by hand",
 }
 
 
@@ -2408,7 +2445,12 @@ def export_schedule_112a_csv(report: GainsReport, *, for_pack: bool = False) -> 
                 _csv_safe(_rule_explanation(ir.rule_ids)),
                 "NO",
                 _csv_safe(RULE_VERSION if for_pack else ""),
-                _STATUS_LABELS[ir.status] + (_GUESSED_STATUS if ir.basis_source == SOURCE_GUESS else ""),
+                (
+                    "Work this out by hand (listing not known)"
+                    if LISTING_NOT_KNOWN in ir.reasons
+                    else _STATUS_LABELS.get(ir.status, ir.status)
+                )
+                + (_GUESSED_STATUS if ir.basis_source == SOURCE_GUESS else ""),
             ]
         )
 
@@ -3819,13 +3861,21 @@ def tax_harvesting(
                 + (" (Tier I is locked until retirement)" if (acc.institution or "").endswith("Tier I") else ""),
             )
             continue
-        if requires_manual_tax(inst.kind, inst.isin):
+        manual_reason = instrument_manual_tax_reason(inst)
+        if manual_reason is not None:
             acc_total[key] = total_units
-            add_reason(
-                key,
-                "custom_asset_tax_unsupported",
-                "The app has no tax rule for custom assets or bonds; work out any sale by hand.",
-            )
+            if manual_reason == LISTING_NOT_KNOWN:
+                add_reason(
+                    key,
+                    LISTING_NOT_KNOWN,
+                    "Listing not known — answer whether this share or ETF is listed in India.",
+                )
+            else:
+                add_reason(
+                    key,
+                    "custom_asset_tax_unsupported",
+                    "The app has no tax rule for custom assets or bonds; work out any sale by hand.",
+                )
             continue
         acc_total[key] = total_units
         matches_bucket = inst.matches_bucket(bucket)

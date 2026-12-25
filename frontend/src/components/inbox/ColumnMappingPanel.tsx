@@ -10,6 +10,7 @@ interface InstrumentChoice {
   name?: string | null;
   kind?: string | null;
   existing?: boolean;
+  different?: boolean;
   [key: string]: unknown;
 }
 
@@ -722,7 +723,9 @@ export const ColumnMappingPanel: React.FC<{
                   const candidateMatch = q.candidates.some(
                     (c) => c.isin === chosenIsin || candidateValue(c) === chosenExistingValue
                   );
-                  const selectedValue = candidateMatch
+                  const selectedValue = current?.different
+                    ? "__different__"
+                    : candidateMatch
                     ? chosenIsin || chosenExistingValue
                     : chosenIsin || current?.existing
                     ? "__new__"
@@ -747,6 +750,14 @@ export const ColumnMappingPanel: React.FC<{
                               const instruments = { ...currentDraft.instruments };
                               if (!value) {
                                 delete instruments[q.key];
+                              } else if (value === "__different__") {
+                                instruments[q.key] = {
+                                  isin: null,
+                                  name: q.label,
+                                  ticker: q.source === "ticker" ? q.label : null,
+                                  kind: currentDraft.kind,
+                                  different: true,
+                                };
                               } else if (value === "__new__") {
                                 instruments[q.key] = {
                                   isin: "",
@@ -786,10 +797,42 @@ export const ColumnMappingPanel: React.FC<{
                                 value: candidateValue(c),
                                 label: `${c.name}${c.ticker ? ` (${c.ticker})` : ""}${c.isin ? ` · ${c.isin}` : ""}`,
                               })),
+                              {
+                                value: "__different__",
+                                label: "Save as a different share (no ISIN)",
+                              },
                               { value: "__new__", label: "Enter an ISIN instead…" },
                             ]}
                           />
                         </Field>
+                      )}
+                      {q.candidates.length === 0 && (
+                        <div className="flex items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant={current?.different ? "primary" : "ghost"}
+                            onClick={() => {
+                              const currentDraft = draftRef.current ?? draft;
+                              const instruments = { ...currentDraft.instruments };
+                              if (current?.different) {
+                                delete instruments[q.key];
+                              } else {
+                                instruments[q.key] = {
+                                  isin: null,
+                                  name: q.label,
+                                  ticker: q.source === "ticker" ? q.label : null,
+                                  kind: currentDraft.kind,
+                                  different: true,
+                                };
+                              }
+                              refresh({ ...currentDraft, instruments });
+                            }}
+                          >
+                            {current?.different
+                              ? "Saving without an ISIN"
+                              : "Save without an ISIN"}
+                          </Button>
+                        </div>
                       )}
                       <Field
                         label={

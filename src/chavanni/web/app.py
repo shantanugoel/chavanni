@@ -49,6 +49,7 @@ from chavanni.web.routes import (
     exports,
     ext,
     extensions,
+    fx,
     health,
     imports,
     jobs,
@@ -496,6 +497,7 @@ def create_app(
     app.include_router(tax.income_router)
     app.include_router(portfolio.search_router)
     app.include_router(settings.router)
+    app.include_router(fx.router)
     app.include_router(updates.router)
     app.include_router(exports.router)
     app.include_router(ext.router)

@@ -9,6 +9,7 @@ import { BrokerRecipesCard } from "./BrokerRecipesCard";
 import { DatabaseBackupCard } from "./DatabaseBackupCard";
 import { DiagnosticsCard } from "./DiagnosticsCard";
 import { SavedColumnMappingsCard } from "./SavedColumnMappingsCard";
+import { ExchangeRatesCard } from "./ExchangeRatesCard";
 import { FullBackupCard } from "./FullBackupCard";
 import { SecondBackupCard } from "./SecondBackupCard";
 import { StatementFilesCard } from "./StatementFilesCard";
@@ -480,6 +481,7 @@ export const SettingsSystemTab: React.FC<{
           <DiagnosticsCard />
           <BrokerRecipesCard onMessage={(m) => { setErrMsg(null); setStatusMsg(m); }} />
           <SavedColumnMappingsCard onMessage={(m) => { setErrMsg(null); setStatusMsg(m); }} />
+          <ExchangeRatesCard onMessage={(m) => { setErrMsg(null); setStatusMsg(m); }} />
 
           <Card className="p-5 space-y-3">
             <div>

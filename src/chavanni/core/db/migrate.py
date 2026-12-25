@@ -592,9 +592,14 @@ def _write_pre_migration_copy(
         return dest  # state unknown: never offer this copy for reuse
     marker = _fingerprint_file(dest)
     tmp_marker = marker.with_name(f".{marker.name}.tmp")
-    tmp_marker.write_text(fingerprint + "\n", encoding="utf-8")
-    private_file(tmp_marker)
-    tmp_marker.replace(marker)
+    try:
+        tmp_marker.write_text(fingerprint + "\n", encoding="utf-8")
+        private_file(tmp_marker)
+        tmp_marker.replace(marker)
+    except BaseException:
+        tmp_marker.unlink(missing_ok=True)
+        dest.unlink(missing_ok=True)
+        raise
     return dest
 
 

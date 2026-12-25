@@ -348,6 +348,20 @@ def _main(argv: list[str] | None = None) -> None:
     p_imp.add_argument("--pan", default=None, help="PAN confirmation for unconfirmed accounts")
     p_imp.add_argument("--include-conflicts", action="store_true")
     p_imp.add_argument(
+        "--confirm-foreign-rupees",
+        action="store_true",
+        help="Confirm that amounts for non-Indian ISIN holdings will be read as rupees.",
+    )
+    p_imp.add_argument(
+        "--ticker-match",
+        choices=("existing", "different"),
+        default=None,
+        help=(
+            "Answer every share/ETF ticker match question: 'existing' uses the matched "
+            "Indian share/existing holding, 'different' saves it as a separate share."
+        ),
+    )
+    p_imp.add_argument(
         "--unmatched-depository",
         choices=("add", "skip"),
         help=(
@@ -1450,6 +1464,29 @@ def _run_command(
                     force_reparse=args.force_reparse,
                     pan_confirmations={u.account_key: args.pan for u in prev.unconfirmed_accounts},
                 )
+            inst_answers: dict[str, str] = {}
+            if prev.instrument_questions and args.ticker_match:
+                for q in prev.instrument_questions:
+                    inst_answers[q.instrument_key] = (
+                        f"use_existing:{q.candidate_instrument_id}"
+                        if args.ticker_match == "existing"
+                        else "different_share"
+                    )
+                prev = preview_import_with_auto_unlock(
+                    conn,
+                    cfg,
+                    raw,
+                    args.file.name,
+                    password=args.password,
+                    source_kind=args.source,
+                    force_reparse=args.force_reparse,
+                    pan_confirmations=(
+                        {u.account_key: args.pan for u in prev.unconfirmed_accounts}
+                        if args.pan
+                        else None
+                    ),
+                    instrument_answers=inst_answers,
+                )
             if prev.used_saved_mapping:
                 print("Using saved column mapping.")
             print(
@@ -1499,6 +1536,8 @@ def _run_command(
                     or (d.status == "duplicate" and "split" in d.reason.lower())
                 ):
                     print(redact_text(f"  {d.status} row {d.row_index}: {d.reason}"))
+            for q in prev.instrument_questions:
+                print(redact_text(f"  instrument question ({q.ticker}): {q.prompt}"))
             for st in prev.settled_depository:
                 print(redact_text(f"  settles stored #{st.event_id}: {st.reason}"))
             for w in prev.warnings:
@@ -1520,6 +1559,14 @@ def _run_command(
             missing = commit_blockers(
                 prev, pan_confirmations=confs, depository_answers=dep_answers
             )
+            for q in prev.instrument_questions:
+                if q.instrument_key not in inst_answers:
+                    missing.append(f"{q.prompt} (--ticker-match existing|different)")
+            if prev.foreign_isin_rupee_confirmation_needed and not args.confirm_foreign_rupees:
+                missing.append(
+                    "Confirm that amounts for non-Indian ISIN holding(s) will be read as rupees "
+                    "(--confirm-foreign-rupees)."
+                )
             if missing and not prev.already_imported:
                 print("Missing before commit:")
                 for point in missing:
@@ -1540,6 +1587,8 @@ def _run_command(
                     pan_confirmations=confs,
                     include_conflicts=args.include_conflicts,
                     depository_answers=dep_answers or None,
+                    instrument_answers=inst_answers or None,
+                    confirm_foreign_isin_rupees=args.confirm_foreign_rupees,
                     force_reparse=args.force_reparse,
                 )
                 harden_permissions(cfg.imports_dir)

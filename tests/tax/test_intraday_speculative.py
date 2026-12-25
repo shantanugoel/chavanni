@@ -1576,7 +1576,6 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
                     stt = Decimal(str(ev.detail.get("stt", "0")))
                 if qty <= ZERO:
                     continue
-                total_qty = qty
                 sale_rem = amount
                 fee_rem = fees
                 stt_rem = stt
@@ -1588,19 +1587,22 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
                         acq_fee = lot.remaining_fees
                         lots.pop(0)
                     else:
-                        frac = take / lot.remaining_units
-                        cost = lot.remaining_cost * frac
-                        acq_fee = lot.remaining_fees * frac
+                        from chavanni.core.ledger.engine import _allocate_cost_and_fees
+
+                        cost, acq_fee = _allocate_cost_and_fees(
+                            lot.remaining_cost, lot.remaining_fees, take, lot.remaining_units
+                        )
                         lot.remaining_units -= take
                         lot.remaining_cost -= cost
                         lot.remaining_fees -= acq_fee
                     if take == qty:
                         slice_sale, slice_fee, slice_stt = sale_rem, fee_rem, stt_rem
                     else:
-                        frac = take / total_qty
-                        slice_sale = amount * frac
-                        slice_fee = fees * frac
-                        slice_stt = stt * frac
+                        from chavanni.core.ledger.engine import _allocate_paisa
+
+                        slice_sale = _allocate_paisa(sale_rem, take, qty)
+                        slice_fee = _allocate_paisa(fee_rem, take, qty)
+                        slice_stt = _allocate_paisa(stt_rem, take, qty)
                         sale_rem -= slice_sale
                         fee_rem -= slice_fee
                         stt_rem -= slice_stt

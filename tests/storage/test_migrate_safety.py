@@ -903,3 +903,209 @@ def test_backup_is_not_reused_while_another_process_holds_the_checkpoint_lock(
     assert named != first
     assert any("committed_marker" in line for line in _snapshot(named)[1])
     assert len(_pre_migration_files(db_path)) == 2
+
+
+def test_populated_v11_database_upgrades_preserving_all_tables_fks_and_triggers(
+    tmp_path: Path,
+) -> None:
+    """Every table in 001_initial.sql (user_version=11) survives migration to SCHEMA_VERSION."""
+    import json
+
+    from chavanni.core.db.connect import EARLY_SCHEMA_VERSION
+    from chavanni.core.ledger.engine import load_ledger
+    from chavanni.core.settings import list_mcp_tokens
+
+    db_path = tmp_path / "data" / "v11.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript((MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8"))
+
+    # Populate every single user table defined in 001_initial.sql.
+    conn.execute(
+        "INSERT INTO pans (pan, label, is_primary, created_at) "
+        "VALUES ('ABCDE1234F', 'Primary Person', 1, '2026-01-01')"
+    )
+    conn.execute(
+        "INSERT INTO accounts (id, kind, institution, external_id, owner_pan, created_at) "
+        "VALUES (1, 'demat', 'CDSL', '1208160012345678', 'ABCDE1234F', '2026-01-01'),"
+        "       (2, 'broker', 'Zerodha', 'ZD1234', 'ABCDE1234F', '2026-01-01')"
+    )
+    conn.execute(
+        "INSERT INTO instruments (id, kind, isin, ticker, exchange, name, currency) "
+        "VALUES (1, 'equity', 'INE002A01018', 'RELIANCE', 'NSE', 'Reliance Industries', 'INR'),"
+        "       (2, 'equity', 'INE040A01034', 'HDFCBANK', 'NSE', 'HDFC Bank', 'INR')"
+    )
+    conn.execute(
+        "INSERT INTO import_files (id, sha256, filename, parser_version, source_kind, imported_at) "
+        "VALUES (1, 'aaa111', 'trades.csv', 'zerodha-v2', 'zerodha_tradebook', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO import_file_coverage (import_file_id, account_id, coverage_start, coverage_end) "
+        "VALUES (1, 1, '2025-01-01', '2025-12-31')"
+    )
+    conn.execute(
+        "INSERT INTO ledger_events "
+        "(id, event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, "
+        " source_kind, import_file_id, dedup_key, created_at) "
+        "VALUES (1, 'BUY', 1, 1, '2025-05-10', '10', '100', '1000', '5', 'zerodha_tradebook', 1, 'k1', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO ledger_events "
+        "(id, event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, "
+        " related_event_id, source_kind, import_file_id, dedup_key, created_at) "
+        "VALUES (2, 'REVERSAL', 1, 1, '2025-05-10', '10', '100', '1000', '5', 1, 'manual', NULL, 'k2', '2026-01-03')"
+    )
+    conn.execute(
+        "INSERT INTO ledger_events "
+        "(id, event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, "
+        " source_kind, import_file_id, dedup_key, created_at) "
+        "VALUES (3, 'BUY', 1, 2, '2025-06-15', '5', '200', '1000', '0', 'zerodha_tradebook', 1, 'k3', '2026-01-04')"
+    )
+    conn.execute(
+        "INSERT INTO statement_snapshots "
+        "(id, import_file_id, account_id, instrument_id, as_of, reported_units, reported_value, source_kind) "
+        "VALUES (1, 1, 1, 2, '2025-12-31', '5', '1100', 'cdsl_dpc9')"
+    )
+    conn.execute(
+        "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+        "VALUES (2, '2025-12-31', 'nse_bhavcopy', '220', 'INR')"
+    )
+    conn.execute(
+        "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) "
+        "VALUES (2, '2025-01-01', 'equity_oriented', 'manual')"
+    )
+    conn.execute(
+        "INSERT INTO job_runs (id, job_name, status, started_at) "
+        "VALUES (1, 'sync-nav', 'ok', '2026-01-02T00:00:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO dismissed_notes (note_key, action, updated_at) "
+        "VALUES ('note-1', 'dismissed', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO secrets (name, nonce, ciphertext, updated_at) "
+        "VALUES ('cas_pwd', X'010203', X'040506', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO webauthn_credentials (id, credential_id, public_key, label, created_at) "
+        "VALUES (1, X'aabbcc', X'ddeeff', 'Laptop', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO sessions (id, token_hash, created_at, expires_at, last_seen_at) "
+        "VALUES (1, 'sess_hash_1', '2026-01-02', '2026-02-02', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO recovery_keys (id, key_hash, salt, created_at) "
+        "VALUES (1, 'rk_hash', X'112233', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO bootstrap_tokens (token_hash, created_at, expires_at) "
+        "VALUES ('boot_hash', '2026-01-02', '2026-01-03')"
+    )
+    conn.execute(
+        "INSERT INTO mcp_tokens (id, label, token_prefix, token_hash, created_at) "
+        "VALUES (1, 'Legacy Reader', 'chv_abc', 'tok_hash_1', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO import_commits (seq, import_file_id, instruments, content, content_sha, checksum) "
+        "VALUES (1, 1, '[1,2]', '{}', 'sha1', 'chk1')"
+    )
+    conn.execute(
+        "INSERT INTO saved_records (scope, n, last, checksum) VALUES ('events', 3, 3, 'chk_ev')"
+    )
+    conn.execute(
+        "INSERT INTO corporate_actions (id, instrument_id, action_kind, ex_date, ratio_num, ratio_den, created_at) "
+        "VALUES (1, 1, 'SPLIT', '2025-07-01', '2', '1', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO mf_portfolio_holdings (id, scheme_id, month, holding_isin, holding_name, weight, source) "
+        "VALUES (1, 1, '2025-12', 'INE040A01034', 'HDFC Bank', '10.5', 'amfi')"
+    )
+    conn.execute(
+        "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (1, '900', 'nse')"
+    )
+    conn.execute(
+        "INSERT INTO statement_account_lists (id, import_file_id, account_id, as_of, complete, source_kind) "
+        "VALUES (1, 1, 1, '2025-12-31', 1, 'cdsl_dpc9')"
+    )
+    conn.execute(
+        "INSERT INTO skipped_conflicts "
+        "(id, import_file_id, pan, account_kind, account_institution, account_external_id, "
+        " incoming_fingerprint, ledger_fingerprint, created_at) "
+        "VALUES (1, 1, 'ABCDE1234F', 'demat', 'CDSL', '1208160012345678', 'fp1', 'fp2', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO column_mappings (id, import_file_id, file_kind, signature, mapping_json, created_at) "
+        "VALUES (1, 1, 'csv', 'sig1', '{}', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO instrument_links "
+        "(id, old_instrument_id, new_instrument_id, action_id, old_isin, new_isin, changed_on, source, created_at) "
+        "VALUES (1, 1, 2, 1, 'INE002A01018', 'INE040A01034', '2025-08-01', 'manual', '2026-01-02')"
+    )
+    conn.execute(
+        "INSERT INTO price_feed_candidates (isin, ticker, name, trade_date, kind, source) "
+        "VALUES ('INE002A01018', 'RELIANCE', 'Reliance', '2025-12-31', 'equity', 'nse_bhavcopy')"
+    )
+    conn.execute(
+        "INSERT INTO user_actions (seq, after_commit, kind, instrument_id, content, content_sha, checksum) "
+        "VALUES (1, 1, 'edit', 1, '{}', 'usha1', 'uchk1')"
+    )
+    conn.execute(
+        "INSERT INTO account_links (id, account_id, target_kind, instrument_id, holds_in_account_id, created_at) "
+        "VALUES (1, 2, 'demat', NULL, 1, '2026-01-02')"
+    )
+    conn.execute(f"PRAGMA user_version = {EARLY_SCHEMA_VERSION}")
+    conn.commit()
+
+    # Dynamically verify every non-sqlite_ table in 001_initial.sql is populated and snapshot its rows.
+    v11_tables = [
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )
+    ]
+    before_rows: dict[str, tuple[list[str], list[tuple]]] = {}
+    for tbl in v11_tables:
+        cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{tbl}")')]
+        rows = conn.execute(
+            f'SELECT {", ".join(f""" "{c}" """.strip() for c in cols)} FROM "{tbl}"'
+        ).fetchall()
+        assert rows, f"v11 seed missed table {tbl}"
+        before_rows[tbl] = (cols, rows)
+    conn.close()
+
+    assert migrate(db_path) == SCHEMA_VERSION
+
+    upgraded = connect_rw(db_path)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert [r[0] for r in upgraded.execute("PRAGMA integrity_check").fetchall()] == ["ok"]
+
+        # Every original table preserves its original-column rows.
+        for tbl, (cols, expected_rows) in before_rows.items():
+            col_sql = ", ".join(f'"{c}"' for c in cols)
+            actual_rows = [
+                tuple(r) for r in upgraded.execute(f'SELECT {col_sql} FROM "{tbl}"').fetchall()
+            ]
+            assert actual_rows == expected_rows, tbl
+
+        # Legacy MCP tokens receive ["read"] permissions after migration 004.
+        tok_row = upgraded.execute("SELECT permissions FROM mcp_tokens WHERE id = 1").fetchone()
+        assert json.loads(tok_row["permissions"]) == ["read"]
+        tokens = list_mcp_tokens(upgraded)
+        assert len(tokens) == 1 and tokens[0]["label"] == "Legacy Reader"
+
+        # Append-only triggers on ledger_events still fire after upgrade.
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            upgraded.execute("UPDATE ledger_events SET quantity = '99' WHERE id = 3")
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            upgraded.execute("DELETE FROM ledger_events WHERE id = 3")
+
+        # Core ledger loader works cleanly on the upgraded database (event 1 is reversed by event 2).
+        ledger = load_ledger(upgraded)
+        assert [ev.id for ev in ledger.events] == [3]
+    finally:
+        upgraded.close()

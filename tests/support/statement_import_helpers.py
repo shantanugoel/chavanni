@@ -297,6 +297,8 @@ def import_file(
             pan_confirmations=confirmations,
             depository_answers=answers,
             account_overrides=account_overrides,
+            instrument_answers=spec.get("instrument_answers"),
+            confirm_foreign_isin_rupees=bool(spec.get("confirm_foreign_isin_rupees", False)),
             force_reparse=force_reparse,
         )
     return prev, res

@@ -60,6 +60,7 @@ def _classify_all(entries: list[tuple[str, str, str]]) -> dict[str, FundClass]:
             name=row.scheme_name,
             category=row.category,
             sub_category=row.sub_category,
+            metadata={"indian_listed": True} if kind == "etf" else None,
         )
     return out
 
@@ -141,7 +142,13 @@ def test_same_scheme_name_gets_the_same_class_whatever_the_instrument_kind() -> 
         head = s["heading"]
         inner = head[head.find("(") + 1 : -1]
         cat, _, sub = inner.partition(" - ")
-        a = automatic_class(kind="etf", name=s["name"], category=cat, sub_category=sub or None)
+        a = automatic_class(
+            kind="etf",
+            name=s["name"],
+            category=cat,
+            sub_category=sub or None,
+            metadata={"indian_listed": True},
+        )
         b = automatic_class(kind="mutual_fund", name=s["name"], category=cat, sub_category=sub or None)
         assert a == b
 
@@ -163,7 +170,13 @@ def test_same_scheme_name_gets_the_same_class_whatever_the_instrument_kind() -> 
 def test_class_changes_on_the_first_day_of_fy_2025_26(
     name: str, category: str, sub: str, before: str, after: str
 ) -> None:
-    cls = automatic_class(kind="etf", name=name, category=category, sub_category=sub)
+    cls = automatic_class(
+        kind="etf",
+        name=name,
+        category=category,
+        sub_category=sub,
+        metadata={"indian_listed": True},
+    )
     assert cls.basis_on(date(2025, 3, 31)) == before
     assert cls.basis_on(date(2025, 4, 1)) == after
     assert cls.basis_on(date(2024, 4, 1)) == before  # FY 2024-25 and FY 2023-24 share the old definition
@@ -185,7 +198,13 @@ def test_class_changes_on_the_first_day_of_fy_2025_26(
 )
 def test_debt_etf_is_specified_in_every_year(name: str) -> None:
     for sub in ("Debt ETF", "Other ETF", None):
-        cls = automatic_class(kind="etf", name=name, category="Exchange Traded Funds (ETFs)", sub_category=sub)
+        cls = automatic_class(
+            kind="etf",
+            name=name,
+            category="Exchange Traded Funds (ETFs)",
+            sub_category=sub,
+            metadata={"indian_listed": True},
+        )
         assert (cls.before, cls.from_fy2025) == (SPECIFIED_MF, SPECIFIED_MF), (name, sub)
 
 
@@ -201,7 +220,13 @@ def test_nasdaq_gold_and_overseas_etfs_are_never_equity_oriented(name: str) -> N
         (None, None),
         ("EQUITY", None),  # a CAS statement's coarse type, not an AMFI heading
     ):
-        cls = automatic_class(kind="etf", name=name, category=category, sub_category=sub)
+        cls = automatic_class(
+        kind="etf",
+        name=name,
+        category=category,
+        sub_category=sub,
+        metadata={"indian_listed": True},
+    )
         assert EQUITY_ORIENTED not in (cls.before, cls.from_fy2025), (name, category, sub)
 
 
@@ -226,7 +251,11 @@ def test_balanced_advantage_and_multi_asset_are_a_guess_that_does_not_understate
 
 
 def test_a_company_share_and_a_gold_bond_are_decided_by_what_they_are() -> None:
-    share = automatic_class(kind="equity", name="Sample Industries Ltd")
+    share = automatic_class(
+        kind="equity",
+        name="Sample Industries Ltd",
+        isin="INE040A01034",
+    )
     assert (share.before, share.from_fy2025, share.before_source, share.from_fy2025_source) == (
         EQUITY_ORIENTED, EQUITY_ORIENTED, SOURCE_KIND, SOURCE_KIND
     )
@@ -259,7 +288,13 @@ def test_no_amfi_category_is_a_specified_fund_guess_whatever_the_name_says(
 ) -> None:
     """Without an AMFI category the class is the one with most tax in both periods; the name never makes it milder."""
     kind = "etf" if "ETF" in name or ticker else "mutual_fund"
-    cls = automatic_class(kind=kind, name=name, ticker=ticker, category=category)
+    cls = automatic_class(
+        kind=kind,
+        name=name,
+        ticker=ticker,
+        category=category,
+        metadata={"indian_listed": True} if kind == "etf" else None,
+    )
     assert (cls.before, cls.from_fy2025, cls.before_source, cls.from_fy2025_source) == (
         SPECIFIED_MF, SPECIFIED_MF, SOURCE_GUESS, SOURCE_GUESS
     )
@@ -350,7 +385,11 @@ def test_equity_metadata_uses_the_ist_date(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(equity_metadata, "date", FakeDate, raising=False)
     assert (
         equity_metadata._is_equity_oriented_etf(
-            "Quantum Nifty 50 ETF FOF", None, "Other Scheme", "FoF Domestic"
+            "Quantum Nifty 50 ETF FOF",
+            None,
+            "Other Scheme",
+            "FoF Domestic",
+            metadata={"indian_listed": True},
         )
         is True
     )

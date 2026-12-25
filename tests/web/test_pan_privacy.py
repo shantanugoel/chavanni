@@ -222,7 +222,7 @@ def test_web_server_access_log_has_no_pan(tmp_path: Path) -> None:
         for h in logging.getLogger("uvicorn.access").handlers + logging.getLogger().handlers:
             h.flush()
     finally:
-        for name in ("uvicorn", "uvicorn.error", "uvicorn.access", ""):
+        for name in (*config.get("loggers", ()), ""):
             lg = logging.getLogger(name)
             for h in list(lg.handlers):
                 h.close()

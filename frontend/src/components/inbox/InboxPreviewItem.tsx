@@ -218,6 +218,53 @@ export const InboxPreviewItem: React.FC<{
                           {item.commitError && (
                             <Callout tone="error">{item.commitError}</Callout>
                           )}
+                          {prev && (prev.instrument_questions?.length ?? 0) > 0 && (
+                            <div className="space-y-2">
+                              {prev.instrument_questions!.map((q) => {
+                                const selected = item.instrumentAnswers?.[q.instrument_key];
+                                const useValue = `use_existing:${q.candidate_instrument_id}`;
+                                return (
+                                  <Callout
+                                    key={q.instrument_key}
+                                    tone="warning"
+                                    title={q.prompt}
+                                  >
+                                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                                      <Button
+                                        size="sm"
+                                        variant={selected === useValue ? "primary" : "secondary"}
+                                        disabled={commitBusy}
+                                        aria-pressed={selected === useValue}
+                                        onClick={() =>
+                                          setAnswers(item.id, {
+                                            instrumentAnswers: { [q.instrument_key]: useValue },
+                                          })
+                                        }
+                                      >
+                                        {q.candidate_isin
+                                          ? `Use ${q.candidate_name} (${q.candidate_isin})`
+                                          : `Same as ${q.candidate_name}`}
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        variant={selected === "different_share" ? "primary" : "secondary"}
+                                        disabled={commitBusy}
+                                        aria-pressed={selected === "different_share"}
+                                        onClick={() =>
+                                          setAnswers(item.id, {
+                                            instrumentAnswers: { [q.instrument_key]: "different_share" },
+                                          })
+                                        }
+                                      >
+                                        Save as a different share
+                                      </Button>
+                                    </div>
+                                  </Callout>
+                                );
+                              })}
+                            </div>
+                          )}
+
                           {prev && prev.warnings.length > 0 && (
                             <Callout
                               tone="warning"

@@ -200,8 +200,9 @@ def test_grandfathering_label_ignores_rounding_noise_and_sale_order(tmp_path: Pa
     forward = _grandfather_world(tmp_path / "forward", reverse_sales=False)
     backward = _grandfather_world(tmp_path / "backward", reverse_sales=True)
     assert len(forward) == len(backward) == 6
-    assert all(row.grandfathered is False for row in forward)
-    assert all(row.grandfathered is False for row in backward)
+    # Every row's grandfathered flag matches whether 31-Jan-2018 FMV actually raised its cost.
+    assert all(row.grandfathered == (row.cost_of_acquisition > row.actual_cost) for row in forward)
+    assert all(row.grandfathered == (row.cost_of_acquisition > row.actual_cost) for row in backward)
     key = lambda row: (  # noqa: E731
         row.units,
         row.sale_consideration,
@@ -210,6 +211,9 @@ def test_grandfathering_label_ignores_rounding_noise_and_sale_order(tmp_path: Pa
         row.grandfathered,
     )
     assert sorted(map(key, forward)) == sorted(map(key, backward))
+    # Total actual cost across all 7 sold shares (402 shares for ₹20,102.01) is exact ₹350.04, never inflated.
+    assert sum((row.actual_cost for row in forward), Decimal("0")) == Decimal("350.04")
+    assert sum((row.actual_cost for row in backward), Decimal("0")) == Decimal("350.04")
 
 
 # 13. Replacing two scheme changes with equal "out" rows on one day replaces both old changes.

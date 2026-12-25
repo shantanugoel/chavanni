@@ -344,29 +344,55 @@ def sync_amfi_nav(
                 schemes_upserted += 1
 
             for iid in matched_ids:
-                meta_json = _with_amfi_name(existing_meta.get(iid), r.scheme_name)
-                conn.execute(
-                    """
-                    UPDATE instruments SET
-                        amfi_code = COALESCE(?, amfi_code),
-                        amc = COALESCE(amc, ?),
-                        category = ?,
-                        sub_category = ?,
-                        plan_type = COALESCE(plan_type, ?),
-                        metadata = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        r.amfi_code,
-                        r.amc,
-                        r.category,
-                        r.sub_category,
-                        r.plan_type,
-                        meta_json,
-                        iid,
-                    ),
-                )
-                existing_meta[iid] = meta_json
+                scheme_clean = (r.scheme_name or "").strip()
+                if scheme_clean:
+                    conn.execute(
+                        """
+                        UPDATE instruments SET
+                            amfi_code = COALESCE(?, amfi_code),
+                            amc = COALESCE(amc, ?),
+                            category = ?,
+                            sub_category = ?,
+                            plan_type = COALESCE(plan_type, ?),
+                            metadata = json_set(
+                                COALESCE(NULLIF(trim(metadata), ''), '{}'),
+                                '$.amfi_name',
+                                ?
+                            )
+                        WHERE id = ?
+                        """,
+                        (
+                            r.amfi_code,
+                            r.amc,
+                            r.category,
+                            r.sub_category,
+                            r.plan_type,
+                            scheme_clean,
+                            iid,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE instruments SET
+                            amfi_code = COALESCE(?, amfi_code),
+                            amc = COALESCE(amc, ?),
+                            category = ?,
+                            sub_category = ?,
+                            plan_type = COALESCE(plan_type, ?)
+                        WHERE id = ?
+                        """,
+                        (
+                            r.amfi_code,
+                            r.amc,
+                            r.category,
+                            r.sub_category,
+                            r.plan_type,
+                            iid,
+                        ),
+                    )
+                if scheme_clean:
+                    existing_meta[iid] = _with_amfi_name(existing_meta.get(iid), scheme_clean)
                 _put_price(iid, r, matter)
 
             for code in isins:

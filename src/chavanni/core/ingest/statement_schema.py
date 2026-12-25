@@ -605,13 +605,20 @@ def build_parsed_statement(
                     )
                 fd_references_by_mode[(acc_key, name.casefold(), fd_summary)].add(reference)
         if inst_key not in instruments:
+            from chavanni.core.tax.fund_class import is_indian_isin
+
+            default_exchange = (
+                "NSE"
+                if (inst_kind in ("equity", "etf") and is_indian_isin(isin))
+                else None
+            )
             instruments[inst_key] = ParsedInstrument(
                 instrument_key=inst_key,
                 kind=inst_kind,
                 isin=isin,
                 amfi_code=row.get("amfi_code") or None,
                 ticker=ticker,
-                exchange=row.get("exchange") or ("NSE" if inst_kind in ("equity", "etf") else None),
+                exchange=row.get("exchange") or default_exchange,
                 name=name,
                 amc=nps_details.get("pension_fund_manager") if nps_details else None,
                 category="NPS" if inst_kind == "nps" else None,

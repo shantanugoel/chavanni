@@ -30,6 +30,7 @@ from chavanni.core.ledger.fmv_2018 import (
     set_user_fmv_2018,
 )
 from chavanni.core.ledger.isin_history import canonical_instrument_id
+from chavanni.core.ledger.listing import set_indian_listed, set_indian_listed_batch
 from chavanni.core.ledger.models import (
     Ledger,
 )
@@ -110,6 +111,9 @@ from chavanni.web.schemas import (
     IncompleteGainRowDto,
     InstrumentClassificationResponse,
     InstrumentIncomeDto,
+    InstrumentListingBatchRequest,
+    InstrumentListingRequest,
+    InstrumentListingResponse,
     MonthlyIncomePointDto,
     RealizedGainRowDto,
     SpeculativeGainRowDto,
@@ -379,6 +383,79 @@ def delete_instrument_fmv_2018(
     _classification_ledger(conn, iid, ledger_cache)
     clear_user_fmv_2018(conn, iid)
     return _fmv_response(_classification_ledger(conn, iid, ledger_cache), iid)
+
+
+@instrument_router.put(
+    "/api/instruments/listing/batch",
+    response_model=list[InstrumentListingResponse],
+    tags=["tax"],
+)
+def put_instruments_listing_batch(
+    body: InstrumentListingBatchRequest, request: Request, conn: DbDep
+) -> list[InstrumentListingResponse]:
+    """Save 'Is this listed in India?' answers for multiple shares or ETFs at once (#327)."""
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    pairs = [
+        (_canonical_instrument(conn, item.instrument_id), item.indian_listed)
+        for item in body.answers
+    ]
+    try:
+        saved = set_indian_listed_batch(conn, pairs)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if any(r["indian_listed"] is True for r in saved):
+        from chavanni.web.routes.common import schedule_price_refresh_if_needed
+
+        schedule_price_refresh_if_needed(cfg, conn)
+    return [
+        InstrumentListingResponse(
+            instrument_id=r["instrument_id"],
+            name=r["name"],
+            isin=r["isin"],
+            ticker=r["ticker"],
+            indian_listed=r["indian_listed"],
+            listing_status=r["listing_status"],
+        )
+        for r in saved
+    ]
+
+
+@instrument_router.put(
+    "/api/instruments/{instrument_id}/listing",
+    response_model=InstrumentListingResponse,
+    tags=["tax"],
+)
+def put_instrument_listing(
+    instrument_id: SqliteId,
+    body: InstrumentListingRequest,
+    request: Request,
+    conn: DbDep,
+) -> InstrumentListingResponse:
+    """Save or clear the 'Is this listed in India?' answer for one share or ETF (#327)."""
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    iid = _canonical_instrument(conn, instrument_id)
+    try:
+        res = set_indian_listed(conn, iid, body.indian_listed)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if res["indian_listed"] is True:
+        from chavanni.web.routes.common import schedule_price_refresh_if_needed
+
+        schedule_price_refresh_if_needed(cfg, conn)
+    return InstrumentListingResponse(
+        instrument_id=res["instrument_id"],
+        name=res["name"],
+        isin=res["isin"],
+        ticker=res["ticker"],
+        indian_listed=res["indian_listed"],
+        listing_status=res["listing_status"],
+    )
 
 
 @router.get("/api/tax-labels", response_model=TaxLabelsResponse, tags=["tax"])

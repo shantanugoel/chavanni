@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
 
@@ -378,6 +386,31 @@ class TaxRuleDto(BaseModel):
     sentence: str
     assumptions: list[str] = Field(default_factory=list)
     unsupported: bool = False
+
+
+class InstrumentListingRequest(BaseModel):
+    indian_listed: StrictBool | None = Field(
+        default=None,
+        description="True if listed on an Indian exchange, False if not, null to clear the answer.",
+    )
+
+
+class InstrumentListingBatchItem(BaseModel):
+    instrument_id: SqliteId
+    indian_listed: StrictBool | None = None
+
+
+class InstrumentListingBatchRequest(BaseModel):
+    answers: list[InstrumentListingBatchItem] = Field(min_length=1, max_length=200)
+
+
+class InstrumentListingResponse(BaseModel):
+    instrument_id: int
+    name: str
+    isin: str | None = None
+    ticker: str | None = None
+    indian_listed: bool | None = None
+    listing_status: str
 
 
 class TaxLabelsResponse(BaseModel):
@@ -1314,6 +1347,14 @@ class HoldingDetailResponse(BaseModel):
             "First recorded split or consolidation after 31 Jan 2018 ('split on 19 Sep 2019'). "
             "The 31-Jan-2018 value is then used only for sales before it."
         ),
+    )
+    listing_status: str = Field(
+        default="not_applicable",
+        description="listed_in_india | not_listed_in_india | listing_unknown | not_applicable",
+    )
+    indian_listed: bool | None = Field(
+        default=None,
+        description="User's saved answer to 'Is this listed in India?' (null if unanswered).",
     )
     reconcile_corporate_action_hint: str | None = Field(
         default=None,
@@ -2381,6 +2422,21 @@ class AppliedRecipeDto(BaseModel):
     source: str = Field(description="bundled | user")
 
 
+class InstrumentMatchQuestionDto(BaseModel):
+    instrument_key: str
+    ticker: str
+    incoming_name: str
+    incoming_isin: str | None = None
+    kind: str
+    question_kind: str
+    prompt: str
+    candidate_instrument_id: int
+    candidate_name: str
+    candidate_isin: str | None = None
+    candidate_exchange: str | None = None
+    row_count: int
+
+
 class ImportPreviewResponse(BaseModel):
     preview_token: str
     file_sha256: str
@@ -2414,6 +2470,18 @@ class ImportPreviewResponse(BaseModel):
     settled_depository: list[SettledDepositoryRowDto] = Field(
         default_factory=list,
         description="Stored depository rows that this file's broker trades settle when it is committed.",
+    )
+    instrument_questions: list[InstrumentMatchQuestionDto] = Field(
+        default_factory=list,
+        description="ISIN-less ticker matches against Indian shares (or reverse matches) needing confirmation.",
+    )
+    foreign_isin_rupee_confirmation_needed: bool = Field(
+        default=False,
+        description="True when non-Indian ISIN rows require explicit confirmation that amounts will be read as rupees.",
+    )
+    foreign_isin_instruments: list[str] = Field(
+        default_factory=list,
+        description="Non-Indian ISIN holdings in this preview whose amounts will be read as rupees.",
     )
     warnings: list[str]
     used_saved_mapping: bool = Field(
@@ -2771,6 +2839,14 @@ class CommitImportRequest(BaseModel):
         description="One 'add' or 'skip' per question group_key (depository_groups[].group_key).",
     )
     account_overrides: dict[str, SqliteId] = Field(default_factory=dict)
+    instrument_answers: dict[str, str] = Field(
+        default_factory=dict,
+        description="Per instrument_key answer: 'use_existing:<id>' or 'different_share'.",
+    )
+    confirm_foreign_isin_rupees: bool = Field(
+        default=False,
+        description="True confirms that amounts for non-Indian ISIN holdings should be read as rupees.",
+    )
     confirm_lost_edits: bool = Field(
         default=False,
         description="True confirms that hand edits/deletions listed by a re-read preview may be lost.",
@@ -2857,6 +2933,18 @@ class ManualEventRequest(BaseModel):
     fd_rate_pct: str | None = Field(default=None, max_length=16)
     fd_maturity_date: str | None = Field(default=None, max_length=10)
     fd_instrument_id: SqliteId | None = None
+    existing_instrument_id: SqliteId | None = Field(
+        default=None,
+        description="Existing instrument ID explicitly chosen by the user (e.g. from search or ticker confirmation).",
+    )
+    confirm_different_instrument: bool = Field(
+        default=False,
+        description="Set true when the user confirms an ISIN-less ticker is NOT the matching Indian NSE/BSE share.",
+    )
+    indian_listed: StrictBool | None = Field(
+        default=None,
+        description="Optional answer to 'Is this listed in India?' when saving a new share or ETF.",
+    )
     quantity: str = "1"
     price: str = "1"
     amount: str | None = Field(
@@ -3559,6 +3647,9 @@ class ReviewStatementPreviewDto(BaseModel):
     diff_events: list[ReviewStatementDiffEventDto] = Field(default_factory=list)
     depository_groups: list[DepositoryGroupDto] = Field(default_factory=list)
     settled_depository: list[SettledDepositoryRowDto] = Field(default_factory=list)
+    instrument_questions: list[InstrumentMatchQuestionDto] = Field(default_factory=list)
+    foreign_isin_rupee_confirmation_needed: bool = False
+    foreign_isin_instruments: list[str] = Field(default_factory=list)
     auto_apply_reasons: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
@@ -4345,3 +4436,58 @@ class WebhookTestResponse(BaseModel):
     status_code: int | None = None
     error: str | None = None
     tested_at: str
+
+
+class FxRateEntryDto(BaseModel):
+    base: str
+    quote: str
+    as_of: str
+    source: str
+    source_label: str
+    rate: str
+    source_ref: str | None = None
+
+
+class FxRateLookupDto(BaseModel):
+    base: str
+    quote: str
+    requested_date: str
+    found: bool
+    as_of: str | None = None
+    rate: str | None = None
+    source: str | None = None
+    source_label: str | None = None
+    source_ref: str | None = None
+    carried_back_days: int | None = None
+
+
+class FxRatesOverviewResponse(BaseModel):
+    base: str
+    quote: str
+    feed_enabled: bool
+    has_foreign_trades: bool
+    bundled_first_date: str | None = None
+    bundled_last_date: str | None = None
+    bundled_days: int
+    saved_sbi_days: int
+    saved_sbi_last_date: str | None = None
+    lookup: FxRateLookupDto | None = None
+    manual_rates: list[FxRateEntryDto] = Field(default_factory=list)
+    recent_rates: list[FxRateEntryDto] = Field(default_factory=list)
+
+
+class ManualFxRateRequest(BaseModel):
+    base: str = Field(default="USD", min_length=3, max_length=3)
+    as_of: str = Field(..., min_length=10, max_length=10)
+    rate: str = Field(..., min_length=1, max_length=32)
+
+    @field_validator("rate", mode="before")
+    @classmethod
+    def _require_string_rate(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Rate must be passed as a decimal string, not a JSON number.")
+        return value
+
+
+class DeleteManualFxRateResponse(BaseModel):
+    deleted: bool

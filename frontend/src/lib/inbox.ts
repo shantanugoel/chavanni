@@ -78,6 +78,7 @@ export interface BatchItem {
   error: string | null;
   conflictResolutions: Record<number, string>;
   depositoryAnswers: Record<string, string>;
+  instrumentAnswers?: Record<string, string>;
   commitResult: {
     import_file_id?: number;
     already_imported?: boolean;
@@ -177,6 +178,12 @@ export function commitMissingPoints(
       );
     }
   }
+  for (const q of prev.instrument_questions ?? []) {
+    const answer = item.instrumentAnswers?.[q.instrument_key];
+    if (!answer) {
+      missing.push(q.prompt);
+    }
+  }
   // Conflicts (including remembered skipped-before ones) count as settled with the preselected "skip".
   return missing;
 }
@@ -249,7 +256,9 @@ export interface InboxPageProps {
     depositoryAnswers: Record<string, string>,
     accountOverrides: Record<string, number>,
     confirmLostEdits?: boolean,
-    skipRefresh?: boolean
+    skipRefresh?: boolean,
+    instrumentAnswers?: Record<string, string>,
+    confirmForeignIsinRupees?: boolean
   ) => Promise<{
     import_file_id?: number;
     already_imported?: boolean;

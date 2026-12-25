@@ -5,3 +5,6 @@ CHANGELOG.md merge=union
 
 # Reference output fixtures include CSVs with CRLF line endings; compare exact bytes across OSes.
 tests/fixtures/reference_output/** -text
+
+# Bundled SBI TT buying rate CSV keeps upstream CRLF bytes so its SHA-256 stays stable across OSes.
+src/chavanni/data/sbi_tt_buy_usd.csv -text

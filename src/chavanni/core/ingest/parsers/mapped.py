@@ -712,7 +712,7 @@ def _evaluate(
         value: dict[str, Any] | None = None
         exact_matches: list[_CatalogueEntry] = []
         if isinstance(supplied, Mapping) and (
-            supplied.get("isin") or supplied.get("existing")
+            supplied.get("isin") or supplied.get("existing") or supplied.get("different")
         ):
             value = dict(supplied)
             effective_instruments[key] = value
@@ -720,11 +720,23 @@ def _evaluate(
             norm = _norm_key(label)
             if source == "ticker":
                 exact_matches = index.by_ticker.get(norm, [])
+                # Never auto-attach an ISIN-less share/ETF ticker to an Indian-ISIN catalogue
+                # row (#327): keep the match in `candidates` so the user confirms or chooses a
+                # different share. Non-equity/ETF kinds (e.g. SGB) keep exact auto-match.
+                if (
+                    len(exact_matches) == 1
+                    and (
+                        requested_kind not in ("equity", "etf", "shares_etf")
+                        or not exact_matches[0].isin
+                    )
+                ):
+                    value = _entry_dict(exact_matches[0])
+                    effective_instruments[key] = value
             else:
                 exact_matches = index.by_name.get(norm, [])
-            if len(exact_matches) == 1:
-                value = _entry_dict(exact_matches[0])
-                effective_instruments[key] = value
+                if len(exact_matches) == 1:
+                    value = _entry_dict(exact_matches[0])
+                    effective_instruments[key] = value
         q["value"] = value
         q["candidates"] = _candidates_for(label, index, exact_matches)
         raw_isin = str((value or {}).get("isin") or "").strip().upper()
@@ -748,7 +760,7 @@ def _evaluate(
                 value = {**value, "isin": clean_isin}
                 q["value"] = value
                 effective_instruments[key] = value
-        elif not value.get("existing"):
+        elif not value.get("existing") and not value.get("different"):
             missing.append(f"Choose the instrument for {_quoted(label)} or enter its ISIN.")
     instrument_questions_list = list(instrument_questions.values())
 
@@ -1372,14 +1384,21 @@ def _evaluate(
                 existing_by_ticker: _CatalogueEntry | None = None
                 existing_by_name: _CatalogueEntry | None = None
                 # A row/choice with an ISIN is matched by ISIN only, never by a ticker or name
-                # belonging to another ISIN.
-                if existing is None and clean_isin is None and spec.get("existing"):
+                # belonging to another ISIN. And an `existing: true` choice without an ISIN only
+                # matches existing ISIN-less rows (never an Indian-ISIN catalogue row, #327).
+                if existing is None and clean_isin is None and spec.get("existing") and not spec.get("different"):
                     if row_ticker:
-                        opts = index.by_ticker.get(_norm_key(row_ticker), [])
+                        opts = [
+                            c for c in index.by_ticker.get(_norm_key(row_ticker), [])
+                            if not c.isin
+                        ]
                         if len(opts) == 1:
                             existing_by_ticker = opts[0]
                     if existing_by_ticker is None and row_name:
-                        opts = index.by_name.get(_norm_key(row_name), [])
+                        opts = [
+                            c for c in index.by_name.get(_norm_key(row_name), [])
+                            if not c.isin
+                        ]
                         if len(opts) == 1:
                             existing_by_name = opts[0]
                 base_existing = existing or existing_by_ticker or existing_by_name
@@ -1446,23 +1465,34 @@ def _evaluate(
                         currency=base_existing.currency,
                     )
                 else:
+                    from chavanni.core.tax.fund_class import is_indian_isin
+
                     inst_ticker = (spec_ticker or safe_row_ticker or "").strip().upper() or None
                     inst_name = str(spec_name or row_name or inst_ticker or clean_isin or "").strip()
+                    default_exch = (
+                        "NSE"
+                        if (
+                            kind == "sgb"
+                            or (kind in ("equity", "etf") and is_indian_isin(clean_isin))
+                        )
+                        else None
+                    )
                     instrument = ParsedInstrument(
                         instrument_key=clean_isin or f"{kind.upper()}:{inst_ticker or inst_name.upper()}",
                         kind=kind,
                         isin=clean_isin,
                         amfi_code=None,
                         ticker=inst_ticker,
-                        exchange="NSE" if kind in ("equity", "etf", "sgb") else None,
+                        exchange=default_exch,
                         name=inst_name or inst_ticker or clean_isin or "Instrument",
+                        different_share=bool(spec.get("different")),
                     )
                 effective_instruments[key] = {
                     "isin": instrument.isin,
                     "ticker": instrument.ticker,
                     "name": instrument.name,
                     "kind": instrument.kind,
-                    **({"existing": True} if instrument.isin is None else {}),
+                    **({"different": True} if spec.get("different") else ({"existing": True} if instrument.isin is None else {})),
                 }
         assert instrument is not None
 

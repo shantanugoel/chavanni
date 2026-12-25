@@ -218,7 +218,7 @@ TCS,INE467B01029,2026-10-05,NSE,buy,5,4100.00,Z29A
         assert calls == []
         commit_csv(
             b"""symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id
-NEWCO,INENEW00029,2026-10-05,NSE,buy,5,100.00,Z29B
+NEWCO,INE860A01027,2026-10-05,NSE,buy,5,100.00,Z29B
 """,
             "new.csv",
         )

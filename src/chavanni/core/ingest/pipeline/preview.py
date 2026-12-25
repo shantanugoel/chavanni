@@ -555,6 +555,9 @@ def preview_import(
     recipe_id: str | None = None,
     account_pins: Mapping[str, int] | None = None,
     fd_instrument_pins: Mapping[str, int] | None = None,
+    instrument_pins: Mapping[str, int] | None = None,
+    instrument_answers: Mapping[str, str] | None = None,
+    is_reread: bool = False,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
     confirmations = clean_confirmations(pan_confirmations)
@@ -587,6 +590,9 @@ def preview_import(
         account_overrides=account_overrides,
         account_pins=account_pins,
         fd_instrument_pins=fd_instrument_pins,
+        instrument_pins=instrument_pins,
+        instrument_answers=instrument_answers,
+        is_reread=is_reread,
     )
 
 
@@ -602,6 +608,9 @@ def preview_statement(
     account_overrides: Mapping[str, int] | None = None,
     account_pins: Mapping[str, int] | None = None,
     fd_instrument_pins: Mapping[str, int] | None = None,
+    instrument_pins: Mapping[str, int] | None = None,
+    instrument_answers: Mapping[str, str] | None = None,
+    is_reread: bool = False,
     joint_primary_account_ids: Collection[int] | None = None,
 ) -> ImportPreview:
     """Preview an already parsed statement. Undo replays stored statements through this.
@@ -627,6 +636,50 @@ def preview_statement(
 
     overrides = clean_account_overrides(conn, account_overrides)
     pins = clean_account_overrides(conn, account_pins)
+    inst_pins: dict[str, int] = {
+        str(k): int(v) for k, v in (instrument_pins or {}).items() if v is not None
+    }
+    inst_answered_different: set[str] = set()
+    _MAX_SQLITE_INT = (1 << 63) - 1
+    for raw_k, raw_ans in (instrument_answers or {}).items():
+        key = str(raw_k)
+        ans = str(raw_ans or "").strip()
+        if ans == "different_share":
+            inst_answered_different.add(key)
+        elif ans.startswith("use_existing:"):
+            try:
+                target_id = int(ans.split(":", 1)[1])
+            except ValueError as exc:
+                raise IngestionError(f"Invalid instrument answer '{raw_ans}' for {key}.") from exc
+            if target_id < 1 or target_id > _MAX_SQLITE_INT:
+                raise IngestionError(f"Invalid instrument id in answer '{raw_ans}' for {key}.")
+            inst = parsed.instruments.get(key)
+            if inst is None:
+                continue
+            cand = conn.execute(
+                "SELECT id, kind, isin, ticker FROM instruments WHERE id = ?", (target_id,)
+            ).fetchone()
+            if cand is None or str(cand["kind"] or "") == "benchmark":
+                raise IngestionError(f"Chosen instrument #{target_id} is not a valid match for {key}.")
+            from chavanni.core.ledger.listing import _normalize_ticker
+
+            cand_kind = str(cand["kind"] or "")
+            kind_ok = cand_kind == inst.kind or (
+                cand_kind in ("equity", "etf") and inst.kind in ("equity", "etf")
+            )
+            ticker_ok = (
+                bool(inst.ticker)
+                and bool(cand["ticker"])
+                and _normalize_ticker(cand["ticker"]) == _normalize_ticker(inst.ticker)
+            )
+            isin_ok = bool(inst.isin) and str(cand["isin"] or "").strip().upper() == inst.isin.strip().upper()
+            if not kind_ok or not (ticker_ok or isin_ok):
+                raise IngestionError(
+                    f"Chosen instrument #{target_id} does not match {inst.name or key}."
+                )
+            inst_pins[key] = target_id
+        else:
+            raise IngestionError(f"Unsupported instrument answer '{raw_ans}' for {key}.")
     acc_by_key = {a.account_key: a for a in parsed.accounts}
 
     def _match_accounts() -> parser_registry.AccountMatching:
@@ -805,6 +858,12 @@ def preview_statement(
     inst_row_cache: dict[tuple[object, ...], sqlite3.Row | None] = {}
 
     def _cached_inst_row(inst: ParsedInstrument) -> sqlite3.Row | None:
+        pinned = inst_pins.get(inst.instrument_key)
+        if pinned is not None:
+            key = ("pin", pinned)
+            if key not in inst_row_cache:
+                inst_row_cache[key] = _find_existing_instrument(conn, inst, pinned_id=pinned)
+            return inst_row_cache[key]
         if inst.fd_account_key is not None:
             key = (inst.instrument_key,)
             if key not in inst_row_cache:
@@ -1468,6 +1527,128 @@ def preview_statement(
         )
         for st in settled_depository
     ]
+    from chavanni.core.ingest.models import InstrumentMatchQuestion
+    from chavanni.core.ledger.isin_history import stored_instrument_row_by_isin
+    from chavanni.core.ledger.listing import indian_ticker_matches
+    from chavanni.core.tax.fund_class import (
+        indian_listed_answer,
+        is_foreign_isin,
+        is_indian_isin,
+    )
+
+    instrument_questions: list[InstrumentMatchQuestion] = []
+    foreign_isin_names: set[str] = set()
+    if not already_imported and not is_reread:
+        internal_pins = {str(k) for k in (instrument_pins or {})}
+        row_counts_by_inst: dict[str, int] = defaultdict(int)
+        for d in safe_diff_events:
+            row_counts_by_inst[d.instrument_key] += 1
+        for snap in filtered_snapshots:
+            row_counts_by_inst[snap.instrument_key] += 1
+
+        for ikey, count in sorted(row_counts_by_inst.items()):
+            inst = parsed.instruments.get(ikey)
+            if inst is None:
+                continue
+            if is_foreign_isin(inst.isin):
+                foreign_isin_names.add(f"{inst.name} ({inst.isin})")
+            if ikey in internal_pins or inst.different_share:
+                continue
+            if inst.kind not in ("equity", "etf") or not inst.ticker:
+                continue
+            if not inst.isin:
+                # If the user already has an ISIN-less holding for this ticker marked not listed
+                # in India ("different share"), reuse it without re-asking about the Indian share.
+                existing_not_indian = conn.execute(
+                    """
+                    SELECT metadata FROM instruments
+                    WHERE upper(trim(coalesce(ticker, ''))) = ?
+                      AND kind = ?
+                      AND coalesce(trim(isin), '') = ''
+                    ORDER BY id LIMIT 1
+                    """,
+                    (inst.ticker.strip().upper(), inst.kind),
+                ).fetchone()
+                if existing_not_indian is not None:
+                    try:
+                        ex_meta = json.loads(existing_not_indian["metadata"] or "{}")
+                    except (TypeError, ValueError):
+                        ex_meta = {}
+                    if indian_listed_answer(ex_meta if isinstance(ex_meta, dict) else {}) is False:
+                        continue
+                matches = indian_ticker_matches(conn, inst.ticker, kind=inst.kind)
+                if matches:
+                    first = matches[0]
+                    instrument_questions.append(
+                        InstrumentMatchQuestion(
+                            instrument_key=ikey,
+                            ticker=inst.ticker,
+                            incoming_name=inst.name,
+                            incoming_isin=None,
+                            kind=inst.kind,
+                            question_kind="ticker_matches_indian_share",
+                            prompt=(
+                                f"Ticker {inst.ticker} has no ISIN and matches {first['name']} "
+                                f"({first['isin']}) on {first['exchange']}. Is this {first['name']}?"
+                            ),
+                            candidate_instrument_id=int(first["id"]),
+                            candidate_name=str(first["name"]),
+                            candidate_isin=str(first["isin"]),
+                            candidate_exchange=str(first["exchange"]),
+                            row_count=count,
+                        )
+                    )
+            elif (
+                (is_indian_isin(inst.isin) or is_foreign_isin(inst.isin))
+                and stored_instrument_row_by_isin(conn, inst.isin) is None
+            ):
+                existing_unlisted = conn.execute(
+                    """
+                    SELECT id, name, ticker, exchange, metadata
+                    FROM instruments
+                    WHERE upper(trim(coalesce(ticker, ''))) = ?
+                      AND kind = ?
+                      AND coalesce(trim(isin), '') = ''
+                    ORDER BY id LIMIT 1
+                    """,
+                    (inst.ticker.strip().upper(), inst.kind),
+                ).fetchone()
+                if existing_unlisted is not None:
+                    try:
+                        ex_meta = json.loads(existing_unlisted["metadata"] or "{}")
+                    except (TypeError, ValueError):
+                        ex_meta = {}
+                    if indian_listed_answer(ex_meta if isinstance(ex_meta, dict) else {}) is None:
+                        instrument_questions.append(
+                            InstrumentMatchQuestion(
+                                instrument_key=ikey,
+                                ticker=inst.ticker,
+                                incoming_name=inst.name,
+                                incoming_isin=inst.isin,
+                                kind=inst.kind,
+                                question_kind="isin_matches_unlisted_ticker",
+                                prompt=(
+                                    f"This file gives {inst.name} ({inst.isin}) with ticker "
+                                    f"{inst.ticker}, which matches your existing holding "
+                                    f"{existing_unlisted['name']} (no ISIN). Are they the same share?"
+                                ),
+                                candidate_instrument_id=int(existing_unlisted["id"]),
+                                candidate_name=str(existing_unlisted["name"]),
+                                candidate_isin=None,
+                                candidate_exchange=existing_unlisted["exchange"],
+                                row_count=count,
+                            )
+                        )
+
+    foreign_isin_list = sorted(foreign_isin_names)
+    if foreign_isin_list:
+        warnings.append(
+            "Amounts for non-Indian ISIN holding(s) ("
+            + ", ".join(foreign_isin_list)
+            + ") will be read as rupees (₹) until foreign currency support lands. "
+            "Confirm before committing."
+        )
+
     return ImportPreview(
         last_event_id=last_event_id,
         fd_matches=fd_matches,
@@ -1496,6 +1677,10 @@ def preview_statement(
         ),
         recipe=parsed.recipe,
         account_pins=dict(pins),
+        instrument_pins=dict(inst_pins),
+        instrument_questions=instrument_questions,
+        foreign_isin_rupee_confirmation_needed=bool(foreign_isin_list),
+        foreign_isin_instruments=foreign_isin_list,
         transcribed_by_agent=parsed.transcribed_by_agent,
         cancelled=cancelled,
         cancelled_event_ids=tuple(int(row["id"]) for row in cancelled_rows),
@@ -2280,6 +2465,9 @@ def preview_import_with_auto_unlock(
     recipe_id: str | None = None,
     account_pins: Mapping[str, int] | None = None,
     fd_instrument_pins: Mapping[str, int] | None = None,
+    instrument_pins: Mapping[str, int] | None = None,
+    instrument_answers: Mapping[str, str] | None = None,
+    is_reread: bool = False,
 ) -> ImportPreview:
     """Run preview_import, automatically trying saved cas_password* secrets on PasswordRequiredError."""
     prev, unlocked_name = _run_with_saved_pdf_passwords(
@@ -2301,6 +2489,9 @@ def preview_import_with_auto_unlock(
             recipe_id=recipe_id,
             account_pins=account_pins,
             fd_instrument_pins=fd_instrument_pins,
+            instrument_pins=instrument_pins,
+            instrument_answers=instrument_answers,
+            is_reread=is_reread,
         ),
     )
     if unlocked_name is not None:

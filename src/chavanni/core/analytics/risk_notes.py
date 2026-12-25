@@ -271,15 +271,27 @@ def compute_risk_notes(
                     ),
                 )
             ]
+            listing_unknown = [
+                r
+                for r in g.incomplete_rows
+                if "listing_not_known" in getattr(r, "reasons", ())
+            ]
             work_by_hand = [
                 r
                 for r in g.incomplete_rows
                 if getattr(r, "status", None) == "work_this_out_by_hand"
                 or "custom_asset_tax_unsupported" in getattr(r, "reasons", ())
+                or "listing_not_known" in getattr(r, "reasons", ())
             ]
-            if work_by_hand and len(work_by_hand) == len(g.incomplete_rows):
+            if listing_unknown and len(listing_unknown) == len(g.incomplete_rows):
                 body = (
-                    f"{n} custom-asset sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
+                    f"{n} sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
+                    f"ha{'s' if n == 1 else 've'} an unknown Indian listing; answer in Quality "
+                    f"or work {'it' if n == 1 else 'them'} out by hand. {ltcg_section} room stays unknown."
+                )
+            elif work_by_hand and len(work_by_hand) == len(g.incomplete_rows):
+                body = (
+                    f"{n} sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
                     f"ha{'s' if n == 1 else 've'} no checked tax rule; work "
                     f"{'it' if n == 1 else 'them'} out by hand. {ltcg_section} room stays unknown."
                 )

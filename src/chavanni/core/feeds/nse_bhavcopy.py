@@ -20,7 +20,11 @@ from chavanni.core.ingest.instrument_names import fuller_name
 from chavanni.core.ledger.isin_history import clean_isin, instrument_group_ids, isin_map
 from chavanni.core.ledger.models import effective_instrument_kind, is_etf_instrument
 from chavanni.core.ledger.scope import instruments_that_matter
-from chavanni.core.tax.fund_class import automatic_class
+from chavanni.core.tax.fund_class import (
+    LISTING_STATUS_NOT_INDIAN,
+    automatic_class,
+    listing_status,
+)
 
 NSE_BHAVCOPY_URL = (
     "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
@@ -444,6 +448,7 @@ def _company_name(inst_row: sqlite3.Row, r: BhavcopyRow) -> str | None:
         return None
 
     def classified(as_name: str) -> tuple[object, ...]:
+        meta = json.loads(inst_row["metadata"] or "{}")
         fields = {
             "isin": inst_row["isin"],
             "ticker": inst_row["ticker"] or r.symbol,
@@ -451,10 +456,13 @@ def _company_name(inst_row: sqlite3.Row, r: BhavcopyRow) -> str | None:
             "category": inst_row["category"],
             "sub_category": inst_row["sub_category"],
         }
-        kind = effective_instrument_kind(
-            kind=inst_row["kind"], metadata=json.loads(inst_row["metadata"] or "{}"), **fields
+        kind = effective_instrument_kind(kind=inst_row["kind"], metadata=meta, **fields)
+        found = automatic_class(
+            kind=kind,
+            metadata=meta if isinstance(meta, dict) else {},
+            amfi_code=inst_row["amfi_code"],
+            **fields,
         )
-        found = automatic_class(kind=kind, **fields)
         return kind, found.before, found.from_fy2025, found.before_source, found.from_fy2025_source
 
     return name if classified(name) == classified(str(inst_row["name"] or "")) else None
@@ -467,7 +475,7 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
     # ticker fits a share still held (net units > 0). No price is stored for a share nobody holds.
     held_rows = conn.execute(
         """
-        SELECT i.id, i.isin, i.ticker, i.name, i.kind,
+        SELECT i.id, i.isin, i.amfi_code, i.ticker, i.name, i.kind, i.metadata,
                COALESCE(SUM(
                    CASE
                        WHEN le.event_type IN ('BUY', 'TRANSFER_IN', 'SWITCH_IN_MERGER',
@@ -499,6 +507,20 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
     held_group_ids: set[int] = set()
     for hr in held_rows:
         if hr["kind"] not in ("equity", "etf"):
+            continue
+        try:
+            hr_meta = json.loads(hr["metadata"] or "{}")
+        except (TypeError, ValueError):
+            hr_meta = {}
+        if (
+            listing_status(
+                hr["kind"],
+                hr["isin"],
+                metadata=hr_meta if isinstance(hr_meta, dict) else {},
+                amfi_code=hr["amfi_code"],
+            )
+            == LISTING_STATUS_NOT_INDIAN
+        ):
             continue
         try:
             row_group = set(instrument_group_ids(conn, int(hr["id"])))

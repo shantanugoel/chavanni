@@ -272,6 +272,19 @@ def test_a_mapped_csv_gives_the_full_name(
         "account_name": "Made Up",
     }
     plan = analyze_mapping(conn, raw, "m.csv", mapping=mapping)
+    # Issue #327: ticker-only share rows ask the user to confirm the Indian catalogue match.
+    if not plan["can_preview"] and plan["questions"]["instruments"]:
+        instruments = dict(plan["mapping"].get("instruments") or {})
+        for q in plan["questions"]["instruments"]:
+            if len(q["candidates"]) == 1 and q["candidates"][0]["isin"]:
+                c = q["candidates"][0]
+                instruments[q["key"]] = {
+                    "isin": c["isin"],
+                    "name": c["name"],
+                    "ticker": c["ticker"],
+                    "kind": c["kind"],
+                }
+        plan = analyze_mapping(conn, raw, "m.csv", mapping={**plan["mapping"], "instruments": instruments})
     assert plan["can_preview"], (plan["errors"], plan["missing"])
     prev = preview_import(conn, raw, "m.csv", mapping=plan["mapping"])
     assert {d.instrument_name for d in prev.diff_events} == {expected}

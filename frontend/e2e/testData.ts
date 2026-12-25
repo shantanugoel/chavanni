@@ -23,6 +23,7 @@ export const HOLDING = {
 export interface TaxPerson {
   account: string;
   pan: string;
+  isin: string;
   ticker: string;
   name: string;
   buyDate: string;
@@ -36,6 +37,7 @@ export const TAX_PEOPLE: readonly TaxPerson[] = [
   {
     account: "E2E-TAX-A",
     pan: "PQRST6789K",
+    isin: "INE0TXA01010",
     ticker: "CHVTAXA",
     name: "Chavanni Tax A Ltd",
     buyDate: "2025-04-10",
@@ -47,6 +49,7 @@ export const TAX_PEOPLE: readonly TaxPerson[] = [
   {
     account: "E2E-TAX-B",
     pan: "ZZZZZ9999Z",
+    isin: "INE0TXB01010",
     ticker: "CHVTAXB",
     name: "Chavanni Tax B Ltd",
     buyDate: "2025-04-10",
@@ -113,13 +116,14 @@ function row(
   date: string,
   quantity: number,
   price: number,
-  amount: number
+  amount: number,
+  isin = ""
 ): string {
   return [
     account,
     pan,
     "equity",
-    "",
+    isin,
     ticker,
     name,
     eventType,
@@ -154,7 +158,8 @@ export const SEED_CSV = [
       person.buyDate,
       person.units,
       person.buyPrice,
-      person.units * person.buyPrice
+      person.units * person.buyPrice,
+      person.isin
     ),
     row(
       person.account,
@@ -165,7 +170,8 @@ export const SEED_CSV = [
       person.sellDate,
       person.units,
       person.sellPrice,
-      person.units * person.sellPrice
+      person.units * person.sellPrice,
+      person.isin
     ),
   ]),
   row(
@@ -212,6 +218,7 @@ export const ADD_BUY_CSV = [
 export const ONE_PAN = {
   account: "E2E-ONE-DEMAT",
   pan: "AAAAA1111A",
+  isin: "INE0ONE01010",
   ticker: "CHVONE",
   name: "Chavanni One PAN Ltd",
   buyDate: "2025-04-10",
@@ -234,7 +241,8 @@ export const ONE_PAN_CSV = [
     ONE_PAN.buyDate,
     ONE_PAN.buyUnits,
     ONE_PAN.buyPrice,
-    ONE_PAN.buyUnits * ONE_PAN.buyPrice
+    ONE_PAN.buyUnits * ONE_PAN.buyPrice,
+    ONE_PAN.isin
   ),
   row(
     ONE_PAN.account,
@@ -245,7 +253,8 @@ export const ONE_PAN_CSV = [
     ONE_PAN.sellDate,
     ONE_PAN.sellUnits,
     ONE_PAN.sellPrice,
-    ONE_PAN.sellUnits * ONE_PAN.sellPrice
+    ONE_PAN.sellUnits * ONE_PAN.sellPrice,
+    ONE_PAN.isin
   ),
   "",
 ].join("\n");

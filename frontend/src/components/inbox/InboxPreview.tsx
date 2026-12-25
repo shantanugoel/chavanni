@@ -14,7 +14,7 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountErrors = {}, accountOverrides, batchItems, choosePan, choosePanForAccounts, committableItems, committing, commitBlockedReason = "", confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, handleCustomPanChange, hasOutdatedPreview = false, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, previewReady, refreshPanInput, refreshPending, refreshPreview, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountErrors = {}, accountOverrides, batchItems, choosePan, choosePanForAccounts, committableItems, committing, commitBlockedReason = "", confirmForeignRupees = false, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, foreignRupeeInstruments = [], handleCommit, handleCustomPanChange, hasOutdatedPreview = false, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsForeignRupeeConfirmation = false, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, previewReady, refreshPanInput, refreshPending, refreshPreview, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmForeignRupees, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
   const previewNotReady = previewReady === false;
   const previewRunning = refreshPending ?? previewing;
   const previewCurrent = !previewRunning && !hasOutdatedPreview;
@@ -162,6 +162,22 @@ export const InboxPreview: React.FC<{
                       />
                     </div>
                   )}
+                  {foreignRupeeInstruments.length > 0 && previewCurrent && setConfirmForeignRupees && (
+                    <div className="max-w-72 p-2 rounded-box border border-warning bg-warning-soft">
+                      <Checkbox
+                        checked={confirmForeignRupees}
+                        disabled={committing || previewRunning}
+                        onCheckedChange={setConfirmForeignRupees}
+                        aria-label="Confirm that amounts for non-Indian ISIN holdings will be read as rupees"
+                        label={
+                          <>
+                            I understand amounts for {foreignRupeeInstruments.join(", ")} will be
+                            read as rupees (₹)
+                          </>
+                        }
+                      />
+                    </div>
+                  )}
                   {commitBlockedReason && (
                     <span
                       role="status"
@@ -190,7 +206,8 @@ export const InboxPreview: React.FC<{
                       previewNotReady ||
                       hasOutdatedPreview ||
                       missingPoints.length > 0 ||
-                      needsLostEditConfirmation
+                      needsLostEditConfirmation ||
+                      needsForeignRupeeConfirmation
                     }
                     onClick={handleCommit}
                   >
@@ -208,6 +225,8 @@ export const InboxPreview: React.FC<{
                       ? "Preview again to commit"
                       : needsLostEditConfirmation
                       ? `Confirm ${lostEditMessages.length} lost change${lostEditMessages.length === 1 ? "" : "s"} first`
+                      : needsForeignRupeeConfirmation
+                      ? "Confirm rupee amounts first"
                       : rereadNothingChanges
                       ? "Commit re-read (nothing changes)"
                       : rereadHasChanges && totalCommitCount === 0

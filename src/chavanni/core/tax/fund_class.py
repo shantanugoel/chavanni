@@ -29,7 +29,7 @@ or other tax professional has reviewed any of them.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
@@ -778,22 +778,173 @@ _NOT_A_FUND_NOTE = "Not a mutual fund or ETF: no fund class applies."
 _COMPANY_PREFIXES = ("INE", "IN8", "IN9")
 _SHARE_TAX_TYPES = frozenset({"01", "20", "23", "25"})
 
+INDIAN_LISTED_METADATA_KEY = "indian_listed"
+LISTING_STATUS_INDIAN = "listed_in_india"
+LISTING_STATUS_NOT_INDIAN = "not_listed_in_india"
+LISTING_STATUS_UNKNOWN = "listing_unknown"
+LISTING_STATUS_NOT_APPLICABLE = "not_applicable"
+# Indian market-data feed sources ignored when a holding is explicitly marked not listed in India.
+INDIAN_EQUITY_PRICE_SOURCES = frozenset({"yahoo_historical", "nse_bhavcopy", "bse_bhavcopy"})
 
-def requires_manual_tax(kind: str | None, isin: str | None) -> bool:
-    """Whether a sale of this asset has no checked tax rule and is listed "work this out by hand".
 
-    One place decides this for every entry path and for already stored rows: a custom asset, or an
-    instrument whose ISIN says it is not an Indian equity share, rights entitlement, REIT/InvIT
-    unit, fund (INF...) or Sovereign Gold Bond. Foreign shares aren't traded on an Indian exchange,
-    so s.111A/112A never fit them. An instrument with no ISIN keeps its own class.
+def indian_listed_answer(metadata: Mapping[str, object] | None) -> bool | None:
+    """Return the user's explicit answer to 'Is this listed in India?', or None if unanswered."""
+    if not isinstance(metadata, Mapping):
+        return None
+    val = metadata.get(INDIAN_LISTED_METADATA_KEY)
+    return val if isinstance(val, bool) else None
+
+
+def is_indian_isin(isin: str | None) -> bool:
+    """True when `isin` is a valid Indian ISIN (IN...)."""
+    code = valid_isin(isin)
+    return code is not None and code.startswith("IN")
+
+
+def is_foreign_isin(isin: str | None) -> bool:
+    """True when `isin` is a valid non-Indian ISIN (for example US0378331005)."""
+    code = valid_isin(isin)
+    return code is not None and not code.startswith("IN")
+
+
+def is_indian_share_or_etf_isin(isin: str | None) -> bool:
+    """True when `isin` is a valid Indian equity/REIT/InvIT share ISIN or Indian fund/ETF ISIN."""
+    code = valid_isin(isin)
+    if code is None:
+        return False
+    if code.startswith("INF"):
+        return True
+    return code.startswith(_COMPANY_PREFIXES) and code[7:9] in _SHARE_TAX_TYPES
+
+
+def listing_status(
+    kind: str | None,
+    isin: str | None,
+    *,
+    metadata: Mapping[str, object] | None = None,
+    effective_kind: str | None = None,
+    amfi_code: str | None = None,
+) -> str:
+    """Whether an equity or ETF is known to be listed in India, known not to be, or unknown.
+
+    Proof is a valid Indian ISIN given by the person or their file, or the person's explicit answer
+    stored in `metadata['indian_listed']`. An unlisted Indian company can have an Indian ISIN too,
+    so an explicit `False` overrides an Indian ISIN. A non-Indian ISIN is never Indian-listed.
+    Indian bonds/debentures keep `listed_in_india` here (so they keep Indian price feeds) while
+    `manual_tax_reason` separately marks them `custom_asset_tax_unsupported`.
+    """
+    k_stored = str(kind or "").strip().lower()
+    if k_stored in ("custom", "sgb"):
+        return LISTING_STATUS_NOT_APPLICABLE
+    k_eff = str(effective_kind or kind or "").strip().lower()
+    if k_eff not in ("equity", "etf"):
+        return LISTING_STATUS_NOT_APPLICABLE
+    if k_stored == "mutual_fund" and str(amfi_code or "").strip():
+        return LISTING_STATUS_NOT_APPLICABLE
+
+    code = valid_isin(isin)
+    ans = indian_listed_answer(metadata)
+    if ans is False:
+        return LISTING_STATUS_NOT_INDIAN
+    if ans is True:
+        if code is not None and not code.startswith("IN"):
+            return LISTING_STATUS_NOT_INDIAN
+        return LISTING_STATUS_INDIAN
+    if code is None:
+        return LISTING_STATUS_UNKNOWN
+    if code.startswith("IN"):
+        return LISTING_STATUS_INDIAN
+    return LISTING_STATUS_NOT_INDIAN
+
+
+def manual_tax_reason(
+    kind: str | None,
+    isin: str | None,
+    *,
+    metadata: Mapping[str, object] | None = None,
+    effective_kind: str | None = None,
+    amfi_code: str | None = None,
+) -> str | None:
+    """Return the reason code if this asset must be worked out by hand for tax, else None.
+
+    Returns:
+        - `"listing_not_known"` for an equity/ETF without an Indian ISIN and no user answer yet.
+        - `"custom_asset_tax_unsupported"` for custom assets, foreign/unlisted shares, or bonds.
+        - `None` when Chavanni's Indian tax rules apply.
     """
     k = str(kind or "").strip().lower()
     if k == "custom":
-        return True
+        return "custom_asset_tax_unsupported"
+    if k == "sgb":
+        return None
+    status = listing_status(
+        kind,
+        isin,
+        metadata=metadata,
+        effective_kind=effective_kind,
+        amfi_code=amfi_code,
+    )
+    if status == LISTING_STATUS_UNKNOWN:
+        return "listing_not_known"
+    if status == LISTING_STATUS_NOT_INDIAN:
+        return "custom_asset_tax_unsupported"
     code = valid_isin(isin)
-    if code is None or code.startswith("INF") or k == "sgb":
-        return False
-    return not (code.startswith(_COMPANY_PREFIXES) and code[7:9] in _SHARE_TAX_TYPES)
+    if code is None or code.startswith("INF"):
+        return None
+    if code.startswith(_COMPANY_PREFIXES) and code[7:9] in _SHARE_TAX_TYPES:
+        return None
+    return "custom_asset_tax_unsupported"
+
+
+def requires_manual_tax(
+    kind: str | None,
+    isin: str | None,
+    *,
+    metadata: Mapping[str, object] | None = None,
+    effective_kind: str | None = None,
+    amfi_code: str | None = None,
+) -> bool:
+    """Whether a sale of this asset has no checked tax rule and is listed 'work this out by hand'.
+
+    One place decides this for every entry path and for already stored rows (issue #190, #327).
+    """
+    return (
+        manual_tax_reason(
+            kind,
+            isin,
+            metadata=metadata,
+            effective_kind=effective_kind,
+            amfi_code=amfi_code,
+        )
+        is not None
+    )
+
+
+def instrument_listing_status(inst: object) -> str:
+    """`listing_status` for an `Instrument` dataclass or SQLite row-like object."""
+    return listing_status(
+        getattr(inst, "kind", None),
+        getattr(inst, "isin", None),
+        metadata=getattr(inst, "metadata", None),
+        effective_kind=getattr(inst, "effective_kind", None),
+        amfi_code=getattr(inst, "amfi_code", None),
+    )
+
+
+def instrument_manual_tax_reason(inst: object) -> str | None:
+    """`manual_tax_reason` for an `Instrument` dataclass."""
+    return manual_tax_reason(
+        getattr(inst, "kind", None),
+        getattr(inst, "isin", None),
+        metadata=getattr(inst, "metadata", None),
+        effective_kind=getattr(inst, "effective_kind", None),
+        amfi_code=getattr(inst, "amfi_code", None),
+    )
+
+
+def instrument_requires_manual_tax(inst: object) -> bool:
+    """`requires_manual_tax` for an `Instrument` dataclass."""
+    return instrument_manual_tax_reason(inst) is not None
 
 
 def automatic_class(
@@ -804,12 +955,14 @@ def automatic_class(
     sub_category: str | None = None,
     ticker: str | None = None,
     isin: str | None = None,
+    metadata: Mapping[str, object] | None = None,
+    amfi_code: str | None = None,
 ) -> FundClass:
     """The class Chavanni works out by itself for an instrument. `kind` is `Instrument.effective_kind`.
 
     A user's own choice is not handled here; it is stored and wins over this (see `scheme_class_on`).
     """
-    if requires_manual_tax(kind, isin):
+    if requires_manual_tax(kind, isin, metadata=metadata, effective_kind=kind, amfi_code=amfi_code):
         return FundClass(_OT, _OT, SOURCE_KIND, SOURCE_KIND, _NOT_A_FUND_NOTE)
     if kind == "equity":
         return FundClass(_EQ, _EQ, SOURCE_KIND, SOURCE_KIND, _SHARE_NOTE)

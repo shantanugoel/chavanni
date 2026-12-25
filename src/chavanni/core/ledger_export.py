@@ -95,6 +95,7 @@ _TABLE_ORDER: dict[str, str] = {
     "statement_snapshots": "id",
     "statement_account_lists": "id",
     "prices": "instrument_id, as_of, source",
+    "fx_rates": "base, quote, as_of, source",
     "corporate_actions": "id",
     "instrument_links": "id",
     "scheme_classification": "instrument_id, effective_from",
@@ -140,6 +141,7 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         TABLE_COLUMNS["statement_account_lists.csv"],
     ),
     "prices": ("prices.csv", TABLE_COLUMNS["prices.csv"]),
+    "fx_rates": ("fx_rates.csv", TABLE_COLUMNS["fx_rates.csv"]),
     "corporate_actions": ("corporate_actions.csv", TABLE_COLUMNS["corporate_actions.csv"]),
     "instrument_links": ("instrument_links.csv", TABLE_COLUMNS["instrument_links.csv"]),
     "scheme_classification": (
@@ -338,11 +340,17 @@ def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
                 f"WHERE key IN ({placeholders}) ORDER BY {_TABLE_ORDER[table]}",
                 allowed,
             ).fetchall()
+            row_dicts = [dict(r) for r in rows]
+        elif table == "fx_rates":
+            from chavanni.core.fx import export_fx_rate_rows
+
+            row_dicts = export_fx_rate_rows(conn)
         else:
             rows = conn.execute(
                 f"SELECT {', '.join(columns)} FROM {table} ORDER BY {_TABLE_ORDER[table]}"
             ).fetchall()
-        files[filename] = _csv_text(columns, [dict(r) for r in rows])
+            row_dicts = [dict(r) for r in rows]
+        files[filename] = _csv_text(columns, row_dicts)
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -655,7 +663,11 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
         try:
             version, exported_at, schema_version, commit_seq, action_seq = _parse_manifest(zf)
             schema_version_int = int(schema_version)
-            optional_files = {"broker_recipes.csv"} if schema_version_int < 3 else set()
+            optional_files = set()
+            if schema_version_int < 3:
+                optional_files.add("broker_recipes.csv")
+            if schema_version_int < 10:
+                optional_files.add("fx_rates.csv")
             missing_files = sorted((ARCHIVE_FILES - optional_files) - names)
             if missing_files:
                 raise IngestionError(
@@ -779,6 +791,11 @@ def _convert_table(
 
             kind = kind_for_isin(kind, row["isin"])
             metadata = _need_json(file, index, "metadata", row["metadata"], kind=dict)
+            meta_parsed = json.loads(metadata or "{}")
+            if "indian_listed" in meta_parsed and not isinstance(meta_parsed["indian_listed"], bool):
+                raise IngestionError(
+                    f"{file} line {index}: metadata.indian_listed must be true or false."
+                )
             if kind == "nps":
                 from chavanni.core.nps import normalize_scheme_name, parse_nps_metadata
 
@@ -1001,6 +1018,36 @@ def _convert_table(
                 "instrument_id": i("instrument_id"),
                 "fmv": nonneg("fmv"),
                 "source": row["source"],
+            }
+        elif table == "fx_rates":
+            from chavanni.core.fx import (
+                ALLOWED_DB_FX_SOURCES,
+                DEFAULT_QUOTE,
+                SUPPORTED_FX_BASES,
+            )
+
+            fx_base = row["base"].strip().upper()
+            fx_quote = row["quote"].strip().upper()
+            fx_source = row["source"].strip()
+            if fx_base not in SUPPORTED_FX_BASES:
+                raise IngestionError(
+                    f"{file} line {index}: unsupported currency {row['base']!r}."
+                )
+            if fx_quote != DEFAULT_QUOTE:
+                raise IngestionError(
+                    f"{file} line {index}: unsupported quote currency {row['quote']!r}."
+                )
+            if fx_source not in ALLOWED_DB_FX_SOURCES:
+                raise IngestionError(
+                    f"{file} line {index}: unsupported fx rate source {row['source']!r}."
+                )
+            rec = {
+                "base": fx_base,
+                "quote": fx_quote,
+                "as_of": d("as_of"),
+                "source": fx_source,
+                "rate": pos("rate"),
+                "source_ref": _opt(row["source_ref"]),
             }
         elif table == "mf_portfolio_holdings":
             is_hedged = i("is_hedged")
@@ -2075,6 +2122,7 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
         ("user_actions", ""),
         ("saved_records", ""),
         ("nav_2018_01_31", "WHERE source = 'user'"),
+        ("fx_rates", "WHERE source = 'manual'"),
     )
     for table, where in checks:
         if conn.execute(f"SELECT 1 FROM {table} {where} LIMIT 1").fetchone() is not None:
@@ -2143,6 +2191,7 @@ def commit_ledger_export(
             ).fetchall()
             # Settings from the archive win, and feed-only rows are cleared so the archive's ids fit.
             conn.execute("DELETE FROM prices")
+            conn.execute("DELETE FROM fx_rates")
             conn.execute("DELETE FROM nav_2018_01_31")
             conn.execute("DELETE FROM mf_portfolio_holdings")
             conn.execute("DELETE FROM price_feed_candidates")
@@ -2219,6 +2268,7 @@ def commit_ledger_export(
                 tables["statement_account_lists"],
             )
             _insert_rows(conn, "prices", TABLE_COLUMNS["prices.csv"], tables["prices"])
+            _insert_rows(conn, "fx_rates", TABLE_COLUMNS["fx_rates.csv"], tables["fx_rates"])
             _insert_rows(
                 conn,
                 "corporate_actions",

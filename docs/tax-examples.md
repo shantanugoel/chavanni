@@ -422,7 +422,7 @@ A second independent working is kept in the fixture JSON.
 
 1. Bought 100 shares on 2024-02-15 at ₹1,000.00 = ₹100000.00, exactly 3 months before the record date 2024-05-15 (inside the 3-month window; the boundary day is included). Bonus action c1: 1:1 bonus, ex-date 2024-05-14, record date 2024-05-15, allotment 2024-05-20, so 100 bonus shares of nil cost are allotted on 2024-05-20.
 2. Sold the 100 original shares on 2025-02-15 at ₹800.00 = ₹80000.00, exactly 9 months after the record date 2024-05-15 (inside the 9-month window; the boundary day is included), while holding all 100 bonus shares. Actual loss = ₹100000.00 − ₹80000.00 = ₹20000.00.
-3. Bonus stripping rule (s.94(8); shares covered from FY 2022-23): the loss of ₹20000.00 on the original shares is ignored, so taxable gain on that sale is ₹0.00 (the row shows cost equal to sale amount ₹80000.00). The ignored loss becomes the cost of the 100 bonus shares still held on the sale date: ₹20000.00 / 100 = ₹200.00 per bonus share.
+3. Bonus stripping rule (s.94(8); shares covered from FY 2022-23): the loss of ₹20000.00 on the original shares is ignored, so taxable gain on that sale is ₹0.00 (the row keeps actual cost ₹100000.00 with ₹20000.00 loss ignored). The ignored loss becomes the cost of the 100 bonus shares still held on the sale date: ₹20000.00 / 100 = ₹200.00 per bonus share.
 4. Original shares held 2024-02-15 to 2025-02-15 = exactly 12 months, not more than 12 months: STCG s.111A at 20%. Bonus shares held from 2024-05-20. On 2025-03-01 sold 50 bonus shares at ₹900.00 = ₹45000.00; adjusted cost = 50 × ₹200.00 = ₹10000.00; gain = ₹45000.00 − ₹10000.00 = ₹35000.00; held under 12 months: STCG s.111A at 20%.
 5. Tax = ₹35000.00 × 20% = ₹7000.00. 50 bonus shares remain held with adjusted cost 50 × ₹200.00 = ₹10000.00. Without the rule, the original loss ₹20000.00 would set off against the bonus gain ₹45000.00 (same rate) leaving ₹25000.00 × 20% = ₹5000.00; if the rule applied but the cost adjustment were forgotten, tax would be ₹9000.00. Both differ from ₹7000.00. Marked Unverified for the boundary/reading.
 
@@ -2034,12 +2034,20 @@ A second independent working is kept in the fixture JSON.
 | t2 | 50 | 2022-05-01 | t1 | LTCG | 112A | 150000.00 | null | null | 12.5 | Verified |
 | t3 | 10 | null | null | UNKNOWN | null | 4000.00 | null | null | null | Unverified |
 
+**Totals:**
+
+| Total | Value |
+| --- | --- |
+| speculative | 0.00 |
+| units_held | 50 |
+| cost_held | null |
+
 <details>
 <summary>Working</summary>
 
 1. UNKCOST: opening balance on 2024-04-01 adds 100 units with cost_known=false and acquired_on=2022-05-01 (acquisition date known, cost unknown). Sold 50 units on 2024-08-01 at ₹3,000.00 = ₹150000.00; sale proceeds known and the purchase date is known, held from 2022-05-01 to 2024-08-01, more than 12 months, so term LTCG and section 112A at 12.5% (corrected, see issue #28). The cost is unknown, so gain is null. Never invent a cost; the remaining 50 units also have unknown cost. STT ₹150.00 is recorded separately and not used.
 2. NOPURCHASE: sold 10 units on 2024-08-02 at ₹400.00 = ₹4000.00 with no purchase, opening balance or transfer-in on record. Cost and acquisition date are unknown; gain null, term UNKNOWN. Do not invent a purchase price or date. STT ₹4.00 is recorded separately and not used.
-3. No known capital gain, exemption or tax can be computed for either sale. Both rows are kept out of gain totals (totals empty); they must be completed with the missing cost/date before a gain can be worked out.
+3. No known capital gain, exemption or tax can be computed for either sale: both incomplete rows are excluded from every gain total (so capital-gain totals and estimated tax are unknown in tax-pack exports), while speculative is 0.00, units held is 50, and cost held is unknown/null.
 
 A second independent working is kept in the fixture JSON.
 </details>

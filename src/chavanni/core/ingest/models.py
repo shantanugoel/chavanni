@@ -154,6 +154,8 @@ class ParsedInstrument:
     fd_account_key: str | None = None
     # Internal pin used when replaying or re-reading a saved import after FD edits.
     fd_instrument_id: int | None = None
+    # Set by column mapping when the user explicitly chose "Save as a different share (no ISIN)" (#327).
+    different_share: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -335,6 +337,24 @@ class SettledDepositoryRow:
 
 
 @dataclass(slots=True)
+class InstrumentMatchQuestion:
+    """Preview question when an ISIN-less ticker matches an Indian share, or vice versa (#327)."""
+
+    instrument_key: str
+    ticker: str
+    incoming_name: str
+    incoming_isin: str | None
+    kind: str
+    question_kind: str  # ticker_matches_indian_share | isin_matches_unlisted_ticker
+    prompt: str
+    candidate_instrument_id: int
+    candidate_name: str
+    candidate_isin: str | None
+    candidate_exchange: str | None
+    row_count: int
+
+
+@dataclass(slots=True)
 class ImportPreview:
     file_sha256: str
     filename: str
@@ -360,6 +380,11 @@ class ImportPreview:
     recipe: AppliedRecipe | None = None
     # Re-read: the account ids saved with the commit, pinned while no new choice is made.
     account_pins: dict[str, int] = field(default_factory=dict)
+    # Undo/re-read or user-confirmed instrument ids, keyed by ParsedInstrument.instrument_key.
+    instrument_pins: dict[str, int] = field(default_factory=dict)
+    instrument_questions: list[InstrumentMatchQuestion] = field(default_factory=list)
+    foreign_isin_rupee_confirmation_needed: bool = False
+    foreign_isin_instruments: list[str] = field(default_factory=list)
     # The newest ledger event this preview has seen. A commit refuses when a later one may be the
     # same trade as a row the preview called new (None: not checked).
     last_event_id: int | None = None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
 from collections.abc import Collection, Mapping
@@ -229,20 +230,51 @@ def sync_historical_equity_prices(
     today = as_of or today_ist()
     matter = instruments_that_matter(conn).priced
     allowed = {int(i) for i in instrument_ids} if instrument_ids is not None else None
-    held = [
-        r
-        for r in conn.execute(
-            """
-            SELECT i.id, i.isin, i.ticker, i.exchange, MIN(le.trade_date) AS first_trade
-            FROM instruments i
-            JOIN ledger_events le ON le.instrument_id = i.id
-            WHERE i.kind IN ('equity', 'etf', 'sgb')
-              AND i.ticker IS NOT NULL AND trim(i.ticker) != ''
-            GROUP BY i.id, i.isin, i.ticker, i.exchange
-            """
-        )
-        if int(r["id"]) in matter and (allowed is None or int(r["id"]) in allowed)
-    ]
+    from chavanni.core.ledger.models import effective_instrument_kind
+    from chavanni.core.tax.fund_class import LISTING_STATUS_INDIAN, listing_status
+
+    held = []
+    for r in conn.execute(
+        """
+        SELECT i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name,
+               i.category, i.sub_category, i.metadata, MIN(le.trade_date) AS first_trade
+        FROM instruments i
+        JOIN ledger_events le ON le.instrument_id = i.id
+        WHERE i.kind IN ('equity', 'etf', 'sgb')
+          AND i.ticker IS NOT NULL AND trim(i.ticker) != ''
+        GROUP BY i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name,
+                 i.category, i.sub_category, i.metadata
+        """
+    ):
+        iid = int(r["id"])
+        if iid not in matter or (allowed is not None and iid not in allowed):
+            continue
+        if str(r["kind"]) != "sgb":
+            try:
+                meta = json.loads(r["metadata"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            eff_kind = effective_instrument_kind(
+                kind=str(r["kind"]),
+                isin=r["isin"],
+                ticker=r["ticker"],
+                name=str(r["name"] or ""),
+                category=r["category"],
+                sub_category=r["sub_category"],
+                metadata=meta if isinstance(meta, dict) else {},
+            )
+            if (
+                listing_status(
+                    r["kind"],
+                    r["isin"],
+                    metadata=meta if isinstance(meta, dict) else {},
+                    effective_kind=eff_kind,
+                    amfi_code=r["amfi_code"],
+                )
+                != LISTING_STATUS_INDIAN
+            ):
+                continue
+        held.append(r)
 
     if not held:
         return {

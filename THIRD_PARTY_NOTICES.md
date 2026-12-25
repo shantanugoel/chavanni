@@ -30,3 +30,13 @@ Both are used under the MIT licence:
 All are self-hosted through [Fontsource](https://fontsource.org) under the SIL Open Font License 1.1: Inter, Source Serif 4, IBM Plex Mono, Geist, Geist Mono, Mona Sans, Paper Mono, Hanken Grotesk and Commit Mono.
 
 Glaze and Quartz were drawn with PP Neue Montreal and PP Neue Corp, which are paid fonts. They aren't included. The styles name them first, so a computer that has them installed uses them.
+
+## Exchange rates
+
+Bundled USD → INR exchange rates (`src/chavanni/data/sbi_tt_buy_usd.csv`) are State Bank of India (SBI) daily Telegraphic Transfer (TT) buying rates archived by **[sbi-fx-ratekeeper](https://github.com/sahilgupta/sbi-fx-ratekeeper)**, by Sahil Gupta. MIT, © 2022 Sahil Gupta:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
