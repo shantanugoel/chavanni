@@ -99,9 +99,9 @@ def _parse_row(
         raise ValueError(f"NPS NAV line {line_no}: invalid NAV date '{raw_date}'.") from exc
     if today is not None and nav_date > today:
         raise ValueError(f"NPS NAV line {line_no}: NAV date '{raw_date}' is in the future.")
-    if expected_date is not None and nav_date != expected_date:
+    if expected_date is not None and nav_date > expected_date:
         raise ValueError(
-            f"NPS NAV line {line_no}: date '{raw_date}' does not match the requested file date "
+            f"NPS NAV line {line_no}: date '{raw_date}' is after the file date "
             f"{expected_date.strftime('%m/%d/%Y')}."
         )
     if not pfm_id or not pfm_id.startswith("PFM") or not pfm_id[3:].isdigit():
@@ -200,10 +200,6 @@ def parse_nps_nav_zip(
         reader = csv.reader(io.StringIO("\n".join(lines), newline=""), strict=True)
         for line_no, cells in enumerate(reader, start=1):
             row = _parse_row(cells, line_no, expected_date=expected_date, today=today)
-            if rows and row.nav_date != rows[0].nav_date:
-                raise ValueError(
-                    f"NPS NAV line {line_no}: a daily file must carry one NAV date."
-                )
             key = (row.scheme_code, row.nav_date)
             prev = seen.get(key)
             if prev is not None and prev != row.nav:
@@ -218,7 +214,27 @@ def parse_nps_nav_zip(
         raise ValueError(f"NPS NAV file could not be parsed ({exc}).") from exc
     if not rows:
         raise ValueError("NPS NAV file has no rows.")
+    _check_nav_dates(rows, expected_date)
     return rows
+
+
+def _check_nav_dates(rows: list[NpsNavRow], file_date: date | None) -> None:
+    """Refuse a file with no NAV for its own day, or with one from long before it.
+
+    Protean sometimes repeats a manager's NAVs from an earlier day beside the new ones, so
+    slightly older rows are normal and each keeps its own date.
+    """
+    newest = max(row.nav_date for row in rows)
+    if file_date is not None and newest != file_date:
+        raise ValueError(
+            f"NPS NAV file has no NAV for its own date {file_date.strftime('%m/%d/%Y')}."
+        )
+    oldest = min(row.nav_date for row in rows)
+    if (newest - oldest).days > MAX_LOOKBACK_DAYS:
+        raise ValueError(
+            f"NPS NAV file has a NAV dated {oldest.strftime('%m/%d/%Y')}, more than "
+            f"{MAX_LOOKBACK_DAYS} days before the file's date."
+        )
 
 
 def _candidate_dates(today: date) -> list[date]:
@@ -251,8 +267,8 @@ def sync_nps_nav(
             parse_nps_nav(row.nav)
             if row.nav_date > day:
                 raise ValueError("NPS NAV date can't be in the future.")
-        if len({row.nav_date for row in rows}) > 1:
-            raise ValueError("A daily NPS NAV file must carry one NAV date.")
+        if rows:
+            _check_nav_dates(rows, None)
     elif raw_zip is not None:
         rows = parse_nps_nav_zip(raw_zip, today=day)
     else:
@@ -307,8 +323,7 @@ def sync_nps_nav(
                 "No NPS NAV file was published for the last "
                 f"{MAX_LOOKBACK_DAYS + 1} days."
             )
-        # Parse strictly before opening any write transaction; every row must carry the date
-        # of the file that was requested and no row may be in the future.
+        # Parse strictly before opening any write transaction, so a bad file changes nothing.
         rows = parse_nps_nav_zip(payload, expected_date=requested_date, today=day)
 
     if not rows:
