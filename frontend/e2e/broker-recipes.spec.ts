@@ -99,7 +99,7 @@ test("bundled recipe drop-in import, manual override + contribute modal, Setting
   await addAxeFailures(page, "inbox-recipe-preview-light", axeFailures);
 
   // The file has no PAN, so its new account needs an owner, even with one person saved.
-  await expect(page.getByRole("button", { name: /^Commit 1 transaction/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Fix 1 missing point first" })).toBeDisabled();
   await choose(page.getByRole("combobox", { name: /^PAN for / }), 1);
 
   // Commit the bundled recipe import
