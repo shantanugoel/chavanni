@@ -1075,6 +1075,7 @@ def _commit_preview(
             )
         except Exception:
             log.warning("Could not schedule corporate-action catch-up after import", exc_info=True)
+    info_set = set(prev.info_notes)
     return ImportCommitResponse(
         import_file_id=res.import_file_id,
         file_sha256=res.file_sha256,
@@ -1084,7 +1085,7 @@ def _commit_preview(
         inserted_snapshots=res.inserted_snapshots,
         settled_events=res.settled_events,
         settled_stored_rows=res.settled_stored_rows,
-        warnings=res.warnings,
+        warnings=[w for w in res.warnings if w not in info_set],
     )
 
 
