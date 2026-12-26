@@ -1922,6 +1922,10 @@ def create_ext_read_service(
                 return str(raw_v)
 
         out = []
+        # One replay for the page, not one for each foreign sale.
+        page_replay = (
+            replay_lots(ledger) if any(ev.event_type == "SELL" for ev in selected_events) else None
+        )
         for ev in selected_events:
             acc = ledger.accounts[ev.account_id]
             inst = ledger.instruments[ev.instrument_id]
@@ -2054,7 +2058,9 @@ def create_ext_read_service(
                         else list(event_facts_with_replay(ledger, ev).reasons)
                     ),
                     "quality": quality_payload(
-                        event_quality(ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan)),
+                        event_quality(
+                            ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan), replay=page_replay
+                        ),
                         pan_id=_pan_id_for(ledger, acc.owner_pan),
                         instrument_id=ev.instrument_id,
                     ),

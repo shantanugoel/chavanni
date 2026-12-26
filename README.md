@@ -2,6 +2,8 @@
 
 **Chavanni** is a local-first portfolio and Indian tax workbench for a multi-PAN household — stocks, mutual funds, SGBs, EPF/PPF and NPS, with no paid APIs and your ledger kept on your own machine.
 
+It's for people who file tax in India, including residents with foreign shares, RSUs and ESPPs. Rupees are the base currency, and tax returns in other countries aren't covered.
+
 ## Table of contents
 
 - [Showcase](#showcase)
@@ -26,7 +28,7 @@
 ## Features
 
 - **Multi-PAN family ledger** — family or per-PAN scope, immutable append-only SQLite WAL history, manual entries and undoable imports.
-- **Statement imports** — password-protected CAMS/KFintech/MFCentral (Detailed CAS from 1 Jan 2023+) and NSDL/CDSL CAS PDFs, Zerodha, Groww, Kotak Neo, Kuvera and Upstox reports, CDSL Easi DPC9/UDiFF, Chavanni CSV, and any other CSV or Excel file by matching its columns, with preview, duplicate/conflict handling and reconciliation.
+- **Statement imports** — password-protected CAMS/KFintech/MFCentral (Detailed CAS from 1 Jan 2023+) and NSDL/CDSL CAS PDFs, Zerodha, Groww, Kotak Neo, Kuvera, Upstox and Charles Schwab reports, CDSL Easi DPC9/UDiFF, Chavanni CSV, and any other CSV or Excel file by matching its columns, with preview, duplicate/conflict handling and reconciliation.
 - **Portfolio analytics** — TWR vs Nifty 50 (percentage points), XIRR, look-through company exposure, fund overlap, fee drag, data quality checks and margin notes.
 - **Tax & income** — Schedule 112A, realized gains, harvesting, dividends/interest and a downloadable tax pack; estimates are clearly marked and are not tax advice.
 - **Private by default** — passkey sign-in, masked PANs and amounts, encrypted secrets, encrypted full backups, and connected apps whose changes wait for your approval.

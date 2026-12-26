@@ -149,6 +149,8 @@ _SOURCE_LABELS = {
     "etrade_benefit_history": "E*TRADE Benefit History",
     "etrade_gl": "E*TRADE Gains & Losses",
     "etrade_cash_transactions": "E*TRADE Cash Transactions",
+    "schwab_awards_transactions": "Schwab Equity Awards transactions",
+    "schwab_brokerage": "Schwab brokerage history",
 }
 
 _WHAT_TO_ENTER = {
@@ -3126,7 +3128,9 @@ def build_tax_pack(
         files[FOREIGN_SALES_CSV] = _build_foreign_sales_csv(gains, complete, missing_count)
     if any(e.foreign is not None for e in income.events):
         files[FOREIGN_DIVIDENDS_CSV] = _build_foreign_dividends_csv(income, complete, missing_count)
-    if foreign_assets is not None and foreign_assets.rows:
+    if foreign_assets is not None and (
+        foreign_assets.rows or foreign_assets.untied or foreign_assets.missing
+    ):
         files[SCHEDULE_FA_CSV] = _build_schedule_fa_csv(pan, foreign_assets, complete, missing_count)
     if foreign_tax is not None and _has_foreign_tax_rows(foreign_tax):
         files[FOREIGN_TAX_CSV] = _build_foreign_tax_csv(pan, foreign_tax, complete, missing_count)

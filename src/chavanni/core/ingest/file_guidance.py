@@ -23,6 +23,10 @@ XLSX_MAX_UNPACKED_BYTES = 100 * 1024 * 1024
 XLSX_MAX_ROWS = 200_000
 XLSX_MAX_COLUMNS = 16_384
 XLSX_MAX_USED_COLUMNS = 256
+_PEEK_MAX_SHEET_BYTES = 512 * 1024
+_PEEK_MAX_SHARED_BYTES = 512 * 1024
+_PEEK_MAX_ROW_EVENTS = 50
+_PEEK_MAX_CELLS_PER_ROW = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,11 +125,19 @@ SUPPORTED_FORMATS: tuple[SupportedFormat, ...] = (
         "Gains & Losses (Download Expanded → G&L_Expanded.xlsx), and Transactions / Cash "
         "(Cash_Transactions_*.xlsx).",
     ),
+    SupportedFormat(
+        "Charles Schwab",
+        "CSV",
+        "On Schwab's site, open Accounts → History. For the brokerage file, choose your brokerage "
+        "account; for stock awards, choose Equity Award Center. Set the longest date range, leave "
+        "all transaction types on, then Search → Export → CSV. Upload each file as downloaded.",
+    ),
 )
 
 _BY_NAME = {f.name: f for f in SUPPORTED_FORMATS}
 _KNOWN_BRANDS = (
     "E*TRADE",
+    "Schwab",
     "Groww",
     "Zerodha",
     "Upstox",
@@ -696,6 +708,128 @@ def _xlsx_rows(raw_bytes: bytes, limit: int = MAX_GUIDANCE_ROWS) -> list[list[st
     return out
 
 
+def peek_sheet_rows(raw_bytes: bytes, sheet_path: str, limit: int = 5) -> list[list[str]]:
+    """Strictly bounded XML row peek for detection without loading openpyxl in the parent process.
+
+    Bounds BOTH raw XML bytes read (512 KiB) and total `<row>` elements scanned (50), so a
+    malicious or styled-empty 2M-row sheet finishes in milliseconds with negligible RSS.
+    """
+    if not sheet_path:
+        return []
+    rows: list[list[tuple[str, object] | str]] = []
+    needed_shared: set[int] = set()
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+        names = set(zf.namelist())
+        if sheet_path not in names:
+            return []
+        parser = ET.XMLPullParser(events=("end",))
+        row_events_seen = 0
+        bytes_read = 0
+        done = False
+        with zf.open(sheet_path) as fh:
+            while not done and bytes_read < _PEEK_MAX_SHEET_BYTES:
+                chunk = fh.read(min(65_536, _PEEK_MAX_SHEET_BYTES - bytes_read))
+                if not chunk:
+                    break
+                bytes_read += len(chunk)
+                try:
+                    parser.feed(chunk)
+                    events_batch = list(parser.read_events())
+                except ET.ParseError:
+                    return []
+                for _, elem in events_batch:
+                    if _local(elem.tag) != "row":
+                        continue
+                    row_events_seen += 1
+                    cells: list[tuple[int, tuple[str, object] | str]] = []
+                    col_cursor = 0
+                    for c in elem:
+                        if _local(c.tag) != "c":
+                            continue
+                        if len(cells) >= _PEEK_MAX_CELLS_PER_ROW:
+                            break
+                        ref = c.attrib.get("r", "")
+                        letters = "".join(ch for ch in ref if ch.isalpha()).upper()
+                        col = 0
+                        for ch in letters:
+                            col = col * 26 + (ord(ch) - 64)
+                        if col <= 0:
+                            col_cursor += 1
+                            col = col_cursor
+                        else:
+                            col_cursor = col
+                        cell_type = c.attrib.get("t", "")
+                        value: tuple[str, object] | str = ""
+                        if cell_type == "inlineStr":
+                            value = "".join(
+                                t.text or "" for t in c.iter() if _local(t.tag) == "t"
+                            )
+                        else:
+                            v = next((ch for ch in c if _local(ch.tag) == "v"), None)
+                            raw_v = v.text if v is not None and v.text is not None else ""
+                            if cell_type == "s":
+                                try:
+                                    idx = int(raw_v)
+                                except ValueError:
+                                    idx = -1
+                                if idx >= 0:
+                                    needed_shared.add(idx)
+                                value = ("shared", idx)
+                            else:
+                                value = raw_v
+                        cells.append((col, value))
+                    cells.sort(key=lambda item: item[0])
+                    row_vals = [val for _, val in cells if val != ""]
+                    elem.clear()
+                    if row_vals:
+                        rows.append(row_vals)
+                        if len(rows) >= limit:
+                            done = True
+                            break
+                    if row_events_seen >= _PEEK_MAX_ROW_EVENTS:
+                        done = True
+                        break
+        shared: dict[int, str] = {}
+        if needed_shared and "xl/sharedStrings.xml" in names:
+            max_needed = max(needed_shared)
+            ss_parser = ET.XMLPullParser(events=("end",))
+            ss_bytes = 0
+            index = 0
+            ss_done = False
+            with zf.open("xl/sharedStrings.xml") as fh:
+                while not ss_done and ss_bytes < _PEEK_MAX_SHARED_BYTES:
+                    chunk = fh.read(min(65_536, _PEEK_MAX_SHARED_BYTES - ss_bytes))
+                    if not chunk:
+                        break
+                    ss_bytes += len(chunk)
+                    try:
+                        ss_parser.feed(chunk)
+                        ss_events = list(ss_parser.read_events())
+                    except ET.ParseError:
+                        break
+                    for _, elem in ss_events:
+                        if _local(elem.tag) != "si":
+                            continue
+                        if index in needed_shared:
+                            shared[index] = "".join(
+                                t.text or "" for t in elem.iter() if _local(t.tag) == "t"
+                            )
+                        index += 1
+                        elem.clear()
+                        if index > max_needed:
+                            ss_done = True
+                            break
+    out: list[list[str]] = []
+    for row in rows:
+        out.append(
+            [
+                shared.get(int(v[1]), "") if isinstance(v, tuple) and v[0] == "shared" else str(v)
+                for v in row
+            ]
+        )
+    return out
+
+
 def _excel_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     rows: list[list[str]] = []
     try:
@@ -841,26 +975,15 @@ def _etrade_pdf_guidance_note(report_marker: str | None) -> str | None:
     return None
 
 
-def etrade_by_benefit_type_error(
-    filename: str, conn: sqlite3.Connection | None = None
+def _other_report_error(
+    inspection: FileInspection, format_name: str, guidance_note: str, conn: sqlite3.Connection | None
 ) -> UnknownFileError:
-    """Structured guidance when a user uploads E*TRADE's ByBenefitType summary workbook."""
-    inspection = FileInspection(
-        kind="excel",
-        kind_label="Excel workbook",
-        brand="E*TRADE",
-        report_marker="etrade_by_benefit_type",
-    )
-    supported = (*SUPPORTED_FORMATS, *_recipe_formats(conn))
-    recommended = (_BY_NAME["E*TRADE Stock Plan"],)
-    guidance_note = (
-        "This is an E*TRADE ByBenefitType summary workbook (current holdings snapshot), not your "
-        "transaction history. In E*TRADE → At Work → My Account → Benefit History, click Download "
-        "→ Download Expanded to get BenefitHistory.xlsx."
-    )
+    """Structured guidance for a report that is known but can't be imported."""
+    recommended = (_BY_NAME[format_name],)
     message = " ".join(
         [
-            "This looks like an E*TRADE export (Excel workbook).",
+            f"This looks like a{'n' if inspection.brand == 'E*TRADE' else ''} {inspection.brand} "
+            f"export ({inspection.kind_label}).",
             guidance_note,
             "To import this data instead, download: "
             + "; ".join(f"{f.name}: {f.download}" for f in recommended),
@@ -869,12 +992,65 @@ def etrade_by_benefit_type_error(
     return UnknownFileError(
         UnknownFileInfo(
             inspection=inspection,
-            supported=supported,
+            supported=(*SUPPORTED_FORMATS, *_recipe_formats(conn)),
             recommended=recommended,
             message=message,
             can_match_columns=False,
             guidance_note=guidance_note,
         )
+    )
+
+
+def etrade_by_benefit_type_error(
+    filename: str, conn: sqlite3.Connection | None = None
+) -> UnknownFileError:
+    """Structured guidance when a user uploads E*TRADE's ByBenefitType summary workbook."""
+    return _other_report_error(
+        FileInspection(
+            kind="excel",
+            kind_label="Excel workbook",
+            brand="E*TRADE",
+            report_marker="etrade_by_benefit_type",
+        ),
+        "E*TRADE Stock Plan",
+        "This is an E*TRADE ByBenefitType summary workbook (current holdings snapshot), not your "
+        "transaction history. In E*TRADE → At Work → My Account → Benefit History, click Download "
+        "→ Download Expanded to get BenefitHistory.xlsx.",
+        conn,
+    )
+
+
+_SCHWAB_OTHER_FILES = {
+    "equity_details": (
+        "This is Schwab's Equity Details report. Chavanni can't import it yet. Use it to look up "
+        "your vests, then add each as an RSU vest with the shares you received after tax "
+        "withholding. The report shows figures after any later split, so if the share split after "
+        "the vest, convert the count and price back to what they were on the vest date."
+    ),
+    "positions": "This is Schwab's Positions report, which shows what you hold now and not how you got it.",
+    "realized": (
+        "This is a Schwab Realized Gain/Loss report. Its lots can differ from the first-in, "
+        "first-out order Indian tax uses, so Chavanni doesn't import it."
+    ),
+    "json": "This is Schwab's JSON export. Choose CSV in the same export window.",
+    "xml": "This is Schwab's XML export. Choose CSV in the same export window.",
+    "old_layout": (
+        "This file has Schwab's older layout, with a title line above the headings. Export the same "
+        "dates again to get the present one."
+    ),
+}
+
+
+def schwab_other_file_error(report: str, conn: sqlite3.Connection | None = None) -> UnknownFileError:
+    """Structured guidance for a Schwab file that isn't one of the two that are imported."""
+    return _other_report_error(
+        FileInspection(
+            kind="other", kind_label="another report", brand="Charles Schwab",
+            report_marker=f"schwab_{report}",
+        ),
+        "Charles Schwab",
+        _SCHWAB_OTHER_FILES[report],
+        conn,
     )
 
 
@@ -999,6 +1175,7 @@ __all__ = [
     "decode_csv_text",
     "detect_csv_delimiter",
     "etrade_by_benefit_type_error",
+    "schwab_other_file_error",
     "find_heading_row",
     "header_row_score",
     "inspect_file",

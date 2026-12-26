@@ -35,13 +35,25 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.moves import OWN_TRANSFER_MATCH_DAYS, says_gift
 from chavanni.core.ledger.reported_sales import (
     Doubt,
+    MissingVest,
     ShortSale,
+    UnheldDividends,
+    award_sale_request,
     holdings_in_doubt,
     missing_reported_sales,
+    missing_vests,
+    unheld_dividend_request,
+    unheld_dividends,
 )
 from chavanni.core.log_redaction import mask_pans_in_text
 from chavanni.core.rounding import PAISE, to_paisa
-from chavanni.core.rsu import ESPP_MARKET_VALUE_KEY, employee_cost_basis, is_espp_detail
+from chavanni.core.rsu import (
+    ESPP_MARKET_VALUE_KEY,
+    SCHWAB_AWARDS_KIND,
+    check_vests_note,
+    employee_cost_basis,
+    is_espp_detail,
+)
 from chavanni.core.tax.foreign import (
     detail_decimal,
     foreign_tax_status,
@@ -543,10 +555,19 @@ class _Builder:
 
     def _mark_doubts(self) -> None:
         causes = holdings_in_doubt(self.native, self.full, missing_reported_sales(self.native))
+        reduced: dict[_LotKey, date] = {}
+        for m in self.full.closed_matches:
+            if m.sell_date <= self.last:
+                key = _lot_key(m)
+                reduced[key] = max(reduced.get(key, date.min), m.sell_date)
         for lot in self.lots.values():
             instrument_id, _origin, _bonus, acquired = lot.key
             for doubts in causes:
                 for (account_id, inst_id), doubt in doubts.items():
+                    missing = doubt.missing
+                    if isinstance(missing, UnheldDividends) and account_id == missing.account_id:
+                        self._doubt_unheld(lot, doubt, missing, reduced.get(lot.key, date.min))
+                        continue
                     if (
                         inst_id != instrument_id
                         or doubt.since > self.last
@@ -568,11 +589,52 @@ class _Builder:
                     "Shares with an unknown purchase date may have been sold first. Enter that date.",
                 )
 
+    def _doubt_unheld(
+        self, lot: _Lot, doubt: Doubt, missing: UnheldDividends, reduced: date
+    ) -> None:
+        """Vests are missing, so this lot's part of any dividend that year may be too large."""
+        if (
+            lot.key[0] != missing.instrument_id
+            or doubt.since > self.last
+            or not self._mine(missing.account_id)
+            # The vests were missing before the payment that shows it.
+            or not self._in_doubt(lot, missing.account_id, replace(doubt, since=self.start))
+        ):
+            return
+        columns = [DIVIDENDS]
+        # A sale since then may have been of the missing shares. An untouched lot stays certain.
+        if reduced >= doubt.since:
+            columns = list(_AFTER_FIRST)
+            if doubt.since < self.start and lot.key[3] < self.start:
+                columns.insert(0, FIRST)
+            lot.doubt_from = min(lot.doubt_from or doubt.since, doubt.since)
+        self._lose(lot, "earlier_sales", columns, " ".join(missing.requests()))
+
+    def _ask_for_vests(self) -> None:
+        """Ask even when no lot listed is affected: shares left from such a vest aren't listed."""
+        for unheld in unheld_dividends(self.native):
+            if unheld.since <= self.last and self._mine(unheld.account_id):
+                self._note_missing(
+                    "earlier_sales", unheld.instrument_id, (), " ".join(unheld.requests()),
+                    *(day for _id, day in unheld.paid if day <= self.last),
+                )
+        for missing in missing_vests(self.native, self.full):
+            if missing.day <= self.last and self._mine(missing.account_id):
+                self._note_missing(
+                    "earlier_sales", missing.instrument_id, (), " ".join(missing.requests()),
+                    missing.day,
+                )
+
     def _in_doubt(self, lot: _Lot, account_id: int, doubt: Doubt) -> bool:
-        """Whether a sale that is missing or short may have sold units of this lot."""
+        """Whether the units of this lot a sale took, or left, may be wrong."""
         since = max(doubt.since, self.start)
         missing = doubt.missing
-        short = isinstance(missing, ShortSale)
+        # The sale named a vest that isn't here, so it took these shares only for want of it.
+        if isinstance(missing, MissingVest) and any(
+            x.match.sell_event_id == missing.event_id for x in lot.left
+        ):
+            return True
+        short = isinstance(missing, (ShortSale, MissingVest))
 
         def here(day: date) -> bool:
             held = self._held_at_end_of(day).get(lot.key, ())
@@ -585,17 +647,17 @@ class _Builder:
         days = (since, *(d for d in self.change_days if d > since))
         if not any(here(day) for day in days):
             return False
-        if not isinstance(missing, ShortSale):
+        if not isinstance(missing, (ShortSale, MissingVest)):
             return True
-        if missing.from_plan:
+        if isinstance(missing, ShortSale) and missing.from_plan:
             origin = self._origin(lot)
             return origin is not None and (
                 employee_cost_basis(origin.event_type, origin.detail) is not None
             )
         if lot.key[3] <= missing.day:
             return True
-        # The short sale used everything it could reach, so later purchases are safe unless it
-        # left older shares behind.
+        # That sale used everything it could reach, so later purchases are safe unless it left older
+        # shares behind.
         return any(
             key[0] == lot.key[0] and key[3] <= missing.day and o.account_id == account_id
             for key, held in self._held_at_end_of(since).items()
@@ -702,6 +764,7 @@ class _Builder:
         for key, lot in self.lots.items():
             self._basic_reasons(lot, first_days[key])
         self._mark_doubts()
+        self._ask_for_vests()
 
         payments: dict[
             tuple[_LotKey, str], list[tuple[AssetPayment, Decimal | None]]
@@ -741,12 +804,26 @@ class _Builder:
             year_confirmed=self.fy in _CONFIRMED_YEARS,
             rows=tuple(rows),
             untied=untied,
-            closing_total=_sum_figures(r.closing for r in rows),
+            closing_total=_MISSING
+            if _vests_missing(self.native, self.full, self.pan, self.last)
+            else _sum_figures(r.closing for r in rows),
             dividends_total=self._payments_total(DIVIDENDS, by_event, rows),
             proceeds_total=self._payments_total(PROCEEDS, by_event, rows),
             missing=tuple(self.missing.values()),
             price_instrument_ids=price_ids,
+            notes=(*FOREIGN_ASSETS_NOTES, *self._vests_note()),
         )
+
+    def _vests_note(self) -> tuple[str, ...]:
+        symbols = {
+            inst.ticker or inst.name
+            for ev in self.native.events
+            if ev.source_kind == SCHWAB_AWARDS_KIND
+            and ev.trade_date <= self.last
+            and self._mine(ev.account_id)
+            and (inst := self._inst(ev.instrument_id))
+        }
+        return (check_vests_note(symbols),) if symbols else ()
 
     def _row_order(self, key: _LotKey) -> tuple[object, ...]:
         return (self._inst(key[0]).name.casefold(), key[0], key[3], key[1] or 0, key[2] or 0)
@@ -781,7 +858,9 @@ class _Builder:
                 ev, ev.raw_amount, [units for _, units in holders] or [Decimal(1)]
             )
             if not holders:
-                reason = "Paid when the account held none of these shares, so it isn't tied to a lot."
+                reason = unheld_dividend_request(self.native, ev) or (
+                    "Paid when the account held none of these shares, so it isn't tied to a lot."
+                )
                 loose[(ev.instrument_id, DIVIDENDS, reason)].extend(parts)
                 continue
             self._assign([key for key, _ in holders], ev.trade_date, DIVIDENDS, parts, payments)
@@ -822,9 +901,13 @@ class _Builder:
                 ev, proceeds[event_id], weights
             )
             if event_id in unmatched:
-                what = "Add the purchase of the shares sold, which isn't recorded."
+                request = award_sale_request(self.native, self.full, ev)
+                what = request or "Add the purchase of the shares sold, which isn't recorded."
                 loose[(ev.instrument_id, PROCEEDS, what)].append(parts[-1])
-                self._note_missing("purchase", ev.instrument_id, (), what, ev.trade_date)
+                self._note_missing(
+                    "earlier_sales" if request else "purchase",
+                    ev.instrument_id, (), what, ev.trade_date,
+                )
                 parts = parts[:-1]
             self._assign([key for key, _ in holders], ev.trade_date, PROCEEDS, parts, payments)
 
@@ -972,6 +1055,13 @@ def _sum_figures(figures: Iterable[AssetFigure]) -> AssetFigure:
     return AssetFigure(KNOWN, None, sum((f.amount or ZERO for f in found), ZERO))
 
 
+def _vests_missing(ledger: Ledger, replay: ReplayResult, pan: str, last: date) -> bool:
+    """Whether shares that aren't recorded may have been held on `last`."""
+    return any(u.owner_pan == pan and u.since <= last for u in unheld_dividends(ledger)) or any(
+        v.owner_pan == pan and v.day <= last for v in missing_vests(ledger, replay)
+    )
+
+
 def foreign_assets_worksheet(
     ledger: Ledger, native: Ledger | None, fy: str, pan: str, replay: ReplayResult
 ) -> ForeignAssetsWorksheet | None:
@@ -984,7 +1074,10 @@ def foreign_assets_worksheet(
         return None
     year = fy_bounds(fy)[0].year
     period = (date(year, 1, 1), date(year, 12, 31))
-    status = foreign_tax_status(ledger, fy, pan, replay, period=period)
+    status = foreign_tax_status(
+        ledger, fy, pan, replay, period=period,
+        involved=_vests_missing(ledger, replay, pan, period[1]),
+    )
     if status is None or ledger.as_of < period[0]:
         return None
     if status.residency != "yes":

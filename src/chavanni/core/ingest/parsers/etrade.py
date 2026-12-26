@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-import io
 import re
-import zipfile
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
-from xml.etree import ElementTree as ET
 
 from chavanni.core.ingest.accounts import account_key
 from chavanni.core.ingest.file_guidance import (
     XLSX_MAX_UNPACKED_BYTES,
     etrade_by_benefit_type_error,
+    peek_sheet_rows,
     xlsx_sheet_info,
     xlsx_unpacked_size,
 )
@@ -30,6 +28,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
+from chavanni.core.ingest.parsers.us_shares import decimal_text, norm_heading, us_share
 from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 from chavanni.core.ledger.mutations import number_range_problem
 
@@ -73,14 +72,6 @@ _COVER_TOKENS = (
 _OPTION_PLAN_TOKENS = ("so", "nq", "iso", "nsq", "option", "options", "esop", "stock option")
 
 
-def _local(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
-
-
-def _norm_hdr(val: object) -> str:
-    return " ".join(str(val or "").strip().casefold().split())
-
-
 def _clean_text(val: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
     text = " ".join(str(val or "").strip().split())
     if len(text) > max_chars:
@@ -88,14 +79,6 @@ def _clean_text(val: object, *, max_chars: int = MAX_FIELD_CHARS) -> str:
             f"A cell in this E*TRADE workbook exceeds {max_chars} characters and was refused."
         )
     return text
-
-
-def _dec_str(val: Decimal) -> str:
-    q = val.normalize()
-    s = format(q, "f")
-    if "." in s:
-        s = s.rstrip("0").rstrip(".")
-    return s or "0"
 
 
 def _normalize_company_key(name: str) -> str:
@@ -225,134 +208,6 @@ def _parse_etrade_date(val: object, *, epoch_1904: bool = False) -> date | None:
     return parsed
 
 
-_PEEK_MAX_SHEET_BYTES = 512 * 1024
-_PEEK_MAX_SHARED_BYTES = 512 * 1024
-_PEEK_MAX_ROW_EVENTS = 50
-_PEEK_MAX_CELLS_PER_ROW = 80
-
-
-def _peek_sheet_rows(raw_bytes: bytes, sheet_path: str, limit: int = 5) -> list[list[str]]:
-    """Strictly bounded XML row peek for detection without loading openpyxl in the parent process.
-
-    Bounds BOTH raw XML bytes read (512 KiB) and total `<row>` elements scanned (50), so a
-    malicious or styled-empty 2M-row sheet finishes in milliseconds with negligible RSS.
-    """
-    if not sheet_path:
-        return []
-    rows: list[list[tuple[str, object] | str]] = []
-    needed_shared: set[int] = set()
-    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-        names = set(zf.namelist())
-        if sheet_path not in names:
-            return []
-        parser = ET.XMLPullParser(events=("end",))
-        row_events_seen = 0
-        bytes_read = 0
-        done = False
-        with zf.open(sheet_path) as fh:
-            while not done and bytes_read < _PEEK_MAX_SHEET_BYTES:
-                chunk = fh.read(min(65_536, _PEEK_MAX_SHEET_BYTES - bytes_read))
-                if not chunk:
-                    break
-                bytes_read += len(chunk)
-                try:
-                    parser.feed(chunk)
-                    events_batch = list(parser.read_events())
-                except ET.ParseError:
-                    return []
-                for _, elem in events_batch:
-                    if _local(elem.tag) != "row":
-                        continue
-                    row_events_seen += 1
-                    cells: list[tuple[int, tuple[str, object] | str]] = []
-                    col_cursor = 0
-                    for c in elem:
-                        if _local(c.tag) != "c":
-                            continue
-                        if len(cells) >= _PEEK_MAX_CELLS_PER_ROW:
-                            break
-                        ref = c.attrib.get("r", "")
-                        letters = "".join(ch for ch in ref if ch.isalpha()).upper()
-                        col = 0
-                        for ch in letters:
-                            col = col * 26 + (ord(ch) - 64)
-                        if col <= 0:
-                            col_cursor += 1
-                            col = col_cursor
-                        else:
-                            col_cursor = col
-                        cell_type = c.attrib.get("t", "")
-                        value: tuple[str, object] | str = ""
-                        if cell_type == "inlineStr":
-                            value = "".join(
-                                t.text or "" for t in c.iter() if _local(t.tag) == "t"
-                            )
-                        else:
-                            v = next((ch for ch in c if _local(ch.tag) == "v"), None)
-                            raw_v = v.text if v is not None and v.text is not None else ""
-                            if cell_type == "s":
-                                try:
-                                    idx = int(raw_v)
-                                except ValueError:
-                                    idx = -1
-                                if idx >= 0:
-                                    needed_shared.add(idx)
-                                value = ("shared", idx)
-                            else:
-                                value = raw_v
-                        cells.append((col, value))
-                    cells.sort(key=lambda item: item[0])
-                    row_vals = [val for _, val in cells if val != ""]
-                    elem.clear()
-                    if row_vals:
-                        rows.append(row_vals)
-                        if len(rows) >= limit:
-                            done = True
-                            break
-                    if row_events_seen >= _PEEK_MAX_ROW_EVENTS:
-                        done = True
-                        break
-        shared: dict[int, str] = {}
-        if needed_shared and "xl/sharedStrings.xml" in names:
-            max_needed = max(needed_shared)
-            ss_parser = ET.XMLPullParser(events=("end",))
-            ss_bytes = 0
-            index = 0
-            ss_done = False
-            with zf.open("xl/sharedStrings.xml") as fh:
-                while not ss_done and ss_bytes < _PEEK_MAX_SHARED_BYTES:
-                    chunk = fh.read(min(65_536, _PEEK_MAX_SHARED_BYTES - ss_bytes))
-                    if not chunk:
-                        break
-                    ss_bytes += len(chunk)
-                    try:
-                        ss_parser.feed(chunk)
-                        ss_events = list(ss_parser.read_events())
-                    except ET.ParseError:
-                        break
-                    for _, elem in ss_events:
-                        if _local(elem.tag) != "si":
-                            continue
-                        if index in needed_shared:
-                            shared[index] = "".join(
-                                t.text or "" for t in elem.iter() if _local(t.tag) == "t"
-                            )
-                        index += 1
-                        elem.clear()
-                        if index > max_needed:
-                            ss_done = True
-                            break
-    out: list[list[str]] = []
-    for row in rows:
-        out.append(
-            [
-                shared.get(int(v[1]), "") if isinstance(v, tuple) and v[0] == "shared" else str(v)
-                for v in row
-            ]
-        )
-    return out
-
-
 def _classify_headers_by_benefit_type(sheet_names_low: set[str], rows: list[list[str]]) -> bool:
     has_etrade_sheet = bool(
         {"restricted stock", "espp", "options", "other holdings"} & sheet_names_low
@@ -360,7 +215,7 @@ def _classify_headers_by_benefit_type(sheet_names_low: set[str], rows: list[list
     if not has_etrade_sheet:
         return False
     for row in rows[:5]:
-        norm = {_norm_hdr(c) for c in row if str(c).strip()}
+        norm = {norm_heading(c) for c in row if str(c).strip()}
         if "event type" in norm:
             return False
         if (
@@ -374,7 +229,7 @@ def _classify_headers_by_benefit_type(sheet_names_low: set[str], rows: list[list
 
 def _classify_benefit_history_rows(rows: list[list[str]]) -> bool:
     for row in rows[:3]:
-        norm = {_norm_hdr(c) for c in row if str(c).strip()}
+        norm = {norm_heading(c) for c in row if str(c).strip()}
         if {"record type", "symbol", "event type"} <= norm:
             return True
     return False
@@ -382,7 +237,7 @@ def _classify_benefit_history_rows(rows: list[list[str]]) -> bool:
 
 def _classify_gl_rows(rows: list[list[str]]) -> bool:
     for row in rows[:3]:
-        norm = {_norm_hdr(c) for c in row if str(c).strip()}
+        norm = {norm_heading(c) for c in row if str(c).strip()}
         if {"record type", "symbol", "date sold", "total proceeds"} <= norm and bool(
             {"plan type", "vest date fmv", "proceeds per share", "order number"} & norm
         ):
@@ -392,7 +247,7 @@ def _classify_gl_rows(rows: list[list[str]]) -> bool:
 
 def _classify_cash_rows(rows: list[list[str]]) -> bool:
     for row in rows[:3]:
-        nonempty = [_norm_hdr(c) for c in row if str(c).strip()]
+        nonempty = [norm_heading(c) for c in row if str(c).strip()]
         if nonempty == ["date", "description", "value $"]:
             return True
     return False
@@ -423,7 +278,7 @@ def detect_etrade(
     gl_sheet = sheet_by_low.get("g&l_expanded")
     if gl_sheet is not None and gl_sheet.get("path"):
         try:
-            rows = _peek_sheet_rows(data, str(gl_sheet["path"]), limit=5)
+            rows = peek_sheet_rows(data, str(gl_sheet["path"]), limit=5)
         except Exception:  # noqa: BLE001
             return None
         if _classify_gl_rows(rows):
@@ -436,7 +291,7 @@ def detect_etrade(
             if not sheet or not sheet.get("path"):
                 continue
             try:
-                rows = _peek_sheet_rows(data, str(sheet["path"]), limit=5)
+                rows = peek_sheet_rows(data, str(sheet["path"]), limit=5)
             except Exception:  # noqa: BLE001
                 return None
             if _classify_benefit_history_rows(rows):
@@ -450,7 +305,7 @@ def detect_etrade(
         if not path:
             continue
         try:
-            rows = _peek_sheet_rows(data, path, limit=5)
+            rows = peek_sheet_rows(data, path, limit=5)
         except Exception:  # noqa: BLE001
             return None
         if _classify_gl_rows(rows):
@@ -470,21 +325,6 @@ def _number_repeated_events(events: list[ParsedEvent]) -> list[ParsedEvent]:
         seen[key] = occ + 1
         out.append(replace(ev, occurrence_index=occ) if occ else ev)
     return out
-
-
-def _make_equity_instrument(symbol: str) -> ParsedInstrument:
-    sym = symbol.strip().upper()
-    return ParsedInstrument(
-        instrument_key=f"EQUITY:{sym}",
-        kind="equity",
-        isin=None,
-        amfi_code=None,
-        ticker=sym,
-        exchange=None,
-        name=sym,
-        currency="USD",
-        metadata={"indian_listed": False},
-    )
 
 
 def _make_account(
@@ -551,7 +391,7 @@ def _map_restricted_stock_columns(header: list[Any]) -> dict[str, int]:
     cols: dict[str, int] = {}
     section = "grant"
     for idx, raw in enumerate(header):
-        h = _norm_hdr(raw)
+        h = norm_heading(raw)
         if not h:
             continue
         if h == "event type":
@@ -725,7 +565,7 @@ def _parse_benefit_history(
                     if (
                         wh_idx is not None
                         and _is_percent_cell(raw_wh)
-                        and (wh_idx + 1 >= len(header) or not _norm_hdr(header[wh_idx + 1]))
+                        and (wh_idx + 1 >= len(header) or not norm_heading(header[wh_idx + 1]))
                         and wh_idx + 1 < len(row)
                     ):
                         etr = _parse_percent(raw_wh)
@@ -740,7 +580,7 @@ def _parse_benefit_history(
                 sym = blk.symbol
                 inst = instruments.get(f"EQUITY:{sym}")
                 if inst is None:
-                    inst = _make_equity_instrument(sym)
+                    inst = us_share(sym)
                     instruments[inst.instrument_key] = inst
 
                 for sale_date, sale_qty in blk.sale_events:
@@ -749,7 +589,7 @@ def _parse_benefit_history(
                             "symbol": sym,
                             "date": sale_date.isoformat(),
                             "year": sale_date.year,
-                            "quantity": _dec_str(sale_qty),
+                            "quantity": decimal_text(sale_qty),
                             "plan_type": "RS",
                             "grant_number": blk.grant_number,
                         }
@@ -761,7 +601,7 @@ def _parse_benefit_history(
                             "plan_type": "RS",
                             "grant_number": blk.grant_number,
                             "last_received": max(vs[1] for vs in blk.vest_schedules).isoformat(),
-                            "held": _dec_str(blk.held),
+                            "held": decimal_text(blk.held),
                         }
                     )
 
@@ -909,7 +749,7 @@ def _parse_benefit_history(
                     detail: dict[str, Any] = {
                         "rsu_vest_key": rsu_key,
                         "vest_date": v_date.isoformat(),
-                        "vested_shares": _dec_str(vs_released_qty),
+                        "vested_shares": decimal_text(vs_released_qty),
                         "grant_ref": blk.grant_number,
                     }
                     if rel_date != v_date:
@@ -917,10 +757,10 @@ def _parse_benefit_history(
                     if vp:
                         detail["vest_period"] = vp
                     if salary_tax > 0:
-                        detail["salary_tax_withheld"] = _dec_str(salary_tax)
+                        detail["salary_tax_withheld"] = decimal_text(salary_tax)
 
                     if is_net_withheld:
-                        detail["withheld_shares"] = _dec_str(withheld_qty)
+                        detail["withheld_shares"] = decimal_text(withheld_qty)
                         detail["tax_mode"] = "withheld"
                     elif salary_tax > 0:
                         detail["tax_mode"] = "gross_with_tax"
@@ -983,7 +823,7 @@ def _parse_benefit_history(
         if rows:
             espp_cols: dict[str, int] = {}
             for idx, raw in enumerate(rows[0]):
-                h = _norm_hdr(raw)
+                h = norm_heading(raw)
                 if h == "record type":
                     espp_cols["record_type"] = idx
                 elif h == "symbol":
@@ -1043,7 +883,7 @@ def _parse_benefit_history(
                                 "symbol": sym,
                                 "date": ev_date.isoformat(),
                                 "year": ev_date.year,
-                                "quantity": _dec_str(abs(ev_qty)),
+                                "quantity": decimal_text(abs(ev_qty)),
                                 "plan_type": "ESPP",
                             }
                         )
@@ -1089,25 +929,25 @@ def _parse_benefit_history(
 
                 inst = instruments.get(f"EQUITY:{sym}")
                 if inst is None:
-                    inst = _make_equity_instrument(sym)
+                    inst = us_share(sym)
                     instruments[inst.instrument_key] = inst
 
                 detail = {
                     "plan_type": "ESPP",
-                    "purchased_qty": _dec_str(purchased_qty),
+                    "purchased_qty": decimal_text(purchased_qty),
                 }
                 if purchase_price is not None:
-                    detail["purchase_price"] = _dec_str(purchase_price)
+                    detail["purchase_price"] = decimal_text(purchase_price)
                 if purchase_fmv is not None:
-                    detail["purchase_date_fmv"] = _dec_str(purchase_fmv)
+                    detail["purchase_date_fmv"] = decimal_text(purchase_fmv)
                 if discount_pct is not None:
-                    detail["discount_pct"] = _dec_str(discount_pct)
+                    detail["discount_pct"] = decimal_text(discount_pct)
                 if tax_col_shares > 0:
-                    detail["tax_collection_shares"] = _dec_str(tax_col_shares)
+                    detail["tax_collection_shares"] = decimal_text(tax_col_shares)
                 if grant_date is not None:
                     detail["grant_date"] = grant_date.isoformat()
                 if grant_fmv is not None:
-                    detail["grant_date_fmv"] = _dec_str(grant_fmv)
+                    detail["grant_date_fmv"] = decimal_text(grant_fmv)
 
                 if purchase_fmv is not None and purchase_fmv > 0:
                     price = purchase_fmv
@@ -1152,7 +992,7 @@ def _parse_benefit_history(
                     "symbol": sym,
                     "plan_type": "ESPP",
                     "last_received": last.isoformat(),
-                    "held": _dec_str(total),
+                    "held": decimal_text(total),
                 }
                 for sym, (last, total) in espp_held.items()
                 if total is not None
@@ -1168,7 +1008,7 @@ def _parse_benefit_history(
     if opt_name:
         rows = _iter_sheet_rows(wb[opt_name], max_col=used_columns.get(opt_name) or None)
         if rows:
-            opt_cols = {_norm_hdr(raw): idx for idx, raw in enumerate(rows[0]) if _norm_hdr(raw)}
+            opt_cols = {norm_heading(raw): idx for idx, raw in enumerate(rows[0]) if norm_heading(raw)}
             opt_grants = 0
             opt_exercises = 0
             for row in rows[1:]:
@@ -1299,14 +1139,14 @@ def _parse_gl_expanded(
 
     header_idx = 0
     for idx, row in enumerate(rows[:5]):
-        norm = {_norm_hdr(c) for c in row if str(c or "").strip()}
+        norm = {norm_heading(c) for c in row if str(c or "").strip()}
         if {"record type", "symbol", "date sold", "total proceeds"} <= norm:
             header_idx = idx
             break
 
     cols: dict[str, int] = {}
     for idx, raw in enumerate(rows[header_idx]):
-        h = _norm_hdr(raw)
+        h = norm_heading(raw)
         if h == "record type":
             cols["record_type"] = idx
         elif h == "symbol":
@@ -1405,7 +1245,7 @@ def _parse_gl_expanded(
 
         if grant_no and vest_date is not None and vest_fmv is not None and vest_fmv > 0:
             rsu_key = f"etrade:rsu:{grant_no}:{vest_date.isoformat()}"
-            check_sig = (sym, rsu_key, _dec_str(vest_fmv))
+            check_sig = (sym, rsu_key, decimal_text(vest_fmv))
             if check_sig not in seen_fmv_checks:
                 seen_fmv_checks.add(check_sig)
                 fmv_checks.append(
@@ -1413,7 +1253,7 @@ def _parse_gl_expanded(
                         "symbol": sym,
                         "rsu_vest_key": rsu_key,
                         "vest_date": vest_date.isoformat(),
-                        "fmv": _dec_str(vest_fmv),
+                        "fmv": decimal_text(vest_fmv),
                     }
                 )
 
@@ -1462,7 +1302,7 @@ def _parse_gl_expanded(
         sym = first.symbol
         inst = instruments.get(f"EQUITY:{sym}")
         if inst is None:
-            inst = _make_equity_instrument(sym)
+            inst = us_share(sym)
             instruments[inst.instrument_key] = inst
 
         total_qty = sum((r.qty for r in batch), Decimal("0"))
@@ -1572,7 +1412,7 @@ def _parse_cash_transactions(
     for name in wb.sheetnames:
         rows = _iter_sheet_rows(wb[name], max_col=used_columns.get(name) or None)
         for idx, row in enumerate(rows[:3]):
-            nonempty = [_norm_hdr(c) for c in row if str(c or "").strip()]
+            nonempty = [norm_heading(c) for c in row if str(c or "").strip()]
             if nonempty == ["date", "description", "value $"]:
                 target_name = name
                 target_rows = rows
@@ -1587,9 +1427,9 @@ def _parse_cash_transactions(
         )
 
     header = target_rows[header_idx]
-    col_date = next(i for i, c in enumerate(header) if _norm_hdr(c) == "date")
-    col_desc = next(i for i, c in enumerate(header) if _norm_hdr(c) == "description")
-    col_val = next(i for i, c in enumerate(header) if _norm_hdr(c) == "value $")
+    col_date = next(i for i, c in enumerate(header) if norm_heading(c) == "date")
+    col_desc = next(i for i, c in enumerate(header) if norm_heading(c) == "description")
+    col_val = next(i for i, c in enumerate(header) if norm_heading(c) == "value $")
 
     credits: dict[tuple[date, str], list[tuple[str, Decimal]]] = defaultdict(list)
     withholdings: dict[tuple[date, str], list[tuple[str, Decimal]]] = defaultdict(list)
@@ -1721,7 +1561,7 @@ def _parse_cash_transactions(
                     f"{t_date.isoformat()} for {comp}; recorded dividend without tax withholding."
                 )
             elif wh_q > 0:
-                detail["foreign_tax_withheld"] = _dec_str(wh_q)
+                detail["foreign_tax_withheld"] = decimal_text(wh_q)
                 detail["dividend_tax_date"] = t_date.isoformat()
                 detail["dividend_tax_country"] = "US"
 

@@ -3261,6 +3261,8 @@ class ImportFileDto(BaseModel):
     transcribed_by_agent: bool = False
     auto_applied: bool = False
     producer_label: str | None = None
+    # What the file has that wasn't added, one sentence each.
+    rows_not_added: list[str] = []
 
 
 class UndoDecisionDto(BaseModel):

@@ -18,6 +18,7 @@ const imports = [
     transcribed_by_agent: false,
     auto_applied: false,
     producer_label: null,
+    rows_not_added: [],
   },
 ];
 
@@ -212,5 +213,28 @@ describe("InboxHistoryTab", () => {
       />
     );
     expect(screen.getByText("Auto-applied · Email CAS")).toBeTruthy();
+  });
+
+  it("keeps the rows that weren't added openable, with PANs masked", () => {
+    render(
+      <InboxHistoryTab
+        s={state()}
+        imports={[
+          {
+            ...imports[0],
+            source_kind: "schwab_brokerage",
+            rows_not_added: ["2025-06-13 Stock Split ACME was not added.", "Row of ABCDE1234F."],
+          },
+        ]}
+        onEditsLostByReverse={noLostEdits}
+        onReverseImport={vi.fn()}
+      />
+    );
+    const toggle = screen.getByRole("button", { name: "2 rows not added" });
+    expect(screen.queryByText(/Stock Split ACME/)).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(/Stock Split ACME/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("ABCDE1234F");
   });
 });

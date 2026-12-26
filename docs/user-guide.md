@@ -18,6 +18,7 @@ Supported files:
 - **NSDL / CDSL demat CAS PDFs**
 - **Zerodha Console Tradebook CSV/XLSX**
 - **Groww Stocks Order History**, **Kotak Neo Transaction Statement**, **Kuvera Mutual Fund Trades** and **Upstox Equity Tradebook** CSV
+- **Charles Schwab** brokerage history and Equity Awards transactions CSV ([what they add](#charles-schwab-files))
 - **CDSL Easi DPC9 and UDiFF CSV**
 - Universal **Chavanni CSV** and column-mapped CSV/Excel files
 
@@ -32,6 +33,23 @@ In **Inbox → Import**, preview files before anything is written. The preview g
 **Inbox → History** lists committed imports and lets you review, reverse (undo) an import, and re-read a saved file after a parser fix. Before reversing, it names the changes you made by hand that would be lost. If you don't keep statement files, preview the same file in **Import** and choose **Read this file again** there. Undo replays the remaining imports and preserves edits, deletions, and manual entries; new unmatched disposal units need confirmation. Imports from older versions or sharing an instrument with another import may not be undoable.
 
 Removing a holding from Holdings does not make a later file re-add it. Tick **Ignore in future CAS / broker imports** to keep skipping it; restore ignored instruments under **Settings → Sync & Backups → Ignored Instruments**. Undo every import holding those rows (or enter the transaction by hand) to bring a removed holding back.
+
+### Charles Schwab files
+
+On Schwab's site, open **Accounts → History**. Choose your brokerage account, or **Equity Award Center** for stock awards, then the longest date range and all transaction types, and **Search → Export → CSV**. Upload both files as downloaded, in any order. Files may overlap. Keep the brokerage file's name: its last three account digits are only there, as in `Individual_XXX123_Transactions….csv`.
+
+Trades, dividends and the tax taken from them are added. These are not, so enter them by hand. The preview names each row, and **Inbox → History → rows not added** keeps the list.
+
+- **RSU vests:** add one **RSU vest** in the account the shares arrived in, with all the shares received after tax withholding. If the share split later, enter the count and price from before the split. A sale of award shares names its vests, and stays out of gains until they are recorded. Schwab's files don't list vests you haven't sold, so check them all against its **Equity Details** report, whose share counts and prices are after any split. To enter many at once, use the Chavanni CSV template with `RSU_VEST` rows in USD, account `EQUITY-AWARDS` and institution `Charles Schwab`. Add your PAN to those rows.
+- **ESPP purchases:** add a buy, with the market value on the purchase date.
+- **Transfers between your Schwab accounts:** add a **Transfer Out** and a **Transfer In** no more than 3 days apart. The vest date and cost move with the shares.
+- **Splits:** record the split for the share, with the ratio from the company's announcement. The file shows only how many shares were added. Don't add those shares. If it has a **Cash In Lieu** row, enter a sale of the fraction it paid for. Check older rows of that share, as a later download may show them in split-adjusted shares.
+- **Interest and US tax on it:** the preview and History give the totals.
+- **Special dividends,** and rows whose numbers don't agree. When one dividend or tax row of a share can't be used, the others it may belong with are left out too.
+
+Brokerage sales and the Cash, Qualified and Non-Qualified dividend rows were built from public samples, not a real file. Check those against Schwab after importing.
+
+Chavanni can't import Schwab's **Equity Details** or **Positions** reports, or its JSON and XML files. Two of one person's brokerage accounts that end in the same three digits are read as one account. If two files each hold only part of the same day, an equal trade in the second can be taken for a repeat, so download whole days.
 
 ## Holdings, lots and manual entries
 

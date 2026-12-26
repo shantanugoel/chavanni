@@ -49,6 +49,8 @@ SOURCE_KINDS = (
     "etrade_benefit_history",
     "etrade_gl",
     "etrade_cash_transactions",
+    "schwab_awards_transactions",
+    "schwab_brokerage",
 )
 
 

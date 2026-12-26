@@ -88,10 +88,11 @@ from chavanni.core.ledger.quality import (
     realized_row_quality,
     reason_spec,
 )
-from chavanni.core.ledger.reported_sales import missing_reported_sales
+from chavanni.core.ledger.reported_sales import missing_reported_sales, vest_requests
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_id_for as _pan_id_for
+from chavanni.core.rsu import WHERE_SCHWAB_VESTS_ARE
 from chavanni.core.secrets import mask_pan, master_key_path
 from chavanni.core.settings import (
     effective_staleness_days,
@@ -119,6 +120,8 @@ SOURCE_LABELS: dict[str, str] = {
     "zerodha_tradebook": "Zerodha tradebook",
     "cdsl_dpc9": "CDSL Easi transaction file",
     "chavanni_csv": "Chavanni CSV",
+    "schwab_awards_transactions": "Schwab Equity Awards transactions",
+    "schwab_brokerage": "Schwab brokerage history",
     "etrade_benefit_history": "E*TRADE Benefit History",
     "etrade_gl": "E*TRADE Gains & Losses",
     "etrade_cash_transactions": "E*TRADE Cash Transactions",
@@ -171,6 +174,11 @@ BACKUP_MAX_AGE_DAYS = 7
 # Reasons that are about the sale itself: a held lot never adds to them.
 _DISPOSAL_REASONS = frozenset(
     {UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN}
+)
+_VEST_REQUESTS_SHOWN = 5
+_VESTS_TO_FIX = (
+    "Schwab stock-award sales or dividends don't match the vests recorded. Add or correct the vests "
+    "in Holdings."
 )
 _BACKUP_CACHE_LOCK = threading.Lock()
 _BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
@@ -2079,6 +2087,8 @@ def build_data_health(
                     category="reconcile",
                 )
 
+        asked_vests = vest_requests(ledger, rep, pan)
+
         for bucket_data in reason_buckets.values():
             code = str(bucket_data["code"])
             count, value = _count_and_value(code, bucket_data)
@@ -2127,6 +2137,20 @@ def build_data_health(
                         prefix = prefix[:-1] + " may have used shares from another demat."
                         clean = clean[len(sentence) :].strip()
                     bucket_detail = f"{prefix} {clean}".strip() if clean else prefix
+            if code == UNMATCHED_DISPOSAL and (requests := asked_vests.get(inst_id)):
+                explanation = _VESTS_TO_FIX
+                more = len(requests) - _VEST_REQUESTS_SHOWN
+                bucket_detail = " ".join(requests[:_VEST_REQUESTS_SHOWN]) + (
+                    f" {more} more sale{'s' if more > 1 else ''} of this share also "
+                    f"need{'' if more > 1 else 's'} vests; see its transactions."
+                    if more > 0
+                    else ""
+                )
+                if bucket_detail.count(WHERE_SCHWAB_VESTS_ARE) > 1:
+                    bucket_detail = (
+                        f"{bucket_detail.replace(f' {WHERE_SCHWAB_VESTS_ARE}', '')} "
+                        f"{WHERE_SCHWAB_VESTS_ARE}"
+                    )
             if (
                 code == SALE_PRICE_UNKNOWN
                 and bucket_detail

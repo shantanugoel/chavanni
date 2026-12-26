@@ -391,10 +391,12 @@ def foreign_tax_status(
     replay: ReplayResult,
     *,
     period: tuple[date, date] | None = None,
+    involved: bool = False,
 ) -> ForeignTaxStatus | None:
     """The residency answer for a person who sold, held or was paid by a foreign asset in the year.
 
     `period` looks for that in other dates, for a schedule that isn't by tax year.
+    `involved` says that the caller already knows of one the ledger doesn't hold.
     """
     if not ledger.has_foreign_currency:
         return None
@@ -409,7 +411,8 @@ def foreign_tax_status(
 
     # An event in the year is a purchase, sale or payment in it; a lot may also be held through it.
     involved = (
-        any(
+        involved
+        or any(
             start <= ev.trade_date <= end and foreign(ev.instrument_id) and mine(ev.account_id)
             for ev in ledger.events
         )

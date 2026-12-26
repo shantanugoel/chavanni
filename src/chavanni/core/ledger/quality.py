@@ -1756,6 +1756,9 @@ def _reason_note(r: QualityReason) -> str:
     spec = _REASON_SPECS[r.code]
     detail = f" {r.detail.strip()}" if r.detail and r.detail.strip() else ""
     amount = _fmt_value(r.value)
+    if detail and r.code == UNMATCHED_DISPOSAL:
+        # It says what is missing. The purchase may be recorded with a wrong date or count.
+        return f"{detail.strip()} {r.count} {'item' if r.count == 1 else 'items'} affected; {amount}."
     return f"{spec.explanation}{detail} {r.count} {'item' if r.count == 1 else 'items'} affected; {amount}."
 
 
@@ -2292,22 +2295,33 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
                     link_label="Edit contribution",
                 )
             )
-    if ev.event_type == "SELL" and detail.get("linked_vest_key"):
+    if ev.event_type == "SELL" and (
+        detail.get("linked_vest_key") or (inst is not None and inst.currency != "INR")
+    ):
+        from chavanni.core.ledger.reported_sales import award_sale_request, unmatched_sale_note
+
         if replay is None:
             from chavanni.core.ledger.engine import replay_lots
 
             replay = replay_lots(ledger)
-        linked_ud = next(
-            (ud for ud in replay.unmatched_disposals if ud.event_id == ev.id),
-            None,
+        short = next((ud for ud in replay.unmatched_disposals if ud.event_id == ev.id), None)
+        note = (
+            unmatched_sale_note(ledger, replay, short)
+            if short is not None
+            else award_sale_request(ledger, replay, ev)
         )
-        if linked_ud is not None:
-            from chavanni.core.rsu import unmatched_cause_note
+        if note is not None:
+            reasons.append(make_reason(UNMATCHED_DISPOSAL, detail=note))
+    if ev.event_type == "DIVIDEND" and inst is not None and inst.currency != "INR":
+        from chavanni.core.ledger.reported_sales import unheld_dividend_request
 
+        if (note := unheld_dividend_request(ledger, ev)) is not None:
             reasons.append(
                 make_reason(
                     UNMATCHED_DISPOSAL,
-                    detail=unmatched_cause_note(linked_ud.unmatched_reason),
+                    detail=note,
+                    link_path=f"/holdings?instrument={ev.instrument_id}",
+                    link_label="Open holding",
                 )
             )
     if not reasons:
@@ -2606,7 +2620,7 @@ def event_reason_breakdowns(
             )
     unmatched_ids: dict[int, set[int]] = {}
     unmatched_notes: dict[int, str] = {}
-    from chavanni.core.rsu import unmatched_cause_note
+    from chavanni.core.ledger.reported_sales import unmatched_sale_note
 
     for ud in rep.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
@@ -2618,8 +2632,10 @@ def event_reason_breakdowns(
         if inst is None or not inst.matches_bucket(bucket):
             continue
         unmatched_ids.setdefault(ud.instrument_id, set()).add(ud.event_id)
-        if ud.unmatched_reason and ud.instrument_id not in unmatched_notes:
-            unmatched_notes[ud.instrument_id] = unmatched_cause_note(ud.unmatched_reason)
+        if ud.instrument_id not in unmatched_notes:
+            note = unmatched_sale_note(ledger, rep, ud)
+            if note != UNMATCHED_SALE_NOTE:
+                unmatched_notes[ud.instrument_id] = note
     out: dict[int, dict[str, QualityReason]] = {}
     for inst_id, codes in left.reasons.items():
         code_set = set(codes)

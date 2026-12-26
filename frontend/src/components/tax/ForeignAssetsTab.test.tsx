@@ -154,6 +154,18 @@ describe("ForeignAssetsTab", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
+  it("asks for missing vests in a year with nothing recorded, instead of saying nothing was held", async () => {
+    const missing = assets().missing.slice(0, 1);
+    answer = {
+      fy: FY,
+      assets: assets({ rows: [], untied: [], missing, closing_total: figure({ state: "missing", amount: null }) }),
+      tax: null,
+    };
+    show();
+    expect(await screen.findByRole("region", { name: "Missing for Schedule FA" })).toBeTruthy();
+    expect(screen.queryByText(/No foreign shares held/)).toBeNull();
+  });
+
   it("says figures aren't due yet before 31 December, not that they are missing", async () => {
     const waiting = figure({ state: "not_due", amount: null, native: null });
     const [row] = assets().rows;

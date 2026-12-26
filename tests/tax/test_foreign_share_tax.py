@@ -104,6 +104,7 @@ class Book:
         detail: dict[str, object] | None = None,
         pan: str = PAN_A,
         currency: str = "USD",
+        source_kind: str = "manual",
     ) -> int:
         n = next(self._seq)
         with write_tx(self.conn):
@@ -113,7 +114,7 @@ class Book:
                     INSERT INTO ledger_events (
                         event_type, account_id, instrument_id, trade_date, quantity, price, amount,
                         fees, currency, source_kind, dedup_key, detail, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?, '2020-01-01')
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2020-01-01')
                     """,
                     (
                         event_type,
@@ -125,6 +126,7 @@ class Book:
                         amount if amount is not None else str(Decimal(qty) * Decimal(price)),
                         fees,
                         currency,
+                        source_kind,
                         f"k{n}",
                         json.dumps(detail or {}),
                     ),
