@@ -30,6 +30,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Look-through:** a Regular mutual fund whose name in your statement doesn't say "Regular" is now marked Regular after a price update, with its estimated extra yearly cost, not Direct, by [AjanRaj](https://github.com/ajanraj) (#408).
 - **Inbox:** in Quartz, Glaze and Sodium, the note saying what an import still needs is readable again instead of one letter per line.
 - **Imports:** a statement with an impossibly large number, such as an account number in the quantity column, is now refused with a message instead of being saved and breaking the ledger export for good.
+- **Ledger export:** no longer fails when a trade has an STT credit or a statement prices a bond at almost nothing.
 - **Column matching:** headings such as "Unit Price" and "NAV per unit" are now suggested as the price, not the quantity, by [AjanRaj](https://github.com/ajanraj) (#357).
 - **Summary:** hovering over a long sector name in Top Sectors shows its full name and amount, not a cut-off name and ₹0, by [AjanRaj](https://github.com/ajanraj) (#359).
 - **Linux:** the sign-in page opens in your default web browser, not in the app set for `.html` files, by [jains99](https://github.com/jains99) (#352).

@@ -112,7 +112,9 @@ def validated_custom_value_order(value: object) -> int:
     return number
 
 
-_PLAIN_DETAIL_NUMBER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$", re.ASCII)
+# `str(Decimal)` writes a number below 0.000001 with an exponent, such as the 1E-7 price of a bond
+# that a statement values at almost nothing.
+_PLAIN_DETAIL_NUMBER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?(?:E-[0-9]{1,2})?$", re.ASCII)
 
 
 def validated_detail_number(key: str, value: object) -> Decimal:
