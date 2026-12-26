@@ -843,7 +843,7 @@ def get_holding_detail(
             acc = ledger.accounts[ev.account_id]
             if pan and acc.owner_pan != pan:
                 continue
-            evs_out.append(_event_dto(ledger, ev))
+            evs_out.append(_event_dto(ledger, ev, replay=rep))
 
         px_hist: list[PricePointDto] = []
         for p in ledger.prices_by_inst.get(instrument_id, [])[-120:]:
@@ -1248,10 +1248,11 @@ def get_events(
     key = ("events", pan, bucket, limit)
 
     def build() -> list[RecentEventDto]:
+        rep = ledger_cache.replay(ledger)
         out: list[RecentEventDto] = []
         for ev in reversed(_events_in_scope(ledger, pan, bucket)):
             ev = ledger.settlement_remainders.get(ev.id, ev)
-            out.append(_event_dto(ledger, ev))
+            out.append(_event_dto(ledger, ev, replay=rep))
             if len(out) >= limit:
                 break
         return out
@@ -1289,6 +1290,7 @@ def patch_event(
             "withheld_shares",
             "salary_tax_withheld",
             "employer_tax_inr_per_share",
+            "rsu_vest_key",
             "linked_vest_key",
             "grant_number",
             "vest_date",
@@ -1376,6 +1378,7 @@ def patch_event(
             withheld_shares=body.withheld_shares,
             salary_tax_withheld=body.salary_tax_withheld,
             employer_tax_inr_per_share=body.employer_tax_inr_per_share,
+            rsu_vest_key=body.rsu_vest_key,
             linked_vest_key=body.linked_vest_key,
             grant_number=body.grant_number,
             vest_date=body.vest_date,
@@ -1597,6 +1600,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
 
     if normalize_currency(body.currency) == "INR":
         empty_new_fields.add("currency")
+    if body.event_type.strip().upper() == "RSU_VEST" and "quantity" not in body.model_fields_set:
+        empty_new_fields.add("quantity")
     save_fp = fingerprint_request_body(body, omit=empty_new_fields) if save_key else None
     now = datetime.now(UTC).isoformat()
     pan = body.pan.strip().upper()
@@ -1847,7 +1852,9 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             RSU_LINKED_VEST_KEY,
             RSU_VEST_DATE_KEY,
             RSU_VEST_KEY,
-            active_vest_for_key,
+            RSU_WITHHELD_SHARES_KEY,
+            active_linked_cover_sales,
+            active_vests_for_key,
             new_manual_rsu_vest_key,
             validate_rsu_detail,
         )
@@ -1893,6 +1900,11 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             qty_d = vested_in
         else:
             qty_d = parse_event_decimal("quantity", body.quantity)
+        if has_cover_sale and vested_in is not None and abs(qty_d - vested_in) > Decimal("0.000001"):
+            raise ValueError(
+                "With a cover sale, shares received on the vest must equal vested_shares "
+                "(gross shares), without also withholding shares."
+            )
         costly_acq = ev_type in {
             "OPENING_LOT",
             "SWITCH_IN",
@@ -1987,6 +1999,10 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             else:
                 cover_amt = parse_event_decimal("cover_sale_amount", raw_camt)
                 cover_px = (cover_amt / cover_qty).quantize(Decimal("0.00000001"))
+            if cover_px <= ZERO or cover_amt <= ZERO:
+                raise ValueError(
+                    "Cover sale price and proceeds must be greater than zero."
+                )
             cover_fees = parse_event_decimal(
                 "cover_sale_fees", str(body.cover_sale_fees or "0").strip() or "0"
             )
@@ -2306,17 +2322,64 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 epf_detail = with_save_meta(epf_detail, save_key, save_fp)
                 epf_detail["save_reply"] = save_reply
             if ev_type == "SELL" and epf_detail.get(RSU_LINKED_VEST_KEY):
-                target_vest = active_vest_for_key(
+                target_vests = active_vests_for_key(
                     conn,
                     instrument_id=inst_id,
                     vest_key=str(epf_detail[RSU_LINKED_VEST_KEY]),
+                    owner_pan=pan,
                 )
-                if target_vest is not None:
-                    vest_d = date.fromisoformat(str(target_vest["trade_date"])[:10])
+                for tv in target_vests:
+                    vest_d = date.fromisoformat(str(tv["trade_date"])[:10])
                     if trade_d < vest_d:
                         raise ValueError(
                             f"Cover sale date ({trade_d.isoformat()}) cannot be before its "
                             f"linked RSU vest on {vest_d.isoformat()}."
+                        )
+                    tv_det = json.loads(tv["detail"] or "{}") if tv["detail"] else {}
+                    if (
+                        isinstance(tv_det, dict)
+                        and tv_det.get(RSU_WITHHELD_SHARES_KEY) not in (None, "")
+                        and Decimal(str(tv_det[RSU_WITHHELD_SHARES_KEY])) > ZERO
+                    ):
+                        raise ValueError(
+                            "That RSU vest already uses shares withheld for tax and cannot also "
+                            "link a cover sale."
+                        )
+            if ev_type == "RSU_VEST" and epf_detail.get(RSU_VEST_KEY):
+                vkey_str = str(epf_detail[RSU_VEST_KEY])
+                existing_covers = active_linked_cover_sales(
+                    conn,
+                    instrument_id=inst_id,
+                    vest_key=vkey_str,
+                    owner_pan=pan,
+                )
+                if existing_covers:
+                    if (
+                        epf_detail.get(RSU_WITHHELD_SHARES_KEY) not in (None, "")
+                        and Decimal(str(epf_detail[RSU_WITHHELD_SHARES_KEY])) > ZERO
+                    ):
+                        raise ValueError(
+                            "Cannot combine withheld shares with linked cover sales on the same vest."
+                        )
+                    earliest_cover = min(
+                        date.fromisoformat(str(c["trade_date"])[:10]) for c in existing_covers
+                    )
+                    if trade_d > earliest_cover:
+                        raise ValueError(
+                            f"RSU vest date ({trade_d.isoformat()}) cannot be after its linked "
+                            f"cover sale on {earliest_cover.isoformat()}."
+                        )
+                existing_vests = active_vests_for_key(
+                    conn,
+                    instrument_id=inst_id,
+                    vest_key=vkey_str,
+                    owner_pan=pan,
+                )
+                for ev_row in existing_vests:
+                    if str(ev_row["trade_date"])[:10] != trade_d.isoformat():
+                        raise ValueError(
+                            f"Another RSU vest on {str(ev_row['trade_date'])[:10]} already uses "
+                            f"vest key '{vkey_str}'. Give each vest date its own key."
                         )
             before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
                 None

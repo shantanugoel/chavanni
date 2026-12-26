@@ -412,6 +412,54 @@ def api_preview_review_item(
                         and d.event.detail.get("dividend_tax_country") not in (None, "")
                         else None
                     ),
+                    rsu_vest_key=(
+                        redact_text(str(d.event.detail["rsu_vest_key"]))
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("rsu_vest_key") not in (None, "")
+                        else None
+                    ),
+                    linked_vest_key=(
+                        redact_text(str(d.event.detail["linked_vest_key"]))
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("linked_vest_key") not in (None, "")
+                        else None
+                    ),
+                    vested_shares=(
+                        str(d.event.detail["vested_shares"])
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("vested_shares") not in (None, "")
+                        else None
+                    ),
+                    withheld_shares=(
+                        str(d.event.detail["withheld_shares"])
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("withheld_shares") not in (None, "")
+                        else None
+                    ),
+                    salary_tax_withheld=(
+                        str(d.event.detail["salary_tax_withheld"])
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("salary_tax_withheld") not in (None, "")
+                        else None
+                    ),
+                    employer_tax_inr_per_share=(
+                        str(d.event.detail["employer_tax_inr_per_share"])
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("employer_tax_inr_per_share") not in (None, "")
+                        else None
+                    ),
+                    grant_number=(
+                        redact_text(str(d.event.detail["grant_number"]))
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("grant_number") not in (None, "")
+                        else None
+                    ),
+                    vest_date=(
+                        str(d.event.detail["vest_date"])
+                        if isinstance(d.event.detail, dict)
+                        and d.event.detail.get("vest_date") not in (None, "")
+                        else None
+                    ),
                 )
                 for d in prev.diff_events
             ],

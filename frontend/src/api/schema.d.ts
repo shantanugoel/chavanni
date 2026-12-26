@@ -5008,6 +5008,22 @@ export interface components {
             dividend_tax_date?: string | null;
             /** Dividend Tax Country */
             dividend_tax_country?: string | null;
+            /** Rsu Vest Key */
+            rsu_vest_key?: string | null;
+            /** Linked Vest Key */
+            linked_vest_key?: string | null;
+            /** Vested Shares */
+            vested_shares?: string | null;
+            /** Withheld Shares */
+            withheld_shares?: string | null;
+            /** Salary Tax Withheld */
+            salary_tax_withheld?: string | null;
+            /** Employer Tax Inr Per Share */
+            employer_tax_inr_per_share?: string | null;
+            /** Grant Number */
+            grant_number?: string | null;
+            /** Vest Date */
+            vest_date?: string | null;
             /**
              * Settled Quantity
              * @description Units of a depository row that existing broker trades settle (they add no units).
@@ -5173,6 +5189,11 @@ export interface components {
              * @description Rupee FMV per share taxed by the employer on an RSU_VEST; empty string clears it.
              */
             employer_tax_inr_per_share?: string | null;
+            /**
+             * Rsu Vest Key
+             * @description Stable source key on an RSU_VEST; empty string clears it when unlinked.
+             */
+            rsu_vest_key?: string | null;
             /**
              * Linked Vest Key
              * @description Stable rsu_vest_key linking a SELL to its RSU vest lot; empty string unlinks it.
@@ -8920,6 +8941,11 @@ export interface components {
              * @description Vest date (YYYY-MM-DD) on an RSU_VEST or linked SELL, when recorded.
              */
             vest_date?: string | null;
+            /**
+             * Vest Period
+             * @description Vest period label on an RSU_VEST, when recorded.
+             */
+            vest_period?: string | null;
             /**
              * Employee Amount
              * @description Employee share of an EPF contribution, when recorded.

@@ -1324,7 +1324,9 @@ export const InboxReviewTab: React.FC<{
                                     )}
                                     {(op.linked_event_ids ?? []).length > 0 && (
                                       <p className="pl-6 text-xs text-warning">
-                                        Linked NPS scheme change: also deletes leg{" "}
+                                        {op.linked_group_id?.startsWith("rsu:")
+                                          ? "Linked RSU cover sale: also deletes cover sale "
+                                          : "Linked NPS scheme change: also deletes leg "}
                                         {(op.linked_event_ids ?? [])
                                           .map((id) => `#${id}`)
                                           .join(", ")}

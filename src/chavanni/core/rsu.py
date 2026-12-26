@@ -41,6 +41,8 @@ RSU_ALL_DETAIL_KEYS: frozenset[str] = (
 
 UNMATCHED_REASON_VEST_MISSING = "linked_vest_missing"
 UNMATCHED_REASON_VEST_SHORTAGE = "linked_vest_shortage"
+UNMATCHED_REASON_VEST_AFTER_COVER = "linked_vest_after_cover"
+UNMATCHED_REASON_VEST_AMBIGUOUS = "linked_vest_ambiguous"
 
 LINKED_VEST_MISSING_NOTE = (
     "Linked RSU vest is not recorded yet. Add the vest or import Benefit History "
@@ -49,6 +51,12 @@ LINKED_VEST_MISSING_NOTE = (
 LINKED_VEST_SHORTAGE_NOTE = (
     "Linked RSU vest does not have enough remaining shares for this cover sale; "
     "older lots were not used."
+)
+LINKED_VEST_AFTER_COVER_NOTE = (
+    "Linked RSU vest is dated after this cover sale; check the vest and sale dates."
+)
+LINKED_VEST_AMBIGUOUS_NOTE = (
+    "Multiple RSU vests on different dates share this vest key; give each vest date its own key."
 )
 
 
@@ -100,7 +108,12 @@ def rsu_linked_vest_key(detail: Mapping[str, Any] | None) -> str | None:
 
 def new_manual_rsu_vest_key() -> str:
     """Fresh stable source key for a hand-entered RSU vest."""
-    return f"rsu:{uuid.uuid4().hex}"
+    from chavanni.core.log_redaction import redact_text
+
+    while True:
+        candidate = f"rsu:{uuid.uuid4().hex}"
+        if redact_text(candidate) == candidate:
+            return candidate
 
 
 def unmatched_cause_note(reason: str | None) -> str:
@@ -109,6 +122,10 @@ def unmatched_cause_note(reason: str | None) -> str:
         return LINKED_VEST_MISSING_NOTE
     if reason == UNMATCHED_REASON_VEST_SHORTAGE:
         return LINKED_VEST_SHORTAGE_NOTE
+    if reason == UNMATCHED_REASON_VEST_AFTER_COVER:
+        return LINKED_VEST_AFTER_COVER_NOTE
+    if reason == UNMATCHED_REASON_VEST_AMBIGUOUS:
+        return LINKED_VEST_AMBIGUOUS_NOTE
     return UNMATCHED_SALE_NOTE
 
 
@@ -256,33 +273,78 @@ def _parse_detail_json(raw: object) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _owner_pan_for_account(conn: sqlite3.Connection, account_id: int) -> str | None:
+    row = conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (int(account_id),)).fetchone()
+    if row is None or not row["owner_pan"]:
+        return None
+    return str(row["owner_pan"]).strip().upper() or None
+
+
+def _related_instrument_ids(conn: sqlite3.Connection, instrument_id: int) -> list[int]:
+    """Instrument IDs linked via ISIN changes, mergers, or demergers (active corporate actions)."""
+    from chavanni.core.ledger.isin_history import instrument_group_ids
+
+    seen: set[int] = set(instrument_group_ids(conn, int(instrument_id))) | {int(instrument_id)}
+    frontier = list(seen)
+    while frontier:
+        marks = ",".join("?" for _ in frontier)
+        rows = conn.execute(
+            f"""
+            SELECT instrument_id, new_instrument_id
+            FROM corporate_actions
+            WHERE retired_at IS NULL
+              AND new_instrument_id IS NOT NULL
+              AND action_kind IN ('MERGER', 'DEMERGER', 'ISIN_CHANGE')
+              AND (instrument_id IN ({marks}) OR new_instrument_id IN ({marks}))
+            """,
+            (*frontier, *frontier),
+        ).fetchall()
+        next_frontier: list[int] = []
+        for r in rows:
+            for cid in (int(r["instrument_id"]), int(r["new_instrument_id"])):
+                if cid not in seen:
+                    for gid in set(instrument_group_ids(conn, cid)) | {cid}:
+                        if gid not in seen:
+                            seen.add(gid)
+                            next_frontier.append(gid)
+        frontier = next_frontier
+    return sorted(seen)
+
+
 def active_linked_cover_sales(
     conn: sqlite3.Connection,
     *,
     instrument_id: int,
     vest_key: str,
+    owner_pan: str | None = None,
+    account_id: int | None = None,
 ) -> list[sqlite3.Row]:
-    """All active SELL rows in the instrument's group linked to `vest_key`."""
-    from chavanni.core.ledger.isin_history import instrument_group_ids
-
+    """All active SELL rows in the instrument's group for the same owner linked to `vest_key`."""
     clean_key = _clean_text(vest_key)
     if not clean_key:
         return []
-    group = sorted(set(instrument_group_ids(conn, int(instrument_id))) | {int(instrument_id)})
+    resolved_pan = (
+        str(owner_pan).strip().upper()
+        if owner_pan is not None and str(owner_pan).strip()
+        else (_owner_pan_for_account(conn, account_id) if account_id is not None else None)
+    )
+    group = _related_instrument_ids(conn, int(instrument_id))
     marks = ",".join("?" for _ in group)
     rows = conn.execute(
         f"""
         SELECT le.*
         FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
         WHERE le.instrument_id IN ({marks})
           AND le.event_type = 'SELL'
+          AND COALESCE(UPPER(TRIM(a.owner_pan)), '') = COALESCE(?, '')
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
         ORDER BY le.trade_date, le.id
         """,
-        tuple(group),
+        (*group, resolved_pan or ""),
     ).fetchall()
     return [
         r
@@ -291,35 +353,65 @@ def active_linked_cover_sales(
     ]
 
 
-def active_vest_for_key(
+def active_vests_for_key(
     conn: sqlite3.Connection,
     *,
     instrument_id: int,
     vest_key: str,
-) -> sqlite3.Row | None:
-    """Earliest active RSU_VEST row in the instrument's group matching `vest_key`, if any."""
-    from chavanni.core.ledger.isin_history import instrument_group_ids
-
+    owner_pan: str | None = None,
+    account_id: int | None = None,
+    exclude_event_ids: set[int] | None = None,
+) -> list[sqlite3.Row]:
+    """All active RSU_VEST rows in the instrument's group for the same owner matching `vest_key`."""
     clean_key = _clean_text(vest_key)
     if not clean_key:
-        return None
-    group = sorted(set(instrument_group_ids(conn, int(instrument_id))) | {int(instrument_id)})
+        return []
+    resolved_pan = (
+        str(owner_pan).strip().upper()
+        if owner_pan is not None and str(owner_pan).strip()
+        else (_owner_pan_for_account(conn, account_id) if account_id is not None else None)
+    )
+    group = _related_instrument_ids(conn, int(instrument_id))
     marks = ",".join("?" for _ in group)
     rows = conn.execute(
         f"""
         SELECT le.*
         FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
         WHERE le.instrument_id IN ({marks})
           AND le.event_type = 'RSU_VEST'
+          AND COALESCE(UPPER(TRIM(a.owner_pan)), '') = COALESCE(?, '')
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
         ORDER BY le.trade_date, le.id
         """,
-        tuple(group),
+        (*group, resolved_pan or ""),
     ).fetchall()
-    for r in rows:
-        if rsu_vest_key(_parse_detail_json(r["detail"])) == clean_key:
-            return r
-    return None
+    excluded = exclude_event_ids or set()
+    return [
+        r
+        for r in rows
+        if int(r["id"]) not in excluded
+        and rsu_vest_key(_parse_detail_json(r["detail"])) == clean_key
+    ]
+
+
+def active_vest_for_key(
+    conn: sqlite3.Connection,
+    *,
+    instrument_id: int,
+    vest_key: str,
+    owner_pan: str | None = None,
+    account_id: int | None = None,
+) -> sqlite3.Row | None:
+    """Earliest active RSU_VEST row in the instrument's group for the same owner matching `vest_key`."""
+    matches = active_vests_for_key(
+        conn,
+        instrument_id=instrument_id,
+        vest_key=vest_key,
+        owner_pan=owner_pan,
+        account_id=account_id,
+    )
+    return matches[0] if matches else None

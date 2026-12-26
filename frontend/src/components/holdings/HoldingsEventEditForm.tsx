@@ -107,6 +107,19 @@ export const HoldingsEventEditForm: React.FC<{
                 isStatementOpening={
                   editingEv.event_type === "OPENING_LOT" && editingEv.statement_units != null
                 }
+                rsuVestOptions={(ev.allEvents ?? [])
+                  .filter(
+                    (e) =>
+                      e.event_type === "RSU_VEST" &&
+                      e.rsu_vest_key &&
+                      e.instrument_id === editingEv.instrument_id &&
+                      (e.owner_pan ?? "") === (editingEv.owner_pan ?? "") &&
+                      !(e.withheld_shares && Number(e.withheld_shares) > 0)
+                  )
+                  .map((e) => ({
+                    key: e.rsu_vest_key as string,
+                    label: `${e.trade_date} · ${e.quantity} sh${e.grant_number ? ` · ${e.grant_number}` : ""}`,
+                  }))}
                 gridClassName="grid grid-cols-2 md:grid-cols-6 gap-2"
                 taxableCorpusFieldClassName="col-span-2 md:col-span-3"
               />

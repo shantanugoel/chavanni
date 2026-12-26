@@ -41,7 +41,6 @@ from chavanni.core.ledger.mutations import (
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
     CORPORATE_ACTION_SIDE,
-    UNMATCHED_SALE_NOTE,
     event_facts_with_replay,
     event_quality,
     holding_quality,
@@ -379,9 +378,9 @@ def _event_amount_detail(ev: LedgerEvent, key: str) -> str | None:
         return str(raw)
 
 
-def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
+def _event_quality(ledger: Ledger, ev: LedgerEvent, *, replay=None) -> dict[str, object]:
     """Cost/purchase-date knowledge and data-quality state of RecentEventDto."""
-    facts = event_facts_with_replay(ledger, ev)
+    facts = event_facts_with_replay(ledger, ev, replay=replay)
     acq_on = (
         ev.detail.get(ACQUIRED_ON_KEY)
         if ev.event_type in ("OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER", "SEGREGATION")
@@ -415,7 +414,7 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
             if is_nps_change
             else (facts.note or provident_valuation_note(ledger, ev))
         ),
-        "quality": quality_payload(event_quality(ledger, ev, pan_id=pan_id)),
+        "quality": quality_payload(event_quality(ledger, ev, pan_id=pan_id, replay=replay)),
     }
 
 
@@ -441,7 +440,9 @@ def _display_event_amount(ev: LedgerEvent) -> Decimal:
     return raw_amt
 
 
-def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
+def _event_dto(ledger: Ledger, ev: LedgerEvent, *, replay=None) -> RecentEventDto:
+    from chavanni.core.log_redaction import redact_text
+
     acc = ledger.accounts[ev.account_id]
     inst = ledger.instruments[ev.instrument_id]
     raw_detail = ev.raw_detail if isinstance(ev.raw_detail, dict) else {}
@@ -506,11 +507,18 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         salary_tax_withheld=_raw_money("salary_tax_withheld"),
         employer_tax_inr_per_share=_raw_money("employer_tax_inr_per_share"),
         grant_number=(
-            str(raw_detail["grant_number"]) if raw_detail.get("grant_number") else None
+            redact_text(str(raw_detail["grant_number"]))
+            if raw_detail.get("grant_number")
+            else None
         ),
         vest_date=(str(raw_detail["vest_date"]) if raw_detail.get("vest_date") else None),
+        vest_period=(
+            redact_text(str(raw_detail["vest_period"]))
+            if raw_detail.get("vest_period")
+            else None
+        ),
         source_kind=ev.source_kind,
-        **_event_quality(ledger, ev),
+        **_event_quality(ledger, ev, replay=replay),
         **_statement_fields(ev),
     )
 
@@ -801,7 +809,7 @@ def _sold_out_holding(
     effective_note = (
         quality_note
         if quality_note is not None
-        else (sales[0].cause if sales else UNMATCHED_SALE_NOTE)
+        else (sales[0].cause if sales else None)
     )
     inst = ledger.instruments[instrument_id]
     sold_out_class = scheme_class_on(ledger, instrument_id, ledger.as_of)

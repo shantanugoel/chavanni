@@ -153,6 +153,8 @@ from chavanni.core.ledger.settlement import (
 from chavanni.core.number_format import plain_decimal as _plain_decimal_text
 from chavanni.core.rounding import to_paisa
 from chavanni.core.rsu import (
+    UNMATCHED_REASON_VEST_AFTER_COVER,
+    UNMATCHED_REASON_VEST_AMBIGUOUS,
     UNMATCHED_REASON_VEST_MISSING,
     UNMATCHED_REASON_VEST_SHORTAGE,
     rsu_linked_vest_key,
@@ -7619,10 +7621,35 @@ def _replay_core(
                         if linked_vest
                         else []
                     )
+                    linked_matched_any = False
+                    linked_ambiguous = False
+                    linked_target_vest_date: date | None = None
+                    if linked_vest:
+                        raw_vd = ev.detail.get("vest_date")
+                        if isinstance(raw_vd, str) and raw_vd.strip():
+                            try:
+                                linked_target_vest_date = date.fromisoformat(raw_vd.strip()[:10])
+                            except ValueError:
+                                linked_target_vest_date = None
+                        matching_acq_dates = {
+                            cand_lot.acq_date
+                            for cand in linked_search_aids
+                            for cand_lot in lots_by_acc[cand]
+                            if cand_lot.rsu_vest_key == linked_vest
+                            and cand_lot.remaining_units > ZERO
+                            and (
+                                linked_target_vest_date is None
+                                or cand_lot.acq_date == linked_target_vest_date
+                            )
+                        }
+                        if len(matching_acq_dates) > 1:
+                            linked_ambiguous = True
                     while qty_to_close > ZERO:
                         source_aid: int | None = None
                         lot_pos = 0
                         if linked_vest:
+                            if linked_ambiguous:
+                                break
                             # Linked cover sales draw ONLY from lots carrying the matching vest key
                             # (in own account first, then sibling accounts in this group); never
                             # fall back to older FIFO lots or other vests.
@@ -7632,6 +7659,10 @@ def _replay_core(
                                     if (
                                         cand_lot.rsu_vest_key == linked_vest
                                         and cand_lot.remaining_units > ZERO
+                                        and (
+                                            linked_target_vest_date is None
+                                            or cand_lot.acq_date == linked_target_vest_date
+                                        )
                                     ):
                                         source_aid = cand
                                         lot_pos = pos
@@ -7640,6 +7671,7 @@ def _replay_core(
                                     break
                             if source_aid is None:
                                 break
+                            linked_matched_any = True
                         else:
                             if group_queue:
                                 best_day = None
@@ -7951,17 +7983,36 @@ def _replay_core(
                         )
                         unmatched_reason: str | None = None
                         if linked_vest:
-                            vest_seen = any(
-                                other.event_type == "RSU_VEST"
-                                and other.trade_date <= ev.trade_date
-                                and rsu_vest_key(other.detail) == linked_vest
-                                for other in events_all
-                            )
-                            unmatched_reason = (
-                                UNMATCHED_REASON_VEST_SHORTAGE
-                                if vest_seen
-                                else UNMATCHED_REASON_VEST_MISSING
-                            )
+                            if linked_ambiguous:
+                                unmatched_reason = UNMATCHED_REASON_VEST_AMBIGUOUS
+                            elif linked_matched_any:
+                                unmatched_reason = UNMATCHED_REASON_VEST_SHORTAGE
+                            else:
+                                vest_seen = any(
+                                    other.event_type == "RSU_VEST"
+                                    and other.trade_date <= ev.trade_date
+                                    and rsu_vest_key(other.detail) == linked_vest
+                                    for other in events_all
+                                ) or any(
+                                    m.rsu_vest_key == linked_vest
+                                    and m.instrument_id == instrument_id
+                                    for m in closed_matches
+                                )
+                                vest_after = (
+                                    not vest_seen
+                                    and any(
+                                        other.event_type == "RSU_VEST"
+                                        and other.trade_date > ev.trade_date
+                                        and rsu_vest_key(other.detail) == linked_vest
+                                        for other in events_all
+                                    )
+                                )
+                                if vest_seen:
+                                    unmatched_reason = UNMATCHED_REASON_VEST_SHORTAGE
+                                elif vest_after:
+                                    unmatched_reason = UNMATCHED_REASON_VEST_AFTER_COVER
+                                else:
+                                    unmatched_reason = UNMATCHED_REASON_VEST_MISSING
                         unmatched_disposals.append(
                             UnmatchedDisposal(
                                 account_id=aid,

@@ -313,8 +313,9 @@ def expanded_rsu_cover_sales_for_event(
     conn: sqlite3.Connection,
     event_id: int,
 ) -> tuple[str | None, list[sqlite3.Row]]:
-    """If `event_id` is an active RSU_VEST with a vest key, return `(vest_key, linked cover SELLs)`."""
-    from chavanni.core.rsu import active_linked_cover_sales, rsu_vest_key
+    """If `event_id` is an active RSU_VEST with a vest key and no surviving sibling vest for the
+    same owner, return `(vest_key, linked cover SELLs)`."""
+    from chavanni.core.rsu import active_linked_cover_sales, active_vests_for_key, rsu_vest_key
 
     row = conn.execute(
         """
@@ -335,8 +336,21 @@ def expanded_rsu_cover_sales_for_event(
     vkey = rsu_vest_key(_event_detail_dict(row))
     if not vkey:
         return None, []
+    # If another active vest tranche for the same owner & group still carries this key, keep covers.
+    other_vests = active_vests_for_key(
+        conn,
+        instrument_id=int(row["instrument_id"]),
+        vest_key=vkey,
+        account_id=int(row["account_id"]),
+        exclude_event_ids={int(event_id)},
+    )
+    if other_vests:
+        return vkey, []
     covers = active_linked_cover_sales(
-        conn, instrument_id=int(row["instrument_id"]), vest_key=vkey
+        conn,
+        instrument_id=int(row["instrument_id"]),
+        vest_key=vkey,
+        account_id=int(row["account_id"]),
     )
     return vkey, covers
 
@@ -345,10 +359,12 @@ def _expanded_rsu_vest_deletions(
     conn: sqlite3.Connection,
     rows: list[sqlite3.Row],
 ) -> tuple[list[sqlite3.Row], list[str]]:
-    """Expand any RSU_VEST in `rows` to also include active cover SELL rows linked to its key."""
-    from chavanni.core.rsu import active_linked_cover_sales, rsu_vest_key
+    """Expand any RSU_VEST in `rows` to also include active cover SELL rows linked to its key
+    for the same owner, unless another active vest tranche with that key survives."""
+    from chavanni.core.rsu import active_linked_cover_sales, active_vests_for_key, rsu_vest_key
 
     selected: dict[int, sqlite3.Row] = {int(r["id"]): r for r in rows}
+    deleting_ids = set(selected.keys())
     vest_keys: set[str] = set()
     for r in rows:
         if str(r["event_type"]) != "RSU_VEST":
@@ -356,8 +372,20 @@ def _expanded_rsu_vest_deletions(
         vkey = rsu_vest_key(_event_detail_dict(r))
         if not vkey:
             continue
+        surviving = active_vests_for_key(
+            conn,
+            instrument_id=int(r["instrument_id"]),
+            vest_key=vkey,
+            account_id=int(r["account_id"]),
+            exclude_event_ids=deleting_ids,
+        )
+        if surviving:
+            continue
         covers = active_linked_cover_sales(
-            conn, instrument_id=int(r["instrument_id"]), vest_key=vkey
+            conn,
+            instrument_id=int(r["instrument_id"]),
+            vest_key=vkey,
+            account_id=int(r["account_id"]),
         )
         if covers:
             vest_keys.add(vkey)
@@ -1294,6 +1322,7 @@ def _event_result(
         "employer_tax_inr_per_share": _amount_field("employer_tax_inr_per_share"),
         "grant_number": str(detail["grant_number"]) if detail.get("grant_number") else None,
         "vest_date": str(detail["vest_date"]) if detail.get("vest_date") else None,
+        "vest_period": str(detail["vest_period"]) if detail.get("vest_period") else None,
         "source_kind": source_kind,
         "employee_amount": _amount_field(EPF_EMPLOYEE_KEY),
         "employer_amount": _amount_field(EPF_EMPLOYER_KEY),
@@ -1345,6 +1374,7 @@ def edit_event(
     withheld_shares: str | None = None,
     salary_tax_withheld: str | None = None,
     employer_tax_inr_per_share: str | None = None,
+    rsu_vest_key: str | None = None,
     linked_vest_key: str | None = None,
     grant_number: str | None = None,
     vest_date: str | None = None,
@@ -2036,15 +2066,20 @@ def edit_event(
         RSU_VESTED_SHARES_KEY,
         RSU_WITHHELD_SHARES_KEY,
         active_linked_cover_sales,
-        active_vest_for_key,
+        active_vests_for_key,
+        new_manual_rsu_vest_key,
         validate_rsu_detail,
     )
     from chavanni.core.rsu import rsu_vest_key as _rsu_vest_key_of
 
     old_vkey = _rsu_vest_key_of(old_detail)
+    linked_covers: list[sqlite3.Row] = []
     if stored_event_type == "RSU_VEST" and old_vkey:
         linked_covers = active_linked_cover_sales(
-            conn, instrument_id=int(row["instrument_id"]), vest_key=old_vkey
+            conn,
+            instrument_id=int(row["instrument_id"]),
+            vest_key=old_vkey,
+            account_id=int(row["account_id"]),
         )
         if type_changed and linked_covers:
             raise ValueError(
@@ -2066,6 +2101,7 @@ def edit_event(
         RSU_WITHHELD_SHARES_KEY: withheld_shares,
         RSU_SALARY_TAX_WITHHELD_KEY: salary_tax_withheld,
         RSU_EMPLOYER_TAX_INR_KEY: employer_tax_inr_per_share,
+        RSU_VEST_KEY: rsu_vest_key,
         RSU_LINKED_VEST_KEY: linked_vest_key,
         RSU_GRANT_NUMBER_KEY: grant_number,
         RSU_VEST_DATE_KEY: vest_date,
@@ -2080,6 +2116,10 @@ def edit_event(
         merged_rsu: dict[str, Any] = {}
         if old_detail.get(RSU_VEST_KEY):
             merged_rsu[RSU_VEST_KEY] = old_detail[RSU_VEST_KEY]
+        elif type_changed:
+            # Changing a BUY/other entry into RSU_VEST assigns a stable vest key so cover sales can
+            # link to it right away.
+            merged_rsu[RSU_VEST_KEY] = new_manual_rsu_vest_key()
         if old_detail.get(RSU_VEST_PERIOD_KEY):
             merged_rsu[RSU_VEST_PERIOD_KEY] = old_detail[RSU_VEST_PERIOD_KEY]
         for key, incoming in rsu_inputs.items():
@@ -2087,18 +2127,111 @@ def edit_event(
                 if key in old_rsu_values and key != RSU_LINKED_VEST_KEY:
                     merged_rsu[key] = old_rsu_values[key]
             elif str(incoming).strip() != "":
+                if (
+                    key == RSU_VEST_KEY
+                    and old_vkey
+                    and linked_covers
+                    and str(incoming).strip() != old_vkey
+                ):
+                    raise ValueError(
+                        "Cannot change rsu_vest_key while cover sales are linked to this vest."
+                    )
                 merged_rsu[key] = str(incoming).strip()
+            elif key == RSU_VEST_KEY:
+                if old_vkey and linked_covers:
+                    raise ValueError(
+                        "Cannot clear rsu_vest_key while cover sales are linked to this vest."
+                    )
+                merged_rsu.pop(RSU_VEST_KEY, None)
+        # A quantity-only edit on a vest with no withheld shares moves `vested_shares` with
+        # `quantity` instead of silently inventing withheld shares out of the old vested count.
+        old_withheld_val = old_rsu_values.get(RSU_WITHHELD_SHARES_KEY)
+        had_withheld = False
+        if old_withheld_val not in (None, ""):
+            try:
+                had_withheld = Decimal(str(old_withheld_val)) > ZERO
+            except InvalidOperation:
+                had_withheld = False
+        if (
+            qty_changed
+            and not had_withheld
+            and vested_shares is None
+            and withheld_shares is None
+            and RSU_VESTED_SHARES_KEY in merged_rsu
+        ):
+            merged_rsu[RSU_VESTED_SHARES_KEY] = _plain_decimal(
+                calc_qty if calc_qty > ZERO else qty_d
+            )
         if merged_rsu:
             new_rsu_values = validate_rsu_detail(
                 event_type=ev_type,
                 quantity=calc_qty if calc_qty > ZERO else qty_d,
                 detail=merged_rsu,
             )
+        # Cannot combine withheld shares with linked cover sales on the same vest.
+        final_vkey = new_rsu_values.get(RSU_VEST_KEY)
+        final_covers = (
+            active_linked_cover_sales(
+                conn,
+                instrument_id=int(row["instrument_id"]),
+                vest_key=str(final_vkey),
+                account_id=int(row["account_id"]),
+            )
+            if final_vkey
+            else []
+        )
+        if final_covers and new_rsu_values.get(RSU_WITHHELD_SHARES_KEY) not in (None, ""):
+            if Decimal(str(new_rsu_values[RSU_WITHHELD_SHARES_KEY])) > ZERO:
+                raise ValueError(
+                    "Cannot combine withheld shares with linked cover sales on the same vest."
+                )
+        if final_covers:
+            earliest_cover = min(
+                date.fromisoformat(str(c["trade_date"])[:10]) for c in final_covers
+            )
+            if trade_d > earliest_cover:
+                raise ValueError(
+                    f"RSU vest date ({trade_d.isoformat()}) cannot be after its linked cover "
+                    f"sale on {earliest_cover.isoformat()}."
+                )
+        # Structured RSU vests enforce tight quantity * FMV == amount agreement on edits.
+        if (
+            (new_rsu_values or any_rsu_sent)
+            and (values_changed or type_changed)
+            and px_d > ZERO
+            and amt_d > ZERO
+        ):
+            validate_event_values(
+                "BUY",
+                calc_qty if calc_qty > ZERO else qty_d,
+                px_d,
+                amt_d,
+                price_derived=price_derived,
+                amount_derived=amount_derived,
+            )
+        # Refuse reusing the same vest key on a different trade_date for the same owner & group.
+        if final_vkey:
+            sibling_vests = active_vests_for_key(
+                conn,
+                instrument_id=int(row["instrument_id"]),
+                vest_key=str(final_vkey),
+                account_id=int(row["account_id"]),
+                exclude_event_ids={int(row["id"])},
+            )
+            for sib in sibling_vests:
+                if str(sib["trade_date"])[:10] != trade_d.isoformat():
+                    raise ValueError(
+                        f"Another RSU vest on {str(sib['trade_date'])[:10]} already uses vest key "
+                        f"'{final_vkey}'. Give each vest date its own key."
+                    )
     elif ev_type == "SELL":
         merged_rsu = {}
+        unlinking = linked_vest_key is not None and str(linked_vest_key).strip() == ""
         for key in (RSU_LINKED_VEST_KEY, RSU_GRANT_NUMBER_KEY, RSU_VEST_DATE_KEY):
             incoming = rsu_inputs[key]
             if incoming is None:
+                if unlinking and key == RSU_VEST_DATE_KEY:
+                    continue
                 if key in old_rsu_values:
                     merged_rsu[key] = old_rsu_values[key]
             elif str(incoming).strip() != "":
@@ -2108,6 +2241,7 @@ def edit_event(
             RSU_WITHHELD_SHARES_KEY,
             RSU_SALARY_TAX_WITHHELD_KEY,
             RSU_EMPLOYER_TAX_INR_KEY,
+            RSU_VEST_KEY,
         ):
             if rsu_inputs[key] not in (None, ""):
                 merged_rsu[key] = str(rsu_inputs[key]).strip()
@@ -2119,15 +2253,26 @@ def edit_event(
             )
         target_lkey = new_rsu_values.get(RSU_LINKED_VEST_KEY)
         if target_lkey:
-            target_vest = active_vest_for_key(
-                conn, instrument_id=int(row["instrument_id"]), vest_key=str(target_lkey)
+            target_vests = active_vests_for_key(
+                conn,
+                instrument_id=int(row["instrument_id"]),
+                vest_key=str(target_lkey),
+                account_id=int(row["account_id"]),
             )
-            if target_vest is not None:
-                vest_d = date.fromisoformat(str(target_vest["trade_date"])[:10])
+            for tv in target_vests:
+                vest_d = date.fromisoformat(str(tv["trade_date"])[:10])
                 if trade_d < vest_d:
                     raise ValueError(
                         f"Cover sale date ({trade_d.isoformat()}) cannot be before its linked "
                         f"RSU vest on {vest_d.isoformat()}."
+                    )
+                tv_det = _event_detail_dict(tv)
+                if tv_det.get(RSU_WITHHELD_SHARES_KEY) not in (None, "") and Decimal(
+                    str(tv_det[RSU_WITHHELD_SHARES_KEY])
+                ) > ZERO:
+                    raise ValueError(
+                        "That RSU vest already uses shares withheld for tax and cannot also link "
+                        "a cover sale."
                     )
     elif any_rsu_sent:
         non_empty_rsu = {k: str(v).strip() for k, v in rsu_inputs.items() if v not in (None, "")}
@@ -2340,6 +2485,7 @@ def edit_event(
                 "withheld_shares": withheld_shares,
                 "salary_tax_withheld": salary_tax_withheld,
                 "employer_tax_inr_per_share": employer_tax_inr_per_share,
+                "rsu_vest_key": rsu_vest_key,
                 "linked_vest_key": linked_vest_key,
                 "grant_number": grant_number,
                 "vest_date": vest_date,

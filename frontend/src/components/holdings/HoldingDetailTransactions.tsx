@@ -273,8 +273,18 @@ export const HoldingDetailTransactions: React.FC<{
                                   ? "Delete the whole NPS scheme change (all its rows)?"
                                   : ev.event_type === "RSU_VEST" &&
                                     ev.rsu_vest_key &&
+                                    !detail.events.some(
+                                      (other) =>
+                                        other.id !== ev.id &&
+                                        other.event_type === "RSU_VEST" &&
+                                        (other.owner_pan ?? "") === (ev.owner_pan ?? "") &&
+                                        other.rsu_vest_key === ev.rsu_vest_key
+                                    ) &&
                                     detail.events.some(
-                                      (other) => other.linked_vest_key === ev.rsu_vest_key
+                                      (other) =>
+                                        other.event_type === "SELL" &&
+                                        (other.owner_pan ?? "") === (ev.owner_pan ?? "") &&
+                                        other.linked_vest_key === ev.rsu_vest_key
                                     )
                                   ? "Delete this RSU vest and its linked cover sales?"
                                   : "Delete this transaction?"}

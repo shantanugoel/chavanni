@@ -118,10 +118,17 @@ export const HoldingEventEditForm: React.FC<{
                           original.statement_units != null
                       )}
                       rsuVestOptions={detail.events
-                        .filter((e) => e.event_type === "RSU_VEST" && e.rsu_vest_key)
+                        .filter(
+                          (e) =>
+                            e.event_type === "RSU_VEST" &&
+                            e.rsu_vest_key &&
+                            (!original ||
+                              (e.owner_pan ?? "") === (original.owner_pan ?? "")) &&
+                            !(e.withheld_shares && Number(e.withheld_shares) > 0)
+                        )
                         .map((e) => ({
                           key: e.rsu_vest_key as string,
-                          label: `${e.trade_date} · ${e.quantity} sh${e.grant_number ? ` (${e.grant_number})` : ""}`,
+                          label: `${e.trade_date} · ${e.quantity} sh${e.grant_number ? ` · ${e.grant_number}` : ""}`,
                         }))}
                       gridClassName="grid grid-cols-2 gap-x-2 gap-y-1.5"
                     />

@@ -319,7 +319,23 @@ def _epf_duplicate_reason(
         if ev.event_type == "DIVIDEND"
         else []
     )
-    if not split_keys and not has_taxable and not foreign_div_keys:
+    rsu_detail_keys = (
+        [
+            key
+            for key in (
+                "vested_shares",
+                "withheld_shares",
+                "salary_tax_withheld",
+                "employer_tax_inr_per_share",
+                "grant_number",
+                "vest_date",
+            )
+            if str(detail.get(key) or "").strip()
+        ]
+        if ev.event_type == "RSU_VEST"
+        else []
+    )
+    if not split_keys and not has_taxable and not foreign_div_keys and not rsu_detail_keys:
         return base_reason
     row = conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (held_id,)).fetchone()
     try:
@@ -385,6 +401,39 @@ def _epf_duplicate_reason(
                 "The foreign tax withheld details in this file won't be saved because this "
                 "dividend is already in your ledger. Edit the dividend under "
                 f"Holdings → Ledger events to {verb} them."
+            )
+    if rsu_detail_keys:
+        rsu_decimal_keys = {
+            "vested_shares",
+            "withheld_shares",
+            "salary_tax_withheld",
+            "employer_tax_inr_per_share",
+        }
+        same_rsu = True
+        for key in rsu_detail_keys:
+            if key not in existing:
+                same_rsu = False
+                break
+            if key in rsu_decimal_keys:
+                if not _same_decimal(existing.get(key), detail.get(key)):
+                    same_rsu = False
+                    break
+            else:
+                if str(existing.get(key) or "").strip() != str(detail.get(key) or "").strip():
+                    same_rsu = False
+                    break
+        if same_rsu:
+            notes.append("The RSU vest details match the saved vest.")
+        else:
+            verb = (
+                "change"
+                if any(k in existing for k in rsu_detail_keys)
+                else "add"
+            )
+            notes.append(
+                "The RSU vest details in this file won't be saved because this vest is already "
+                "in your ledger. Edit the vest under Holdings → Ledger events to "
+                f"{verb} them."
             )
     return f"Duplicate: {base_reason[0].lower() + base_reason[1:]} {' '.join(notes)}"
 

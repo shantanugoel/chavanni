@@ -583,6 +583,10 @@ class RecentEventDto(BaseModel):
         default=None,
         description="Vest date (YYYY-MM-DD) on an RSU_VEST or linked SELL, when recorded.",
     )
+    vest_period: str | None = Field(
+        default=None,
+        description="Vest period label on an RSU_VEST, when recorded.",
+    )
     employee_amount: str | None = Field(
         default=None, description="Employee share of an EPF contribution, when recorded."
     )
@@ -2447,6 +2451,14 @@ class DiffEventDto(BaseModel):
     foreign_tax_withheld: str | None = None
     dividend_tax_date: str | None = None
     dividend_tax_country: str | None = None
+    rsu_vest_key: str | None = None
+    linked_vest_key: str | None = None
+    vested_shares: str | None = None
+    withheld_shares: str | None = None
+    salary_tax_withheld: str | None = None
+    employer_tax_inr_per_share: str | None = None
+    grant_number: str | None = None
+    vest_date: str | None = None
     settled_quantity: str = Field(
         default="0.0000",
         description="Units of a depository row that existing broker trades settle (they add no units).",
@@ -4134,6 +4146,10 @@ class EventUpdateRequest(BaseModel):
     employer_tax_inr_per_share: str | None = Field(
         default=None,
         description="Rupee FMV per share taxed by the employer on an RSU_VEST; empty string clears it.",
+    )
+    rsu_vest_key: str | None = Field(
+        default=None,
+        description="Stable source key on an RSU_VEST; empty string clears it when unlinked.",
     )
     linked_vest_key: str | None = Field(
         default=None,

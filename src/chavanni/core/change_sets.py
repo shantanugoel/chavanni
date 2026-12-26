@@ -69,7 +69,7 @@ from chavanni.core.ledger.user_actions import (
     content_checksum,
     recount_saved_actions,
 )
-from chavanni.core.log_redaction import redact_text_keep_example
+from chavanni.core.log_redaction import redact_text, redact_text_keep_example
 from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan
 from chavanni.core.tax.gains import realized_gains
@@ -142,11 +142,34 @@ _EDITABLE_FIELDS = (
     "employer_amount",
     "voluntary_amount",
     "taxable_corpus",
+    "vested_shares",
+    "withheld_shares",
+    "salary_tax_withheld",
+    "employer_tax_inr_per_share",
+    "rsu_vest_key",
+    "linked_vest_key",
+    "grant_number",
+    "vest_date",
 )
 _ALLOWED_EDITABLE_KEYS = frozenset(_EDITABLE_FIELDS)
 _CLEARABLE_FIELDS = frozenset(
-    {"acquired_on", "employee_amount", "employer_amount", "voluntary_amount", "taxable_corpus"}
+    {
+        "acquired_on",
+        "employee_amount",
+        "employer_amount",
+        "voluntary_amount",
+        "taxable_corpus",
+        "vested_shares",
+        "withheld_shares",
+        "salary_tax_withheld",
+        "employer_tax_inr_per_share",
+        "rsu_vest_key",
+        "linked_vest_key",
+        "grant_number",
+        "vest_date",
+    }
 )
+_CLEARABLE_TEXT_FIELDS = frozenset({"rsu_vest_key", "linked_vest_key", "grant_number"})
 _DECIMAL_CHANGE_FIELDS = frozenset(
     {
         "quantity",
@@ -157,6 +180,10 @@ _DECIMAL_CHANGE_FIELDS = frozenset(
         "employer_amount",
         "voluntary_amount",
         "taxable_corpus",
+        "vested_shares",
+        "withheld_shares",
+        "salary_tax_withheld",
+        "employer_tax_inr_per_share",
     }
 )
 _ALLOWED_TXN_EDIT_KEYS = frozenset({"op", "event_id", "expected", "changes", "reason"})
@@ -559,13 +586,20 @@ def _validate_transaction_edit_op(raw: Mapping[str, Any], path: str) -> dict[str
             if not isinstance(val, bool):
                 raise ChangeSetValidationError(f"{fpath} must be a boolean.")
             norm_changes[key] = val
-        elif key == "acquired_on":
+        elif key in ("acquired_on", "vest_date"):
             if val is None or val == "":
                 norm_changes[key] = ""
             else:
                 norm_changes[key] = _validate_strict_date_str(val, fpath)
+        elif key in _CLEARABLE_TEXT_FIELDS:
+            if val is None or val == "":
+                norm_changes[key] = ""
+            elif not isinstance(val, str):
+                raise ChangeSetValidationError(f"{fpath} must be a string or null/empty to clear.")
+            else:
+                norm_changes[key] = val.strip()
         elif key in _CLEARABLE_FIELDS:
-            # employee_amount, employer_amount, voluntary_amount, taxable_corpus
+            # Decimal clearable fields (EPF/NPS splits + RSU quantities/amounts)
             if val is None or val == "":
                 norm_changes[key] = ""
             else:
@@ -1299,6 +1333,26 @@ def _row_snapshot_values(row: sqlite3.Row) -> dict[str, Any]:
         "employer_amount": _detail_decimal_str(detail, EPF_EMPLOYER_KEY),
         "voluntary_amount": _detail_decimal_str(detail, "voluntary_amount"),
         "taxable_corpus": _detail_decimal_str(detail, EPF_TAXABLE_CORPUS_KEY),
+        "vested_shares": _detail_decimal_str(detail, "vested_shares"),
+        "withheld_shares": _detail_decimal_str(detail, "withheld_shares"),
+        "salary_tax_withheld": _detail_decimal_str(detail, "salary_tax_withheld"),
+        "employer_tax_inr_per_share": _detail_decimal_str(detail, "employer_tax_inr_per_share"),
+        "rsu_vest_key": (
+            redact_text(str(detail["rsu_vest_key"]))
+            if detail.get("rsu_vest_key")
+            else None
+        ),
+        "linked_vest_key": (
+            redact_text(str(detail["linked_vest_key"]))
+            if detail.get("linked_vest_key")
+            else None
+        ),
+        "grant_number": (
+            redact_text(str(detail["grant_number"]))
+            if detail.get("grant_number")
+            else None
+        ),
+        "vest_date": str(detail["vest_date"]) if detail.get("vest_date") else None,
     }
 
 
@@ -1666,6 +1720,14 @@ def _apply_edit_changes(
         employer_amount=changes.get("employer_amount"),
         voluntary_amount=changes.get("voluntary_amount"),
         taxable_corpus=changes.get("taxable_corpus"),
+        vested_shares=changes.get("vested_shares"),
+        withheld_shares=changes.get("withheld_shares"),
+        salary_tax_withheld=changes.get("salary_tax_withheld"),
+        employer_tax_inr_per_share=changes.get("employer_tax_inr_per_share"),
+        rsu_vest_key=changes.get("rsu_vest_key"),
+        linked_vest_key=changes.get("linked_vest_key"),
+        grant_number=changes.get("grant_number"),
+        vest_date=changes.get("vest_date"),
         confirm_shortfall=True,
         action_metadata=action_metadata,
     )
@@ -1706,11 +1768,14 @@ def _preview_transaction_change_set(
     from chavanni.core.ledger.mutations import expanded_rsu_cover_sales_for_event
 
     delete_ticked_by_eid: dict[int, bool] = {}
+    edit_ops_by_eid: dict[int, bool] = {}
     rsu_vest_delete_covers: list[tuple[int, str, list[int]]] = []
     for idx, op in enumerate(ops):
         eid = int(op["event_id"])
         if op.get("op") == "transaction_delete":
             delete_ticked_by_eid[eid] = idx not in excluded_set
+        elif op.get("op") == "transaction_edit":
+            edit_ops_by_eid[eid] = idx not in excluded_set
         row = _fetch_active_event_row(conn, eid)
         row_by_idx[idx] = row
         cid: str | None = None
@@ -1776,15 +1841,22 @@ def _preview_transaction_change_set(
             blocking_errors.append(
                 f"Linked NPS scheme-change legs ({cid}) must be ticked or unticked together."
             )
-    for vest_eid, vkey, cover_ids in rsu_vest_delete_covers:
-        if delete_ticked_by_eid.get(vest_eid) and any(
-            cover_id in delete_ticked_by_eid and not delete_ticked_by_eid[cover_id]
-            for cover_id in cover_ids
-        ):
-            blocking_errors.append(
-                f"Deleting RSU vest #{vest_eid} ({vkey}) also deletes its linked cover sales; "
-                "tick the cover sales too or untick the vest."
-            )
+    for vest_eid, _vkey, cover_ids in rsu_vest_delete_covers:
+        if delete_ticked_by_eid.get(vest_eid):
+            if any(
+                cover_id in delete_ticked_by_eid and not delete_ticked_by_eid[cover_id]
+                for cover_id in cover_ids
+            ):
+                blocking_errors.append(
+                    f"Deleting RSU vest #{vest_eid} also deletes its linked cover sales; "
+                    "tick the cover sales too or untick the vest."
+                )
+            edited_covers = [cover_id for cover_id in cover_ids if cover_id in edit_ops_by_eid]
+            if edited_covers:
+                blocking_errors.append(
+                    f"Cannot delete RSU vest #{vest_eid} in the same change set that edits its "
+                    f"linked cover sale #{', #'.join(str(c) for c in edited_covers)}; untick the vest."
+                )
 
     # Phase 2: Simulate ticked ready rows inside a rolled-back SAVEPOINT.
     sp_name = "chavanni_cs_preview"
@@ -1874,7 +1946,11 @@ def _preview_transaction_change_set(
                 else:
                     if eid in already_deleted_ids:
                         base_effect["status"] = "ready"
-                        base_effect["message"] = "Ready (linked NPS scheme-change leg)"
+                        base_effect["message"] = (
+                            "Ready (linked RSU cover sale)"
+                            if str(row["event_type"]) == "SELL"
+                            else "Ready (linked NPS scheme-change leg)"
+                        )
                     else:
                         del_recs, _ = delete_events_detailed(
                             conn,
@@ -1886,8 +1962,13 @@ def _preview_transaction_change_set(
                         for rec in del_recs:
                             already_deleted_ids.add(int(rec["orig_id"]))
                             touched_inst_ids.add(int(rec["instrument_id"]))
+                        is_rsu_link = bool(cid and cid.startswith("rsu:"))
                         extra_note = (
-                            f" (also deletes linked NPS leg #{', #'.join(str(s) for s in sibling_ids)})"
+                            (
+                                f" (also deletes linked cover sale #{', #'.join(str(s) for s in sibling_ids)})"
+                                if is_rsu_link
+                                else f" (also deletes linked NPS leg #{', #'.join(str(s) for s in sibling_ids)})"
+                            )
                             if sibling_ids
                             else ""
                         )
@@ -2217,6 +2298,7 @@ def _apply_transaction_change_set(
 
     group_tick_states: dict[str, set[bool]] = {}
     delete_ticked_by_eid: dict[int, bool] = {}
+    edit_ops_by_eid: dict[int, bool] = {}
     rsu_vest_delete_covers: list[tuple[int, str, list[int]]] = []
     pre_rows: dict[int, sqlite3.Row] = {}
     touched_inst_ids: set[int] = set()
@@ -2224,6 +2306,8 @@ def _apply_transaction_change_set(
         eid = int(op["event_id"])
         if op.get("op") == "transaction_delete":
             delete_ticked_by_eid[eid] = idx not in excluded_set
+        elif op.get("op") == "transaction_edit":
+            edit_ops_by_eid[eid] = idx not in excluded_set
         row = _fetch_active_event_row(conn, eid)
         if row is not None:
             det = _detail_dict(row["detail"])
@@ -2288,15 +2372,22 @@ def _apply_transaction_change_set(
             raise ChangeSetValidationError(
                 f"Linked NPS scheme-change legs ({cid}) must be ticked or unticked together."
             )
-    for vest_eid, vkey, cover_ids in rsu_vest_delete_covers:
-        if delete_ticked_by_eid.get(vest_eid) and any(
-            cover_id in delete_ticked_by_eid and not delete_ticked_by_eid[cover_id]
-            for cover_id in cover_ids
-        ):
-            raise ChangeSetValidationError(
-                f"Deleting RSU vest #{vest_eid} ({vkey}) also deletes its linked cover sales; "
-                "tick the cover sales too or untick the vest."
-            )
+    for vest_eid, _vkey, cover_ids in rsu_vest_delete_covers:
+        if delete_ticked_by_eid.get(vest_eid):
+            if any(
+                cover_id in delete_ticked_by_eid and not delete_ticked_by_eid[cover_id]
+                for cover_id in cover_ids
+            ):
+                raise ChangeSetValidationError(
+                    f"Deleting RSU vest #{vest_eid} also deletes its linked cover sales; "
+                    "tick the cover sales too or untick the vest."
+                )
+            edited_covers = [cover_id for cover_id in cover_ids if cover_id in edit_ops_by_eid]
+            if edited_covers:
+                raise ChangeSetValidationError(
+                    f"Cannot delete RSU vest #{vest_eid} in the same change set that edits its "
+                    f"linked cover sale #{', #'.join(str(c) for c in edited_covers)}; untick the vest."
+                )
 
     after_commit_at_apply = commits_so_far(conn)
     before_unmatched = (

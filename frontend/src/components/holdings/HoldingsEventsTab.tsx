@@ -30,9 +30,11 @@ export const HoldingsEventsTab: React.FC<{
     setActionErr,
     setActionMsg,
     setDeleteShortfall,
+    allEvents,
     filteredEvents,
     eventColumns,
     selectedHasSchemeChange,
+    selectedLinkedCoverCount,
     confirmDeleteEvId,
     setConfirmDeleteEvId,
     onDeleteEvent,
@@ -99,7 +101,21 @@ export const HoldingsEventsTab: React.FC<{
                     ? "Delete the whole NPS scheme change (all its rows)?"
                     : evRow.event_type === "RSU_VEST" &&
                       evRow.rsu_vest_key &&
-                      filteredEvents.some((other) => other.linked_vest_key === evRow.rsu_vest_key)
+                      !allEvents.some(
+                        (other) =>
+                          other.id !== evRow.id &&
+                          other.event_type === "RSU_VEST" &&
+                          other.instrument_id === evRow.instrument_id &&
+                          (other.owner_pan ?? "") === (evRow.owner_pan ?? "") &&
+                          other.rsu_vest_key === evRow.rsu_vest_key
+                      ) &&
+                      allEvents.some(
+                        (other) =>
+                          other.event_type === "SELL" &&
+                          other.instrument_id === evRow.instrument_id &&
+                          (other.owner_pan ?? "") === (evRow.owner_pan ?? "") &&
+                          other.linked_vest_key === evRow.rsu_vest_key
+                      )
                     ? "Delete this RSU vest and its linked cover sales?"
                     : "Delete this transaction?"}
                 </span>
@@ -193,13 +209,21 @@ export const HoldingsEventsTab: React.FC<{
                     </Button>
                     {!confirmBulkDelete ? (
                       <Button variant="danger-quiet" size="sm" icon={<Trash2 />} onClick={() => setConfirmBulkDelete(true)}>
-                        <span>Delete selected ({selectedEventIds.size})</span>
+                        <span>
+                          Delete selected ({selectedEventIds.size + selectedLinkedCoverCount})
+                        </span>
                       </Button>
                     ) : (
                       <span className="inline-flex flex-wrap items-center gap-1">
                         {selectedHasSchemeChange && (
                           <span className="text-xs font-semibold text-warning">
                             Includes NPS scheme changes: all rows of each change will be deleted.
+                          </span>
+                        )}
+                        {selectedLinkedCoverCount > 0 && (
+                          <span className="text-xs font-semibold text-warning">
+                            Also deletes {selectedLinkedCoverCount} linked cover sale
+                            {selectedLinkedCoverCount === 1 ? "" : "s"}.
                           </span>
                         )}
                         <Button
@@ -218,6 +242,8 @@ export const HoldingsEventsTab: React.FC<{
                               setActionMsg(
                                 selectedHasSchemeChange
                                   ? "Deleted the selected transactions, including every row of each NPS scheme change."
+                                  : selectedLinkedCoverCount > 0
+                                  ? `Deleted ${ids.length} selected transaction(s) and ${selectedLinkedCoverCount} linked cover sale(s).`
                                   : `Deleted ${ids.length} selected transaction(s).`
                               );
                             } catch (err) {

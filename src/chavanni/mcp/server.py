@@ -1979,12 +1979,12 @@ def create_ext_read_service(
                         else None
                     ),
                     "rsu_vest_key": (
-                        str(raw_detail.get("rsu_vest_key"))
+                        redact_text(str(raw_detail.get("rsu_vest_key")))
                         if raw_detail.get("rsu_vest_key")
                         else None
                     ),
                     "linked_vest_key": (
-                        str(raw_detail.get("linked_vest_key"))
+                        redact_text(str(raw_detail.get("linked_vest_key")))
                         if raw_detail.get("linked_vest_key")
                         else None
                     ),
@@ -1997,13 +1997,18 @@ def create_ext_read_service(
                         raw_detail, "employer_tax_inr_per_share"
                     ),
                     "grant_number": (
-                        str(raw_detail.get("grant_number"))
+                        redact_text(str(raw_detail.get("grant_number")))
                         if raw_detail.get("grant_number")
                         else None
                     ),
                     "vest_date": (
                         str(raw_detail.get("vest_date"))
                         if raw_detail.get("vest_date")
+                        else None
+                    ),
+                    "vest_period": (
+                        redact_text(str(raw_detail.get("vest_period")))
+                        if raw_detail.get("vest_period")
                         else None
                     ),
                     "nps_charge": bool(raw_detail.get("nps_charge")),

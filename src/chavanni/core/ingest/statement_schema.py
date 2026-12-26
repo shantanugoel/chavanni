@@ -1018,6 +1018,56 @@ def build_parsed_statement(
             label_prefix="Chavanni CSV" if error_prefix is not None else "statement-v1",
         )
 
+    # Validate same-file RSU vest/cover relationships: no duplicate vest keys across different
+    # dates, no cover sale dated before its vest, and no vest combining withholding with cover sales.
+    vest_dates_by_key: dict[tuple[str | None, str, str], tuple[date, bool]] = {}
+    for ev in events:
+        if ev.event_type != "RSU_VEST":
+            continue
+        vk = rsu_vest_key(ev.detail)
+        if not vk:
+            continue
+        acc_obj = accounts_map.get(ev.account_key)
+        owner_key = (acc_obj.holder_pans[0] if acc_obj and acc_obj.holder_pans else None)
+        k = (owner_key, ev.instrument_key, vk)
+        has_wh = ev.detail.get("withheld_shares") not in (None, "") and Decimal(
+            str(ev.detail["withheld_shares"])
+        ) > Decimal("0")
+        prev = vest_dates_by_key.get(k)
+        if prev is not None and prev[0] != ev.trade_date:
+            raise _ev_err(
+                0,
+                "rsu_vest_key",
+                f"RSU vest key '{vk}' appears on multiple dates ({prev[0].isoformat()} and "
+                f"{ev.trade_date.isoformat()}). Give each vest date its own key.",
+            )
+        vest_dates_by_key[k] = (ev.trade_date, has_wh or (prev[1] if prev else False))
+    for ev in events:
+        if ev.event_type != "SELL":
+            continue
+        lk = rsu_linked_vest_key(ev.detail)
+        if not lk:
+            continue
+        acc_obj = accounts_map.get(ev.account_key)
+        owner_key = (acc_obj.holder_pans[0] if acc_obj and acc_obj.holder_pans else None)
+        k = (owner_key, ev.instrument_key, lk)
+        vinfo = vest_dates_by_key.get(k)
+        if vinfo is not None:
+            v_date, has_wh = vinfo
+            if ev.trade_date < v_date:
+                raise _ev_err(
+                    0,
+                    "linked_vest_key",
+                    f"Cover sale on {ev.trade_date.isoformat()} cannot be before its linked "
+                    f"RSU vest on {v_date.isoformat()}.",
+                )
+            if has_wh:
+                raise _ev_err(
+                    0,
+                    "linked_vest_key",
+                    f"RSU vest '{lk}' already has withheld_shares and cannot also link a cover sale.",
+                )
+
     # Count repeats in file order only after every group has its final keys.
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)
     for idx, ev in enumerate(events):
