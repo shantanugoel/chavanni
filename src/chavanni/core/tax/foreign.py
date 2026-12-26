@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 from chavanni.core.clock import indian_fy
-from chavanni.core.fx import FxRateLookup, previous_month_end
+from chavanni.core.fx import SUPPORTED_FX_BASES, FxRateLookup, previous_month_end
 from chavanni.core.ledger.engine import fy_bounds, tax_basis_ledger, tax_basis_replay
 from chavanni.core.ledger.models import (
     EMPLOYEE_COST_EMPLOYER_VALUE,
@@ -32,6 +32,7 @@ from chavanni.core.ledger.quality import (
     FOREIGN_BY_HAND_RULE_ID,
     FOREIGN_KIND_NOT_KNOWN,
     RESIDENCY_NOT_KNOWN,
+    fx_missing_reason,
 )
 from chavanni.core.ledger.reported_sales import (
     LotSale,
@@ -304,6 +305,14 @@ def foreign_lot_no_term_reason(ledger: Ledger, lot: OpenLot, on_date: date) -> s
     return f"{note.partition(';')[0]}."
 
 
+def rate_request(currency: str, *days: date) -> str:
+    """Asks for the rates a figure waits for. Settings takes only some currencies."""
+    if currency not in SUPPORTED_FX_BASES:
+        return fx_missing_reason(currency, min(days)).detail
+    named = " and ".join(day.isoformat() for day in sorted(set(days)))
+    return f"Enter the {currency} exchange rate for {named} in Settings."
+
+
 def employer_value_request(currency: str, rate_date: date | None) -> str:
     """Asks for the employer's value; `rate_date` is the missing rate that would do instead."""
     text = (
@@ -560,20 +569,22 @@ def convert_foreign_dividend(ledger: Ledger, ev: LedgerEvent) -> ForeignDividend
     withheld = detail_decimal(ev.raw_detail.get("foreign_tax_withheld"))
     tax_rate: FxRateLookup | None = None
     tax_missing: date | None = None
+    foreign_tax: Decimal | None = None
     if withheld is not None:
         tax_date = ev.raw_detail.get("dividend_tax_date")
         tax_rate, tax_missing = rate(
             date.fromisoformat(str(tax_date)) if tax_date else ev.trade_date
         )
+    if withheld == ZERO:
+        # Nil is nil in rupees at any rate.
+        foreign_tax, tax_missing = ZERO, None
+    elif withheld is not None and tax_rate is not None:
+        foreign_tax = to_paisa(withheld * tax_rate.rate)
     return ForeignDividend(
         gross=to_paisa(ev.raw_amount * gross_rate.rate) if gross_rate is not None else None,
         gross_rate=gross_rate,
         gross_missing_for=gross_missing,
-        foreign_tax=(
-            to_paisa(withheld * tax_rate.rate)
-            if withheld is not None and tax_rate is not None
-            else None
-        ),
+        foreign_tax=foreign_tax,
         foreign_tax_rate=tax_rate,
         foreign_tax_missing_for=tax_missing,
     )

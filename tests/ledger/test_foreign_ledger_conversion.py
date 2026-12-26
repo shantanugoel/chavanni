@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -39,6 +40,7 @@ from chavanni.core.ledger.engine import (
     latest_price,
     load_ledger,
     replay_lots,
+    tax_basis_ledger,
 )
 from chavanni.core.ledger.listing import set_indian_listed
 from chavanni.core.ledger.mutations import delete_events, insert_manual_event
@@ -972,6 +974,22 @@ def test_detail_money_custom_snapshot_once_and_edit_foreign_row_noop(
     rec_rows = compute_reconcile(ledger, pan=PAN_A)
     custom_rec = next(r for r in rec_rows if r.instrument_id == custom)
     assert custom_rec.reported_value == Decimal("40000.00")
+
+    def reported(led):
+        return next(
+            r.reported_value
+            for r in compute_reconcile(led, pan=PAN_A)
+            if r.instrument_id == custom
+        )
+
+    # Tax takes the month-end before the statement, and waits for SBI's rates to reach it.
+    assert reported(tax_basis_ledger(ledger)) == Decimal("41390.00")
+    _add_fx(conn, "2023-12-29", "79.00")
+    ledger = load_ledger(conn, as_of=date(2024, 1, 15), basis="book")
+    store = replace(ledger.fx_store, bundled={}, sbi={})
+    assert reported(tax_basis_ledger(replace(ledger, fx_store=store, memo={}))) is None
+    assert reported(ledger) == Decimal("40000.00")
+    assert reported(load_ledger(conn, as_of=date(2024, 1, 15), basis="native")) == Decimal("500")
 
     # Web API: GET /api/events returns native USD values; PATCH with same values is a no-op!
     sess = create_session(conn, scope="full")

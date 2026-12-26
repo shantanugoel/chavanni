@@ -212,6 +212,11 @@ def test_tax_takes_an_older_rate_only_once_sbi_rates_reach_the_day(tmp_path: Pat
         found = load_fx_store(conn).tax_lookup("usd", day)
         return None if found is None else (found.as_of, found.rate)
 
+    # SBI's rates start on 6 January 2020; before that, a missing day isn't one SBI skipped.
+    add("2019-12-30", SOURCE_MANUAL, "71.00")
+    assert for_tax(date(2019, 12, 31)) is None
+    assert for_tax(date(2019, 12, 30)) == (date(2019, 12, 30), Decimal("71.00"))
+
     # The bundled rates reach past 31 December 2023, which SBI published none for.
     assert for_tax(date(2023, 12, 31)) == (date(2023, 12, 30), Decimal("82.78"))
 

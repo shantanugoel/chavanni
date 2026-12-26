@@ -989,7 +989,7 @@ def test_a_missing_rate_names_the_month_end(book: Book) -> None:
     assert book.gains().incomplete_rows[0].fx_missing_date == date(2015, 1, 31)
     pack = book.pack()
     assert [(m.status, m.what_to_enter) for m in pack.missing if m.kind == "sale"] == [
-        ("needs_fx_rate", "Enter the missing exchange rate in Settings.")
+        ("needs_fx_rate", "Enter the USD exchange rate for 2015-01-31 in Settings.")
     ]
 
 
@@ -1090,6 +1090,10 @@ def test_tax_figures_wait_until_sbi_rates_reach_the_month_end(book: Book) -> Non
     assert gains.rows == []
     [left_out] = gains.incomplete_rows
     assert (left_out.status, left_out.fx_missing_date) == ("needs_fx_rate", wanted)
+    pack = build_tax_pack(ledger=ledger, gains=gains, income=compute_income(ledger, FY, pan=PAN_A))
+    asked = "Enter the USD exchange rate for 2026-12-31 in Settings."
+    assert [m.what_to_enter for m in pack.missing if m.kind == "sale"] == [asked]
+    assert [r["What To Enter"] for r in _csv_rows(pack, "sales_left_out.csv")] == [asked]
     [paid] = compute_income(ledger, FY, pan=PAN_A).events
     assert paid.foreign is not None
     assert (paid.foreign.gross, paid.foreign.foreign_tax) == (None, None)

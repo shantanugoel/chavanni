@@ -63,6 +63,7 @@ from chavanni.core.tax.foreign import (
     COST_AT_MARKET_RATE,
     FOREIGN_TAX_DISCLAIMER,
     NO_FOREIGN_TAX_CREDIT_NOTE,
+    rate_request,
 )
 from chavanni.core.tax.foreign_assets import (
     ACCOUNTANT_NOTES,
@@ -237,10 +238,13 @@ def _what_to_enter_for_row(row: Any) -> str:
         return row.missing_sales_request
     if row.employer_value_request is not None:
         if status == "needs_fx_rate":
-            return f"{row.employer_value_request} Also enter the missing exchange rate for the sale."
+            asked = rate_request(row.fx_missing_currency, row.fx_missing_date)
+            return f"{row.employer_value_request} {asked}"
         return row.employer_value_request
     if status == "needs_sale_price" and getattr(row, "sale_price_note", None) == MERGER_FRACTION_NOTE:
         return "Enter the cash received for the fraction (if any)."
+    if status == "needs_fx_rate" and row.fx_missing_date is not None:
+        return rate_request(row.fx_missing_currency, row.fx_missing_date)
     return _WHAT_TO_ENTER.get(status, "Enter the missing details for this sale.")
 
 
@@ -343,8 +347,8 @@ def missing_items(
             )
             continue
         if ev.foreign is not None:
-            rate_date = ev.foreign.gross_missing_for or ev.foreign.foreign_tax_missing_for
-            if rate_date is not None:
+            missing = (ev.foreign.gross_missing_for, ev.foreign.foreign_tax_missing_for)
+            if rate_days := [day for day in missing if day is not None]:
                 out.append(
                     TaxPackMissing(
                         kind="foreign_income",
@@ -352,10 +356,7 @@ def missing_items(
                         sell_date=ev.trade_date,
                         units=None,
                         amount=ev.amount,
-                        what_to_enter=(
-                            f"Enter the {ev.currency} exchange rate for {rate_date.isoformat()} "
-                            "in Settings."
-                        ),
+                        what_to_enter=rate_request(ev.currency, *rate_days),
                         status="needs_fx_rate",
                         detail=mask_pans_in_text(ev.quality.note) if ev.quality.note else None,
                     )
