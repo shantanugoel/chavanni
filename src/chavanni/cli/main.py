@@ -1467,11 +1467,22 @@ def _run_command(
             inst_answers: dict[str, str] = {}
             if prev.instrument_questions and args.ticker_match:
                 for q in prev.instrument_questions:
-                    inst_answers[q.instrument_key] = (
-                        f"use_existing:{q.candidate_instrument_id}"
-                        if args.ticker_match == "existing"
-                        else "different_share"
-                    )
+                    if args.ticker_match == "existing":
+                        if q.candidate_instrument_id is None or len(q.candidates) > 1:
+                            raise IngestionError(
+                                f"Cannot auto-select an existing share for '{q.incoming_name}' "
+                                "with --ticker-match existing because "
+                                + (
+                                    "no matching USD holding exists yet (import BenefitHistory.xlsx "
+                                    "first or pass --ticker-match different)."
+                                    if q.candidate_instrument_id is None
+                                    else "more than one USD holding matches; choose the holding in "
+                                    "the web Inbox."
+                                )
+                            )
+                        inst_answers[q.instrument_key] = f"use_existing:{q.candidate_instrument_id}"
+                    else:
+                        inst_answers[q.instrument_key] = "different_share"
                 prev = preview_import_with_auto_unlock(
                     conn,
                     cfg,
@@ -1559,7 +1570,8 @@ def _run_command(
                         )
                     )
             for q in prev.instrument_questions:
-                print(redact_text(f"  instrument question ({q.ticker}): {q.prompt}"))
+                label = q.ticker or q.incoming_name
+                print(redact_text(f"  instrument question ({label}): {q.prompt}"))
             for st in prev.settled_depository:
                 print(redact_text(f"  settles stored #{st.event_id}: {st.reason}"))
             for w in prev.warnings:

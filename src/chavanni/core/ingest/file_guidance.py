@@ -50,6 +50,8 @@ class FileInspection:
     delimiter: str | None = None
     # The qualifying header cells only, reusable by #40 without exposing anything else.
     raw_columns: tuple[str, ...] = ()
+    # Fixed marker for recognized unsupported reports (never raw PDF/cell text).
+    report_marker: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,8 @@ class UnknownFileInfo:
     supported: tuple[SupportedFormat, ...]
     recommended: tuple[SupportedFormat, ...]
     message: str
+    can_match_columns: bool | None = None
+    guidance_note: str | None = None
 
     @property
     def kind(self) -> str:
@@ -110,10 +114,18 @@ SUPPORTED_FORMATS: tuple[SupportedFormat, ...] = (
         "DPC9 or CSV",
         "CDSL Easi → Transaction-cum-Holding CSV, or download the DPC9 transaction file.",
     ),
+    SupportedFormat(
+        "E*TRADE Stock Plan",
+        "XLSX",
+        "E*TRADE → At Work → My Account: Benefit History (Download Expanded → BenefitHistory.xlsx), "
+        "Gains & Losses (Download Expanded → G&L_Expanded.xlsx), and Transactions / Cash "
+        "(Cash_Transactions_*.xlsx).",
+    ),
 )
 
 _BY_NAME = {f.name: f for f in SUPPORTED_FORMATS}
 _KNOWN_BRANDS = (
+    "E*TRADE",
     "Groww",
     "Zerodha",
     "Upstox",
@@ -200,6 +212,7 @@ def _header_from_rows(rows: list[list[str]]) -> tuple[tuple[str, ...], int, int 
 def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     locked = False
     damaged = False
+    report_marker: str | None = None
     try:
         import pypdfium2 as pdfium
 
@@ -221,7 +234,21 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
                         page = doc[idx]
                         try:
                             text = page.get_textpage()
-                            text.close()
+                            try:
+                                if idx == 0:
+                                    head = text.get_text_bounded()[:2000].casefold()
+                                    if "e*trade" in head and (
+                                        "morgan stanley" in head
+                                        or "stock plan" in head
+                                        or "client statement" in head
+                                        or "trade confirmation" in head
+                                    ):
+                                        if "trade confirmation" in head:
+                                            report_marker = "etrade_trade_confirmation"
+                                        else:
+                                            report_marker = "etrade_client_statement"
+                            finally:
+                                text.close()
                         finally:
                             page.close()
             except Exception:  # noqa: BLE001 - a page that cannot load means the PDF is damaged
@@ -232,11 +259,14 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
         pass
     if locked:
         kind, label = "locked_pdf", "locked PDF document"
+        report_marker = None
     elif damaged:
         kind, label = "damaged_pdf", "damaged PDF document"
+        report_marker = None
     else:
         kind, label = "pdf", "PDF document"
-    return FileInspection(kind=kind, kind_label=label, brand=_brand_in([filename]))
+    brand = _brand_in([filename]) or ("E*TRADE" if report_marker else None)
+    return FileInspection(kind=kind, kind_label=label, brand=brand, report_marker=report_marker)
 
 
 def decode_csv_text(raw_bytes: bytes, max_bytes: int | None = None) -> str:
@@ -728,6 +758,11 @@ def inspect_file(raw_bytes: bytes, filename: str) -> FileInspection:
 
 
 def _recommended_for(inspection: FileInspection) -> tuple[SupportedFormat, ...]:
+    if inspection.report_marker in ("etrade_client_statement", "etrade_trade_confirmation"):
+        return (
+            _BY_NAME["E*TRADE Stock Plan"],
+            _BY_NAME["Chavanni CSV"],
+        )
     cols = " ".join(inspection.raw_columns).lower()
     if inspection.kind in ("pdf", "locked_pdf", "damaged_pdf"):
         return (
@@ -779,12 +814,67 @@ def _recipe_formats(conn: sqlite3.Connection | None) -> tuple[SupportedFormat, .
     )
 
 
+def _etrade_pdf_guidance_note(report_marker: str | None) -> str | None:
+    if report_marker == "etrade_client_statement":
+        return (
+            "This is an E*TRADE 90-day statement PDF, which does not include full stock-plan vest "
+            "and lot cost details. Download the At Work Excel exports instead: BenefitHistory.xlsx, "
+            "G&L_Expanded.xlsx, and Cash_Transactions_*.xlsx."
+        )
+    if report_marker == "etrade_trade_confirmation":
+        return (
+            "This is an E*TRADE trade confirmation PDF. Download the At Work Gains & Losses "
+            "expanded workbook (G&L_Expanded.xlsx) instead, which includes order, lot, and vest "
+            "details."
+        )
+    return None
+
+
+def etrade_by_benefit_type_error(
+    filename: str, conn: sqlite3.Connection | None = None
+) -> UnknownFileError:
+    """Structured guidance when a user uploads E*TRADE's ByBenefitType summary workbook."""
+    inspection = FileInspection(
+        kind="excel",
+        kind_label="Excel workbook",
+        brand="E*TRADE",
+        report_marker="etrade_by_benefit_type",
+    )
+    supported = (*SUPPORTED_FORMATS, *_recipe_formats(conn))
+    recommended = (_BY_NAME["E*TRADE Stock Plan"],)
+    guidance_note = (
+        "This is an E*TRADE ByBenefitType summary workbook (current holdings snapshot), not your "
+        "transaction history. In E*TRADE → At Work → My Account → Benefit History, click Download "
+        "→ Download Expanded to get BenefitHistory.xlsx."
+    )
+    message = " ".join(
+        [
+            "This looks like an E*TRADE export (Excel workbook).",
+            guidance_note,
+            "To import this data instead, download: "
+            + "; ".join(f"{f.name}: {f.download}" for f in recommended),
+        ]
+    )
+    return UnknownFileError(
+        UnknownFileInfo(
+            inspection=inspection,
+            supported=supported,
+            recommended=recommended,
+            message=message,
+            can_match_columns=False,
+            guidance_note=guidance_note,
+        )
+    )
+
+
 def build_unknown_file_info(
     raw_bytes: bytes, filename: str, conn: sqlite3.Connection | None = None
 ) -> UnknownFileInfo:
     inspection = inspect_file(raw_bytes, filename)
     supported = (*SUPPORTED_FORMATS, *_recipe_formats(conn))
     recommended = _recommended_for(inspection)
+    guidance_note = _etrade_pdf_guidance_note(inspection.report_marker)
+    can_match_columns: bool | None = False if guidance_note is not None else None
     parts: list[str] = []
     if str(filename).lower().endswith(".xls"):
         parts.append(
@@ -800,6 +890,8 @@ def build_unknown_file_info(
     note = _looks_like_note(inspection)
     if note:
         parts.append(note)
+    if guidance_note:
+        parts.append(guidance_note)
     if inspection.columns:
         others = (
             f" (and {inspection.other_columns} other"
@@ -816,9 +908,9 @@ def build_unknown_file_info(
         parts.append(
             "Download it again from the source and import the new file."
         )
-    elif inspection.kind == "pdf":
+    elif inspection.kind == "pdf" and not guidance_note:
         parts.append("It does not look like a CAMS/KFintech/MFCentral or NSDL/CDSL CAS statement.")
-    if inspection.kind in ("csv", "excel"):
+    if inspection.kind in ("csv", "excel") and can_match_columns is not False:
         parts.append('You can import this file in the Inbox with "Match the columns yourself".')
     parts.append(
         "Supported formats: "
@@ -834,6 +926,8 @@ def build_unknown_file_info(
         supported=supported,
         recommended=recommended,
         message=message,
+        can_match_columns=can_match_columns,
+        guidance_note=guidance_note,
     )
 
 
@@ -846,7 +940,12 @@ class UnknownFileError(IngestionError):
 
     def detail(self) -> dict[str, Any]:
         info = self.info
-        return {
+        can_match = (
+            info.can_match_columns
+            if info.can_match_columns is not None
+            else info.kind in ("csv", "excel")
+        )
+        out: dict[str, Any] = {
             "code": "unknown_file",
             "message": redact_text(str(self)),
             "file_kind": info.kind,
@@ -854,10 +953,13 @@ class UnknownFileError(IngestionError):
             "brand": info.brand,
             "columns": list(info.columns),
             "other_columns": info.other_columns,
-            "can_match_columns": info.kind in ("csv", "excel"),
+            "can_match_columns": can_match,
             "supported_formats": [f.as_dict() for f in info.supported],
             "recommended_downloads": [f.as_dict() for f in info.recommended],
         }
+        if info.guidance_note:
+            out["guidance_note"] = redact_text(info.guidance_note)
+        return out
 
 
 def unknown_file_error(
@@ -885,6 +987,7 @@ __all__ = [
     "build_unknown_file_info",
     "decode_csv_text",
     "detect_csv_delimiter",
+    "etrade_by_benefit_type_error",
     "find_heading_row",
     "header_row_score",
     "inspect_file",

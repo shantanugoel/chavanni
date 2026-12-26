@@ -251,6 +251,11 @@ def _upsert_instrument(
                 "UPDATE instruments SET kind = ? WHERE id = ?",
                 (corrected, int(row["id"])),
             )
+        if inst.ticker and not str(row["ticker"] or "").strip():
+            conn.execute(
+                "UPDATE instruments SET ticker = ? WHERE id = ?",
+                (inst.ticker.strip(), int(row["id"])),
+            )
         better_name = fuller_name(
             inst.kind, row["name"], inst.name, (row["ticker"], inst.ticker, row["isin"], inst.isin)
         )
@@ -588,6 +593,8 @@ def validate_commit_gates(
             raise IngestionError(f"Unsupported instrument answer '{raw_ans}' for {key}.")
 
     missing: list[str] = []
+    from chavanni.core.ingest.pipeline.common import usd_equity_candidates_for_owner
+
     for q in preview.instrument_questions:
         if q.instrument_key in answered_different:
             continue
@@ -596,6 +603,17 @@ def validate_commit_gates(
         ):
             continue
         if q.instrument_key in preview_pins and q.instrument_key not in answered_different:
+            continue
+        if q.question_kind == "company_name_needs_holding":
+            if usd_equity_candidates_for_owner(conn, company_name=q.incoming_name):
+                raise PreviewOutdatedError(
+                    f"A USD holding is now in the ledger for '{q.incoming_name}'. "
+                    "Preview this file again to link it."
+                )
+            missing.append(
+                f"Import BenefitHistory.xlsx first so '{q.incoming_name}' can link to its USD "
+                "holding, or choose 'Save as a separate share'."
+            )
             continue
         missing.append(q.prompt)
 
@@ -2106,6 +2124,7 @@ def _store_commit(
             preview.snapshots,
             transcribed_by_agent=preview.transcribed_by_agent,
             cancelled=preview.cancelled,
+            source_facts=preview.source_facts,
         ),
         "mapping": preview.column_mapping,
         "account_ids": dict(account_ids),

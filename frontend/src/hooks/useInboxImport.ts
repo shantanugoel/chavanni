@@ -213,6 +213,7 @@ export function useInboxImport({
   const [accountOverrides, setAccountOverrides] = useState<Record<string, number>>({});
   const [panBeforeLink, setPanBeforeLink] = useState<Record<string, string>>({});
   const [commitResult, setCommitResult] = useState<string | null>(null);
+  const [commitWarnings, setCommitWarnings] = useState<string[]>([]);
   const [manualCommits, setManualCommits] = useState<ContributedFormatContext[]>([]);
   const dismissManualCommit = (importFileId: number) =>
     setManualCommits((prev) => prev.filter((c) => c.importFileId !== importFileId));
@@ -887,6 +888,7 @@ export function useInboxImport({
     setDiffFilter({});
     setError(null);
     setCommitResult(null);
+    setCommitWarnings([]);
     setAccountOverrides({});
     setPanBeforeLink({});
     setAccountErrors({});
@@ -906,6 +908,7 @@ export function useInboxImport({
     setExpandedIds({});
     setError(null);
     setCommitResult(null);
+    setCommitWarnings([]);
     setStepText(null);
   };
 
@@ -932,6 +935,7 @@ export function useInboxImport({
     setConfirmForeignRupees(false);
     setError(null);
     setCommitResult(null);
+    setCommitWarnings([]);
     setStepText(null);
   };
 
@@ -1627,6 +1631,7 @@ export function useInboxImport({
 
     setError(null);
     setCommitResult(null);
+    setCommitWarnings([]);
     latestRef.current.committing = true;
     setCommitting(true);
     let totalInserted = 0;
@@ -1639,10 +1644,31 @@ export function useInboxImport({
     let waitingFiles = 0;
     const waitingIds = new Set<string>();
     const outdated: number[] = [];
+    const collectedWarnings: string[] = [];
+    const seenWarnings = new Set<string>();
     const updated = [...batchItems];
 
+    // Commit non-cash files before E*TRADE Cash files that are waiting on a USD holding so
+    // BenefitHistory creates the holding first and Cash auto-re-previews cleanly in any drop order.
+    const deferredCashIndices: number[] = [];
+    const primaryIndices: number[] = [];
+    for (let i = 0; i < updated.length; i++) {
+      const it = updated[i];
+      const hasDeferredHolding =
+        it.preview?.source_kind === "etrade_cash_transactions" &&
+        (it.preview.instrument_questions ?? []).some(
+          (q) => q.blocking === false && !it.instrumentAnswers?.[q.instrument_key]
+        );
+      if (hasDeferredHolding) {
+        deferredCashIndices.push(i);
+      } else {
+        primaryIndices.push(i);
+      }
+    }
+    const commitOrder = [...primaryIndices, ...deferredCashIndices];
+
     try {
-      for (let i = 0; i < updated.length; i++) {
+      for (const i of commitOrder) {
         const item = updated[i];
         if (
           !item.preview ||
@@ -1676,6 +1702,13 @@ export function useInboxImport({
           totalSnapshots += res.inserted_snapshots;
           totalSettled += (res.settled_events ?? 0) + (res.settled_stored_rows ?? 0);
           succeededFiles += 1;
+          for (const rawWarn of res.warnings ?? []) {
+            const clean = maskPanText(rawWarn).trim();
+            if (clean && !seenWarnings.has(clean)) {
+              seenWarnings.add(clean);
+              collectedWarnings.push(clean);
+            }
+          }
           if (res.already_imported) {
             alreadyImportedFiles += 1;
           } else if (
@@ -1806,6 +1839,7 @@ export function useInboxImport({
         if (onBatchComplete) {
           await onBatchComplete();
         }
+        setCommitWarnings(collectedWarnings);
         const unreadable = batchItems
           .filter((it) => !it.preview && it.error !== null)
           .map((it) => it.fileName ?? it.file.name);
@@ -2008,6 +2042,7 @@ export function useInboxImport({
     setRevealedPanInputs,
     accountOverrides,
     commitResult,
+    commitWarnings,
     manualCommits,
     dismissManualCommit,
     dismissAllManualCommits,

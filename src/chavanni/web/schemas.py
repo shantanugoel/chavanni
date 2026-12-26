@@ -2546,18 +2546,29 @@ class AppliedRecipeDto(BaseModel):
     source: str = Field(description="bundled | user")
 
 
+class InstrumentMatchCandidateDto(BaseModel):
+    instrument_id: int
+    name: str
+    ticker: str | None = None
+    isin: str | None = None
+    exchange: str | None = None
+    currency: str = "INR"
+
+
 class InstrumentMatchQuestionDto(BaseModel):
     instrument_key: str
-    ticker: str
+    ticker: str | None = None
     incoming_name: str
     incoming_isin: str | None = None
     kind: str
     question_kind: str
     prompt: str
-    candidate_instrument_id: int
-    candidate_name: str
+    candidate_instrument_id: int | None = None
+    candidate_name: str | None = None
     candidate_isin: str | None = None
     candidate_exchange: str | None = None
+    candidates: list[InstrumentMatchCandidateDto] = Field(default_factory=list)
+    blocking: bool = True
     row_count: int
 
 

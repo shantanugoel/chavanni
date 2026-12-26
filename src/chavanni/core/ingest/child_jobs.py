@@ -88,6 +88,8 @@ def statement_to_jsonable(statement: ParsedStatement) -> dict[str, Any]:
         "cancelled": [_encode_dataclass(e) for e in statement.cancelled],
         "snapshots": [_encode_dataclass(s) for s in statement.snapshots],
         "warnings": list(statement.warnings),
+        "info_notes": list(statement.info_notes),
+        "source_facts": encode_scalar(statement.source_facts),
         "column_mapping": encode_scalar(statement.column_mapping),
         "transcribed_by_agent": bool(statement.transcribed_by_agent),
         "password_protected": bool(statement.password_protected),
@@ -95,6 +97,7 @@ def statement_to_jsonable(statement: ParsedStatement) -> dict[str, Any]:
 
 
 def statement_from_jsonable(data: dict[str, Any]) -> ParsedStatement:
+    raw_facts = decode_scalar(data.get("source_facts"))
     return ParsedStatement(
         source_kind=str(data.get("source_kind") or ""),
         parser_version=str(data.get("parser_version") or ""),
@@ -111,6 +114,8 @@ def statement_from_jsonable(data: dict[str, Any]) -> ParsedStatement:
             _decode_dataclass(ParsedSnapshot, s) for s in (data.get("snapshots") or [])
         ],
         warnings=[str(w) for w in (data.get("warnings") or [])],
+        info_notes=[str(n) for n in (data.get("info_notes") or [])],
+        source_facts=dict(raw_facts) if isinstance(raw_facts, dict) else {},
         column_mapping=decode_scalar(data.get("column_mapping")),
         transcribed_by_agent=bool(data.get("transcribed_by_agent", False)),
         # Fail closed if missing or malformed (must be an explicit boolean True).
@@ -258,6 +263,17 @@ def run_child_job(header: dict[str, Any], data: bytes) -> dict[str, Any]:
             )
             notes = [note[:_MAX_NOTE_CHARS] for note in notes]
             return {"ok": True, "value": encode_scalar((sections, client_id, found, notes))}
+        if job == "xlsx_etrade":
+            from chavanni.core.ingest.parsers import etrade
+
+            outcome = etrade._parse_etrade_xlsx_local(
+                data,
+                filename=str(options.get("filename") or "") or None,
+                source_kind=str(options.get("source_kind") or "") or None,
+            )
+            if isinstance(outcome, dict) and outcome.get("unknown_file_kind"):
+                return {"ok": True, "value": outcome}
+            return {"ok": True, "value": statement_to_jsonable(outcome)}
         if job == "inspect_file":
             from chavanni.core.ingest.file_guidance import inspect_in_child
 

@@ -94,6 +94,7 @@ from chavanni.web.schemas import (
     ImportFileDto,
     ImportPreviewErrorResponse,
     ImportPreviewResponse,
+    InstrumentMatchCandidateDto,
     InstrumentMatchQuestionDto,
     LostEditDto,
     OwnerConflictDto,
@@ -617,6 +618,18 @@ def _cache_preview_response(
                 candidate_name=q.candidate_name,
                 candidate_isin=q.candidate_isin,
                 candidate_exchange=q.candidate_exchange,
+                candidates=[
+                    InstrumentMatchCandidateDto(
+                        instrument_id=c.instrument_id,
+                        name=c.name,
+                        ticker=c.ticker,
+                        isin=c.isin,
+                        exchange=c.exchange,
+                        currency=c.currency,
+                    )
+                    for c in q.candidates
+                ],
+                blocking=q.blocking,
                 row_count=q.row_count,
             )
             for q in prev.instrument_questions

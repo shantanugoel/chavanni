@@ -46,6 +46,9 @@ SOURCE_KINDS = (
     "cdsl_csv",
     "chavanni_csv",
     "statement_v1",
+    "etrade_benefit_history",
+    "etrade_gl",
+    "etrade_cash_transactions",
 )
 
 

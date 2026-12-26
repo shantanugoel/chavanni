@@ -222,6 +222,11 @@ class ParsedStatement:
     recipe: AppliedRecipe | None = None
     transcribed_by_agent: bool = False
     password_protected: bool = False
+    # Routine informational notes produced by the parser (propagated into ImportPreview.info_notes).
+    info_notes: list[str] = field(default_factory=list)
+    # Durable structured facts from the source file (e.g. reported sales in BenefitHistory) persisted
+    # with import_commits.content for companion-file Data Health checks.
+    source_facts: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,22 +356,36 @@ class SettledDepositoryRow:
     reason: str
 
 
+@dataclass(frozen=True, slots=True)
+class InstrumentMatchCandidate:
+    """One existing ledger instrument offered as a choice for an incoming symbol or company name."""
+
+    instrument_id: int
+    name: str
+    ticker: str | None = None
+    isin: str | None = None
+    exchange: str | None = None
+    currency: str = "INR"
+
+
 @dataclass(slots=True)
 class InstrumentMatchQuestion:
-    """Preview question when an ISIN-less ticker matches an Indian share, or vice versa (#327)."""
+    """Preview question when an incoming ticker/ISIN/company name matches existing shares."""
 
     instrument_key: str
-    ticker: str
+    ticker: str | None
     incoming_name: str
     incoming_isin: str | None
     kind: str
-    question_kind: str  # ticker_matches_indian_share | isin_matches_unlisted_ticker
+    question_kind: str  # ticker_matches_indian_share | isin_matches_unlisted_ticker | company_name_matches_foreign_share | company_name_needs_holding
     prompt: str
-    candidate_instrument_id: int
-    candidate_name: str
+    candidate_instrument_id: int | None
+    candidate_name: str | None
     candidate_isin: str | None
     candidate_exchange: str | None
     row_count: int
+    candidates: tuple[InstrumentMatchCandidate, ...] = ()
+    blocking: bool = True
 
 
 @dataclass(slots=True)
@@ -414,6 +433,8 @@ class ImportPreview:
     # See `ParsedStatement.cancelled`, and the saved transactions a commit takes out for them.
     cancelled: list[ParsedEvent] = field(default_factory=list)
     cancelled_event_ids: tuple[int, ...] = ()
+    # Durable structured facts from the parsed statement, persisted in import_commits.content.
+    source_facts: dict[str, Any] = field(default_factory=dict)
 
     @property
     def blocking_warnings(self) -> list[str]:
@@ -539,6 +560,7 @@ def statement_to_json(
     *,
     transcribed_by_agent: bool = False,
     cancelled: Iterable[ParsedEvent] = (),
+    source_facts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """A parsed statement as JSON with exact Decimal and date text, for replaying an import."""
     return {
@@ -565,6 +587,7 @@ def statement_to_json(
             for s in snapshots
         ],
         "transcribed_by_agent": bool(transcribed_by_agent),
+        **({"source_facts": dict(source_facts)} if source_facts else {}),
     }
 
 
@@ -613,4 +636,5 @@ def statement_from_json(
             for s in data["snapshots"]
         ],
         transcribed_by_agent=bool(data.get("transcribed_by_agent", False)),
+        source_facts=dict(data.get("source_facts") or {}),
     )

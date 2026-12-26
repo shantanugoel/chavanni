@@ -44,6 +44,7 @@ export interface UnknownFileDetail {
   supported_formats: SupportedFormatDetail[];
   recommended_downloads: SupportedFormatDetail[];
   can_match_columns?: boolean;
+  guidance_note?: string | null;
   mapping_missing?: string[];
   mapping_errors?: string[];
   matched_recipe?: AppliedRecipe | null;
@@ -87,6 +88,7 @@ export interface BatchItem {
     inserted_snapshots: number;
     settled_events?: number;
     settled_stored_rows?: number;
+    warnings?: string[];
   } | null;
   commitError: string | null;
   rereadImportId?: number;
@@ -139,7 +141,8 @@ export function commitMissingPoints(
   item: BatchItem,
   panMap: Record<string, string>,
   accountOverrides: Record<string, number>,
-  accountErrors: Record<string, string> = {}
+  accountErrors: Record<string, string> = {},
+  options?: { allowDeferredHoldingQuestions?: boolean }
 ): string[] {
   const prev = item.preview;
   if (!prev || prev.already_imported || item.commitResult) return [];
@@ -181,6 +184,9 @@ export function commitMissingPoints(
   for (const q of prev.instrument_questions ?? []) {
     const answer = item.instrumentAnswers?.[q.instrument_key];
     if (!answer) {
+      if (q.blocking === false && options?.allowDeferredHoldingQuestions) {
+        continue;
+      }
       missing.push(q.prompt);
     }
   }
@@ -197,7 +203,19 @@ export function batchMissingPoints(
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of batchItems) {
-    for (const point of commitMissingPoints(item, panMap, accountOverrides, accountErrors)) {
+    // Allow non-blocking company_name_needs_holding questions to proceed when another file in the
+    // same batch can supply the USD holding first (the Cash file then auto-re-previews).
+    const anotherSuppliesHolding = batchItems.some(
+      (other) =>
+        other.id !== item.id &&
+        other.preview &&
+        !other.preview.already_imported &&
+        !other.commitResult &&
+        other.preview.source_kind !== "etrade_cash_transactions"
+    );
+    for (const point of commitMissingPoints(item, panMap, accountOverrides, accountErrors, {
+      allowDeferredHoldingQuestions: anotherSuppliesHolding,
+    })) {
       if (!seen.has(point)) {
         seen.add(point);
         out.push(point);
@@ -267,6 +285,7 @@ export interface InboxPageProps {
     inserted_snapshots: number;
     settled_events?: number;
     settled_stored_rows?: number;
+    warnings?: string[];
   }>;
   onBatchComplete?: () => Promise<void>;
   onEditsLostByReverse: (importId: number) => Promise<LostEditDetail[]>;
