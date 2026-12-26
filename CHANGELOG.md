@@ -12,7 +12,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ### Changed
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
-- **Inbox → To review** says what changes when you approve: each figure before and after, with the difference, and "No change" where a total stays the same. By [Vijay Singh](https://github.com/vijayksingh).
+- **Inbox → To review** says what changes when you approve: each figure before and after, with the difference, and "No change" where a total stays the same. By [Vijay Singh](https://github.com/vijayksingh) (#399).
 
 ### Fixed
 - **Feeds, Imports & Storage:** Protean NPS NAV downloads now use the safe-egress direct-HTTPS path and fail cleanly on invalid HTTP 200 error pages instead of skipping them, Zerodha and CDSL statements in UTF-16 or Windows-1252 decode cleanly without mangling non-ASCII names (and reject undecodable bytes with a clear message), and a disk-full error while writing a pre-migration backup fingerprint cleans up both its temp file and unused backup copy.
