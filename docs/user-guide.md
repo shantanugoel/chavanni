@@ -17,7 +17,7 @@ Supported files:
 - Password-protected **CAMS / KFintech / MFCentral mutual-fund CAS PDFs** (use a detailed CAS, not a summary CAS; MFCentral supports Detailed CAS from 1 Jan 2023 onwards)
 - **NSDL / CDSL demat CAS PDFs**
 - **Zerodha Console Tradebook CSV/XLSX**
-- **Groww Stocks Order History**, **Kuvera Mutual Fund Trades** and **Upstox Equity Tradebook** CSV
+- **Groww Stocks Order History**, **Kotak Neo Transaction Statement**, **Kuvera Mutual Fund Trades** and **Upstox Equity Tradebook** CSV
 - **CDSL Easi DPC9 and UDiFF CSV**
 - Universal **Chavanni CSV** and column-mapped CSV/Excel files
 

@@ -1,0 +1,33 @@
+{
+  "recipe_id": "kotak_neo_transaction_statement",
+  "events": [
+    {
+      "event_type": "BUY",
+      "isin": "INF000A01017",
+      "trade_date": "2025-05-20",
+      "quantity": "40",
+      "amount": "4010.00"
+    },
+    {
+      "event_type": "SELL",
+      "isin": "INE000A01018",
+      "trade_date": "2025-04-16",
+      "quantity": "10",
+      "amount": "2525.00"
+    },
+    {
+      "event_type": "BUY",
+      "isin": "INE000A01018",
+      "trade_date": "2025-04-16",
+      "quantity": "10",
+      "amount": "2500.00"
+    },
+    {
+      "event_type": "BUY",
+      "isin": "IN0000000019",
+      "trade_date": "2025-04-15",
+      "quantity": "50",
+      "amount": "4920.00"
+    }
+  ]
+}

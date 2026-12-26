@@ -2,9 +2,10 @@
 
 A broker recipe maps an exact broker CSV or Excel export to Chavanni's import fields. It is data only — no Python, no WASM, no network. Load a recipe and matching files import directly in **Inbox → Import**.
 
-Three recipes ship bundled (disabled or enabled from **Settings → Extensions → Broker Recipes**):
+Four recipes ship bundled (disabled or enabled from **Settings → Extensions → Broker Recipes**):
 
 - [Groww — Stocks Order History](../../src/chavanni/core/ingest/recipes/bundled/groww_stocks_order_history.toml)
+- [Kotak Neo — Transaction Statement](../../src/chavanni/core/ingest/recipes/bundled/kotak_neo_transaction_statement.toml)
 - [Kuvera — Mutual Fund Trades](../../src/chavanni/core/ingest/recipes/bundled/kuvera_mf_trades.toml)
 - [Upstox — Equity Tradebook](../../src/chavanni/core/ingest/recipes/bundled/upstox_equity_tradebook.toml)
 

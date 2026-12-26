@@ -1,0 +1,19 @@
+schema_version = 1
+id = "kotak_neo_transaction_statement"
+name = "Kotak Neo — Transaction Statement"
+broker = "Kotak Neo"
+report_name = "Transaction Statement"
+status = "community"
+file_kind = "csv"
+kind = "shares_etf"
+default_account = "Kotak Neo"
+download_hint = "Kotak Neo → Reports → Transaction Statement → CSV"
+columns = ["Trade Date", "Trade Time", "Order Time", "Security Name", "ISIN", "Exchange", "Order Source", "Transaction Type", "Quantity", "Market Rate", "Total", "GST", "Brokerage", "Misc.", "Total Charges", "STT/CTT"]
+fields = ["date", "ignore", "ignore", "name", "isin", "ignore", "ignore", "type", "quantity", "price", "amount", "ignore", "ignore", "ignore", "fees", "stt"]
+date_order = "dmy"
+type_source = "column"
+amount_basis = "before_charges"
+
+[words]
+Buy = "buy"
+Sell = "sell"

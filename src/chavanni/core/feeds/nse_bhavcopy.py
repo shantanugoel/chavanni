@@ -39,6 +39,9 @@ BROWSER_HEADERS = {
 }
 MAX_ZIP_UNCOMPRESSED = 150 * 1024 * 1024  # 150 MB cap
 DEFAULT_GAP_FILL_DAYS = 14
+# Series that price a held share or ETF. Government securities are stored as shares too:
+# GS (central government), SG (state government) and TB (Treasury bills).
+HELD_PRICE_SERIES = frozenset({"EQ", "BE", "SM", "ST", "BZ", "GS", "SG", "TB"})
 # app_settings row holding market days with no Bhavcopy (holidays), so they are not fetched again.
 NO_DATA_DAYS_KEY = "feed_state_nse_bhavcopy_no_data_days"
 # app_settings row holding how many times a given day returned a valid but empty Bhavcopy.
@@ -335,7 +338,7 @@ def fill_bhavcopy_gaps(
         with write_tx(conn):
             for r in ours:
                 inst_row = held[r.isin]
-                if inst_row["kind"] in ("equity", "etf") and r.series not in ("EQ", "BE", "SM", "ST", "BZ"):
+                if inst_row["kind"] in ("equity", "etf") and r.series not in HELD_PRICE_SERIES:
                     continue
                 _upsert_price(conn, int(inst_row["id"]), r)
         out["gaps_filled"].append(key)
@@ -606,7 +609,7 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                     existing_by_isin[r.isin] = inserted_row
                     inst_row = inserted_row
             else:
-                if inst_row["kind"] in ("equity", "etf") and r.series not in ("EQ", "BE", "SM", "ST", "BZ"):
+                if inst_row["kind"] in ("equity", "etf") and r.series not in HELD_PRICE_SERIES:
                     continue
                 inst_id = int(inst_row["id"])
                 conn.execute(
