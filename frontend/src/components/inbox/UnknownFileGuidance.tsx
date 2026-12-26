@@ -30,7 +30,8 @@ export const UnknownFileGuidance: React.FC<{
       {info.file_kind === "locked_pdf" && (
         <div className="text-ink-muted">It is locked with a password.</div>
       )}
-      {info.file_kind === "pdf" && (
+      {info.guidance_note && <div className="text-ink">{info.guidance_note}</div>}
+      {info.file_kind === "pdf" && !info.guidance_note && (
         <div className="text-ink-muted">
           It does not look like a CAMS/KFintech/MFCentral or NSDL/CDSL CAS statement.
         </div>
@@ -52,7 +53,8 @@ export const UnknownFileGuidance: React.FC<{
           </div>
         </div>
       ) : (
-        ["csv", "excel"].includes(info.file_kind) && (
+        ["csv", "excel"].includes(info.file_kind) &&
+        !info.guidance_note && (
           <div className="text-ink-muted">No column headings were found.</div>
         )
       )}

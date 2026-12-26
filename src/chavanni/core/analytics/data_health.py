@@ -115,6 +115,9 @@ SOURCE_LABELS: dict[str, str] = {
     "zerodha_tradebook": "Zerodha tradebook",
     "cdsl_dpc9": "CDSL Easi transaction file",
     "chavanni_csv": "Chavanni CSV",
+    "etrade_benefit_history": "E*TRADE Benefit History",
+    "etrade_gl": "E*TRADE Gains & Losses",
+    "etrade_cash_transactions": "E*TRADE Cash Transactions",
 }
 
 FEED_LABELS: dict[str, str] = {
@@ -154,6 +157,8 @@ _ITEM_RANK.update(
         "isin_link_suggestion": len(REASON_ORDER) + 10,
         "folio_link_unverified": len(REASON_ORDER) + 11,
         "token_expiring_soon": len(REASON_ORDER) + 12,
+        "etrade_missing_gl": len(REASON_ORDER) + 13,
+        "etrade_missing_benefit_history": len(REASON_ORDER) + 14,
     }
 )
 
@@ -1558,6 +1563,174 @@ def _plugin_paused_items(
     return out
 
 
+def _etrade_companion_file_items(
+    ledger: Ledger,
+    conn: sqlite3.Connection,
+    *,
+    pan: str | None,
+    pan_id: str | None,
+    bucket: str,
+    unmatched_disposals: Iterable[Any],
+) -> list[dict[str, Any]]:
+    """Companion-file reminders derived from committed E*TRADE BenefitHistory & G&L files."""
+    if bucket not in ("all", "equity", "stocks"):
+        return []
+    items: list[dict[str, Any]] = []
+
+    # 1. BenefitHistory reported sales with no (or fewer) recorded SELL shares in that calendar year.
+    # BenefitHistory is cumulative across exports, so take the max reported qty per (owner, symbol, year)
+    # across active committed BenefitHistory files rather than summing overlapping exports.
+    reported_by_key: dict[tuple[str | None, str, int], Decimal] = {}
+    commit_rows = conn.execute(
+        """
+        SELECT ic.content
+        FROM import_commits ic
+        JOIN import_files f ON f.id = ic.import_file_id
+        WHERE f.status = 'committed'
+          AND f.source_kind = 'etrade_benefit_history'
+          AND ic.seq = (
+              SELECT MAX(ic2.seq) FROM import_commits ic2
+              WHERE ic2.import_file_id = f.id
+          )
+        """
+    ).fetchall()
+    for crow in commit_rows:
+        try:
+            content = json.loads(str(crow["content"] or "{}"))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(content, dict):
+            continue
+        stmt = content.get("statement")
+        if not isinstance(stmt, dict):
+            continue
+        facts = stmt.get("source_facts")
+        if not isinstance(facts, dict):
+            continue
+        sales = facts.get("etrade_reported_sales")
+        if not isinstance(sales, list) or not sales:
+            continue
+        acc_ids = content.get("account_ids")
+        commit_pan: str | None = None
+        if isinstance(acc_ids, dict):
+            for aid in acc_ids.values():
+                acc_obj = ledger.accounts.get(int(aid))
+                if acc_obj is not None and acc_obj.owner_pan:
+                    commit_pan = acc_obj.owner_pan
+                    break
+        if pan and commit_pan != pan:
+            continue
+        per_file: dict[tuple[str | None, str, int], Decimal] = defaultdict(lambda: ZERO)
+        for entry in sales:
+            if not isinstance(entry, dict):
+                continue
+            sym = str(entry.get("symbol") or "").strip().upper()
+            try:
+                yr = int(entry.get("year") or 0)
+                qty = Decimal(str(entry.get("quantity") or "0"))
+            except Exception:  # noqa: BLE001
+                continue
+            if not sym or yr <= 0 or qty <= ZERO:
+                continue
+            per_file[(commit_pan, sym, yr)] += qty
+        for key, qty in per_file.items():
+            prev = reported_by_key.get(key, ZERO)
+            if qty > prev:
+                reported_by_key[key] = qty
+
+    if reported_by_key:
+        recorded_by_key: dict[tuple[str | None, str, int], Decimal] = defaultdict(lambda: ZERO)
+        inst_id_by_symbol: dict[tuple[str | None, str], int] = {}
+        for ev in ledger.events:
+            acc = ledger.accounts.get(ev.account_id)
+            if acc is None or not _live_account(acc):
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            inst = ledger.instruments.get(ev.instrument_id)
+            if inst is None or inst.currency == "INR" or not inst.ticker:
+                continue
+            sym = inst.ticker.strip().upper()
+            inst_id_by_symbol.setdefault((acc.owner_pan, sym), inst.id)
+            if ev.event_type == "SELL":
+                recorded_by_key[(acc.owner_pan, sym, ev.trade_date.year)] += abs(ev.quantity)
+
+        missing_years_by_sym: dict[tuple[str | None, str], list[int]] = defaultdict(list)
+        for (owner_pan, sym, yr), rep_qty in sorted(reported_by_key.items()):
+            rec_qty = recorded_by_key.get((owner_pan, sym, yr), ZERO)
+            if rec_qty + Decimal("0.0001") < rep_qty:
+                missing_years_by_sym[(owner_pan, sym)].append(yr)
+
+        for (owner_pan, sym), years in sorted(missing_years_by_sym.items()):
+            year_list = ", ".join(str(y) for y in sorted(years))
+            person_key = _pan_id_for(ledger, owner_pan) or _people_key(ledger, [owner_pan])
+            inst_id = inst_id_by_symbol.get((owner_pan, sym))
+            items.append(
+                _item(
+                    key=f"etrade_missing_gl:{person_key}:{sym}",
+                    category="holding",
+                    code="etrade_missing_gl",
+                    label="E*TRADE sales report missing",
+                    state="incomplete",
+                    subject=sym,
+                    subject_kind="instrument" if inst_id is not None else "source",
+                    instrument_id=inst_id,
+                    count=len(years),
+                    explanation=(
+                        f"BenefitHistory mentions {sym} share sales in {year_list}, without sale "
+                        "proceeds. Import E*TRADE G&L_Expanded.xlsx for those year(s) (or enter "
+                        "the sales manually) so capital gains and remaining shares are accurate."
+                    ),
+                    detail=f"Missing G&L_Expanded.xlsx for {year_list}",
+                    link_path=_link("/inbox", pan_id=pan_id, tab="upload"),
+                    link_label="Import G&L_Expanded.xlsx",
+                )
+            )
+
+    # 2. E*TRADE G&L sales that have unmatched disposals -> remind to import BenefitHistory.xlsx.
+    events_by_id = {ev.id: ev for ev in ledger.events}
+    gl_unmatched: dict[tuple[str | None, int], int] = defaultdict(int)
+    for ud in unmatched_disposals:
+        ev = events_by_id.get(ud.event_id)
+        if ev is None or ev.source_kind != "etrade_gl":
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or not _live_account(acc):
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        gl_unmatched[(acc.owner_pan, ud.instrument_id)] += 1
+
+    for (owner_pan, inst_id), count in sorted(gl_unmatched.items()):
+        inst = ledger.instruments.get(inst_id)
+        if inst is None:
+            continue
+        person_key = _pan_id_for(ledger, owner_pan) or _people_key(ledger, [owner_pan])
+        items.append(
+            _item(
+                key=f"etrade_missing_benefit_history:{person_key}:{inst_id}",
+                category="holding",
+                code="etrade_missing_benefit_history",
+                label="E*TRADE Benefit History missing",
+                state="incomplete",
+                subject=inst.name,
+                subject_kind="instrument",
+                instrument_id=inst_id,
+                count=count,
+                explanation=(
+                    f"{count} sale(s) from E*TRADE G&L_Expanded.xlsx have no matching RSU vest "
+                    "or ESPP purchase yet. Import BenefitHistory.xlsx so cost basis and holding "
+                    "periods can be calculated."
+                ),
+                detail="Import BenefitHistory.xlsx from E*TRADE At Work",
+                link_path=_link("/inbox", pan_id=pan_id, tab="upload"),
+                link_label="Import BenefitHistory.xlsx",
+            )
+        )
+
+    return items
+
+
 def build_data_health(
     ledger: Ledger,
     conn: sqlite3.Connection,
@@ -2278,6 +2451,16 @@ def build_data_health(
                 source="fact",
             )
 
+        items.extend(
+            _etrade_companion_file_items(
+                ledger,
+                conn,
+                pan=pan,
+                pan_id=pan_id,
+                bucket=bucket,
+                unmatched_disposals=rep.unmatched_disposals,
+            )
+        )
         items.extend(
             _isin_link_suggestion_items(
                 ledger,

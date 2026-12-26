@@ -427,6 +427,9 @@ def compute_risk_notes(
         "zerodha_tradebook": "Zerodha tradebook",
         "cdsl_dpc9": "CDSL transaction file",
         "chavanni_csv": "Chavanni CSV",
+        "etrade_benefit_history": "E*TRADE Benefit History",
+        "etrade_gl": "E*TRADE Gains & Losses",
+        "etrade_cash_transactions": "E*TRADE Cash Transactions",
     }
     for src_kind, imp_date in sorted(ledger.import_latest_dates.items()):
         threshold = source_staleness_limit(src_kind, limits)

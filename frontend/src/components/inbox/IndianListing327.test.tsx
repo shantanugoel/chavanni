@@ -70,6 +70,8 @@ describe("Issue #327 inbox import and review queue UI", () => {
       candidate_name: "Infosys Ltd",
       candidate_isin: "INE009A01021",
       candidate_exchange: "NSE",
+      candidates: [],
+      blocking: true,
       row_count: 1,
     };
     const previews: FormData[] = [];

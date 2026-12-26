@@ -57,6 +57,7 @@ from chavanni.web.routes.common import (
 )
 from chavanni.web.routes.imports import depository_group_dtos, settled_depository_dtos
 from chavanni.web.schemas import (
+    InstrumentMatchCandidateDto,
     InstrumentMatchQuestionDto,
     ReviewApproveRequest,
     ReviewChangeSetPreviewDto,
@@ -489,6 +490,18 @@ def api_preview_review_item(
                     candidate_name=q.candidate_name,
                     candidate_isin=q.candidate_isin,
                     candidate_exchange=q.candidate_exchange,
+                    candidates=[
+                        InstrumentMatchCandidateDto(
+                            instrument_id=c.instrument_id,
+                            name=c.name,
+                            ticker=c.ticker,
+                            isin=c.isin,
+                            exchange=c.exchange,
+                            currency=c.currency,
+                        )
+                        for c in q.candidates
+                    ],
+                    blocking=q.blocking,
                     row_count=q.row_count,
                 )
                 for q in prev.instrument_questions

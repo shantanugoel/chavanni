@@ -1754,7 +1754,21 @@ export const InboxReviewTab: React.FC<{
                         </h3>
                         {(stmtPrev.instrument_questions ?? []).map((q) => {
                           const chosen = instrumentAnswers[q.instrument_key] || "";
-                          const useVal = `use_existing:${q.candidate_instrument_id}`;
+                          const candidateList =
+                            (q.candidates?.length ?? 0) > 0
+                              ? q.candidates!
+                              : q.candidate_instrument_id != null && q.candidate_name
+                                ? [
+                                    {
+                                      instrument_id: q.candidate_instrument_id,
+                                      name: q.candidate_name,
+                                      ticker: q.ticker ?? null,
+                                      isin: q.candidate_isin ?? null,
+                                      exchange: q.candidate_exchange ?? null,
+                                      currency: "INR",
+                                    },
+                                  ]
+                                : [];
                           return (
                             <div
                               key={q.instrument_key}
@@ -1762,30 +1776,42 @@ export const InboxReviewTab: React.FC<{
                             >
                               <div>
                                 <div className="font-medium">
-                                  {q.ticker} ({q.row_count} row{q.row_count === 1 ? "" : "s"})
+                                  {q.ticker || q.incoming_name} ({q.row_count} row
+                                  {q.row_count === 1 ? "" : "s"})
                                 </div>
                                 <div className="text-xs text-ink-muted">{q.prompt}</div>
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  size="sm"
-                                  variant={chosen === useVal ? "primary" : "secondary"}
-                                  aria-pressed={chosen === useVal}
-                                  onClick={() => {
-                                    const nextAns = {
-                                      ...instrumentAnswers,
-                                      [q.instrument_key]: useVal,
-                                    };
-                                    const nextChoices = {
-                                      ...ownerChoices,
-                                      instrument_answers: nextAns,
-                                    };
-                                    setOwnerChoices(nextChoices);
-                                    void refreshPreview(nextChoices);
-                                  }}
-                                >
-                                  Use {q.candidate_name}
-                                </Button>
+                                {candidateList.map((cand) => {
+                                  const useVal = `use_existing:${cand.instrument_id}`;
+                                  return (
+                                    <Button
+                                      key={cand.instrument_id}
+                                      size="sm"
+                                      variant={chosen === useVal ? "primary" : "secondary"}
+                                      aria-pressed={chosen === useVal}
+                                      onClick={() => {
+                                        const nextAns = {
+                                          ...instrumentAnswers,
+                                          [q.instrument_key]: useVal,
+                                        };
+                                        const nextChoices = {
+                                          ...ownerChoices,
+                                          instrument_answers: nextAns,
+                                        };
+                                        setOwnerChoices(nextChoices);
+                                        void refreshPreview(nextChoices);
+                                      }}
+                                    >
+                                      Use{" "}
+                                      {q.question_kind === "company_name_matches_foreign_share" &&
+                                      cand.ticker &&
+                                      cand.ticker !== cand.name
+                                        ? `${cand.ticker} (${cand.name})`
+                                        : cand.name}
+                                    </Button>
+                                  );
+                                })}
                                 <Button
                                   size="sm"
                                   variant={chosen === "different_share" ? "primary" : "secondary"}

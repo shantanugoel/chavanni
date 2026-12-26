@@ -771,7 +771,25 @@ def preview_statement(
                 and _normalize_ticker(cand["ticker"]) == _normalize_ticker(inst.ticker)
             )
             isin_ok = bool(inst.isin) and str(cand["isin"] or "").strip().upper() == inst.isin.strip().upper()
-            if not kind_ok or not (ticker_ok or isin_ok):
+            is_etrade_cash_company = (
+                parsed.source_kind == "etrade_cash_transactions"
+                and not inst.isin
+                and not inst.ticker
+                and inst_ccy != "INR"
+            )
+            is_ticker_to_tickerless_usd = (
+                inst_ccy != "INR"
+                and not inst.isin
+                and bool(inst.ticker)
+                and not str(cand["isin"] or "").strip()
+                and not str(cand["ticker"] or "").strip()
+            )
+            if not kind_ok or not (
+                ticker_ok
+                or isin_ok
+                or is_etrade_cash_company
+                or is_ticker_to_tickerless_usd
+            ):
                 raise IngestionError(
                     f"Chosen instrument #{target_id} does not match {inst.name or key}."
                 )
@@ -844,7 +862,51 @@ def preview_statement(
         )
 
     matching = _match_accounts()
-    info_notes: list[str] = []
+    info_notes: list[str] = list(parsed.info_notes)
+    if parsed.source_kind == "etrade_cash_transactions" and not is_reread:
+        from chavanni.core.ingest.pipeline.common import find_prior_cash_company_pin
+
+        cash_pan: str | None = None
+        for pan_val in matching.effective_pan_by_key.values():
+            if pan_val:
+                cash_pan = pan_val
+                break
+        if cash_pan is None:
+            cash_pan = matching.assumed_pan
+        for ikey, inst in parsed.instruments.items():
+            if ikey in inst_pins or ikey in inst_answered_different or inst.different_share:
+                continue
+            comp_key = str((inst.metadata or {}).get("etrade_company_name") or "").strip()
+            if not comp_key:
+                continue
+            prior_id = find_prior_cash_company_pin(conn, company_key=comp_key, owner_pan=cash_pan)
+            if prior_id is not None:
+                inst_pins[ikey] = prior_id
+    elif not is_reread:
+        from chavanni.core.ingest.pipeline.common import find_prior_usd_ticker_isin_pin
+
+        non_inr_pan = (
+            next((p for p in matching.effective_pan_by_key.values() if p), None)
+            or matching.assumed_pan
+        )
+        for ikey, inst in parsed.instruments.items():
+            if (
+                ikey in inst_pins
+                or ikey in inst_answered_different
+                or inst.different_share
+                or inst.isin
+                or not inst.ticker
+                or normalize_currency(inst.currency) == "INR"
+                or inst.kind not in ("equity", "etf")
+            ):
+                continue
+            # Check this owner's remembered ISIN link BEFORE falling back to any ISIN-less row
+            # (which could belong to another household member with the same employer ticker).
+            prior_id = find_prior_usd_ticker_isin_pin(
+                conn, ticker=inst.ticker, currency=inst.currency, owner_pan=non_inr_pan
+            )
+            if prior_id is not None:
+                inst_pins[ikey] = prior_id
     if parsed.source_kind == "zerodha_tradebook":
         found_pins, account_note = _accounts_with_these_trades(
             conn, parsed, matching, chosen={*overrides, *pins}, confirmations=confirmations
@@ -1736,7 +1798,12 @@ def preview_statement(
         )
         for st in settled_depository
     ]
-    from chavanni.core.ingest.models import InstrumentMatchQuestion
+    from chavanni.core.ingest.models import InstrumentMatchCandidate, InstrumentMatchQuestion
+    from chavanni.core.ingest.pipeline.common import (
+        company_tokens_match_candidate,
+        find_tickerless_usd_company_matches,
+        usd_equity_candidates_for_owner,
+    )
     from chavanni.core.ledger.isin_history import stored_instrument_row_by_isin
     from chavanni.core.ledger.listing import indian_ticker_matches
     from chavanni.core.tax.fund_class import (
@@ -1750,10 +1817,19 @@ def preview_statement(
     if not already_imported and not is_reread:
         internal_pins = {str(k) for k in (instrument_pins or {})}
         row_counts_by_inst: dict[str, int] = defaultdict(int)
+        owner_pan_by_inst: dict[str, str | None] = {}
         for d in safe_diff_events:
             row_counts_by_inst[d.instrument_key] += 1
+            if d.instrument_key not in owner_pan_by_inst:
+                owner_pan_by_inst[d.instrument_key] = (
+                    effective_pan_by_key.get(d.account_key) or assumed_pan
+                )
         for snap in filtered_snapshots:
             row_counts_by_inst[snap.instrument_key] += 1
+            if snap.instrument_key not in owner_pan_by_inst:
+                owner_pan_by_inst[snap.instrument_key] = (
+                    effective_pan_by_key.get(snap.account_key) or assumed_pan
+                )
 
         for ikey, count in sorted(row_counts_by_inst.items()):
             inst = parsed.instruments.get(ikey)
@@ -1764,11 +1840,228 @@ def preview_statement(
                 foreign_isin_names.add(f"{inst.name} ({inst.isin})")
             if ikey in internal_pins or inst.different_share:
                 continue
-            if inst.kind not in ("equity", "etf") or not inst.ticker:
+            if inst.kind not in ("equity", "etf"):
                 continue
-            # A share in another currency counts as not listed in India without asking (#330);
-            # its ticker is never matched to an Indian share.
+
+            # E*TRADE Cash Transactions names companies without tickers: match against existing
+            # USD holdings (or ask to import BenefitHistory first / save separately).
+            if (
+                parsed.source_kind == "etrade_cash_transactions"
+                and inst_ccy != "INR"
+                and not inst.ticker
+                and not inst.isin
+            ):
+                if ikey in inst_pins or ikey in inst_answered_different:
+                    continue
+                cands = usd_equity_candidates_for_owner(
+                    conn,
+                    owner_pan=owner_pan_by_inst.get(ikey),
+                    company_name=inst.name,
+                )
+                if cands:
+                    first_c = cands[0]
+                    has_token_hit = any(
+                        company_tokens_match_candidate(
+                            inst.name, cand_ticker=c.ticker, cand_name=c.name
+                        )
+                        for c in cands
+                    )
+                    instrument_questions.append(
+                        InstrumentMatchQuestion(
+                            instrument_key=ikey,
+                            ticker=None,
+                            incoming_name=inst.name,
+                            incoming_isin=None,
+                            kind=inst.kind,
+                            question_kind="company_name_matches_foreign_share",
+                            prompt=(
+                                f"Cash Transactions names '{inst.name}' without a ticker. "
+                                "Choose which USD holding it belongs to, or save it as a separate "
+                                "share."
+                            ),
+                            candidate_instrument_id=first_c.instrument_id,
+                            candidate_name=first_c.name,
+                            candidate_isin=first_c.isin,
+                            candidate_exchange=first_c.exchange,
+                            row_count=count,
+                            candidates=tuple(cands),
+                            blocking=has_token_hit,
+                        )
+                    )
+                else:
+                    instrument_questions.append(
+                        InstrumentMatchQuestion(
+                            instrument_key=ikey,
+                            ticker=None,
+                            incoming_name=inst.name,
+                            incoming_isin=None,
+                            kind=inst.kind,
+                            question_kind="company_name_needs_holding",
+                            prompt=(
+                                f"Cash Transactions names '{inst.name}' without a ticker, and no "
+                                "USD holding is in the ledger yet. Import BenefitHistory.xlsx "
+                                "first (or drop it in the same batch), or choose 'Save as a "
+                                "separate share'."
+                            ),
+                            candidate_instrument_id=None,
+                            candidate_name=None,
+                            candidate_isin=None,
+                            candidate_exchange=None,
+                            row_count=count,
+                            candidates=(),
+                            blocking=False,
+                        )
+                    )
+                continue
+
+            if not inst.ticker:
+                continue
+            # Non-INR ticker without ISIN: check (1) an existing non-INR row with the same ticker
+            # and an ISIN whenever no ISIN-less row exists OR the existing ISIN-less row has no
+            # active events for this owner (e.g. another household member created it), and (2) any
+            # tickerless USD company saved earlier (only when no ISIN-less ticker row exists yet).
             if inst_ccy != "INR":
+                if (
+                    not inst.isin
+                    and ikey not in inst_pins
+                    and ikey not in inst_answered_different
+                ):
+                    inst_owner = owner_pan_by_inst.get(ikey)
+                    existing_no_isin = _find_existing_instrument(conn, inst)
+                    owner_holds_no_isin = False
+                    if existing_no_isin is not None and inst_owner:
+                        owner_holds_no_isin = (
+                            conn.execute(
+                                """
+                                SELECT 1 FROM ledger_events le
+                                JOIN accounts a ON a.id = le.account_id
+                                WHERE le.instrument_id = ?
+                                  AND a.status = 'active'
+                                  AND upper(trim(coalesce(a.owner_pan, ''))) = ?
+                                  AND le.event_type != 'REVERSAL'
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM ledger_events rev
+                                      WHERE rev.event_type = 'REVERSAL'
+                                        AND rev.related_event_id = le.id
+                                  )
+                                LIMIT 1
+                                """,
+                                (int(existing_no_isin["id"]), inst_owner),
+                            ).fetchone()
+                            is not None
+                        )
+                    if existing_no_isin is None or (inst_owner is not None and not owner_holds_no_isin):
+                        from chavanni.core.ledger.listing import _normalize_ticker
+
+                        want_t = _normalize_ticker(inst.ticker)
+                        # Instruments are shared across owners in the ledger: ask whoever owns the
+                        # ISIN-bearing share so another owner's ISIN-less row never hijacks sales.
+                        isin_query_rows = conn.execute(
+                            """
+                            SELECT DISTINCT i.id, i.name, i.ticker, i.isin, i.exchange, i.currency
+                            FROM instruments i
+                            WHERE i.kind IN ('equity', 'etf')
+                              AND upper(trim(coalesce(i.currency, 'INR'))) = ?
+                              AND trim(coalesce(i.isin, '')) != ''
+                              AND trim(coalesce(i.ticker, '')) != ''
+                            ORDER BY i.id
+                            """,
+                            (inst_ccy,),
+                        ).fetchall()
+                        isin_rows = [
+                            r for r in isin_query_rows if _normalize_ticker(r["ticker"]) == want_t
+                        ]
+                        if isin_rows:
+                            owner_holds_first = False
+                            if inst_owner:
+                                owner_holds_first = (
+                                    conn.execute(
+                                        """
+                                        SELECT 1 FROM ledger_events le
+                                        JOIN accounts a ON a.id = le.account_id
+                                        WHERE le.instrument_id = ?
+                                          AND a.status = 'active'
+                                          AND upper(trim(coalesce(a.owner_pan, ''))) = ?
+                                          AND le.event_type != 'REVERSAL'
+                                          AND NOT EXISTS (
+                                              SELECT 1 FROM ledger_events rev
+                                              WHERE rev.event_type = 'REVERSAL'
+                                                AND rev.related_event_id = le.id
+                                          )
+                                        LIMIT 1
+                                        """,
+                                        (int(isin_rows[0]["id"]), inst_owner),
+                                    ).fetchone()
+                                    is not None
+                                )
+                            isin_cands = tuple(
+                                InstrumentMatchCandidate(
+                                    instrument_id=int(r["id"]),
+                                    name=str(r["name"]),
+                                    ticker=str(r["ticker"]).strip(),
+                                    isin=str(r["isin"]).strip(),
+                                    exchange=str(r["exchange"]).strip() if r["exchange"] else None,
+                                    currency=inst_ccy,
+                                )
+                                for r in isin_rows
+                            )
+                            first_ic = isin_cands[0]
+                            where_phrase = (
+                                "your existing holding"
+                                if owner_holds_first
+                                else "a share already in this ledger"
+                            )
+                            instrument_questions.append(
+                                InstrumentMatchQuestion(
+                                    instrument_key=ikey,
+                                    ticker=inst.ticker,
+                                    incoming_name=inst.name,
+                                    incoming_isin=None,
+                                    kind=inst.kind,
+                                    question_kind="company_name_matches_foreign_share",
+                                    prompt=(
+                                        f"Ticker {inst.ticker} ({inst_ccy}) has no ISIN and matches "
+                                        f"{where_phrase} {first_ic.name} ({first_ic.isin}). "
+                                        "Are they the same share?"
+                                    ),
+                                    candidate_instrument_id=first_ic.instrument_id,
+                                    candidate_name=first_ic.name,
+                                    candidate_isin=first_ic.isin,
+                                    candidate_exchange=first_ic.exchange,
+                                    row_count=count,
+                                    candidates=isin_cands,
+                                    blocking=True,
+                                )
+                            )
+                            continue
+                    if existing_no_isin is None:
+                        tl_cands = find_tickerless_usd_company_matches(
+                            conn, owner_pan=inst_owner
+                        )
+                        if tl_cands:
+                            first_tl = tl_cands[0]
+                            instrument_questions.append(
+                                InstrumentMatchQuestion(
+                                    instrument_key=ikey,
+                                    ticker=inst.ticker,
+                                    incoming_name=inst.name,
+                                    incoming_isin=None,
+                                    kind=inst.kind,
+                                    question_kind="company_name_matches_foreign_share",
+                                    prompt=(
+                                        f"This file gives {inst.ticker} ({inst_ccy}), and your ledger "
+                                        f"has a USD holding without a ticker ({first_tl.name}). "
+                                        "Link them or save as a separate share."
+                                    ),
+                                    candidate_instrument_id=first_tl.instrument_id,
+                                    candidate_name=first_tl.name,
+                                    candidate_isin=first_tl.isin,
+                                    candidate_exchange=first_tl.exchange,
+                                    row_count=count,
+                                    candidates=tuple(tl_cands),
+                                    blocking=True,
+                                )
+                            )
                 continue
             if not inst.isin:
                 # If the user already has an ISIN-less holding for this ticker marked not listed
@@ -1794,6 +2087,14 @@ def preview_statement(
                 matches = indian_ticker_matches(conn, inst.ticker, kind=inst.kind)
                 if matches:
                     first = matches[0]
+                    cand_obj = InstrumentMatchCandidate(
+                        instrument_id=int(first["id"]),
+                        name=str(first["name"]),
+                        ticker=str(first["ticker"]) if first.get("ticker") else inst.ticker,
+                        isin=str(first["isin"]),
+                        exchange=str(first["exchange"]),
+                        currency="INR",
+                    )
                     instrument_questions.append(
                         InstrumentMatchQuestion(
                             instrument_key=ikey,
@@ -1811,6 +2112,8 @@ def preview_statement(
                             candidate_isin=str(first["isin"]),
                             candidate_exchange=str(first["exchange"]),
                             row_count=count,
+                            candidates=(cand_obj,),
+                            blocking=True,
                         )
                     )
             elif (
@@ -1835,6 +2138,14 @@ def preview_statement(
                     except (TypeError, ValueError):
                         ex_meta = {}
                     if indian_listed_answer(ex_meta if isinstance(ex_meta, dict) else {}) is None:
+                        cand_obj = InstrumentMatchCandidate(
+                            instrument_id=int(existing_unlisted["id"]),
+                            name=str(existing_unlisted["name"]),
+                            ticker=str(existing_unlisted["ticker"]) if existing_unlisted["ticker"] else inst.ticker,
+                            isin=None,
+                            exchange=existing_unlisted["exchange"],
+                            currency=inst_ccy,
+                        )
                         instrument_questions.append(
                             InstrumentMatchQuestion(
                                 instrument_key=ikey,
@@ -1853,21 +2164,29 @@ def preview_statement(
                                 candidate_isin=None,
                                 candidate_exchange=existing_unlisted["exchange"],
                                 row_count=count,
+                                candidates=(cand_obj,),
+                                blocking=True,
                             )
                         )
 
     # Cross-file RSU integrity checks for new/conflict rows against active ledger entries:
     # refuse combining withheld shares with linked cover sales, cover sales dated before their
     # vest, or reusing the same vest key on a different date for the same owner & instrument group.
-    if not already_imported and not is_reread:
+    # For E*TRADE files, also run during re-read so per-row problem marks stay consistent across
+    # re-read and undo replay.
+    run_rsu_cross_file = (not already_imported and not is_reread) or (
+        is_reread and parsed.source_kind in ("etrade_gl", "etrade_benefit_history")
+    )
+    if run_rsu_cross_file:
         from chavanni.core.rsu import (
+            active_vests_for_key,
             rsu_linked_vest_key,
             rsu_vest_key,
             validate_rsu_cross_file_event,
         )
 
         parsed_acc_by_key = {a.account_key: a for a in parsed.accounts}
-        for diff in safe_diff_events:
+        for idx, diff in enumerate(safe_diff_events):
             if diff.status not in ("new", "conflict"):
                 continue
             ev = diff.event
@@ -1906,7 +2225,76 @@ def preview_statement(
                     detail=ev.detail,
                 )
             except ValueError as exc:
+                # For E*TRADE G&L and BenefitHistory, mark a clashing cover/vest row as a per-row
+                # problem instead of aborting unrelated rows in the same workbook.
+                if (parsed.source_kind == "etrade_gl" and ev.event_type == "SELL") or (
+                    parsed.source_kind == "etrade_benefit_history" and ev.event_type == "RSU_VEST"
+                ):
+                    msg = redact_text(str(exc))
+                    safe_diff_events[idx] = dataclasses.replace(
+                        diff,
+                        status="problem",
+                        reason=msg,
+                    )
+                    label = "cover sale" if ev.event_type == "SELL" else "RSU vest"
+                    warnings.append(
+                        f"Skipped {label} on {ev.trade_date.isoformat()} for "
+                        f"{inst_obj.name}: {msg}"
+                    )
+                    continue
                 raise IngestionError(str(exc)) from exc
+
+        # Informational FMV cross-check for E*TRADE G&L against existing RSU vests (never modifies
+        # stored vest cost).
+        gl_fmv_checks = parsed.source_facts.get("etrade_gl_fmv_checks")
+        if parsed.source_kind == "etrade_gl" and isinstance(gl_fmv_checks, list):
+            default_pan = (
+                next((p for p in effective_pan_by_key.values() if p), None) or assumed_pan
+            )
+            for chk in gl_fmv_checks:
+                if not isinstance(chk, dict):
+                    continue
+                sym = str(chk.get("symbol") or "").strip().upper()
+                rsu_key = str(chk.get("rsu_vest_key") or "").strip()
+                fmv_text = str(chk.get("fmv") or "").strip()
+                if not sym or not rsu_key or not fmv_text:
+                    continue
+                inst_obj = parsed.instruments.get(f"EQUITY:{sym}")
+                if inst_obj is None:
+                    continue
+                inst_row_chk = _find_existing_instrument(
+                    conn, inst_obj, pinned_id=inst_pins.get(inst_obj.instrument_key)
+                )
+                if inst_row_chk is None:
+                    continue
+                try:
+                    gl_fmv = Decimal(fmv_text)
+                except Exception:  # noqa: BLE001
+                    continue
+                vests = active_vests_for_key(
+                    conn,
+                    instrument_id=int(inst_row_chk["id"]),
+                    vest_key=rsu_key,
+                    owner_pan=default_pan,
+                )
+                for vrow in vests:
+                    try:
+                        stored_price = Decimal(str(vrow["price"]))
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if stored_price <= Decimal("0"):
+                        continue
+                    tol = max(Decimal("0.05"), gl_fmv * Decimal("0.01"))
+                    if abs(stored_price - gl_fmv) > tol:
+                        note = (
+                            f"{sym} vest on {chk.get('vest_date', vrow['trade_date'])}: "
+                            f"G&L reports Vest Date FMV ${gl_fmv:.2f}, while BenefitHistory "
+                            f"recorded ${stored_price:.2f} (existing vest cost was kept)."
+                        )
+                        if note not in warnings:
+                            warnings.append(note)
+                            info_notes.append(note)
+                        break
 
     foreign_isin_list = sorted(foreign_isin_names)
     if foreign_isin_list:
@@ -1952,6 +2340,7 @@ def preview_statement(
         transcribed_by_agent=parsed.transcribed_by_agent,
         cancelled=cancelled,
         cancelled_event_ids=tuple(int(row["id"]) for row in cancelled_rows),
+        source_facts=dict(parsed.source_facts),
     )
 
 def _dry_run_import(

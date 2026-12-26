@@ -122,6 +122,9 @@ _SOURCE_LABELS = {
     "zerodha_tradebook": "Zerodha tradebook",
     "cdsl_dpc9": "CDSL Easi transaction file",
     "chavanni_csv": "Chavanni CSV",
+    "etrade_benefit_history": "E*TRADE Benefit History",
+    "etrade_gl": "E*TRADE Gains & Losses",
+    "etrade_cash_transactions": "E*TRADE Cash Transactions",
 }
 
 _WHAT_TO_ENTER = {

@@ -6834,12 +6834,30 @@ export interface components {
             /** Listing Status */
             listing_status: string;
         };
+        /** InstrumentMatchCandidateDto */
+        InstrumentMatchCandidateDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Name */
+            name: string;
+            /** Ticker */
+            ticker?: string | null;
+            /** Isin */
+            isin?: string | null;
+            /** Exchange */
+            exchange?: string | null;
+            /**
+             * Currency
+             * @default INR
+             */
+            currency: string;
+        };
         /** InstrumentMatchQuestionDto */
         InstrumentMatchQuestionDto: {
             /** Instrument Key */
             instrument_key: string;
             /** Ticker */
-            ticker: string;
+            ticker?: string | null;
             /** Incoming Name */
             incoming_name: string;
             /** Incoming Isin */
@@ -6851,13 +6869,20 @@ export interface components {
             /** Prompt */
             prompt: string;
             /** Candidate Instrument Id */
-            candidate_instrument_id: number;
+            candidate_instrument_id?: number | null;
             /** Candidate Name */
-            candidate_name: string;
+            candidate_name?: string | null;
             /** Candidate Isin */
             candidate_isin?: string | null;
             /** Candidate Exchange */
             candidate_exchange?: string | null;
+            /** Candidates */
+            candidates?: components["schemas"]["InstrumentMatchCandidateDto"][];
+            /**
+             * Blocking
+             * @default true
+             */
+            blocking: boolean;
             /** Row Count */
             row_count: number;
         };

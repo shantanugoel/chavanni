@@ -2339,6 +2339,8 @@ def approve_review_item(
                     confirm_foreign_isin_rupees=bool(
                         stable_choices.get("confirm_foreign_isin_rupees", False)
                     ),
+                    pan_confirmations=confirmations,
+                    account_overrides=overrides,
                 )
                 outcome = _import_transaction(
                     conn,

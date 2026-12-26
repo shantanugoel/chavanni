@@ -94,6 +94,7 @@ from chavanni.web.schemas import (
     ImportFileDto,
     ImportPreviewErrorResponse,
     ImportPreviewResponse,
+    InstrumentMatchCandidateDto,
     InstrumentMatchQuestionDto,
     LostEditDto,
     OwnerConflictDto,
@@ -617,6 +618,18 @@ def _cache_preview_response(
                 candidate_name=q.candidate_name,
                 candidate_isin=q.candidate_isin,
                 candidate_exchange=q.candidate_exchange,
+                candidates=[
+                    InstrumentMatchCandidateDto(
+                        instrument_id=c.instrument_id,
+                        name=c.name,
+                        ticker=c.ticker,
+                        isin=c.isin,
+                        exchange=c.exchange,
+                        currency=c.currency,
+                    )
+                    for c in q.candidates
+                ],
+                blocking=q.blocking,
                 row_count=q.row_count,
             )
             for q in prev.instrument_questions
@@ -1062,6 +1075,7 @@ def _commit_preview(
             )
         except Exception:
             log.warning("Could not schedule corporate-action catch-up after import", exc_info=True)
+    info_set = set(prev.info_notes)
     return ImportCommitResponse(
         import_file_id=res.import_file_id,
         file_sha256=res.file_sha256,
@@ -1071,7 +1085,7 @@ def _commit_preview(
         inserted_snapshots=res.inserted_snapshots,
         settled_events=res.settled_events,
         settled_stored_rows=res.settled_stored_rows,
-        warnings=res.warnings,
+        warnings=[w for w in res.warnings if w not in info_set],
     )
 
 

@@ -1466,12 +1466,38 @@ def _run_command(
                 )
             inst_answers: dict[str, str] = {}
             if prev.instrument_questions and args.ticker_match:
+                from chavanni.core.ingest.pipeline.common import company_tokens_match_candidate
+
                 for q in prev.instrument_questions:
-                    inst_answers[q.instrument_key] = (
-                        f"use_existing:{q.candidate_instrument_id}"
-                        if args.ticker_match == "existing"
-                        else "different_share"
-                    )
+                    if args.ticker_match == "existing":
+                        if q.candidate_instrument_id is None or len(q.candidates) > 1:
+                            raise IngestionError(
+                                f"Cannot auto-select an existing share for '{q.incoming_name}' "
+                                "with --ticker-match existing because "
+                                + (
+                                    "no matching USD holding exists yet (import BenefitHistory.xlsx "
+                                    "first or pass --ticker-match different)."
+                                    if q.candidate_instrument_id is None
+                                    else "more than one USD holding matches; choose the holding in "
+                                    "the web Inbox."
+                                )
+                            )
+                        if q.question_kind == "company_name_matches_foreign_share" and q.candidates:
+                            cand0 = q.candidates[0]
+                            if not company_tokens_match_candidate(
+                                q.incoming_name,
+                                cand_ticker=cand0.ticker,
+                                cand_name=cand0.name,
+                            ):
+                                raise IngestionError(
+                                    f"Refusing to auto-link '{q.incoming_name}' to unrelated "
+                                    f"holding '{cand0.name}' with --ticker-match existing; "
+                                    "import BenefitHistory.xlsx first or choose the holding in "
+                                    "the web Inbox."
+                                )
+                        inst_answers[q.instrument_key] = f"use_existing:{q.candidate_instrument_id}"
+                    else:
+                        inst_answers[q.instrument_key] = "different_share"
                 prev = preview_import_with_auto_unlock(
                     conn,
                     cfg,
@@ -1559,7 +1585,8 @@ def _run_command(
                         )
                     )
             for q in prev.instrument_questions:
-                print(redact_text(f"  instrument question ({q.ticker}): {q.prompt}"))
+                label = q.ticker or q.incoming_name
+                print(redact_text(f"  instrument question ({label}): {q.prompt}"))
             for st in prev.settled_depository:
                 print(redact_text(f"  settles stored #{st.event_id}: {st.reason}"))
             for w in prev.warnings:

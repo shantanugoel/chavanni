@@ -222,7 +222,21 @@ export const InboxPreviewItem: React.FC<{
                             <div className="space-y-2">
                               {prev.instrument_questions!.map((q) => {
                                 const selected = item.instrumentAnswers?.[q.instrument_key];
-                                const useValue = `use_existing:${q.candidate_instrument_id}`;
+                                const candidateList =
+                                  (q.candidates?.length ?? 0) > 0
+                                    ? q.candidates!
+                                    : q.candidate_instrument_id != null && q.candidate_name
+                                      ? [
+                                          {
+                                            instrument_id: q.candidate_instrument_id,
+                                            name: q.candidate_name,
+                                            ticker: q.ticker ?? null,
+                                            isin: q.candidate_isin ?? null,
+                                            exchange: q.candidate_exchange ?? null,
+                                            currency: "INR",
+                                          },
+                                        ]
+                                      : [];
                                 return (
                                   <Callout
                                     key={q.instrument_key}
@@ -230,21 +244,30 @@ export const InboxPreviewItem: React.FC<{
                                     title={q.prompt}
                                   >
                                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                                      <Button
-                                        size="sm"
-                                        variant={selected === useValue ? "primary" : "secondary"}
-                                        disabled={commitBusy}
-                                        aria-pressed={selected === useValue}
-                                        onClick={() =>
-                                          setAnswers(item.id, {
-                                            instrumentAnswers: { [q.instrument_key]: useValue },
-                                          })
-                                        }
-                                      >
-                                        {q.candidate_isin
-                                          ? `Use ${q.candidate_name} (${q.candidate_isin})`
-                                          : `Same as ${q.candidate_name}`}
-                                      </Button>
+                                      {candidateList.map((cand) => {
+                                        const useValue = `use_existing:${cand.instrument_id}`;
+                                        const label = cand.isin
+                                          ? `Use ${cand.name} (${cand.isin})`
+                                          : cand.ticker && cand.ticker !== cand.name
+                                            ? `Use ${cand.ticker} — ${cand.name}`
+                                            : `Same as ${cand.name}`;
+                                        return (
+                                          <Button
+                                            key={cand.instrument_id}
+                                            size="sm"
+                                            variant={selected === useValue ? "primary" : "secondary"}
+                                            disabled={commitBusy}
+                                            aria-pressed={selected === useValue}
+                                            onClick={() =>
+                                              setAnswers(item.id, {
+                                                instrumentAnswers: { [q.instrument_key]: useValue },
+                                              })
+                                            }
+                                          >
+                                            {label}
+                                          </Button>
+                                        );
+                                      })}
                                       <Button
                                         size="sm"
                                         variant={selected === "different_share" ? "primary" : "secondary"}
@@ -256,7 +279,9 @@ export const InboxPreviewItem: React.FC<{
                                           })
                                         }
                                       >
-                                        Save as a different share
+                                        {candidateList.length === 0
+                                          ? "Save as a separate share"
+                                          : "Save as a different share"}
                                       </Button>
                                     </div>
                                   </Callout>
