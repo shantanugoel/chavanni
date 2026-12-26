@@ -7,6 +7,7 @@ import { InfoTip } from "../components/common/InfoTip";
 import { PanText } from "../components/common/PanText";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money, formatIndianNumber } from "../components/money/Money";
+import { ForeignAssetsTab } from "../components/tax/ForeignAssetsTab";
 import { ForeignTaxPanel } from "../components/tax/ForeignTax";
 import { SaleExpandContext } from "../components/tax/RuleDetails";
 import { TaxHarvestTab } from "../components/tax/TaxHarvestTab";
@@ -65,6 +66,8 @@ export interface TaxPageProps {
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
   /** Saves whether a person was resident and ordinarily resident in a year; null clears it. */
   onSaveResidency: (panId: string, fy: string, answer: boolean | null) => Promise<void>;
+  /** Loads the page's figures again after missing prices are fetched. */
+  onPricesSaved: () => Promise<void>;
   /** Opens the holding panel (with the tax-class chooser) for a fund on a sale row. */
   onOpenTaxClass: (instrumentId: number) => void;
   /** Shows an error in the app's normal banner; falls back to an inline alert. */
@@ -87,12 +90,17 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   themeKey,
   onEditEvent,
   onSaveResidency,
+  onPricesSaved,
   onOpenTaxClass,
   onError,
 }) => {
   // Labels still loading for a newly picked year must not show the previous year's rates.
   const taxLabels = loadedTaxLabels?.fy === selectedFy ? loadedTaxLabels : null;
-  const [tab, setTab] = useState<"realized" | "harvest" | "income">("realized");
+  const [chosenTab, setTab] = useState<"realized" | "harvest" | "income" | "foreign">("realized");
+  const hasForeign = !!selectedPan && !!gains?.foreign_worksheets;
+  // The choice is kept while another person or year without foreign shares is on screen.
+  const tab = chosenTab === "foreign" && !hasForeign ? "realized" : chosenTab;
+  const showsGains = tab === "realized" || tab === "harvest";
   const [costEntryKey, setCostEntryKey] = useState<string | null>(null);
   const [costEntryBusy, setCostEntryBusy] = useState(false);
   const [expandedSaleKey, setExpandedSaleKey] = useState<string | null>(null);
@@ -185,7 +193,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-xl font-semibold tracking-tight">
-            {tab === "income" ? "Dividends & Interest Income" : "Tax & Schedule 112A"}
+            {tab === "income"
+              ? "Dividends & Interest Income"
+              : tab === "foreign"
+              ? "Foreign Assets & Tax"
+              : "Tax & Schedule 112A"}
           </h1>
           <span className="inline-flex items-center gap-1.5 text-sm px-2 py-0.5 rounded-box border border-rule bg-surface-raised">
             {scopedPan ? (
@@ -247,6 +259,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <span>Export Income CSV</span>
             </a>
           ) : (
+            showsGains &&
             selectedPan && (
               <a
                 href={`/api/gains/schedule-112a.csv?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
@@ -285,10 +298,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           },
           { value: "harvest", label: "Tax harvesting" },
           { value: "income", label: `Dividends & Interest (${income?.events.length || 0})` },
+          ...(hasForeign ? [{ value: "foreign" as const, label: "Foreign assets" }] : []),
         ]}
       />
 
-      {selectedPan && tab !== "harvest" && gains?.foreign_tax && (
+      {selectedPan && (tab === "realized" || tab === "income") && gains?.foreign_tax && (
         <ForeignTaxPanel
           key={`${selectedPan}-${gains.fy}`}
           status={gains.foreign_tax}
@@ -300,7 +314,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         />
       )}
 
-      {selectedPan && tab !== "income" && gains && gains.tax_quality.state !== "exact" && (
+      {selectedPan && showsGains && gains && gains.tax_quality.state !== "exact" && (
         <div role="status">
           <Callout tone="warning">
             {qualityBrief(gains.tax_quality, privacy).map((line) => (
@@ -311,7 +325,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       )}
 
       {/* Exemption Summary Strip (when single PAN & gains/harvest tabs) */}
-      {selectedPan && tab !== "income" && gains && (
+      {selectedPan && showsGains && gains && (
         <div className="cv-stats grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-stretch">
           <Card className="p-4 space-y-1.5 min-w-0">
             <div className="text-xs label-case tracking-wider font-semibold text-ink-muted flex items-center gap-1 flex-wrap min-w-0">
@@ -498,7 +512,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         </div>
       )}
 
-      {selectedPan && tab !== "income" && rowsFiltered && (
+      {selectedPan && showsGains && rowsFiltered && (
         <p className="text-sm text-ink-muted">
           Filters only change the rows below; totals cover all this PAN&apos;s assets.
         </p>
@@ -514,7 +528,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         />
       )}
 
-      {tab !== "income" && !selectedPan && pans.length === 0 && (
+      {showsGains && !selectedPan && pans.length === 0 && (
         <Card className="p-6 max-w-2xl space-y-3">
           <h2 className="font-serif-display text-2xl leading-tight text-ink">
             No family members yet
@@ -536,7 +550,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         </Card>
       )}
 
-      {tab !== "income" && !selectedPan && pans.length > 0 && (
+      {showsGains && !selectedPan && pans.length > 0 && (
         <TaxPanPicker
           pans={pans}
           selectedFy={selectedFy}
@@ -569,6 +583,19 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           harvest={harvest}
           privacy={privacy}
           selectedFy={selectedFy}
+        />
+      )}
+
+      {tab === "foreign" && gains && (
+        <ForeignAssetsTab
+          key={`${selectedPan}-${gains.fy}`}
+          panId={selectedPan}
+          name={scopeName}
+          gains={gains}
+          privacy={privacy}
+          onAnswer={(answer) => onSaveResidency(selectedPan, gains.fy, answer)}
+          onOpenHolding={onOpenTaxClass}
+          onPricesSaved={onPricesSaved}
         />
       )}
 

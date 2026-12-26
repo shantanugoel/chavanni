@@ -16,15 +16,15 @@ type RecentEventDto = components["schemas"]["RecentEventDto"];
 
 const OTHER_METHOD = "Foreign-currency gain at the sale's rate";
 
-/** The disclaimer, the yearly residency question, and foreign gains by the other method. */
-export const ForeignTaxPanel: React.FC<{
-  status: ForeignTaxDto;
-  otherMethod: OtherMethodDto | null;
+/** Asks whether a person was resident and ordinarily resident in one tax year. */
+export const ResidencyQuestion: React.FC<{
+  residency: string;
+  /** What each answer means for the figures around the question. */
+  effect: { yes: string; no: string; unknown: string };
   fy: string;
   name: string;
-  privacy: boolean;
   onAnswer: (answer: boolean | null) => Promise<void>;
-}> = ({ status, otherMethod, fy, name, privacy, onAnswer }) => {
+}> = ({ residency, effect, fy, name, onAnswer }) => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const save = async (answer: boolean | null) => {
@@ -40,21 +40,12 @@ export const ForeignTaxPanel: React.FC<{
   };
   const question = `Was ${name} resident and ordinarily resident in India in FY ${fy}?`;
   return (
-    <Card as="section" className="p-4 space-y-3" aria-label="Foreign shares and dividends">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-md font-semibold">Foreign shares and dividends</h2>
-        <Badge tone="warning">Not verified</Badge>
-      </div>
-      <p className="text-sm leading-relaxed max-w-3xl">{status.disclaimer}</p>
+    <>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="text-sm min-w-0 flex-1 basis-72">
           <p className="font-medium">{question}</p>
           <p className="text-ink-muted">
-            {status.residency === "yes"
-              ? "Foreign gains and dividends of this year are worked out."
-              : status.residency === "no"
-              ? "Nothing foreign is worked out for this year. Work it out by hand."
-              : "Foreign gains and dividends are left out until you answer. Each tax year has its own answer."}
+            {residency === "yes" ? effect.yes : residency === "no" ? effect.no : effect.unknown}
           </p>
         </div>
         <div role="group" aria-label={question} className="flex flex-wrap items-center gap-2">
@@ -62,15 +53,15 @@ export const ForeignTaxPanel: React.FC<{
             <Button
               key={value}
               size="sm"
-              variant={status.residency === value ? "primary" : "secondary"}
-              aria-pressed={status.residency === value}
+              variant={residency === value ? "primary" : "secondary"}
+              aria-pressed={residency === value}
               disabled={busy}
               onClick={() => void save(answer)}
             >
               {label}
             </Button>
           ))}
-          {status.residency !== "unknown" && (
+          {residency !== "unknown" && (
             <Button size="sm" variant="link" disabled={busy} onClick={() => void save(null)}>
               Clear answer
             </Button>
@@ -78,31 +69,61 @@ export const ForeignTaxPanel: React.FC<{
         </div>
       </div>
       {err && <Callout tone="error">{err}</Callout>}
-      {otherMethod && (
-        <div className="border-t border-rule pt-3 text-sm space-y-1" data-testid="other-method-totals">
-          <div className="font-medium flex flex-wrap items-center gap-1.5">
-            <span>{OTHER_METHOD}</span>
-            <InfoTip
-              label="The other common method"
-              explanation="The whole gain in the foreign currency at the month-end rate before the sale. Shown to compare; never in the totals or the estimated tax."
-            />
-          </div>
-          <div className="flex flex-wrap gap-x-6 gap-y-1">
-            <span>
-              Short term:{" "}
-              <Money value={otherMethod.short_gain} privacy={privacy} decimals={2} signed />
-            </span>
-            <span>
-              Long term:{" "}
-              <Money value={otherMethod.long_gain} privacy={privacy} decimals={2} signed />
-            </span>
-          </div>
-          {otherMethod.note && <p className="text-ink-muted">{otherMethod.note}</p>}
-        </div>
-      )}
-    </Card>
+    </>
   );
 };
+
+/** The disclaimer, the yearly residency question, and foreign gains by the other method. */
+export const ForeignTaxPanel: React.FC<{
+  status: ForeignTaxDto;
+  otherMethod: OtherMethodDto | null;
+  fy: string;
+  name: string;
+  privacy: boolean;
+  onAnswer: (answer: boolean | null) => Promise<void>;
+}> = ({ status, otherMethod, fy, name, privacy, onAnswer }) => (
+  <Card as="section" className="p-4 space-y-3" aria-label="Foreign shares and dividends">
+    <div className="flex flex-wrap items-center gap-2">
+      <h2 className="text-md font-semibold">Foreign shares and dividends</h2>
+      <Badge tone="warning">Not verified</Badge>
+    </div>
+    <p className="text-sm leading-relaxed max-w-3xl">{status.disclaimer}</p>
+    <ResidencyQuestion
+      residency={status.residency}
+      effect={{
+        yes: "Foreign gains and dividends of this year are worked out.",
+        no: "Nothing foreign is worked out for this year. Work it out by hand.",
+        unknown:
+          "Foreign gains and dividends are left out until you answer. Each tax year has its own answer.",
+      }}
+      fy={fy}
+      name={name}
+      onAnswer={onAnswer}
+    />
+    {otherMethod && (
+      <div className="border-t border-rule pt-3 text-sm space-y-1" data-testid="other-method-totals">
+        <div className="font-medium flex flex-wrap items-center gap-1.5">
+          <span>{OTHER_METHOD}</span>
+          <InfoTip
+            label="The other common method"
+            explanation="The whole gain in the foreign currency at the month-end rate before the sale. Shown to compare; never in the totals or the estimated tax."
+          />
+        </div>
+        <div className="flex flex-wrap gap-x-6 gap-y-1">
+          <span>
+            Short term:{" "}
+            <Money value={otherMethod.short_gain} privacy={privacy} decimals={2} signed />
+          </span>
+          <span>
+            Long term:{" "}
+            <Money value={otherMethod.long_gain} privacy={privacy} decimals={2} signed />
+          </span>
+        </div>
+        {otherMethod.note && <p className="text-ink-muted">{otherMethod.note}</p>}
+      </div>
+    )}
+  </Card>
+);
 
 const RateUsed: React.FC<{ rate: ExchangeRateUsedDto | null | undefined; currency: string }> = ({
   rate,

@@ -1665,6 +1665,7 @@ const AppRoot: React.FC = () => {
               themeKey={themeKey}
               onEditEvent={handleEditEvent}
               onSaveResidency={handleSaveResidency}
+              onPricesSaved={refreshData}
               onOpenTaxClass={(instrumentId) =>
                 leavePanel(() => {
                   setManualPanelOpen(false);

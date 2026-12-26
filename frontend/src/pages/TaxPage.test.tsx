@@ -83,6 +83,7 @@ function renderPage(
       onEditEvent={vi.fn().mockResolvedValue(undefined)}
       onOpenTaxClass={vi.fn()}
       onSaveResidency={onSaveResidency}
+      onPricesSaved={vi.fn().mockResolvedValue(undefined)}
     />
   );
 }
@@ -182,6 +183,16 @@ describe("TaxPage foreign shares and dividends", () => {
     const totals = screen.getByTestId("other-method-totals");
     expect(totals.textContent).toMatch(/Long term: —/);
     expect(totals.textContent).toContain("Not known: 1 sale has no figure by this method.");
+  });
+});
+
+describe("TaxPage foreign assets tab", () => {
+  it("is there only for a person and year with something foreign", () => {
+    const { unmount } = renderPage(false);
+    expect(screen.queryByRole("tab", { name: "Foreign assets" })).toBeNull();
+    unmount();
+    renderPage(false, undefined, { foreign_worksheets: true });
+    expect(screen.getByRole("tab", { name: "Foreign assets" })).toBeTruthy();
   });
 });
 
