@@ -74,7 +74,7 @@ function savedWebhookDraft(cfg: WebhookConfigDto) {
   };
 }
 
-export const InboxAlertsTab: React.FC<InboxAlertsTabProps> = ({
+const InboxAlertsTab: React.FC<InboxAlertsTabProps> = ({
   privacy,
   sampleMode = false,
   alertsVersion = "",

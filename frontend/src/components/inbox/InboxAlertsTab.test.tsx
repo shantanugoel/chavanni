@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QualityUiContext } from "../common/QualityBadge";
-import { InboxAlertsTab } from "./InboxAlertsTab";
+import InboxAlertsTab from "./InboxAlertsTab";
 
 const mockApiJson = vi.fn();
 

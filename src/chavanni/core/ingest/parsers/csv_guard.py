@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
+from chavanni.core.ingest.cell_text import looks_like_number
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.status_columns import unicode_words
 from chavanni.core.ledger.disclosure_rows import valid_isin
@@ -286,14 +288,16 @@ def _looks_like_date(text: str) -> bool:
     return bool(stripped) and bool(_DATE_RE.match(stripped))
 
 
-def _looks_like_number(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped:
-        return False
-    cleaned = re.sub(r"^[₹$]\s*", "", stripped).replace(",", "")
-    if re.fullmatch(r"\(?[+-]?\d+(?:\.\d+)?\)?", cleaned):
-        return True
-    return bool(re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)%", stripped))
+def cell_decimal(value: object) -> Decimal | None:
+    """The number in a cell, commas ignored, or None when it is empty or not a plain number."""
+    text = str(value if value is not None else "").replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
 
 
 _STRICT_HEADING_TOKENS = frozenset(
@@ -359,7 +363,7 @@ def _row_like_line_offsets(
                 _PAN_RE.match(part)
                 or _ISIN_RE.match(part)
                 or (kind == "date" and _looks_like_date(part))
-                or (kind == "number" and _looks_like_number(part))
+                or (kind == "number" and looks_like_number(part))
                 or _looks_like_date(part)
             ):
                 matched = True
@@ -397,7 +401,7 @@ def _short_row_looks_like_merged_data(
         for part, kind in zip(stripped, kinds, strict=False)
     )
     has_number = any(
-        part and kind == "number" and _looks_like_number(part)
+        part and kind == "number" and looks_like_number(part)
         for part, kind in zip(stripped, kinds, strict=False)
     )
     if has_date and has_number:
@@ -453,7 +457,7 @@ def validate_unquoted_quotes(
 def _is_data_value(text: str) -> bool:
     return bool(
         _looks_like_date(text)
-        or _looks_like_number(text)
+        or looks_like_number(text)
         or _PAN_RE.fullmatch(text.strip())
         or _ISIN_RE.fullmatch(text.strip())
     )
@@ -501,7 +505,7 @@ def _heading_swallowed_next_row(
     if any(valid_isin(cell) or _PAN_RE.fullmatch(cell) for cell in joined):
         return True
     dates = {col for col, cell in enumerate(joined) if _looks_like_date(cell)}
-    has_number = any(_looks_like_number(cell) for cell in joined)
+    has_number = any(looks_like_number(cell) for cell in joined)
     dated_rows = [cells for cells in below if any(map(_looks_like_date, cells))]
     if not dated_rows:
         return has_number and sum(map(_is_data_value, joined)) >= 2

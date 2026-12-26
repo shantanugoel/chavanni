@@ -244,7 +244,7 @@ def test_balanced_advantage_and_multi_asset_are_a_guess_that_does_not_understate
         assert (cls.before, cls.from_fy2025, cls.before_source, cls.from_fy2025_source) == (
             SPECIFIED_MF, SPECIFIED_MF, SOURCE_GUESS, SOURCE_GUESS
         )
-        assert cls.guessed_on(date(2025, 1, 1)) and cls.guessed_on(date(2025, 4, 1))
+        assert cls.source_on(date(2025, 1, 1)) == cls.source_on(date(2025, 4, 1)) == SOURCE_GUESS
 
 
 # --- Instruments that are not funds, and funds with no AMFI heading ----------------------------
@@ -263,7 +263,7 @@ def test_a_company_share_and_a_gold_bond_are_decided_by_what_they_are() -> None:
     assert (bond.before, bond.from_fy2025, bond.before_source, bond.from_fy2025_source) == (
         OTHER, OTHER, SOURCE_KIND, SOURCE_KIND
     )
-    assert not share.guessed_on(date(2025, 1, 1)) and not bond.guessed_on(date(2025, 1, 1))
+    assert SOURCE_GUESS not in (share.source_on(date(2025, 1, 1)), bond.source_on(date(2025, 1, 1)))
 
 
 @pytest.mark.parametrize(
@@ -303,7 +303,7 @@ def test_no_amfi_category_is_a_specified_fund_guess_whatever_the_name_says(
 
 def test_an_unknown_name_gets_the_class_with_most_tax() -> None:
     cls = automatic_class(kind="mutual_fund", name="Quantum Mystery Opportunities", category="NEW CATEGORY")
-    assert cls.guessed_on(date(2025, 1, 1)) and cls.guessed_on(date(2025, 4, 1))
+    assert cls.source_on(date(2025, 1, 1)) == cls.source_on(date(2025, 4, 1)) == SOURCE_GUESS
     assert (cls.before, cls.from_fy2025) == (SPECIFIED_MF, SPECIFIED_MF)
 
 

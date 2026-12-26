@@ -28,9 +28,10 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
-from chavanni.core.ingest.parsers.us_shares import decimal_text, norm_heading, us_share
+from chavanni.core.ingest.parsers.us_shares import norm_heading, us_share
 from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 from chavanni.core.ledger.mutations import number_range_problem
+from chavanni.core.number_format import normalized_decimal
 
 PARSER_VERSION = "etrade-v1"
 SOURCE_KIND_BENEFIT_HISTORY = "etrade_benefit_history"
@@ -583,7 +584,7 @@ def _parse_benefit_history(
                             "symbol": sym,
                             "date": sale_date.isoformat(),
                             "year": sale_date.year,
-                            "quantity": decimal_text(sale_qty),
+                            "quantity": normalized_decimal(sale_qty),
                             "plan_type": "RS",
                             "grant_number": blk.grant_number,
                         }
@@ -595,7 +596,7 @@ def _parse_benefit_history(
                             "plan_type": "RS",
                             "grant_number": blk.grant_number,
                             "last_received": max(vs[1] for vs in blk.vest_schedules).isoformat(),
-                            "held": decimal_text(blk.held),
+                            "held": normalized_decimal(blk.held),
                         }
                     )
 
@@ -743,7 +744,7 @@ def _parse_benefit_history(
                     detail: dict[str, Any] = {
                         "rsu_vest_key": rsu_key,
                         "vest_date": v_date.isoformat(),
-                        "vested_shares": decimal_text(vs_released_qty),
+                        "vested_shares": normalized_decimal(vs_released_qty),
                         "grant_ref": blk.grant_number,
                     }
                     if rel_date != v_date:
@@ -751,10 +752,10 @@ def _parse_benefit_history(
                     if vp:
                         detail["vest_period"] = vp
                     if salary_tax > 0:
-                        detail["salary_tax_withheld"] = decimal_text(salary_tax)
+                        detail["salary_tax_withheld"] = normalized_decimal(salary_tax)
 
                     if is_net_withheld:
-                        detail["withheld_shares"] = decimal_text(withheld_qty)
+                        detail["withheld_shares"] = normalized_decimal(withheld_qty)
                         detail["tax_mode"] = "withheld"
                     elif salary_tax > 0:
                         detail["tax_mode"] = "gross_with_tax"
@@ -877,7 +878,7 @@ def _parse_benefit_history(
                                 "symbol": sym,
                                 "date": ev_date.isoformat(),
                                 "year": ev_date.year,
-                                "quantity": decimal_text(abs(ev_qty)),
+                                "quantity": normalized_decimal(abs(ev_qty)),
                                 "plan_type": "ESPP",
                             }
                         )
@@ -928,20 +929,20 @@ def _parse_benefit_history(
 
                 detail = {
                     "plan_type": "ESPP",
-                    "purchased_qty": decimal_text(purchased_qty),
+                    "purchased_qty": normalized_decimal(purchased_qty),
                 }
                 if purchase_price is not None:
-                    detail["purchase_price"] = decimal_text(purchase_price)
+                    detail["purchase_price"] = normalized_decimal(purchase_price)
                 if purchase_fmv is not None:
-                    detail["purchase_date_fmv"] = decimal_text(purchase_fmv)
+                    detail["purchase_date_fmv"] = normalized_decimal(purchase_fmv)
                 if discount_pct is not None:
-                    detail["discount_pct"] = decimal_text(discount_pct)
+                    detail["discount_pct"] = normalized_decimal(discount_pct)
                 if tax_col_shares > 0:
-                    detail["tax_collection_shares"] = decimal_text(tax_col_shares)
+                    detail["tax_collection_shares"] = normalized_decimal(tax_col_shares)
                 if grant_date is not None:
                     detail["grant_date"] = grant_date.isoformat()
                 if grant_fmv is not None:
-                    detail["grant_date_fmv"] = decimal_text(grant_fmv)
+                    detail["grant_date_fmv"] = normalized_decimal(grant_fmv)
 
                 if purchase_fmv is not None and purchase_fmv > 0:
                     price = purchase_fmv
@@ -986,7 +987,7 @@ def _parse_benefit_history(
                     "symbol": sym,
                     "plan_type": "ESPP",
                     "last_received": last.isoformat(),
-                    "held": decimal_text(total),
+                    "held": normalized_decimal(total),
                 }
                 for sym, (last, total) in espp_held.items()
                 if total is not None
@@ -1239,7 +1240,7 @@ def _parse_gl_expanded(
 
         if grant_no and vest_date is not None and vest_fmv is not None and vest_fmv > 0:
             rsu_key = f"etrade:rsu:{grant_no}:{vest_date.isoformat()}"
-            check_sig = (sym, rsu_key, decimal_text(vest_fmv))
+            check_sig = (sym, rsu_key, normalized_decimal(vest_fmv))
             if check_sig not in seen_fmv_checks:
                 seen_fmv_checks.add(check_sig)
                 fmv_checks.append(
@@ -1247,7 +1248,7 @@ def _parse_gl_expanded(
                         "symbol": sym,
                         "rsu_vest_key": rsu_key,
                         "vest_date": vest_date.isoformat(),
-                        "fmv": decimal_text(vest_fmv),
+                        "fmv": normalized_decimal(vest_fmv),
                     }
                 )
 
@@ -1555,7 +1556,7 @@ def _parse_cash_transactions(
                     f"{t_date.isoformat()} for {comp}; recorded dividend without tax withholding."
                 )
             elif wh_q > 0:
-                detail["foreign_tax_withheld"] = decimal_text(wh_q)
+                detail["foreign_tax_withheld"] = normalized_decimal(wh_q)
                 detail["dividend_tax_date"] = t_date.isoformat()
                 detail["dividend_tax_country"] = "US"
 

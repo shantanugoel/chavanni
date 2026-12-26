@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from chavanni.core.ingest.cell_text import looks_like_number
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.log_redaction import redact_text
 
@@ -355,16 +356,6 @@ def _looks_like_date_cell(text: str) -> bool:
     )
 
 
-def _looks_numeric_cell(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped:
-        return False
-    cleaned = re.sub(r"^[₹$]\s*", "", stripped).replace(",", "")
-    if re.fullmatch(r"\(?[+-]?\d+(?:\.\d+)?\)?", cleaned):
-        return True
-    return bool(re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)%", stripped))
-
-
 _HEADING_KEYWORDS = frozenset(
     """
     date type name isin ticker symbol quantity qty units price rate nav amount value fees fee
@@ -386,7 +377,7 @@ def header_row_score(cells: list[str]) -> int | None:
         if not any(ch.isalpha() for ch in cell):
             numeric += 1
             continue
-        if _looks_like_date_cell(cell) or _looks_numeric_cell(cell):
+        if _looks_like_date_cell(cell) or looks_like_number(cell):
             numeric += 1
             continue
         text_cells += 1

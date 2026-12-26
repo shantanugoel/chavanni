@@ -46,7 +46,8 @@ from chavanni.core.ingest.parsers.csv_guard import (
     read_csv_strict,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
-from chavanni.core.ingest.parsers.us_shares import decimal_text, norm_heading, us_share
+from chavanni.core.ingest.parsers.us_shares import norm_heading, us_share
+from chavanni.core.number_format import normalized_decimal
 from chavanni.core.rsu import (
     SCHWAB_AWARDS_KIND,
     SCHWAB_BROKERAGE_KIND,
@@ -167,7 +168,7 @@ class _Row:
         if symbol:
             label += f" {symbol}"
         try:
-            return f"{label}, {decimal_text(_number(self, 'quantity', _MAX_QUANTITY)[0])} shares"
+            return f"{label}, {normalized_decimal(_number(self, 'quantity', _MAX_QUANTITY)[0])} shares"
         except _BadRow:
             return label
 
@@ -539,7 +540,7 @@ def _add_dividends(
         day = _dates(row.get("date"))[0]
         detail = (
             {
-                "foreign_tax_withheld": decimal_text(tax),
+                "foreign_tax_withheld": normalized_decimal(tax),
                 "dividend_tax_date": day.isoformat(),
                 "dividend_tax_country": "US",
             }
@@ -547,7 +548,7 @@ def _add_dividends(
             else {}
         )
         # A later file that has the tax an earlier one lacked is asked about, not dropped.
-        out.add(row, "DIVIDEND", amount=_money(row), same_row=f"TAX:{decimal_text(tax)}", detail=detail)
+        out.add(row, "DIVIDEND", amount=_money(row), same_row=f"TAX:{normalized_decimal(tax)}", detail=detail)
 
     for key, (dividends, withheld) in days.items():
         if not unusable.isdisjoint(product((key[0], None), (key[1], None))):
@@ -636,7 +637,7 @@ def _add_trade(out: _Import, row: _Row) -> None:
     _check_trade(quantity, price, gross)
     out.add(
         row, "SELL" if sell else "BUY", quantity=quantity[0], price=price[0], amount=gross,
-        fees=fees, same_row=f"FEES:{decimal_text(fees)}",
+        fees=fees, same_row=f"FEES:{normalized_decimal(fees)}",
     )
 
 
@@ -648,7 +649,7 @@ def _is_other_dividend(action: str) -> bool:
 def _held_brokerage_row(out: _Import, row: _Row) -> None:
     symbol = row.symbol if _SYMBOL_RE.fullmatch(row.symbol) else "the share"
     try:
-        units = decimal_text(_above_zero(row, "quantity", _MAX_QUANTITY)[0])
+        units = normalized_decimal(_above_zero(row, "quantity", _MAX_QUANTITY)[0])
     except _BadRow:
         units = None
     if row.action == "stock split" and units and not row.get("amount"):
@@ -748,9 +749,9 @@ def _add_award_sale(out: _Import, row: _Row) -> None:
             {
                 "grant": grant,
                 "vest_date": vested.isoformat(),
-                "vest_price": decimal_text(vest_price),
-                "shares": decimal_text(shares[0]),
-                "proceeds": decimal_text(got),
+                "vest_price": normalized_decimal(vest_price),
+                "shares": normalized_decimal(shares[0]),
+                "proceeds": normalized_decimal(got),
             }
         )
     if units != quantity:
@@ -761,7 +762,7 @@ def _add_award_sale(out: _Import, row: _Row) -> None:
     out.add(
         row, "SELL", quantity=quantity,
         price=prices.pop() if len(prices) == 1 else gross / quantity, amount=gross, fees=fees,
-        same_row=f"FEES:{decimal_text(fees)};{';'.join(parts)}", detail={SOLD_AWARD_LOTS_KEY: lots},
+        same_row=f"FEES:{normalized_decimal(fees)};{';'.join(parts)}", detail={SOLD_AWARD_LOTS_KEY: lots},
     )
 
 

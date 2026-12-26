@@ -117,11 +117,11 @@ class AuthRateLimits:
     def _now(self) -> float:
         return self._clock()
 
-    def set_clock(self, clock: Clock) -> None:
+    def set_clock(self, clock: Clock) -> None:  # noqa: V105 -- lets tests move time
         """Replace the time source (tests use a fixed, hand-advanced clock)."""
         self._clock = clock
 
-    def retry_after(self, action: str, address: str) -> int:
+    def retry_after(self, action: str, address: str) -> int:  # noqa: V105 -- tests read the wait here
         """Whole seconds the caller must wait; 0 if it may try now."""
         with self._lock:
             wait = max(

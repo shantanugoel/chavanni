@@ -205,6 +205,7 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
         return f"{v:.4f}"
     if places == 1:
         return f"{v:.1f}"
+    # Money on every screen uses the same paisa rounding as tax and holdings.
     return f"{to_paisa(v):.2f}"
 
 

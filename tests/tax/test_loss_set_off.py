@@ -23,10 +23,10 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import load_ledger
+from chavanni.core.rounding import to_paisa
 from chavanni.core.tax import rules
 from chavanni.core.tax.gains import (
     RealizedGainRow,
-    estimate_capital_gains_tax,
     ltcg_112a_headroom,
     realized_gains,
     set_off_losses,
@@ -91,7 +91,8 @@ def _row(section: str, gain: str | Decimal, rate: str | None | Decimal = "defaul
 
 
 def _tax(rows: list[RealizedGainRow], limit: Decimal = LIMIT) -> tuple[Decimal, Decimal, Decimal]:
-    return estimate_capital_gains_tax(rows, limit)
+    so = set_off_losses(rows, limit)
+    return to_paisa(so.tax_111a), to_paisa(so.tax_112a), to_paisa(so.tax_112)
 
 
 # --- The issue's example -----------------------------------------------------------------------

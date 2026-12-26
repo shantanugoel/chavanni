@@ -7,7 +7,7 @@ Rules for coding agents. Each rule lives in one file, so follow the links and do
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md). If the change needs an accepted issue and has none, stop and help the user write the proposal. A direct request from the maintainer counts as accepted.
 2. Search open issues and PRs. Add to an existing one instead of opening a duplicate.
 3. Follow [Development](docs/development.md) for setup, worktrees and tests. Work in an isolated worktree (`./scripts/worktree.sh create` / `bootstrap` / `pr` / `clean`) so parallel agents don't collide in the main checkout. **Never run `chavanni` against the default data folder:** it's the user's real ledger, and starting a branch upgrades it. Use [`./scripts/throwaway.sh`](docs/development.md#run-it-on-throwaway-data) (never hardcode port `8765` or run `pkill -f chavanni`).
-4. Run `./scripts/pytest.sh` (parallel) rather than bare `uv run pytest` for multi-file or full Python runs, and `./scripts/check.sh static` for fast inner-loop checks.
+4. Run `./scripts/pytest.sh` (parallel) rather than bare `uv run pytest` for multi-file or full Python runs, and `./scripts/check.sh static` for fast inner-loop checks. Run that one before every PR: it also fails on unused code and copied functions.
 
 ## Rules the code must keep
 

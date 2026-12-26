@@ -617,7 +617,7 @@ class _PinnedIPNetworkBackend(httpcore.NetworkBackend):
         self._deadline = deadline
         self._tls_error_sink = tls_error_sink
 
-    def connect_tcp(
+    def connect_tcp(  # noqa: V105 -- httpcore calls it
         self,
         host: str,
         port: int,
@@ -663,7 +663,7 @@ class _PinnedIPNetworkBackend(httpcore.NetworkBackend):
             raise httpcore.ConnectTimeout("connect timed out") from last_err
         raise httpcore.ConnectError("could not connect to any validated address") from last_err
 
-    def connect_unix_socket(
+    def connect_unix_socket(  # noqa: V105 -- httpcore calls it
         self,
         path: str,
         timeout: float | None = None,

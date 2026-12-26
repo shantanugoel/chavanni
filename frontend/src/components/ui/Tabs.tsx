@@ -106,4 +106,5 @@ function OwnTabPanel({ value, className, children }: TabPanelProps) {
 
 export const Tabs = themed("Tabs", OwnTabs);
 
+/** @public No page needs it yet; it completes Tabs. */
 export const TabPanel = themed("TabPanel", OwnTabPanel);

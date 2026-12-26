@@ -31,6 +31,7 @@ dev = [
     "pytest>=8.3.0",
     "pytest-xdist>=3.6",
     "ruff>=0.9.0",
+    "vulture>=2.16",
 ]
 
 [project.scripts]
@@ -58,6 +59,8 @@ src = ["src", "tests"]
 # DTZ002-006, DTZ011-012 statically enforce core/clock.py (no date.today() or naive datetime.now()).
 select = ["E", "F", "I", "UP", "B", "DTZ002", "DTZ003", "DTZ004", "DTZ005", "DTZ006", "DTZ011", "DTZ012"]
 ignore = ["E501"]
+# Vulture's codes, used by scripts/check_dead_code.py.
+external = ["V"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["DTZ002", "DTZ003", "DTZ004", "DTZ005", "DTZ006", "DTZ011", "DTZ012"]

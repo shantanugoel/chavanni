@@ -1,0 +1,10 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
+  "entry": ["src/design-system/main.tsx", "src/theme/boot.js"],
+  // Copied theme files: keep them as they came (docs/design-system.md#themes).
+  "ignore": ["src/systems/*/{ui,lib}/**", "src/systems/*/icon.tsx"],
+  // scripts/check.sh runs it.
+  "ignoreDependencies": ["openapi-typescript"],
+  "ignoreBinaries": ["uv"],
+  "ignoreExportsUsedInFile": true
+}
