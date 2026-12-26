@@ -102,10 +102,6 @@ def check_passphrase(passphrase: str) -> None:
         )
 
 
-def is_encrypted_full_backup_bytes(data: bytes) -> bool:
-    return data.startswith(FULL_BACKUP_MAGIC)
-
-
 def is_encrypted_full_backup_file(path: Path) -> bool:
     try:
         with path.open("rb") as fh:
@@ -735,7 +731,6 @@ __all__ = [
     "create_full_backup_bytes",
     "create_full_backup_file",
     "installation_id",
-    "is_encrypted_full_backup_bytes",
     "is_encrypted_full_backup_file",
     "prepare_full_backup_state",
     "restore_full_backup",

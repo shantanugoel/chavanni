@@ -1155,10 +1155,6 @@ def unknown_file_error(
     return UnknownFileError(build_unknown_file_info(raw_bytes, filename, conn))
 
 
-def is_unknown_file_error(exc: BaseException) -> bool:
-    return isinstance(exc, UnknownFileError)
-
-
 __all__ = [
     "COLUMN_WORDS",
     "MAX_GUIDANCE_ROWS",
@@ -1179,7 +1175,6 @@ __all__ = [
     "find_heading_row",
     "header_row_score",
     "inspect_file",
-    "is_unknown_file_error",
     "mask_column_name",
     "unknown_file_error",
     "xlsx_sheet_info",

@@ -234,7 +234,6 @@ def detect_and_parse(
     mapping: Mapping[str, object] | None = None,
     recipe_id: str | None = None,
     conn: sqlite3.Connection | None = None,
-    from_saved_mapping: bool = False,
 ) -> ParsedStatement:
     """Detect statement format from explicit override or extension/content and parse."""
     try:
@@ -251,7 +250,6 @@ def detect_and_parse(
                 mapping=mapping,
                 recipe_id=recipe_id,
                 conn=conn,
-                from_saved_mapping=from_saved_mapping,
             )
     except DecimalException as exc:
         raise IngestionError(
@@ -272,7 +270,6 @@ def _detect_and_parse(
     mapping: Mapping[str, object] | None,
     recipe_id: str | None,
     conn: sqlite3.Connection | None,
-    from_saved_mapping: bool,
 ) -> ParsedStatement:
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
         raise IngestionError(f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload cap.")
@@ -285,7 +282,6 @@ def _detect_and_parse(
         context = mapped.MappingParseContext(
             conn=conn,
             mapping=mapping,
-            saved_mapping=from_saved_mapping,
         )
         return parser_registry.parse(
             detection,

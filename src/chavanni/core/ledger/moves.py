@@ -39,7 +39,13 @@ from chavanni.core.ledger.settlement import (
 )
 
 
-def _split_value(total: Decimal, slice_units: Sequence[Decimal]) -> list[Decimal]:
+def split_fill_value(total: Decimal, slice_units: Sequence[Decimal]) -> list[Decimal]:
+    """Split a fill amount/fee/STT across slices by quantity, losing no paise.
+
+    Every slice except the last is rounded to paise; the last slice (the delivered remainder when
+    there is one, otherwise the last intraday pair slice) takes the rounding difference, so the
+    slices always add up to ``total`` exactly.
+    """
     total_qty = sum(slice_units, ZERO)
     if not slice_units:
         return []
@@ -857,8 +863,8 @@ def carried_incoming_lots(
         return _fallback()
 
     unit_parts = [u for _sl, u in entries]
-    row_amount_parts = _split_value(amount, unit_parts)
-    row_fee_parts = _split_value(fees, unit_parts)
+    row_amount_parts = split_fill_value(amount, unit_parts)
+    row_fee_parts = split_fill_value(fees, unit_parts)
     row_cost_known = facts.cost_known
     row_acq_known = facts.acquired_known
     new_lots: list[OpenLot] = []

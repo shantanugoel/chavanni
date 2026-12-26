@@ -35,7 +35,6 @@ XLSX_REFUSAL = (
     "columns or save a shorter workbook."
 )
 CHILD_MEMORY_LIMIT = 1024 * 1024 * 1024
-CHILD_CPU_SECONDS = 60
 CHILD_WALL_SECONDS = 60.0
 PDF_CHILD_WALL_SECONDS = 300.0
 CHILD_WAIT_SECONDS = 60.0
@@ -320,7 +319,6 @@ def run_limited_job(
         raise IngestionError(refusal_message)
 
 __all__ = [
-    "CHILD_CPU_SECONDS",
     "CHILD_MEMORY_LIMIT",
     "CHILD_WALL_SECONDS",
     "MAX_CHILD_STDOUT_BYTES",

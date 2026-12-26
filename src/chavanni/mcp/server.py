@@ -96,7 +96,6 @@ from chavanni.core.ledger.quality import (
     incomplete_row_quality,
     lot_quality,
     mismatch_reasons,
-    plain_units,
     provenance_dates,
     quality_payload,
     realized_row_quality,
@@ -105,10 +104,10 @@ from chavanni.core.ledger.quality import (
     returns_quality,
     statement_balance_note,
     statement_display_amount,
-    total_quality,
 )
 from chavanni.core.log_redaction import redact_text, redact_text_keep_example, uvicorn_log_config
 from chavanni.core.nps import nps_details_payload as _nps_payload
+from chavanni.core.number_format import plain_decimal
 from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.pans import pans_for_ids
 from chavanni.core.permissions import DATABASE_BUSY, is_database_busy
@@ -1925,7 +1924,7 @@ def create_ext_read_service(
             if raw_v is None or raw_v == "":
                 return None
             try:
-                return plain_units(Decimal(str(raw_v)))
+                return plain_decimal(Decimal(str(raw_v)))
             except Exception:  # noqa: BLE001
                 return str(raw_v)
 
@@ -1995,10 +1994,10 @@ def create_ext_read_service(
                     "amount": f"{to_paisa(display_raw_amt):.2f}",
                     "fees": f"{to_paisa(ev.raw_fees):.2f}",
                     "currency": ev.raw_currency,
-                    "exact_quantity": plain_units(raw_qty),
-                    "exact_price": plain_units(raw_px),
-                    "exact_amount": plain_units(raw_amt),
-                    "exact_fees": plain_units(raw_fees),
+                    "exact_quantity": plain_decimal(raw_qty),
+                    "exact_price": plain_decimal(raw_px),
+                    "exact_amount": plain_decimal(raw_amt),
+                    "exact_fees": plain_decimal(raw_fees),
                     "cost_known": stored_facts.cost_known,
                     "acquired_known": stored_facts.acquired_known,
                     "acquired_on": str(acq_on_raw) if acq_on_raw else None,
@@ -2073,10 +2072,10 @@ def create_ext_read_service(
                         instrument_id=ev.instrument_id,
                     ),
                     "statement_units": (
-                        plain_units(ev.statement_units) if ev.statement_units is not None else None
+                        plain_decimal(ev.statement_units) if ev.statement_units is not None else None
                     ),
                     "statement_explained": (
-                        plain_units(ev.statement_explained)
+                        plain_decimal(ev.statement_explained)
                         if ev.statement_explained is not None
                         else None
                     ),
@@ -2327,16 +2326,16 @@ def create_ext_read_service(
         }
         fam_figure_known = any(r.rows for r in reps) or not any(r.incomplete_rows for r in reps)
         fam_pan_id = _pan_id_for(ledger, _effective_scope_pan(ledger, eff_pan))
-        fam_gains_q = total_quality(
+        fam_gains_q = figure_quality(
+            "realized_gains",
             rep_gains_q.values(),
-            figure="realized_gains",
             figure_known=fam_figure_known,
             empty=not reps,
             pan_id=fam_pan_id,
         )
-        fam_tax_q = total_quality(
+        fam_tax_q = figure_quality(
+            "tax_totals",
             rep_tax_q.values(),
-            figure="tax_totals",
             figure_known=fam_figure_known,
             empty=not reps,
             pan_id=fam_pan_id,
@@ -2533,7 +2532,8 @@ def create_ext_read_service(
             r.incomplete_rows for _, r in fam_gains_reps
         )
         fam_h_pid = _pan_id_for(ledger, _effective_scope_pan(ledger, eff_pan))
-        fam_h_quality = total_quality(
+        fam_h_quality = figure_quality(
+            "harvesting",
             (
                 gains_report_quality(
                     ledger,
@@ -2544,7 +2544,6 @@ def create_ext_read_service(
                 )
                 for p, r in fam_gains_reps
             ),
-            figure="harvesting",
             figure_known=fam_h_figure,
             empty=not fam_gains_reps,
             pan_id=fam_h_pid,

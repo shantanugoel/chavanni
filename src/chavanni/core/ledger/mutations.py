@@ -484,32 +484,6 @@ def delete_events_detailed(
     return deleted_records, change_ids
 
 
-def delete_events_info(
-    conn: sqlite3.Connection,
-    event_ids: list[int],
-    *,
-    reason: str = "Deleted by user",
-    confirm_shortfall: bool = False,
-    record: bool = True,
-    action_metadata: Mapping[str, Any] | None = None,
-) -> tuple[int, list[str]]:
-    """Delete events, expanding any NPS scheme-change leg to the whole change.
-
-    Returns (reversed count, scheme-change ids deleted). Other rows (including contributions or
-    charges earlier than a scheme change) delete like any mutual fund row with the normal
-    shortfall check and confirmation.
-    """
-    deleted_records, change_ids = delete_events_detailed(
-        conn,
-        event_ids,
-        reason=reason,
-        confirm_shortfall=confirm_shortfall,
-        record=record,
-        action_metadata=action_metadata,
-    )
-    return len(deleted_records), change_ids
-
-
 def delete_events(
     conn: sqlite3.Connection,
     event_ids: list[int],
@@ -519,13 +493,14 @@ def delete_events(
     record: bool = True,
 ) -> int:
     """Append REVERSAL events for the specified active event IDs (idempotent)."""
-    return delete_events_info(
+    deleted_records, _change_ids = delete_events_detailed(
         conn,
         event_ids,
         reason=reason,
         confirm_shortfall=confirm_shortfall,
         record=record,
-    )[0]
+    )
+    return len(deleted_records)
 
 
 

@@ -270,7 +270,6 @@ def missing_items(
     income: IncomeReport,
     *,
     tax_quality: Any | None = None,
-    gains_quality: Any | None = None,
     foreign_assets: ForeignAssetsWorksheet | None = None,
 ) -> tuple[TaxPackMissing, ...]:
     """Everything missing from the reports, the one list behind the API, page and pack cover."""
@@ -3077,7 +3076,6 @@ def build_tax_pack(
         gains,
         income,
         tax_quality=tax_q,
-        gains_quality=gains_q,
         foreign_assets=foreign_assets,
     )
     foreign_tax = foreign_tax_worksheet(income)

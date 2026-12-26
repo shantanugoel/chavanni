@@ -235,7 +235,7 @@ def _q2(v: Decimal) -> Decimal:
         return v.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _income_assumptions(rule_ids: tuple[str, ...], extra: tuple[str, ...] = ()) -> tuple[str, ...]:
+def _income_assumptions(rule_ids: tuple[str, ...]) -> tuple[str, ...]:
     out: list[str] = []
     seen: set[str] = set()
     for rule in rules_for(rule_ids):
@@ -243,10 +243,6 @@ def _income_assumptions(rule_ids: tuple[str, ...], extra: tuple[str, ...] = ()) 
             if item not in seen:
                 seen.add(item)
                 out.append(item)
-    for item in extra:
-        if item not in seen:
-            seen.add(item)
-            out.append(item)
     return tuple(out)
 
 

@@ -523,12 +523,6 @@ def parse_trade_time_key(value: object) -> int | None:
     return _parse_clock_text(text)
 
 
-def parse_trade_time_seconds(value: object) -> int | None:
-    """Seconds since IST midnight of a trade time written any way; None when unreadable."""
-    key = parse_trade_time_key(value)
-    return None if key is None else key // 1_000_000
-
-
 def natural_ref_key(value: object) -> tuple[tuple[int, object], ...]:
     """Natural order of an order/trade id (ASCII digits only, bounded); () when unusable."""
     text = str(value or "").strip()

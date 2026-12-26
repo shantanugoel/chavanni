@@ -62,7 +62,7 @@ from chavanni.core.ledger.mutations import (
     raise_new_shortfalls,
     unmatched_units_by_key,
 )
-from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, CUSTOM_VALUE_ORDER_KEY, plain_units
+from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, CUSTOM_VALUE_ORDER_KEY
 from chavanni.core.ledger.user_actions import (
     action_checksum,
     commits_so_far,
@@ -70,6 +70,7 @@ from chavanni.core.ledger.user_actions import (
     recount_saved_actions,
 )
 from chavanni.core.log_redaction import redact_text, redact_text_keep_example
+from chavanni.core.number_format import plain_decimal
 from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan
 from chavanni.core.tax.gains import realized_gains
@@ -1310,7 +1311,7 @@ def _detail_decimal_str(detail: Mapping[str, Any], key: str) -> str | None:
     if raw is None or raw == "":
         return None
     try:
-        return plain_units(Decimal(str(raw)))
+        return plain_decimal(Decimal(str(raw)))
     except InvalidOperation:
         return str(raw)
 
@@ -1323,10 +1324,10 @@ def _row_snapshot_values(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "event_type": ev_type,
         "trade_date": str(row["trade_date"]),
-        "quantity": plain_units(Decimal(str(row["quantity"]))),
-        "price": plain_units(Decimal(str(row["price"]))),
-        "amount": plain_units(Decimal(str(row["amount"]))),
-        "fees": plain_units(Decimal(str(row["fees"]))),
+        "quantity": plain_decimal(Decimal(str(row["quantity"]))),
+        "price": plain_decimal(Decimal(str(row["price"]))),
+        "amount": plain_decimal(Decimal(str(row["amount"]))),
+        "fees": plain_decimal(Decimal(str(row["fees"]))),
         "cost_known": facts.cost_known,
         "acquired_on": str(acq_on) if acq_on else None,
         "employee_amount": _detail_decimal_str(detail, EPF_EMPLOYEE_KEY),

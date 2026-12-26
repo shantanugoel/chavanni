@@ -533,25 +533,6 @@ def active_vests_for_key(
     ]
 
 
-def active_vest_for_key(
-    conn: sqlite3.Connection,
-    *,
-    instrument_id: int,
-    vest_key: str,
-    owner_pan: str | None = None,
-    account_id: int | None = None,
-) -> sqlite3.Row | None:
-    """Earliest active RSU_VEST row in the instrument's group for the same owner matching `vest_key`."""
-    matches = active_vests_for_key(
-        conn,
-        instrument_id=instrument_id,
-        vest_key=vest_key,
-        owner_pan=owner_pan,
-        account_id=account_id,
-    )
-    return matches[0] if matches else None
-
-
 def validate_rsu_cross_file_event(
     conn: sqlite3.Connection,
     *,

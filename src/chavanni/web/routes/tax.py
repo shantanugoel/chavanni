@@ -674,7 +674,6 @@ def get_gains(
             full_rep,
             pack_income,
             tax_quality=tax_q,
-            gains_quality=gains_q,
             foreign_assets=foreign_assets,
         )
         section_totals = gain_section_totals_display(full_rep, unknown_figures)

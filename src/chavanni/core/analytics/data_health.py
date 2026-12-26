@@ -107,7 +107,6 @@ __all__ = [
     "FEED_LABELS",
     "backup_state_stamp",
     "build_data_health",
-    "latest_good_backup",
     "second_backup_status",
     "statement_source_limit_days",
 ]
@@ -918,12 +917,6 @@ def _scan_backups(backups_dir: Path) -> tuple[dict[str, Any] | None, list[dict[s
     return latest, damaged
 
 
-def latest_good_backup(backups_dir: Path) -> dict[str, Any] | None:
-    """The newest backup file that restore would accept (opens and passes its check)."""
-    latest, _damaged = _scan_backups(backups_dir)
-    return _public_backup(latest) if latest is not None else None
-
-
 def _backup_facts(
     conn: sqlite3.Connection,
     cfg: Config,
@@ -1115,19 +1108,6 @@ def _sort_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return (1, ZERO, rank, str(it.get("subject", "")), str(it.get("key", "")))
 
     return sorted(items, key=key)
-
-
-_NAME_STOPWORDS = frozenset(
-    {"ltd", "limited", "the", "co", "company", "india", "inc", "plc", "corp", "corporation"}
-)
-
-
-def _name_tokens(value: str | None) -> set[str]:
-    return {
-        token
-        for token in re.findall(r"[a-z0-9]+", (value or "").lower())
-        if token not in _NAME_STOPWORDS
-    }
 
 
 def _similar_names(old_name: str | None, old_ticker: str | None, new_name: str | None, new_ticker: str | None) -> bool:

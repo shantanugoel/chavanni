@@ -330,7 +330,6 @@ def build_parsed_statement(
     row_numbers: Sequence[int] | None = None,
     quoted_name_rows: set[int] | None = None,
     error_prefix: Callable[[int, str | None], str] | None = None,
-    snapshot_error_prefix: Callable[[int, str | None], str] | None = None,
     empty_warning: str | None = None,
     description_prefix: str = "Statement",
 ) -> ParsedStatement:
@@ -349,9 +348,6 @@ def build_parsed_statement(
         return StatementValidationError(msg, path=path)
 
     def _sn_err(idx: int, field_name: str | None, msg: str) -> StatementValidationError:
-        if snapshot_error_prefix is not None:
-            label = snapshot_error_prefix(idx, field_name)
-            return StatementValidationError(f"{label}: {msg}")
         path = f"snapshots[{idx}].{field_name}" if field_name else f"snapshots[{idx}]"
         return StatementValidationError(msg, path=path)
 
@@ -379,21 +375,15 @@ def build_parsed_statement(
 
     normalized_snapshots: list[tuple[int, dict[str, str]]] = []
     for idx, raw_sn in enumerate(snapshots_raw):
-        prefix = "" if snapshot_error_prefix is not None else f"snapshots[{idx}]"
-        try:
-            sn_row = _normalize_row(
-                raw_sn,
-                prefix=prefix,
-                allowed_keys=ALLOWED_SNAPSHOT_KEYS,
-                decimal_fields=DECIMAL_SNAPSHOT_FIELDS,
-                boolean_fields=frozenset(),
-                strict_decimal_strings=strict_decimal_strings,
-                reject_unknown_keys=reject_unknown_keys,
-            )
-        except StatementValidationError as exc:
-            if snapshot_error_prefix is not None:
-                raise _sn_err(idx, exc.path, str(exc)) from exc
-            raise
+        sn_row = _normalize_row(
+            raw_sn,
+            prefix=f"snapshots[{idx}]",
+            allowed_keys=ALLOWED_SNAPSHOT_KEYS,
+            decimal_fields=DECIMAL_SNAPSHOT_FIELDS,
+            boolean_fields=frozenset(),
+            strict_decimal_strings=strict_decimal_strings,
+            reject_unknown_keys=reject_unknown_keys,
+        )
         normalized_snapshots.append((idx, sn_row))
 
     # Infer PAN per account group across all events and snapshots.

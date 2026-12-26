@@ -17,7 +17,6 @@ from chavanni.core.ingest.recipes.schema import (
     RECIPE_SCHEMA_VERSION,
     BrokerRecipe,
     RecipeValidationError,
-    normalize_raw_heading,
     parse_recipe_toml,
     recipe_signature,
 )
@@ -66,7 +65,6 @@ __all__ = [
     "list_user_recipes",
     "load_bundled_recipes",
     "matching_enabled_recipes",
-    "normalize_raw_heading",
     "parse_recipe_toml",
     "recipe_signature",
     "set_recipe_enabled",

@@ -46,12 +46,12 @@ from chavanni.core.ledger.quality import (
     holding_quality,
     left_out_note,
     lot_quality,
-    plain_units,
     quality_payload,
     statement_balance_note,
     statement_display_amount,
 )
 from chavanni.core.nps import nps_details_payload
+from chavanni.core.number_format import plain_decimal
 from chavanni.core.pans import pan_for_id, pan_ids
 from chavanni.core.pans import pan_id_for as _pan_id_for
 from chavanni.core.rounding import to_paisa
@@ -424,8 +424,8 @@ def _statement_fields(ev: LedgerEvent) -> dict[str, object]:
     se = ev.statement_explained
     note = statement_balance_note(su, se) if su is not None and se is not None else None
     return {
-        "statement_units": plain_units(su) if su is not None else None,
-        "statement_explained": plain_units(se) if se is not None else None,
+        "statement_units": plain_decimal(su) if su is not None else None,
+        "statement_explained": plain_decimal(se) if se is not None else None,
         "statement_note": note,
     }
 

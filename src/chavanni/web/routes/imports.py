@@ -55,15 +55,13 @@ from chavanni.core.ingest.pipeline.common import (
 from chavanni.core.ingest.pipeline.reread import edits_lost_by_undo
 from chavanni.core.ingest.recipes.contribute import build_contribution_for_import
 from chavanni.core.ledger.fixed_deposits import deposit_terms, masked_reference
-from chavanni.core.ledger.quality import (
-    plain_units,
-)
 from chavanni.core.log_redaction import (
     mask_pans_in_filename,
     mask_pans_in_filename_keep_example,
     redact_text,
     redact_text_keep_example,
 )
+from chavanni.core.number_format import plain_decimal
 from chavanni.core.permissions import (
     harden_permissions,
 )
@@ -384,8 +382,8 @@ def _reread_dto(
                 person=change.person,
                 account=change.account,
                 name=change.name,
-                units_before=plain_units(change.units_before),
-                units_after=plain_units(change.units_after),
+                units_before=plain_decimal(change.units_before),
+                units_after=plain_decimal(change.units_after),
             )
             for change in (() if context.unanswered else context.holding_changes)
         ],
@@ -593,10 +591,10 @@ def _cache_preview_response(
                     else None
                 ),
                 statement_units=(
-                    plain_units(d.statement_units) if d.statement_units is not None else None
+                    plain_decimal(d.statement_units) if d.statement_units is not None else None
                 ),
                 statement_explained=(
-                    plain_units(d.statement_explained) if d.statement_explained is not None else None
+                    plain_decimal(d.statement_explained) if d.statement_explained is not None else None
                 ),
             )
             for d in prev.diff_events

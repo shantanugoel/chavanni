@@ -65,16 +65,6 @@ class RecipeValidationError(IngestionError):
     """Raised when a broker recipe TOML fails schema or safety validation."""
 
 
-def normalize_raw_heading(cell: str) -> str:
-    """Normalize only UTF-8 BOM and embedded line breaks, preserving exact case/whitespace."""
-    return (
-        cell.lstrip("\ufeff")
-        .replace("\r\n", " ")
-        .replace("\r", " ")
-        .replace("\n", " ")
-    )
-
-
 def recipe_signature(file_kind: str, raw_columns: Sequence[str]) -> str:
     """Strict SHA-256 signature over internal file kind and exact ordered raw headings."""
     internal_kind = FILE_KIND_MAP.get(file_kind, file_kind)

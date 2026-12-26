@@ -222,11 +222,6 @@ def _instrument_live_record_kinds(conn: sqlite3.Connection, instrument_id: int) 
     return kinds
 
 
-def instrument_has_live_rows(conn: sqlite3.Connection, instrument_id: int) -> bool:
-    """True when an instrument (or its ISIN-link group) has active events, snapshots, or actions."""
-    return bool(_instrument_live_record_kinds(conn, instrument_id))
-
-
 def check_or_release_isin_currency_conflict(
     conn: sqlite3.Connection,
     isin: str,

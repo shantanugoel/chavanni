@@ -87,6 +87,7 @@ from chavanni.core.ledger.moves import (
     carried_incoming_lots,
     incoming_main_lot,
     incoming_sources,
+    lot_fifo_key,
     lot_order_key,
     lot_queue_date,
     lot_sell_order_key,
@@ -95,6 +96,7 @@ from chavanni.core.ledger.moves import (
 )
 from chavanni.core.ledger.moves import match_fund_mergers as match_fund_mergers
 from chavanni.core.ledger.moves import match_own_transfers as match_own_transfers
+from chavanni.core.ledger.moves import split_fill_value as _split_fill_value
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
     COST_KNOWN_KEY,
@@ -146,7 +148,6 @@ from chavanni.core.ledger.settlement import (
     account_order_key,
     apply_settlement,
     classify_narration,
-    default_lot_key,
     depository_side,
     event_content_hash,
     event_source_natural_key,
@@ -2517,7 +2518,7 @@ def _share_out_units(eligible: Sequence[OpenLot], credited: Decimal) -> dict[int
     The parts add up to `credited` exactly; the last purchase takes what rounding leaves over.
     """
     ordered = sorted(
-        eligible, key=lambda lot: ( _lot_fifo_key(lot), lot.lot_id)
+        eligible, key=lambda lot: ( lot_fifo_key(lot), lot.lot_id)
     )
     out: dict[int, Decimal] = {}
     with localcontext() as ctx:
@@ -2675,7 +2676,7 @@ def _apply_share_transition(
                                 else lot.lot_id
                             ),
                             transfer_rule_ids=lot.transfer_rule_ids,
-                            fifo_key=_lot_fifo_key(lot),
+                            fifo_key=lot_fifo_key(lot),
                             cost_fx_missing_date=lot.cost_fx_missing_date,
                         )
                     )
@@ -2740,7 +2741,7 @@ def _apply_share_transition(
                     fmv_source if not before_reference else target_source
                 ),
                 transfer_rule_ids=rules,
-                fifo_key=_lot_fifo_key(lot),
+                fifo_key=lot_fifo_key(lot),
                 fraction_note=fraction_note,
             )
             produced_lots[(target_id, account_id)].append(
@@ -2887,7 +2888,7 @@ def _apply_share_transition(
             fmv_2018_source_instrument_id=child_source,
             transfer_rule_ids=child_rules,
             queue_date=ca.ex_date,
-            fifo_key=_lot_fifo_key(lot),
+            fifo_key=lot_fifo_key(lot),
             fraction_note=fraction_note,
         )
         produced_lots[(target_id, account_id)].append(
@@ -3532,10 +3533,6 @@ def _sort_events_unified(
     return [ev for _key, ev in pairs]
 
 
-def _lot_fifo_key(lot: OpenLot) -> tuple[object, ...]:
-    return lot.fifo_key or default_lot_key(lot.acq_date, lot.lot_id)
-
-
 def _event_lot_fifo_key(
     ev: LedgerEvent,
     acc: Account | None,
@@ -3571,28 +3568,6 @@ class SameDayMatchResult:
 
     matches: tuple[SpeculativeMatch, ...] = ()
     remainders: dict[int, FillRemainder] = field(default_factory=dict)
-
-
-def _split_fill_value(total: Decimal, slice_units: Sequence[Decimal]) -> list[Decimal]:
-    """Split a fill amount/fee/STT across slices by quantity, losing no paise.
-
-    Every slice except the last is rounded to paise; the last slice (the delivered remainder when
-    there is one, otherwise the last intraday pair slice) takes the rounding difference, so the
-    slices always add up to ``total`` exactly.
-    """
-    total_qty = sum(slice_units, ZERO)
-    if not slice_units:
-        return []
-    if len(slice_units) == 1:
-        return [total]
-    out: list[Decimal] = []
-    allocated = ZERO
-    for units in slice_units[:-1]:
-        part = (total * units / total_qty).quantize(PAISE)
-        out.append(part)
-        allocated += part
-    out.append(total - allocated)
-    return out
 
 
 # See docs/tax-rules.md#intraday-speculative
@@ -3806,9 +3781,6 @@ def replay_with_actions(
     ledger: Ledger,
     instrument_id: int,
     actions: list[CorporateAction],
-    *,
-    as_of: date | None = None,
-    extra_instrument_ids: Sequence[int] = (),
 ) -> ReplayResult:
     """Replay one instrument with `actions`, working out statement balances again from their Q.
 
@@ -3820,8 +3792,6 @@ def replay_with_actions(
         for ca in actions
         if ca.action_kind in SHARE_CORPORATE_ACTION_KINDS
         and ca.new_instrument_id is not None
-    } | {
-        int(iid) for iid in extra_instrument_ids if int(iid) in ledger.instruments
     }
     connected = connected_shares(ledger, {instrument_id} | target_ids)
     raw_events: list[LedgerEvent] = []
@@ -3850,7 +3820,7 @@ def replay_with_actions(
         memo={},
     )
     settle_replaced_share_rows(scoped, _units_at_day_end)
-    rep, _ = _replay(scoped, as_of or ledger.as_of, None)
+    rep, _ = _replay(scoped, ledger.as_of, None)
     return rep
 
 
@@ -6805,7 +6775,7 @@ def _replay_core(
             ),
             key=lambda item: (
                 item[0],
-                _lot_fifo_key(item[1]),
+                lot_fifo_key(item[1]),
             ),
         )
         # What each account was entitled to at the ex-date of a bonus not credited yet.
@@ -8037,7 +8007,7 @@ def _replay_core(
                                 else lot.lot_id
                             ),
                             transfer_rule_ids=lot.transfer_rule_ids,
-                            fifo_key=_lot_fifo_key(lot),
+                            fifo_key=lot_fifo_key(lot),
                             # The row to enter the date on, also after the units moved.
                             order_source_event_id=(
                                 None if lot.acquired_known else lot.origin_event_id
@@ -9073,15 +9043,13 @@ def _broker_for_sale(
     base_links: AccountLinks,
     group,
     sale_account: int,
-    sale_demat: int | None = None,
 ) -> int:
     acc = ledger.accounts.get(sale_account)
     if acc is not None:
         role = _account_role(acc)
         if role == "broker" and sale_account in group.brokers:
             return sale_account
-        if sale_demat is None:
-            sale_demat = base_links.demat_of(sale_account)
+        sale_demat = base_links.demat_of(sale_account)
         if sale_demat is not None:
             for broker_id in group.brokers:
                 if sale_demat in base_links.info(broker_id).possible_demats:

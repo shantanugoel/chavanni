@@ -1378,8 +1378,6 @@ def portfolio_cashflows(
     pan: str | None = None,
     bucket: str | None = None,
     instrument_id: int | None = None,
-    start_date: date | None = None,
-    end_date: date | None = None,
     current_value: Decimal | None = None,
     exclude_instruments: frozenset[int] | set[int] = frozenset(),
 ) -> list[tuple[date, Decimal]]:
@@ -1390,7 +1388,7 @@ def portfolio_cashflows(
     """
     if instrument_id is None:
         require_rupee_ledger(ledger, "portfolio_cashflows")
-    cutoff = end_date or ledger.as_of
+    cutoff = ledger.as_of
     cfs: list[tuple[date, Decimal]] = []
 
     source = ledger.events if instrument_id is None else events_for_instrument(ledger, instrument_id)
@@ -1421,8 +1419,6 @@ def portfolio_cashflows(
         internal_known = set(internal_set)
     for ev in source:
         if ev.trade_date > cutoff or ev.id in internal_known:
-            continue
-        if start_date and ev.trade_date < start_date:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
@@ -1566,17 +1562,6 @@ def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | No
 # Kinds valued with a price per unit, and how far from its date one may be in a past value.
 _DATED_PRICE_KINDS = frozenset({"equity", "etf", "sgb", "mutual_fund", "nps", "custom"})
 _OLD_PRICE_DAYS = 15
-
-
-def _portfolio_value_on(
-    ledger: Ledger,
-    target_date: date,
-    *,
-    pan: str | None = None,
-    bucket: str | None = None,
-) -> tuple[Decimal, Decimal]:
-    """Return (market_value, net_invested) on `target_date`."""
-    return _portfolio_values_on_dates(ledger, [target_date], pan=pan, bucket=bucket)[0]
 
 
 def _portfolio_values_on_dates(
