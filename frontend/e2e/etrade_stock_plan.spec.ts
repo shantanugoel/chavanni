@@ -26,6 +26,12 @@ from tests.ingest.test_etrade_stock_plan import (
     make_cash_transactions_xlsx,
 )
 out = pathlib.Path(sys.argv[2])
+for name, day in (("Partner_2023.xlsx", "12/29/2023"), ("Partner_2024.xlsx", "06/28/2024")):
+    (out / name).write_bytes(
+        make_benefit_history_xlsx(
+            espp_rows=[{"record_type": "Purchase", "symbol": "ACME", "purchase_date": day, "purchase_price": "$85.00", "purchased_qty": 7, "tax_collection_shares": 0, "net_shares": 7, "discount_pct": "15%", "purchase_date_fmv": "$100.00"}]
+        )
+    )
 (out / "ByBenefitType.xlsx").write_bytes(make_by_benefit_type_xlsx())
 (out / "02_BenefitHistory.xlsx").write_bytes(
     make_benefit_history_xlsx(
@@ -146,4 +152,43 @@ test("E*TRADE wrong-file guidance, mixed-batch upload, and Data Health reminder 
   const phoneIssues: string[] = [];
   await addOverflowFailures(page, "E*TRADE Quality phone dark", phoneIssues);
   expect(phoneIssues).toEqual([]);
+});
+
+test("a second person's stock plan files wait for one owner choice", async ({ page }) => {
+  await signInWithCreateSession(server, page.context());
+  await page.goto(`${server.url}/inbox?tab=upload`);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles([
+      path.join(fixtureDir, "Partner_2023.xlsx"),
+      path.join(fixtureDir, "Partner_2024.xlsx"),
+    ]);
+  await page.getByRole("button", { name: "Preview 2 files" }).click();
+
+  await expect(page.getByText("Choose whose files these are")).toBeVisible();
+  await expect(page.getByText(/covers all 2 files/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Fix 1 missing point first" })).toBeDisabled();
+
+  await page.getByRole("combobox", { name: "PAN for E*TRADE STOCK-PLAN" }).click();
+  await page.getByRole("option", { name: "Other PAN…" }).click();
+  let previewed = 0;
+  page.on("response", (response) => {
+    if (response.url().endsWith("/api/imports/preview")) previewed += 1;
+  });
+  const panInput = page.getByRole("textbox", { name: "PAN for E*TRADE STOCK-PLAN" });
+  await panInput.fill("FGHIJ5678K");
+  await panInput.press("Enter");
+  // Both files are previewed again for the chosen person, into that person's own account.
+  await expect.poll(() => previewed).toBe(2);
+  await expect(page.getByText(/E\*TRADE · STOCK-PLAN-678K \(/)).toBeVisible();
+  const commit = page.getByRole("button", { name: /^Commit/ }).first();
+  await expect(commit).toBeEnabled({ timeout: 10000 });
+  await commit.click();
+  await expect(page.getByText(/Committed 2 files/)).toBeVisible({ timeout: 15000 });
+
+  const saved = server.runPython([
+    "-c",
+    "import os, sqlite3; conn = sqlite3.connect(os.path.join(os.environ['CHAVANNI_DATA_DIR'], 'chavanni.db')); print(conn.execute(\"SELECT a.external_id, a.owner_pan, count(*) FROM ledger_events le JOIN accounts a ON a.id = le.account_id WHERE a.external_id = 'STOCK-PLAN-678K' GROUP BY a.id\").fetchall())",
+  ]);
+  expect(saved).toContain("('STOCK-PLAN-678K', 'FGHIJ5678K', 2)");
 });

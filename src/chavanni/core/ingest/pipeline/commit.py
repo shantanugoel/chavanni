@@ -19,6 +19,7 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.accounts import (
     PAN_RE,
     clean_account_overrides,
+    names_no_account,
     preferred_institution,
     resolve_account,
     validate_linked_account_pans,
@@ -552,6 +553,16 @@ def prepare_commit(
                 f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. "
                 "Enter a valid PAN, for example ABCDE1234F."
             )
+    if names_no_account(preview.source_kind):
+        # Without the previewed PAN the file would go to whoever holds the made-up account.
+        for u in preview.unconfirmed_accounts:
+            linked = u.account_key in overrides or u.account_key in preview.account_pins
+            if linked or not u.confirmed_pan:
+                continue
+            if confirmations.setdefault(u.account_key, u.confirmed_pan) != u.confirmed_pan:
+                raise PreviewOutdatedError(
+                    "Whose file this is changed since the preview. Preview the file again."
+                )
     return resolutions, group_answers, overrides, confirmations
 
 

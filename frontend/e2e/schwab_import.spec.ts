@@ -17,11 +17,19 @@ const BROKERAGE = "Individual_XXX123_Transactions_20250601.csv";
 // Both made-up files, and an Equity Details workbook that Chavanni can't import.
 const FILES = `
 import pathlib, sys
-from tests.ingest.test_schwab import _equity_details, sample_awards, sample_brokerage
+from tests.ingest.test_schwab import (
+    _equity_details, award_row, awards_csv, brokerage_csv, sample_awards, sample_brokerage, trade,
+)
 out = pathlib.Path(sys.argv[1])
 (out / "${AWARDS}").write_bytes(sample_awards())
 (out / "${BROKERAGE}").write_bytes(sample_brokerage())
 (out / "EquityDetails.xlsx").write_bytes(_equity_details(5))
+(out / "Partner_Transactions.csv").write_bytes(
+    awards_csv([award_row("04/17/2025", "Dividend", "$240.00", Description="Credit")])
+)
+(out / "Changed_XXX123_Transactions.csv").write_bytes(
+    brokerage_csv([trade("05/07/2025", "Sell", "1", "$240.00", "$239.00", fees="$1.00")])
+)
 `;
 
 let server: AppServer;
@@ -115,4 +123,25 @@ test("both Schwab files import, the missing vest is asked for, and rows not adde
   await page.goto(`${server.url}/health`);
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(asked).toHaveCount(0);
+});
+
+test("a partner's awards file waits for its owner, and a changed sale is shown in dollars", async ({
+  page,
+}) => {
+  await signInWithCreateSession(server, page.context());
+  await page.goto(`${server.url}/inbox?tab=upload`);
+  const fileInput = page.locator('input[type="file"]');
+  await fileInput.setInputFiles(path.join(fixtureDir, "Partner_Transactions.csv"));
+  await page.getByRole("button", { name: /^Preview/i }).click();
+  await expect(page.getByText("Choose whose file this is", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Fix 1 missing point first" })).toBeDisabled();
+
+  await page.getByRole("button", { name: /Clear all/i }).click();
+  await fileInput.setInputFiles(path.join(fixtureDir, "Changed_XXX123_Transactions.csv"));
+  await page.getByRole("button", { name: /^Preview/i }).click();
+  const clash = page.getByText(/Same-day SELL exists/);
+  await expect(clash).toContainText("1 units, $110.00)");
+  await page.getByRole("button", { name: "Privacy" }).click();
+  await expect(clash).toContainText("$••••");
+  await expect(clash).not.toContainText("110.00");
 });

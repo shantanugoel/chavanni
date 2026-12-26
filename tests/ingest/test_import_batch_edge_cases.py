@@ -18,8 +18,11 @@ from chavanni.core.ingest.file_guidance import UnknownFileError, _pdf_inspect
 from chavanni.core.ingest.models import CommitBlockedError, IngestionError, PreviewOutdatedError
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ingest.pipeline.common import commit_blockers
+from chavanni.core.ingest.pipeline.reread import commit_reread_import, reread_import_preview
 from chavanni.core.ledger.account_links import set_account_link
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
+from tests.ingest.test_etrade_stock_plan import make_benefit_history_xlsx
+from tests.ingest.test_schwab import award_row, awards_csv, brokerage_csv, trade
 
 PAN = base.PAN
 OTHER_PAN = base.OTHER_PAN
@@ -647,6 +650,130 @@ def test_cli_no_pan_broker_file_preview_and_commit_ask_for_the_choice(
     assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == 0
     cli_main(["import", str(path), "--pan", OTHER_PAN, "--commit"])
     assert _total_units(conn, HDFC, OTHER_PAN) == D("3")
+    conn.close()
+
+
+# --- Stock plan files that name no account are asked about, even with one person saved ---
+
+
+def _etrade_purchases(*rows: tuple[str, str]) -> bytes:
+    return make_benefit_history_xlsx(
+        espp_rows=[
+            {
+                "record_type": "Purchase", "symbol": "ACME", "purchase_date": day,
+                "purchase_price": "$85.00", "purchased_qty": qty, "tax_collection_shares": 0,
+                "net_shares": qty, "discount_pct": "15%", "purchase_date_fmv": "$100.00",
+            }
+            for day, qty in rows
+        ]
+    )
+
+
+def _schwab_dividends(*rows: tuple[str, str]) -> bytes:
+    return awards_csv(
+        [award_row(day, "Dividend", f"${dollars}.00", Description="Credit") for day, dollars in rows]
+    )
+
+
+STOCK_PLANS = [
+    pytest.param(_etrade_purchases, "BenefitHistory.xlsx", "STOCK-PLAN", id="etrade"),
+    pytest.param(_schwab_dividends, "EquityAwards_Transactions.csv", "EQUITY-AWARDS", id="schwab"),
+]
+
+
+def _import_for(cfg, conn, raw: bytes, name: str, pan: str) -> int:
+    prev = preview_import(conn, raw, name)
+    owners = {u.account_key: pan for u in prev.unconfirmed_accounts}
+    prev = preview_import(conn, raw, name, pan_confirmations=owners)
+    return commit_import(conn, cfg, prev, raw, pan_confirmations=owners).import_file_id
+
+
+def _saved_rows(conn) -> list[tuple[object, ...]]:
+    """The rows in force: reading a file again reverses them and adds them anew."""
+    return [
+        tuple(r)
+        for r in conn.execute(
+            "SELECT a.external_id, a.owner_pan, le.event_type, le.trade_date, le.quantity, le.amount "
+            "FROM ledger_events le JOIN accounts a ON a.id = le.account_id "
+            "WHERE le.event_type != 'REVERSAL' AND le.id NOT IN "
+            "(SELECT related_event_id FROM ledger_events WHERE event_type = 'REVERSAL') "
+            "ORDER BY a.external_id, le.trade_date"
+        )
+    ]
+
+
+@pytest.mark.parametrize(("build", "name", "account"), STOCK_PLANS)
+def test_a_new_stock_plan_file_asks_whose_it_is_even_with_one_person_saved(
+    tmp_path: Path, build, name: str, account: str
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    first_import = _import_for(cfg, conn, build(("06/30/2025", "10")), name, PAN)
+    mine = _saved_rows(conn)
+
+    partners = build(("03/31/2025", "7"))
+    prev = preview_import(conn, partners, name)
+    card = prev.unconfirmed_accounts[0]
+    assert card.owner_choice_required is True
+    assert commit_blockers(prev) == [f"Choose whose file this is: {prev.diff_events[0].account_label}."]
+    with pytest.raises(CommitBlockedError):
+        commit_import(conn, cfg, prev, partners)
+    assert _saved_rows(conn) == mine
+    assert conn.execute("SELECT count(*) FROM accounts").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM import_files").fetchone()[0] == 1
+
+    _import_for(cfg, conn, partners, name, OTHER_PAN)
+    theirs = f"{account}-{OTHER_PAN[-4:]}"
+    assert [r for r in _saved_rows(conn) if r[0] == account] == mine
+    assert [r[:2] for r in _saved_rows(conn) if r[0] != account] == [(theirs, OTHER_PAN)]
+
+    overlapping = build(("06/30/2025", "10"), ("09/30/2025", "4"))
+    key = card.account_key
+    as_first = preview_import(conn, overlapping, name, pan_confirmations={key: PAN})
+    assert sorted(d.status for d in as_first.diff_events) == ["duplicate", "new"]
+    as_other = preview_import(conn, overlapping, name, pan_confirmations={key: OTHER_PAN})
+    assert [d.status for d in as_other.diff_events] == ["new", "new"]
+    commit_import(conn, cfg, as_other, overlapping, pan_confirmations={key: OTHER_PAN})
+    assert [r for r in _saved_rows(conn) if r[0] == account] == mine
+    assert len([r for r in _saved_rows(conn) if r[0] == theirs]) == 3
+
+    # Reading a saved file again keeps its account without asking.
+    saved = _saved_rows(conn)
+    again, raw, context = reread_import_preview(conn, cfg, first_import)
+    assert again.unconfirmed_accounts[0].owner_choice_required is False
+    commit_reread_import(conn, cfg, again, raw, context)
+    assert _saved_rows(conn) == saved
+    conn.close()
+
+
+@pytest.mark.parametrize(("build", "name", "account"), STOCK_PLANS)
+def test_a_stock_plan_commit_keeps_the_owner_its_preview_showed(
+    tmp_path: Path, build, name: str, account: str
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    _import_for(cfg, conn, build(("06/30/2025", "10")), name, PAN)
+    _import_for(cfg, conn, build(("03/31/2025", "7")), name, OTHER_PAN)
+    saved = _saved_rows(conn)
+
+    raw = build(("09/30/2025", "4"))
+    key = preview_import(conn, raw, name).unconfirmed_accounts[0].account_key
+    as_other = preview_import(conn, raw, name, pan_confirmations={key: OTHER_PAN})
+    with pytest.raises(PreviewOutdatedError, match="Preview the file again"):
+        commit_import(conn, cfg, as_other, raw, pan_confirmations={key: PAN})
+    assert _saved_rows(conn) == saved
+
+    commit_import(conn, cfg, as_other, raw)
+    assert sorted(set(_saved_rows(conn)) - set(saved))[0][:2] == (f"{account}-{OTHER_PAN[-4:]}", OTHER_PAN)
+    conn.close()
+
+
+def test_a_numbered_schwab_account_is_not_asked_about_again(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    name = "Individual_XXX123_Transactions.csv"
+    buy = trade("05/06/2025", "Buy", "2", "$50.00", "-$100.00")
+    _import_for(cfg, conn, brokerage_csv([buy]), name, PAN)
+    later = preview_import(conn, brokerage_csv([trade("05/07/2025", "Buy", "1", "$50.00", "-$50.00")]), name)
+    assert later.unconfirmed_accounts[0].owner_choice_required is False
+    assert commit_blockers(later) == []
     conn.close()
 
 

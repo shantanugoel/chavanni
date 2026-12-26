@@ -26,6 +26,7 @@ from chavanni.core.ledger.quality import (
     normalize_demat_id,
     normalize_folio_key,
 )
+from chavanni.core.rsu import SCHWAB_AWARDS_KIND
 from chavanni.core.secrets import mask_pan
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
@@ -76,6 +77,14 @@ def _is_invisible_char(ch: str) -> bool:
     if 0x180B <= cp <= 0x180D or 0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF:
         return True
     return 0xFFF0 <= cp <= 0xFFF8
+
+
+def names_no_account(source_kind: str) -> bool:
+    """Whether every person's file of this kind goes to the same made-up account."""
+    # Imported here because the parsers import this module.
+    from chavanni.core.ingest.parsers.etrade import ETRADE_SOURCE_KINDS
+
+    return source_kind in ETRADE_SOURCE_KINDS or source_kind == SCHWAB_AWARDS_KIND
 
 
 def account_name_key(value: object) -> str:
@@ -1596,7 +1605,7 @@ def match_accounts(
             )
             generic_account = _is_placeholder_account_name(acc.external_id) or not real_number
         owner_choice = bool(
-            len(known_pans) > 1
+            (len(known_pans) > 1 or names_no_account(parsed.source_kind))
             and confirmed is None
             and real_row is not None
             and existing_pan is not None

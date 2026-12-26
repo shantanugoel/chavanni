@@ -529,6 +529,38 @@ describe("InboxPreview account owners", () => {
     expect(screen.getByText(/File:.*ravi\.csv/)).toBeTruthy();
   });
 
+  it("says one owner choice covers every listed file, counting files with the same name", () => {
+    const shared = {
+      account_key: "broker:E*TRADE:STOCK-PLAN",
+      institution: "E*TRADE",
+      external_id: "STOCK-PLAN",
+      kind: "broker",
+      detected_pan: null,
+      existing_pan: "ABCDE1234F",
+      holding_pattern: "single",
+      needs_confirmation: false,
+      is_secondary_joint_copy: false,
+      linked_account_without_pan: false,
+      owner_conflict: false,
+      owner_choice_required: true,
+      pan_required: true,
+      pan_required_message: "Choose whose file this is: E*TRADE · STOCK-PLAN.",
+    };
+    const items = ["one", "two"].map((id) => {
+      const it = item(
+        preview({ filename: "BenefitHistory.xlsx", unconfirmed_accounts: [{ ...shared }] })
+      );
+      it.id = id;
+      return it;
+    });
+    const s = state(items);
+    s.mergedAccounts = [items[0].preview!.unconfirmed_accounts[0]];
+    render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
+    expect(screen.getByText("Choose whose files these are")).toBeTruthy();
+    expect(screen.getByText("File: BenefitHistory.xlsx (2 files)")).toBeTruthy();
+    expect(screen.getByText(/covers all 2 files. Upload another person's files separately/)).toBeTruthy();
+  });
+
   it("shows a refused owner PAN next to that account rather than as a parse error", () => {
     const base = {
       account_key: "demat:Manual:ACC-1",

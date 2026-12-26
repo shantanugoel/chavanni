@@ -333,6 +333,17 @@ export const InboxPreview: React.FC<{
                       const basePan =
                         acc.existing_pan || acc.detected_pan || acc.confirmed_pan;
                       const panChosen = panValid && panValue !== basePan;
+                      const cardItems = batchItems.filter((it) =>
+                        (it.preview?.unconfirmed_accounts ?? []).some((a) => cardKey(a) === key)
+                      );
+                      const fileCounts = new Map<string, number>();
+                      for (const it of cardItems) {
+                        const name = maskPanText(it.fileName ?? it.file.name);
+                        fileCounts.set(name, (fileCounts.get(name) ?? 0) + 1);
+                      }
+                      const waitingFiles = cardItems.filter(
+                        (it) => !it.preview?.already_imported && !it.commitResult
+                      ).length;
                       return (
                         <div
                           key={key}
@@ -353,7 +364,9 @@ export const InboxPreview: React.FC<{
                                 {acc.is_secondary_joint_copy
                                   ? "Secondary joint copy (skipped)"
                                   : acc.owner_choice_required
-                                  ? "Choose whose file this is"
+                                  ? waitingFiles > 1
+                                    ? "Choose whose files these are"
+                                    : "Choose whose file this is"
                                   : sharedPending
                                   ? "Use the shared PAN above"
                                   : needsPanAnswer
@@ -369,19 +382,19 @@ export const InboxPreview: React.FC<{
                               {batchItems.length > 1 && (
                                 <div className="text-xs text-ink-muted break-all">
                                   File:{" "}
-                                  {Array.from(
-                                    new Set(
-                                      batchItems
-                                        .filter((it) =>
-                                          (it.preview?.unconfirmed_accounts ?? []).some(
-                                            (a) => cardKey(a) === cardKey(acc)
-                                          )
-                                        )
-                                        .map((it) => maskPanText(it.fileName ?? it.file.name))
-                                    )
+                                  {Array.from(fileCounts, ([name, count]) =>
+                                    count > 1 ? `${name} (${count} files)` : name
                                   ).join(", ")}
                                 </div>
                               )}
+                              {waitingFiles > 1 &&
+                                !acc.detected_pan &&
+                                !acc.is_secondary_joint_copy && (
+                                  <div className="text-xs text-ink-muted">
+                                    One choice covers all {waitingFiles} files. Upload another
+                                    person's files separately.
+                                  </div>
+                                )}
                             </div>
                             {!showPanControl ? (
                               <Button
