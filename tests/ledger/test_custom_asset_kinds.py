@@ -617,6 +617,84 @@ def test_a_share_in_a_statements_bond_section_stays_a_share(tmp_path: Path) -> N
         conn.close()
 
 
+GOVERNMENT_BOND = "IN0020220029"
+GOLD_BOND = "IN0020200195"
+
+
+def test_only_gold_bonds_in_a_cdsl_file_become_gold_bonds(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    rows = {
+        GOVERNMENT_BOND: ("GOI LOAN 7.54% 2036", "custom"),
+        "IN2220220106": ("MAHARASHTRA 7.62% 2030", "custom"),
+        "IN002026Y261": ("GOI 182D 01/04/27", "custom"),
+        GOLD_BOND: ("2.50% GOLDBONDS 2028 SR-VI", "sgb"),
+        "IN0020290012": ("SOVEREIGN GOLD BOND 2.50% 2037", "sgb"),  # not in the built-in table
+    }
+    for n, (isin, (name, _kind)) in enumerate(rows.items()):
+        raw = udiff_credit_file("1208160012345678", "02-01-2026", 10, "Market Buy", isin=isin, name=name)
+        commit_import(conn, cfg, preview_import(conn, raw, f"credit-{n}.csv"), raw)
+    assert {isin: _kind_of(conn, isin) for isin in rows} == {i: k for i, (_n, k) in rows.items()}
+    conn.close()
+
+
+def test_only_gold_bonds_in_a_cas_bond_section_become_gold_bonds(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    model = demat_cas_model(
+        "2026-08-31",
+        [
+            {
+                "client_id": "12345678",
+                "type": "CDSL Demat Account",
+                "bonds": [
+                    (GOVERNMENT_BOND, "GOI LOAN 7.54% 2036", 100, 110),
+                    (GOLD_BOND, "2.50% GOLDBONDS 2028 SR-VI", 2, 7800),
+                ],
+            }
+        ],
+        file_type=FileType.CDSL,
+    )
+    import_file(conn, cfg, cas_spec_122d("government-and-gold", model))
+    assert (_kind_of(conn, GOVERNMENT_BOND), _kind_of(conn, GOLD_BOND)) == ("custom", "sgb")
+    held = {h.isin: h for h in compute_holdings(load_ledger(conn, as_of=date(2026, 12, 20)))}
+    assert held[GOVERNMENT_BOND].market_value == D("11000")
+    conn.close()
+
+
+def test_government_bonds_saved_as_gold_bonds_are_corrected_on_upgrade(tmp_path: Path) -> None:
+    from chavanni.core.db.migrate import migrate
+
+    cfg, conn = setup(tmp_path)
+    for side, day, price in (("BUY", "2025-01-10", 100), ("SELL", "2026-12-10", 110)):
+        raw = _csv_row("sgb", GOVERNMENT_BOND, "GOI LOAN 7.54% 2036", side, day, 100, price)
+        commit_import(conn, cfg, preview_import(conn, raw, f"{side}.csv"), raw)
+    kept = {
+        GOLD_BOND: "2.50% BONDS 2028",  # a gold bond by its ISIN
+        "IN0020290012": "SOVEREIGN GOLD BOND 2.50% 2037",  # by its name
+    }
+    with write_tx(conn):
+        for isin, name in kept.items():
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name, exchange) VALUES ('sgb', ?, ?, 'NSE')",
+                (isin, name),
+            )
+    before = realized_gains(load_ledger(conn, as_of=date(2026, 12, 20)), "2026-27", PAN)
+    assert ([r.gain for r in before.rows], before.incomplete_rows) == ([D("1000")], [])
+    conn.execute("PRAGMA user_version = 13")
+    conn.close()
+
+    migrate(cfg.db_path)
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        assert _kind_of(conn, GOVERNMENT_BOND) == "custom"
+        assert {isin: _kind_of(conn, isin) for isin in kept} == dict.fromkeys(kept, "sgb")
+        # No checked tax rule for bonds, so the sale leaves the totals and is asked about.
+        after = realized_gains(load_ledger(conn, as_of=date(2026, 12, 20)), "2026-27", PAN)
+        assert (after.rows, len(after.incomplete_rows)) == ([], 1)
+    finally:
+        conn.close()
+
+
 def test_two_demats_same_day_different_prices_use_last_entered_for_both(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     import_file(conn, cfg, _bond_cas("d1", "2026-10-31", qty=10, price=1080, client_id="11111111"))

@@ -26,6 +26,9 @@ import re
 from decimal import Decimal
 
 _ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{10}$")
+# RBI numbers central (00) and state (10 onwards) securities as `IN`, issuer, four-digit year, serial
+# and check digit: IN0020220029, IN2220220106, and IN002026Y261 for a Treasury bill.
+_GOVERNMENT_ISIN_RE = re.compile(r"^IN[0-8][0-9](?:19|20)[0-9]{2}[0-9A-Z][0-9]{3}$")
 _CASH_LIKE_RE = re.compile(
     r"\b(?:cash|receivables?|payables?|treps|repos?|cblo|margin|net\s+current\s+assets?|"
     r"derivatives?|futures?)\b",
@@ -102,6 +105,11 @@ def isin_security_kind(isin: str | None) -> str:
     if code.startswith("INE") and security_type in ("23", "25"):
         return "trust"
     return "not_share"
+
+
+def is_government_security_isin(isin: str | None) -> bool:
+    """A central or state government bond or Treasury bill. Gold bonds are numbered the same way."""
+    return _GOVERNMENT_ISIN_RE.fullmatch((isin or "").strip().upper()) is not None
 
 
 def _section_says_equity(section: str) -> bool:
