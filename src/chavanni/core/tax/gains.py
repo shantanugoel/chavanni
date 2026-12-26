@@ -37,6 +37,7 @@ from chavanni.core.ledger.models import (
     EMPLOYEE_COST_UNKNOWN,
     HUNDRED,
     ZERO,
+    Instrument,
     Ledger,
     LedgerEvent,
     PricePoint,
@@ -108,7 +109,10 @@ from chavanni.core.tax.fund_class import (
     SOURCE_GUESS,
     SOURCE_KIND,
     elss_status,
+    indian_listed_answer,
     instrument_manual_tax_reason,
+    is_indian_isin,
+    is_indian_share_or_etf_isin,
 )
 from chavanni.core.tax.rules import (
     ESTIMATE_OMISSION_ORDER,
@@ -320,7 +324,8 @@ class IncompleteGainRow:
     units: Decimal | None
     actual_cost: Decimal | None
     sale_consideration: Decimal | None
-    transfer_expenses: Decimal
+    # None when the sale has fees and no exchange rate to turn them into rupees.
+    transfer_expenses: Decimal | None
     stt: Decimal
     term: str | None
     section: str | None
@@ -1255,6 +1260,34 @@ def _origin_event(m, events_by_id):
     return events_by_id.get(event_id)
 
 
+def _sale_fees(
+    allocated: Decimal,
+    sale_fx_missing_date: date | None,
+    sale_event_id: int,
+    events_by_id: Mapping[int, LedgerEvent],
+) -> Decimal | None:
+    """A left-out sale's share of its fees in rupees, or None if they can't be converted."""
+    # Replay holds a sale with no rate at zero rupees, so only the recorded fees tell.
+    if sale_fx_missing_date is not None and events_by_id[sale_event_id].raw_fees != ZERO:
+        return None
+    return to_paisa(allocated)
+
+
+def _custom_by_hand_note(inst: Instrument) -> str:
+    """Why an asset with no tax rule is left to be worked out by hand."""
+    if (
+        inst.effective_kind in ("equity", "etf")
+        and indian_listed_answer(inst.metadata) is False
+        # A bond stays a bond whatever the listing answer says.
+        and (not is_indian_isin(inst.isin) or is_indian_share_or_etf_isin(inst.isin))
+    ):
+        return (
+            "This share or ETF is marked as not listed in India, and the app has no tax rule "
+            "for it; work this sale out by hand."
+        )
+    return "The app has no tax rule for custom assets or bonds; work this sale out by hand."
+
+
 def _transfer_rule_ids(m) -> tuple[str, ...]:
     return tuple(getattr(m, "transfer_rule_ids", ()) or ())
 
@@ -1479,7 +1512,12 @@ def _foreign_share_rows(
                     units=m.units,
                     actual_cost=None,
                     sale_consideration=to_paisa(m.sale_amount) if m.sale_price_known else None,
-                    transfer_expenses=to_paisa(m.allocated_sell_fees),
+                    transfer_expenses=_sale_fees(
+                        m.allocated_sell_fees,
+                        m.sale_fx_missing_date,
+                        m.sell_event_id,
+                        events_by_id,
+                    ),
                     stt=ZERO,
                     term=None,
                     section=None,
@@ -1573,7 +1611,12 @@ def _foreign_share_rows(
                     units=m.units,
                     actual_cost=to_paisa(actual_cost) if m.cost_known else None,
                     sale_consideration=to_paisa(m.sale_amount) if m.sale_price_known else None,
-                    transfer_expenses=to_paisa(m.allocated_sell_fees),
+                    transfer_expenses=_sale_fees(
+                        m.allocated_sell_fees,
+                        m.sale_fx_missing_date,
+                        m.sell_event_id,
+                        events_by_id,
+                    ),
                     stt=ZERO,
                     term=None,
                     section=None,
@@ -1964,10 +2007,14 @@ def realized_gains(
                 to_paisa(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None
             )
             custom_sale = to_paisa(m.sale_amount) if m.sale_price_known else None
-            custom_fees = to_paisa(m.allocated_sell_fees)
+            custom_fees = _sale_fees(
+                m.allocated_sell_fees, m.sale_fx_missing_date, m.sell_event_id, events_by_id
+            )
             custom_gain = (
                 to_paisa(m.sale_amount) - custom_fees - custom_cost
-                if custom_cost is not None and custom_sale is not None
+                if custom_cost is not None
+                and custom_sale is not None
+                and custom_fees is not None
                 else None
             )
             fx_missing_dates = [
@@ -2008,9 +2055,7 @@ def realized_gains(
                     "is left out of every total and the estimated tax.",
                 )
             else:
-                custom_note = (
-                    "The app has no tax rule for custom assets or bonds; work this sale out by hand."
-                )
+                custom_note = _custom_by_hand_note(inst)
                 manual_rule_ids = ("custom_asset_tax_by_hand",)
                 manual_possibly_112a = False
                 manual_assumptions = (
@@ -2575,7 +2620,12 @@ def realized_gains(
         )
         if manual_reason is not None:
             custom_sale = to_paisa(ud.sale_amount) if ud.sale_price_known else None
-            custom_fees = to_paisa(ud.sell_fees) if ud.sale_price_known else ZERO
+            custom_fees = _sale_fees(
+                ud.sell_fees if ud.sale_price_known else ZERO,
+                ud.sale_fx_missing_date,
+                ud.event_id,
+                events_by_id,
+            )
             custom_stt = to_paisa(ud.stt) if ud.sale_price_known else ZERO
             if by_hand is not None:
                 custom_note = by_hand[1]
@@ -2597,9 +2647,7 @@ def realized_gains(
                     "Until answered, the sale is left out of every total and the estimated tax.",
                 )
             else:
-                custom_note = (
-                    "The app has no tax rule for custom assets or bonds; work this sale out by hand."
-                )
+                custom_note = _custom_by_hand_note(inst)
                 manual_rule_ids = ("custom_asset_tax_by_hand",)
                 manual_possibly_112a = False
                 manual_assumptions = (
@@ -2654,13 +2702,17 @@ def realized_gains(
             )
             continue
         sale_consideration: Decimal | None = None
-        transfer_expenses = ZERO
+        transfer_expenses = _sale_fees(
+            ud.sell_fees if ud.sale_price_known else ZERO,
+            ud.sale_fx_missing_date,
+            ud.event_id,
+            events_by_id,
+        )
         stt = ZERO
         if ud.sale_price_known:
             # Use the conserved remainders recorded by the replay; never recompute from the source
             # event or the earlier slices lose their paise rounding difference (issue #16).
             sale_consideration = to_paisa(ud.sale_amount)
-            transfer_expenses = to_paisa(ud.sell_fees)
             stt = to_paisa(ud.stt)
         ud_fx_missing = getattr(ud, "sale_fx_missing_date", None)
         reasons = [UNMATCHED_DISPOSAL]
@@ -2999,7 +3051,7 @@ def export_schedule_112a_csv(report: GainsReport, *, for_pack: bool = False) -> 
                 unknown,
                 ir.acq_date.isoformat() if ir.acq_date else ("unknown" if for_pack else ""),
                 ir.sell_date.isoformat(),
-                _money_cell(ir.transfer_expenses),
+                _money_cell(ir.transfer_expenses) if ir.transfer_expenses is not None else unknown,
                 unknown,
                 unknown,
                 unknown,

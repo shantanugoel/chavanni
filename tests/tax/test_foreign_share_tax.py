@@ -26,6 +26,7 @@ from chavanni.core.analytics.income import compute_income
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
+from chavanni.core.ingest.depository import capture_state
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
 from chavanni.core.ledger.engine import (
@@ -254,6 +255,47 @@ def test_purchase_and_sale_fees_take_their_own_rates(book: Book) -> None:
     assert row.gain == Decimal("82122.40")
     assert row.foreign is not None
     assert row.foreign.other_gain == Decimal("64636.60")
+
+
+@pytest.mark.parametrize("answer", [True, None], ids=["worked out", "by hand"])
+@pytest.mark.parametrize(
+    ("fees", "expected"), [("2", None), ("0", Decimal("0.00"))], ids=["fees", "no fees"]
+)
+def test_sale_fees_are_unknown_without_a_rate_to_convert_them(
+    book: Book, answer: bool | None, fees: str, expected: Decimal | None
+) -> None:
+    # No CHF rate is bundled, so no date here has one.
+    inst = book.share(currency="CHF")
+    book.add(inst, "BUY", "2024-01-15", "10", "150", currency="CHF")
+    book.add(inst, "SELL", "2026-05-12", "15", "220", fees=fees, currency="CHF")
+    book.add(inst, "BUY", "2026-06-10", "10", "150", currency="CHF")
+    book.add(inst, "SELL", "2026-07-10", "4", "220", fees=fees, currency="CHF")
+    book.resident(answer)
+
+    rows = book.gains().incomplete_rows
+    # The matched and unmatched parts of the short sale, and the sale after it.
+    assert sorted(r.units for r in rows) == [Decimal("4"), Decimal("5"), Decimal("10")]
+    assert [r.transfer_expenses for r in rows] == [expected] * 3
+
+    text = None if expected is None else str(expected)
+    pan_id = pan_ids(book.conn)[PAN_A]
+    body = book.client().get(f"/api/gains?fy={FY}&pan_id={pan_id}").json()
+    assert [r["transfer_expenses"] for r in body["incomplete_rows"]] == [text] * 3
+    left_out = _csv_rows(book.pack(), "sales_left_out.csv")
+    assert [r["Transfer Expenses"] for r in left_out] == [text or "unknown"] * 3
+    # An import compares these rows before and after it.
+    capture_state(book.conn, {"share": (PAN_A, inst)}, [inst], as_of=AS_OF)
+
+
+def test_sale_fees_stay_known_when_only_the_purchase_rate_is_missing(book: Book) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2015-02-20", "10", "150")
+    book.add(inst, "SELL", "2026-11-16", "10", "220", fees="2")
+    book.resident()
+    [row] = book.gains().incomplete_rows
+    assert row.fx_missing_date == date(2015, 1, 31)
+    # 2 x 94.36
+    assert row.transfer_expenses == Decimal("188.72")
 
 
 @pytest.mark.parametrize(

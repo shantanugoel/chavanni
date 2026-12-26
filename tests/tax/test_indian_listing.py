@@ -6,6 +6,7 @@ All people, PANs, accounts, ISINs and amounts are made up.
 from __future__ import annotations
 
 import asyncio
+import csv
 import io
 import json
 import sqlite3
@@ -242,6 +243,61 @@ def test_isin_less_share_tax_harvest_schedule_112a_pack_same_day_and_quality_ans
     g3 = realized_gains(load_ledger(conn, as_of=date(2026, 12, 18)), "2025-26", PAN)
     assert g3.rows == []
     assert all(r.reasons == ("custom_asset_tax_unsupported",) and r.possibly_112a is False for r in g3.incomplete_rows)
+    conn.close()
+
+
+def test_a_share_marked_unlisted_is_not_described_as_a_custom_asset_or_bond(tmp_path: Path) -> None:
+    _cfg, conn, acc = _setup(tmp_path)
+    with write_tx(conn):
+        for name, isin in (("Unlisted Co", INFY_ISIN), ("Example Bond", "INE999A07012")):
+            iid = int(
+                conn.execute(
+                    "INSERT INTO instruments (kind, isin, name) VALUES ('equity', ?, ?)",
+                    (isin, name),
+                ).lastrowid
+            )
+            # Selling more than was bought leaves a matched and an unmatched part.
+            for etype, day, qty in (("BUY", "2025-05-01", "10"), ("SELL", "2025-08-01", "15")):
+                conn.execute(
+                    """
+                    INSERT INTO ledger_events (
+                        event_type, account_id, instrument_id, trade_date, quantity, price, amount,
+                        fees, source_kind, dedup_key, created_at
+                    ) VALUES (?, ?, ?, ?, ?, '100', ?, '0', 'manual', ?, '2025-01-01')
+                    """,
+                    (etype, acc, iid, day, qty, str(int(qty) * 100), f"{name} {etype}"),
+                )
+            if name == "Unlisted Co":
+                unlisted = iid
+    set_indian_listed(conn, unlisted, False)
+
+    ledger = load_ledger(conn, as_of=date(2026, 12, 18))
+    g = realized_gains(ledger, "2025-26", PAN)
+    pack = build_tax_pack(
+        ledger=ledger,
+        gains=g,
+        income=compute_income(ledger, "2025-26", pan=PAN),
+        generated_at=FIXED_UTC,
+    )
+    with zipfile.ZipFile(io.BytesIO(pack.zip_bytes), "r") as zf:
+        text = zf.read("sales_left_out.csv").decode("utf-8")
+    left_out = list(
+        csv.DictReader(line for line in text.splitlines() if not line.startswith("#"))
+    )
+    texts = {
+        name: [r.note for r in g.incomplete_rows if r.instrument_name == name]
+        + [
+            row[column]
+            for row in left_out
+            if row["Instrument"] == name
+            for column in ("Note", "What To Enter")
+        ]
+        for name in ("Unlisted Co", "Example Bond")
+    }
+    assert len(texts["Unlisted Co"]) == len(texts["Example Bond"]) == 6
+    assert all("marked as not listed in India" in t for t in texts["Unlisted Co"])
+    assert not any("bond" in t for t in texts["Unlisted Co"])
+    assert all("custom assets or bonds" in t for t in texts["Example Bond"])
     conn.close()
 
 

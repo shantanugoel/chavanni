@@ -171,7 +171,6 @@ _WHAT_TO_ENTER = {
     "needs_fmv_2018": "Enter the 31-Jan-2018 value for this holding in Holdings.",
     "needs_fx_rate": "Enter the missing exchange rate in Settings.",
     "nps_tax_unsupported": "NPS tax is not supported by Chavanni; work this entry out by hand.",
-    "work_this_out_by_hand": "Work this sale out by hand; the app has no tax rule for custom assets or bonds.",
 }
 
 _STATUS_LABELS = {
@@ -233,6 +232,8 @@ def _what_to_enter_for_row(row: Any) -> str:
                 "sale out by hand."
             )
         return "Work this sale out by hand; the note says why."
+    if status == "work_this_out_by_hand":
+        return row.unsupported_note
     if row.missing_sales_request is not None:
         return row.missing_sales_request
     if row.employer_value_request is not None:

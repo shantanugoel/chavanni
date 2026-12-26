@@ -7139,8 +7139,11 @@ export interface components {
              * @description Which exchange rate is behind the rupee figures, when they aren't tax figures.
              */
             figures_note?: string | null;
-            /** Transfer Expenses */
-            transfer_expenses: string;
+            /**
+             * Transfer Expenses
+             * @description None when the sale has fees and no exchange rate to convert them.
+             */
+            transfer_expenses: string | null;
             /** Stt */
             stt: string;
             /** Term */

@@ -63,7 +63,7 @@ NPS_SCHEME_CHANGE = "nps_scheme_change"
 PROVIDENT_INVESTED_UNKNOWN = "provident_invested_unknown"
 # More than one matching of transfers between family members fits, so a return would be a guess.
 GIFT_MATCH_AMBIGUOUS = "gift_match_ambiguous"
-# The app has no tax rule for custom assets or bonds; each sale is left out, to be worked out by hand.
+# The app has no tax rule for the asset sold; each sale is left out, to be worked out by hand.
 CUSTOM_ASSET_TAX_UNSUPPORTED = "custom_asset_tax_unsupported"
 # A foreign-currency dividend or interest payment left out of Indian tax totals.
 FOREIGN_INCOME_TAX_UNSUPPORTED = "foreign_income_tax_unsupported"
@@ -708,7 +708,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     CUSTOM_ASSET_TAX_UNSUPPORTED: ReasonSpec(
         CUSTOM_ASSET_TAX_UNSUPPORTED,
         "Work this out by hand",
-        "No checked tax rule for custom assets or bonds. Left out of totals; work out the tax by hand.",
+        "No checked tax rule for custom assets, bonds, or shares and ETFs not listed in India. Left out of totals; work out the tax by hand.",
         UNKNOWN,
         None,
         None,

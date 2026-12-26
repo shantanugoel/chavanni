@@ -487,7 +487,7 @@ def _canonical_incomplete_row(row) -> tuple[object, ...]:
         dec_text(row.units),
         opt_dec_text(row.actual_cost),
         opt_dec_text(row.sale_consideration),
-        dec_text(row.transfer_expenses),
+        opt_dec_text(row.transfer_expenses),
         dec_text(row.stt),
         row.term or "",
         row.section or "",

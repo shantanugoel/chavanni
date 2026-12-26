@@ -675,7 +675,7 @@ _RULES: tuple[TaxRule, ...] = (
     TaxRule(
         "custom_asset_tax_by_hand", None, None, None, None, "work this out by hand",
         "unverified", "custom-assets-and-bonds",
-        "The app has no checked tax rule for custom assets or bonds; each sale is listed with its cost, sale amount and gain where known and left out, to be worked out by hand.",
+        "The app has no checked tax rule for custom assets, bonds, or shares and ETFs not listed in India; each sale is listed with its cost, sale amount and gain where known and left out, to be worked out by hand.",
         ("No rate, holding period or exemption is applied by the app to these sales.",),
         unsupported=True,
     ),
