@@ -88,7 +88,7 @@ from chavanni.core.ledger.quality import (
     realized_row_quality,
     reason_spec,
 )
-from chavanni.core.ledger.reported_sales import missing_reported_sales
+from chavanni.core.ledger.reported_sales import missing_reported_sales, missing_vests
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_text
 from chavanni.core.pans import pan_id_for as _pan_id_for
@@ -172,6 +172,7 @@ BACKUP_MAX_AGE_DAYS = 7
 _DISPOSAL_REASONS = frozenset(
     {UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN}
 )
+_VEST_REQUESTS_SHOWN = 5
 _BACKUP_CACHE_LOCK = threading.Lock()
 _BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
 
@@ -2079,6 +2080,11 @@ def build_data_health(
                     category="reconcile",
                 )
 
+        vest_requests: dict[int, list[str]] = defaultdict(list)
+        for vest in missing_vests(ledger, rep):
+            if not pan or vest.owner_pan == pan:
+                vest_requests[vest.instrument_id].append(" ".join(vest.requests()))
+
         for bucket_data in reason_buckets.values():
             code = str(bucket_data["code"])
             count, value = _count_and_value(code, bucket_data)
@@ -2127,6 +2133,14 @@ def build_data_health(
                         prefix = prefix[:-1] + " may have used shares from another demat."
                         clean = clean[len(sentence) :].strip()
                     bucket_detail = f"{prefix} {clean}".strip() if clean else prefix
+            if code == UNMATCHED_DISPOSAL and (requests := vest_requests.get(inst_id)):
+                more = len(requests) - _VEST_REQUESTS_SHOWN
+                bucket_detail = " ".join(requests[:_VEST_REQUESTS_SHOWN]) + (
+                    f" {more} more sale{'s' if more > 1 else ''} of this share also "
+                    f"name{'' if more > 1 else 's'} a missing vest; see its transactions."
+                    if more > 0
+                    else ""
+                )
             if (
                 code == SALE_PRICE_UNKNOWN
                 and bucket_detail

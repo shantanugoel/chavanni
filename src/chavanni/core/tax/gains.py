@@ -66,7 +66,8 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.ledger.reported_sales import (
     MissingSales,
-    ShortSale,
+    MissingVest,
+    award_sale_request,
     holdings_in_doubt,
     missing_before,
     missing_reported_sales,
@@ -1463,7 +1464,7 @@ def _foreign_share_rows(
         if missing_first is not None:
             request = " ".join(missing_first.requests())
             ids = ("foreign_sale_rate",)
-            short = isinstance(missing_first, ShortSale)
+            earlier_missing = isinstance(missing_first, MissingSales)
             # The purchase FIFO gave this sale is probably not the one sold, so its date, cost and
             # what it lacks are not shown.
             incomplete.append(
@@ -1489,12 +1490,14 @@ def _foreign_share_rows(
                     term=None,
                     section=None,
                     possibly_112a=False,
-                    reasons=(UNMATCHED_DISPOSAL if short else EARLIER_SALES_MISSING,),
+                    reasons=(EARLIER_SALES_MISSING if earlier_missing else UNMATCHED_DISPOSAL,),
                     note="It isn't known which shares were sold, because "
                     + (
-                        "an earlier sale didn't find all its shares and may have sold these. "
-                        if short
-                        else "earlier sales or tax sales on a vest may not be recorded. "
+                        "earlier sales or tax sales on a vest may not be recorded. "
+                        if earlier_missing
+                        else "a vest that a sale names isn't in its account. "
+                        if isinstance(missing_first, MissingVest)
+                        else "an earlier sale didn't find all its shares and may have sold these. "
                     )
                     + request,
                     rule_ids=ids,
@@ -2528,10 +2531,18 @@ def realized_gains(
         )
 
     unmatched = rep.unmatched_disposals
+    award_requests: dict[int, str] = {}
     if ledger.has_foreign_currency and not _rows_only:
         foreign_rows, foreign_incomplete = _foreign_share_rows(ledger, fy, pan, rep.as_of)
         rows.extend(foreign_rows)
         incomplete.extend(foreign_incomplete)
+        tax_rep = tax_basis_replay(ledger, rep.as_of)
+        short_ids = {ud.event_id for ud in tax_rep.unmatched_disposals}
+        award_requests = {
+            ev.id: request
+            for ev in ledger.events
+            if ev.id in short_ids and (request := award_sale_request(ledger, tax_rep, ev))
+        }
         unmatched = [
             *(
                 ud
@@ -2540,7 +2551,7 @@ def realized_gains(
             ),
             *(
                 ud
-                for ud in tax_basis_replay(ledger, rep.as_of).unmatched_disposals
+                for ud in tax_rep.unmatched_disposals
                 if worked_out_as_foreign(ledger.instruments[ud.instrument_id], ud.date)
             ),
         ]
@@ -2663,9 +2674,8 @@ def realized_gains(
             reasons.append(FX_RATE_MISSING)
         elif not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
-        from chavanni.core.rsu import unmatched_cause_note
-
-        ud_note = unmatched_cause_note(ud.unmatched_reason)
+        ud_request = award_requests.get(ud.event_id)
+        ud_note = ud_request or unmatched_cause_note(ud.unmatched_reason)
         incomplete.append(
             _incomplete_row(
                 sell_event_id=ud.event_id,
@@ -2687,9 +2697,10 @@ def realized_gains(
                 reasons=tuple(reasons),
                 note=ud_note,
                 cost_source="unknown",
+                missing_sales_request=ud_request,
                 assumptions=(
                     ud_note
-                    if ud.unmatched_reason
+                    if ud.unmatched_reason or ud_request
                     else "No earlier purchase is on record, so no gain is worked out.",
                 ),
                 rule_evidence="unverified",

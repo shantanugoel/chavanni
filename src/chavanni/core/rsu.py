@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -53,6 +54,11 @@ ESPP_VALUE_NEEDED_NOTE = (
     "This ESPP purchase has no market value. Enter the full market value per share, in rupees, "
     "that your employer used for salary tax."
 )
+
+# Written by the Schwab Equity Awards import on a sale: the vests it names as the shares sold. It is
+# kept as evidence and to ask for missing vests; which purchases a sale uses is still first-in,
+# first-out.
+SOLD_AWARD_LOTS_KEY = "schwab_lots"
 
 UNMATCHED_REASON_VEST_MISSING = "linked_vest_missing"
 UNMATCHED_REASON_VEST_SHORTAGE = "linked_vest_shortage"
@@ -173,6 +179,60 @@ def unmatched_cause_note(reason: str | None) -> str:
     if reason == UNMATCHED_REASON_VEST_AMBIGUOUS:
         return LINKED_VEST_AMBIGUOUS_NOTE
     return UNMATCHED_SALE_NOTE
+
+
+@dataclass(frozen=True, slots=True)
+class AwardLot:
+    """Shares of one vest that the broker's file says a sale sold."""
+
+    grant: str
+    vested: date
+    price: Decimal
+    units: Decimal
+
+    def __str__(self) -> str:
+        price = _format_plain_decimal(self.price)
+        if len(price.partition(".")[2]) < 2:
+            price = f"{self.price:.2f}"
+        return (
+            f"{_format_plain_decimal(self.units)} shares of award {self.grant}, vested "
+            f"{self.vested.isoformat()} at ${price}"
+        )
+
+
+def sold_award_lots(detail: Mapping[str, Any] | None) -> tuple[AwardLot, ...]:
+    """The vests a sale's file names, one entry for each vest and price."""
+    rows = detail.get(SOLD_AWARD_LOTS_KEY) if isinstance(detail, Mapping) else None
+    found: dict[tuple[str, date, Decimal], AwardLot] = {}
+    for row in rows if isinstance(rows, list) else ():
+        lot = AwardLot(
+            str(row["grant"]),
+            date.fromisoformat(row["vest_date"]),
+            Decimal(row["vest_price"]),
+            Decimal(row["shares"]),
+        )
+        key = (lot.grant, lot.vested, lot.price)
+        old = found.get(key)
+        found[key] = lot if old is None else replace(lot, units=old.units + lot.units)
+    return tuple(found.values())
+
+
+def add_vests_request(symbol: str, lots: Iterable[AwardLot], *, known_missing: bool = True) -> str:
+    """Asks for the vests behind an award sale, in the preview and wherever the sale shows."""
+    lots = tuple(lots)
+    one = len({(lot.grant, lot.vested) for lot in lots}) == 1
+    add = (
+        ("Add that vest as an RSU vest." if one else "Add each of those vests as an RSU vest.")
+        if known_missing
+        else "If that vest isn't in Chavanni yet, add it as an RSU vest."
+        if one
+        else "Add each of those vests that isn't in Chavanni yet as an RSU vest."
+    )
+    return (
+        f"Schwab says it sold {'; '.join(str(lot) for lot in lots)}. {add} Enter all the shares you "
+        f"received, after tax withholding, not only those sold. If {symbol} split after "
+        f"{'the vest' if one else 'a vest'}, enter the share count and price from before the split."
+    )
 
 
 def validate_rsu_detail(

@@ -1,10 +1,14 @@
-"""Shares that E*TRADE's Benefit History says are gone but the ledger still has.
+"""Shares a broker's file says left the plan, or came from a vest, that the ledger doesn't show.
 
 Benefit History gives each sale's date and shares without its proceeds, so the import can't record
 them. It doesn't list shares sold for tax on a vest at all: they show only as shares released,
 less those sold and still held. Until every such share is recorded as sold, withheld or moved, FIFO
 gives later sales the wrong purchases. The Quality reminder and foreign gains both read
 `missing_reported_sales`, so they start and stop together.
+
+A Schwab award sale is the opposite: it is recorded, and names the vests it sold, but the file can't
+give those vests. `missing_vests` finds the ones not entered yet. Until then FIFO gives the sale
+other purchases, or none.
 """
 
 from __future__ import annotations
@@ -16,19 +20,32 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
+from itertools import chain
 from typing import TYPE_CHECKING
 
+from chavanni.core.account_labels import account_label
 from chavanni.core.clock import to_ist_date
 from chavanni.core.rsu import (
+    RSU_VEST_DATE_KEY,
     RSU_WITHHELD_SHARES_KEY,
+    AwardLot,
+    add_vests_request,
     employee_cost_basis,
     is_espp_detail,
     rsu_linked_vest_key,
     rsu_vest_key,
+    sold_award_lots,
+    unmatched_cause_note,
 )
 
 if TYPE_CHECKING:
-    from chavanni.core.ledger.models import ClosedLotMatch, Ledger, LedgerEvent, ReplayResult
+    from chavanni.core.ledger.models import (
+        ClosedLotMatch,
+        Ledger,
+        LedgerEvent,
+        ReplayResult,
+        UnmatchedDisposal,
+    )
 
 _ZERO = Decimal("0")
 _TOLERANCE = Decimal("0.0001")
@@ -37,6 +54,9 @@ _ONE_SHARE = Decimal("1") - _TOLERANCE
 # One report may give the trade date and another the settlement date.
 _NEARBY_DAYS = 7
 _ESPP = "ESPP"
+# A vest entered by hand may have the day the shares arrived instead.
+_VEST_ENTRY_DAYS = 5
+_PURCHASE_TYPES = frozenset({"RSU_VEST", "BUY", "OPENING_LOT", "TRANSFER_IN"})
 
 ETRADE_BENEFIT_HISTORY_SQL = """
     FROM import_commits ic JOIN import_files f ON f.id = ic.import_file_id
@@ -213,11 +233,24 @@ class ShortSale:
     # A sale from the employer's plan puts all the person's plan shares in doubt, also from later
     # vests: a grant's total can be right while its withheld shares are on the wrong vests.
     from_plan: bool = False
+    # The vests Schwab names for this sale, when all of them are recorded.
+    recorded_vests: tuple[date, ...] = ()
+    # The vests it names that aren't recorded, which come before any other advice.
+    missing_vest: MissingVest | None = None
 
     def requests(self) -> tuple[str, ...]:
+        if self.missing_vest is not None:
+            return self.missing_vest.requests()
         short = (
             f"The {self.symbol} sale of {self.day.isoformat()} is {_plain(self.units)} shares short."
         )
+        if self.recorded_vests:
+            one = len(self.recorded_vests) == 1
+            return (
+                f"{short} The {_join_days(self.recorded_vests)} "
+                f"{'vest is' if one else 'vests are'} recorded. Check {'its' if one else 'their'} "
+                "date, the shares you received and any split.",
+            )
         if self.from_plan:
             return (
                 f"{short} The shares withheld on each vest may be split wrongly. Correct them, or "
@@ -227,11 +260,53 @@ class ShortSale:
 
 
 @dataclass(frozen=True, slots=True)
+class MissingVest:
+    """An award sale that names vests its account doesn't have."""
+
+    event_id: int
+    symbol: str
+    day: date
+    owner_pan: str | None
+    account_id: int
+    instrument_id: int
+    account_name: str
+    # Shares of the sale that found no purchase at all.
+    units_short: Decimal
+    not_recorded: tuple[AwardLot, ...]
+    # Another of the person's accounts -> its vests, which no recorded transfer brought here.
+    elsewhere: tuple[tuple[str, tuple[date, ...]], ...]
+
+    def requests(self) -> tuple[str, ...]:
+        sale = f"The {self.symbol} sale of {self.day.isoformat()}"
+        out = [
+            f"{sale} is {_plain(self.units_short)} shares short."
+            if self.units_short > _TOLERANCE
+            else f"{sale} used other purchases, because "
+            + (
+                "a vest it sold isn't recorded."
+                if self.not_recorded
+                else "a vest it sold is in another account."
+            )
+        ]
+        if self.not_recorded:
+            out.append(add_vests_request(self.symbol, self.not_recorded))
+        for name, days in self.elsewhere:
+            one = len(days) == 1
+            out.append(
+                f"The {_join_days(days)} {'vest is' if one else 'vests are'} in {name}. Don't add "
+                f"{'it' if one else 'them'} again. Enter a Transfer Out there and a Transfer In to "
+                f"{self.account_name}, dated on or before this sale and no more than "
+                f"{_transfer_days()} days apart."
+            )
+        return tuple(out)
+
+
+@dataclass(frozen=True, slots=True)
 class Doubt:
     """From `since`, the purchases left in one account aren't known."""
 
     since: date
-    missing: MissingSales | ShortSale
+    missing: MissingSales | ShortSale | MissingVest
 
 
 @dataclass(slots=True)
@@ -626,6 +701,191 @@ def missing_reported_sales(ledger: Ledger) -> tuple[MissingSales, ...]:
     return tuple(out)
 
 
+def _transfer_days() -> int:
+    from chavanni.core.ledger.moves import OWN_TRANSFER_MATCH_DAYS
+
+    return OWN_TRANSFER_MATCH_DAYS
+
+
+def _live(ledger: Ledger, account_id: int) -> bool:
+    acc = ledger.accounts.get(account_id)
+    return acc is not None and acc.status != "superseded" and acc.superseded_by is None
+
+
+@dataclass(slots=True)
+class _Purchases:
+    """Every purchase that can be a named vest, and the shares one share came from."""
+
+    by_share: dict[int, list[tuple[LedgerEvent, frozenset[date]]]]
+    account_of: dict[int, int]
+    came_from: dict[int, set[int]]
+
+    def shares(self, ledger: Ledger, instrument_id: int) -> set[int]:
+        """The share, those linked to it, and those a merger turned into it."""
+        found: set[int] = set()
+        queue = [instrument_id]
+        while queue:
+            iid = queue.pop()
+            if iid in found:
+                continue
+            found.add(iid)
+            if ledger.link_resolution is not None:
+                queue.extend(ledger.link_resolution.group_of(iid))
+            queue.extend(self.came_from.get(iid, ()))
+        return found
+
+
+def _purchases(ledger: Ledger) -> _Purchases:
+    from chavanni.core.ledger.engine import ACQUIRED_ON_KEY, acquisition_date
+
+    cached = ledger.memo.get("award_purchases")
+    if cached is not None:
+        return cached
+    by_share: dict[int, list[tuple[LedgerEvent, frozenset[date]]]] = defaultdict(list)
+    for ev in ledger.events:
+        if (
+            ev.event_type not in _PURCHASE_TYPES
+            # A buy or reinvestment that happens to be near a vest would hide that it's missing.
+            or ev.source_kind == "schwab_brokerage"
+            or (ev.event_type == "TRANSFER_IN" and not ev.detail.get(ACQUIRED_ON_KEY))
+            or not _live(ledger, ev.account_id)
+        ):
+            continue
+        days = {acquisition_date(ev)}
+        if vested := ev.detail.get(RSU_VEST_DATE_KEY):
+            days.add(date.fromisoformat(str(vested)))
+        by_share[ev.instrument_id].append((ev, frozenset(days)))
+    came_from: dict[int, set[int]] = defaultdict(set)
+    for action in chain.from_iterable(ledger.corporate_actions.values()):
+        if action.new_instrument_id is not None:
+            came_from[action.new_instrument_id].add(action.instrument_id)
+    found = _Purchases(dict(by_share), {ev.id: ev.account_id for ev in ledger.events}, dict(came_from))
+    ledger.memo["award_purchases"] = found
+    return found
+
+
+def _missing_vest(ledger: Ledger, replay: ReplayResult, sale: LedgerEvent) -> MissingVest | None:
+    lots = sold_award_lots(sale.detail)
+    inst = ledger.instruments.get(sale.instrument_id)
+    if not lots or inst is None or not _live(ledger, sale.account_id):
+        return None
+    index = _purchases(ledger)
+    shares = index.shares(ledger, sale.instrument_id)
+    # Each account from which transfers lead here in time, with the last day they left it. Which
+    # shares they carried doesn't matter: FIFO may have moved older ones.
+    leads_here = {sale.account_id: sale.trade_date}
+    queue = [sale.account_id]
+    while queue:
+        account_id = queue.pop()
+        for move in replay.matched_moves:
+            if (
+                move.kind != "own_transfer"
+                or move.in_instrument_id not in shares
+                or index.account_of.get(move.in_event_id) != account_id
+                or move.in_date > leads_here[account_id]
+            ):
+                continue
+            source = index.account_of[move.out_event_id]
+            if move.out_date > leads_here.get(source, date.min):
+                leads_here[source] = move.out_date
+                queue.append(source)
+    owner = ledger.accounts[sale.account_id].owner_pan
+    not_recorded: list[AwardLot] = []
+    elsewhere: dict[int, list[date]] = defaultdict(list)
+    for lot in lots:
+        bought = [
+            ev
+            for iid in shares
+            for ev, days in index.by_share.get(iid, ())
+            if ledger.accounts[ev.account_id].owner_pan == owner
+            and any(abs((day - lot.vested).days) <= _VEST_ENTRY_DAYS for day in days)
+        ]
+        if any(
+            ev.account_id == sale.account_id
+            or ev.trade_date <= leads_here.get(ev.account_id, date.min)
+            for ev in bought
+        ):
+            continue
+        if bought:
+            where = elsewhere[min(ev.account_id for ev in bought)]
+            if lot.vested not in where:
+                where.append(lot.vested)
+        else:
+            not_recorded.append(lot)
+    if not not_recorded and not elsewhere:
+        return None
+
+    def name(account_id: int) -> str:
+        acc = ledger.accounts[account_id]
+        return account_label(acc.institution, acc.external_id, acc.kind)
+
+    return MissingVest(
+        event_id=sale.id,
+        symbol=inst.ticker or inst.name,
+        day=sale.trade_date,
+        owner_pan=owner,
+        account_id=sale.account_id,
+        instrument_id=sale.instrument_id,
+        account_name=name(sale.account_id),
+        units_short=sum(
+            (ud.units for ud in replay.unmatched_disposals if ud.event_id == sale.id), _ZERO
+        ),
+        not_recorded=tuple(not_recorded),
+        elsewhere=tuple((name(aid), tuple(sorted(days))) for aid, days in elsewhere.items()),
+    )
+
+
+def missing_vests(ledger: Ledger, replay: ReplayResult) -> tuple[MissingVest, ...]:
+    """The award sales whose file names a vest that their account doesn't have."""
+    found = (
+        _missing_vest(ledger, replay, ev)
+        for ev in ledger.events
+        if ev.event_type == "SELL" and ev.trade_date <= ledger.as_of
+    )
+    return tuple(missing for missing in found if missing is not None)
+
+
+def award_sale_request(ledger: Ledger, replay: ReplayResult, sale: LedgerEvent) -> str | None:
+    """What an award sale still needs: a vest, a transfer, or more shares on a recorded vest."""
+    lots = sold_award_lots(sale.detail)
+    if not lots:
+        return None
+    missing = _missing_vest(ledger, replay, sale)
+    if missing is not None:
+        return " ".join(missing.requests())
+    for short in replay.unmatched_disposals:
+        if short.event_id == sale.id and short.units > _TOLERANCE:
+            return " ".join(_short_sale(ledger, short, lots).requests())
+    return None
+
+
+def unmatched_sale_note(ledger: Ledger, replay: ReplayResult, short: UnmatchedDisposal) -> str:
+    """Why a sale found too few shares, and what to enter where that is known."""
+    inst = ledger.instruments.get(short.instrument_id)
+    if inst is None or inst.currency == "INR":
+        return unmatched_cause_note(short.unmatched_reason)
+    sale = next((ev for ev in ledger.events if ev.id == short.event_id), None)
+    request = award_sale_request(ledger, replay, sale) if sale is not None else None
+    return request or unmatched_cause_note(short.unmatched_reason)
+
+
+def _short_sale(
+    ledger: Ledger,
+    short: UnmatchedDisposal,
+    lots: tuple[AwardLot, ...] = (),
+    missing_vest: MissingVest | None = None,
+) -> ShortSale:
+    inst = ledger.instruments[short.instrument_id]
+    return ShortSale(
+        short.event_id,
+        inst.ticker or inst.name,
+        short.date,
+        short.units,
+        recorded_vests=tuple(sorted({lot.vested for lot in lots})),
+        missing_vest=missing_vest,
+    )
+
+
 def holdings_in_doubt(
     ledger: Ledger, replay: ReplayResult, missing_sales: Iterable[MissingSales]
 ) -> list[dict[tuple[int, int], Doubt]]:
@@ -642,6 +902,19 @@ def holdings_in_doubt(
         )
         for missing in missing_sales
     ]
+    without_vest: dict[int, MissingVest] = {}
+    for vest in missing_vests(ledger, replay):
+        without_vest[vest.event_id] = vest
+        out.append(
+            _follow(
+                ledger, replay, [((vest.account_id, vest.instrument_id), Doubt(vest.day, vest))]
+            )
+        )
+    award_lots = {
+        ev.id: lots
+        for ev in ledger.events
+        if ev.event_type == "SELL" and (lots := sold_award_lots(ev.detail))
+    }
     plan_accounts = {
         (ev.account_id, ev.instrument_id)
         for ev in ledger.events
@@ -651,7 +924,9 @@ def holdings_in_doubt(
         inst = ledger.instruments.get(short.instrument_id)
         if inst is None or inst.currency == "INR" or short.units <= _TOLERANCE:
             continue
-        sale = ShortSale(short.event_id, inst.ticker or inst.name, short.date, short.units)
+        sale = _short_sale(
+            ledger, short, award_lots.get(short.event_id, ()), without_vest.get(short.event_id)
+        )
         out.append(
             _follow(
                 ledger,
@@ -715,8 +990,10 @@ def _in_doubt(
             and origin is not None
             and employee_cost_basis(origin.event_type, origin.detail) is not None
         )
-    if isinstance(missing, ShortSale):
-        # Only shares that were there for the short sale can be the ones it sold.
+    if isinstance(missing, MissingVest) and m.sell_event_id == missing.event_id:
+        return True
+    if isinstance(missing, (ShortSale, MissingVest)):
+        # Only shares that were there for that sale can be the ones it sold.
         return (
             m.sell_event_id != missing.event_id
             and m.acq_date <= missing.day
@@ -732,7 +1009,7 @@ def missing_before(
     m: ClosedLotMatch,
     doubts: list[dict[tuple[int, int], Doubt]],
     events_by_id: dict[int, LedgerEvent],
-) -> MissingSales | ShortSale | None:
+) -> MissingSales | ShortSale | MissingVest | None:
     """What may have taken the purchase FIFO gave this sale."""
     if m.linked_vest_key is not None and m.rsu_vest_key == m.linked_vest_key:
         # A cover sale draws only from its own vest.
@@ -744,7 +1021,7 @@ def missing_before(
             doubt = cause.get((account_id, m.instrument_id)) if account_id is not None else None
             if doubt is None or not _in_doubt(m, doubt, account_id, lot, origin):
                 continue
-            if isinstance(doubt.missing, ShortSale):
-                return doubt.missing
-            return doubt.missing.between(date.min, m.sell_date)
+            if isinstance(doubt.missing, MissingSales):
+                return doubt.missing.between(date.min, m.sell_date)
+            return doubt.missing
     return None

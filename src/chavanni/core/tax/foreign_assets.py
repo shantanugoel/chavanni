@@ -35,9 +35,12 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.moves import OWN_TRANSFER_MATCH_DAYS, says_gift
 from chavanni.core.ledger.reported_sales import (
     Doubt,
+    MissingVest,
     ShortSale,
+    award_sale_request,
     holdings_in_doubt,
     missing_reported_sales,
+    missing_vests,
 )
 from chavanni.core.log_redaction import mask_pans_in_text
 from chavanni.core.rounding import PAISE, to_paisa
@@ -568,11 +571,25 @@ class _Builder:
                     "Shares with an unknown purchase date may have been sold first. Enter that date.",
                 )
 
+    def _ask_for_vests(self) -> None:
+        """Ask even when no lot listed is affected: shares left from such a vest aren't listed."""
+        for missing in missing_vests(self.native, self.full):
+            if missing.day <= self.last and self._mine(missing.account_id):
+                self._note_missing(
+                    "earlier_sales", missing.instrument_id, (), " ".join(missing.requests()),
+                    missing.day,
+                )
+
     def _in_doubt(self, lot: _Lot, account_id: int, doubt: Doubt) -> bool:
-        """Whether a sale that is missing or short may have sold units of this lot."""
+        """Whether the units of this lot a sale took, or left, may be wrong."""
         since = max(doubt.since, self.start)
         missing = doubt.missing
-        short = isinstance(missing, ShortSale)
+        # The sale named a vest that isn't here, so it took these shares only for want of it.
+        if isinstance(missing, MissingVest) and any(
+            x.match.sell_event_id == missing.event_id for x in lot.left
+        ):
+            return True
+        short = isinstance(missing, (ShortSale, MissingVest))
 
         def here(day: date) -> bool:
             held = self._held_at_end_of(day).get(lot.key, ())
@@ -585,17 +602,17 @@ class _Builder:
         days = (since, *(d for d in self.change_days if d > since))
         if not any(here(day) for day in days):
             return False
-        if not isinstance(missing, ShortSale):
+        if not isinstance(missing, (ShortSale, MissingVest)):
             return True
-        if missing.from_plan:
+        if isinstance(missing, ShortSale) and missing.from_plan:
             origin = self._origin(lot)
             return origin is not None and (
                 employee_cost_basis(origin.event_type, origin.detail) is not None
             )
         if lot.key[3] <= missing.day:
             return True
-        # The short sale used everything it could reach, so later purchases are safe unless it
-        # left older shares behind.
+        # That sale used everything it could reach, so later purchases are safe unless it left older
+        # shares behind.
         return any(
             key[0] == lot.key[0] and key[3] <= missing.day and o.account_id == account_id
             for key, held in self._held_at_end_of(since).items()
@@ -702,6 +719,7 @@ class _Builder:
         for key, lot in self.lots.items():
             self._basic_reasons(lot, first_days[key])
         self._mark_doubts()
+        self._ask_for_vests()
 
         payments: dict[
             tuple[_LotKey, str], list[tuple[AssetPayment, Decimal | None]]
@@ -822,9 +840,13 @@ class _Builder:
                 ev, proceeds[event_id], weights
             )
             if event_id in unmatched:
-                what = "Add the purchase of the shares sold, which isn't recorded."
+                request = award_sale_request(self.native, self.full, ev)
+                what = request or "Add the purchase of the shares sold, which isn't recorded."
                 loose[(ev.instrument_id, PROCEEDS, what)].append(parts[-1])
-                self._note_missing("purchase", ev.instrument_id, (), what, ev.trade_date)
+                self._note_missing(
+                    "earlier_sales" if request else "purchase",
+                    ev.instrument_id, (), what, ev.trade_date,
+                )
                 parts = parts[:-1]
             self._assign([key for key, _ in holders], ev.trade_date, PROCEEDS, parts, payments)
 

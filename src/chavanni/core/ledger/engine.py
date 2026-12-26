@@ -119,7 +119,7 @@ from chavanni.core.ledger.quality import (
     validated_custom_value_order,
     validated_detail_number,
 )
-from chavanni.core.ledger.reported_sales import load_benefit_histories
+from chavanni.core.ledger.reported_sales import load_benefit_histories, unmatched_sale_note
 from chavanni.core.ledger.sale_order import (
     Companies,
     InDoubt,
@@ -168,7 +168,6 @@ from chavanni.core.rsu import (
     employee_cost_basis,
     rsu_linked_vest_key,
     rsu_vest_key,
-    unmatched_cause_note,
 )
 from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
 from chavanni.core.tax.bonus_stripping import (
@@ -10311,7 +10310,7 @@ def compute_unmatched_sales(
                 sell_date=ud.date,
                 units=ud.units,
                 event_type=ud.event_type,
-                cause=unmatched_cause_note(ud.unmatched_reason),
+                cause=unmatched_sale_note(ledger, rep, ud),
                 still_held=ud.instrument_id in open_inst_ids,
             )
         )
