@@ -62,7 +62,8 @@ from chavanni.core.ledger.quality import (
     TWR_LEFT_OUT_REASONS,
     UNMATCHED_DISPOSAL,
 )
-from chavanni.core.ledger.settlement import is_market_sale
+from chavanni.core.ledger.settlement import event_source_natural_key, is_market_sale
+from chavanni.core.rsu import rsu_linked_vest_key
 
 INFLOW_TYPES = frozenset(
     {
@@ -90,6 +91,8 @@ OUTFLOW_TYPES = frozenset(
         "TRANSFER_OUT",
     }
 )
+# Flows that arrive without cash: they can't have been paid for by a sale the same day.
+_CASHLESS_FLOW_TYPES = NO_MONEY_ARRIVAL_TYPES | {"RSU_VEST", "TRANSFER_OUT", "SWITCH_OUT_MERGER"}
 _MERGER_TEXT_RE = re.compile(
     r"\b(?:merger|merged|amalgamation|amalgamated|amalgamating|scheme\s+merger)\b",
     re.IGNORECASE,
@@ -1733,6 +1736,52 @@ def _annualised_twr_pct(factor: Decimal, span_days: int) -> Decimal | None:
     return pct if pct.is_finite() else None
 
 
+@dataclass(slots=True)
+class _Fill:
+    """One purchase or sale, for cash. In a cash ledger, rupees are the units."""
+
+    order: tuple[object, ...]
+    units: Decimal
+    cash: Decimal
+
+
+@dataclass(slots=True)
+class _HoldingDayCash:
+    """What one holding took in and paid out in cash on one day."""
+
+    bought: list[_Fill] = field(default_factory=list)
+    sold: list[_Fill] = field(default_factory=list)
+    income: Decimal = ZERO
+
+    def cash_in_and_out(self) -> tuple[Decimal, Decimal]:
+        """Cash in and out, leaving out the units both bought and sold that day."""
+        both = min(sum((f.units for f in side), ZERO) for side in (self.bought, self.sold))
+        return (
+            _cash_after_first_units(self.bought, both),
+            _cash_after_first_units(self.sold, both) + self.income,
+        )
+
+
+def _cash_after_first_units(fills: Collection[_Fill], units: Decimal) -> Decimal:
+    """Cash of the fills left once the earliest `units` are taken out, as intraday matching does."""
+    cash = ZERO
+    for fill in sorted(fills, key=lambda f: f.order):
+        taken = min(units, fill.units)
+        units -= taken
+        cash += fill.cash * (fill.units - taken) / fill.units if taken > ZERO else fill.cash
+    return cash
+
+
+def _cash_switched(holdings: Collection[_HoldingDayCash]) -> Decimal:
+    """Cash one holding paid out that another took in the same day: it only moved.
+
+    A day trade is not a switch. The money it used was at work that day, and its profit or loss is
+    not money moved, so its units are left out on both sides.
+    """
+    flows = [h.cash_in_and_out() for h in holdings]
+    return min(sum((i for i, _o in flows), ZERO), sum((o for _i, o in flows), ZERO))
+
+
 def twr_and_series(
     ledger: Ledger,
     start: date,
@@ -1875,12 +1924,23 @@ def _twr_and_series_impl(
     inflows: dict[date, Decimal] = defaultdict(Decimal)
     outflows: dict[date, Decimal] = defaultdict(Decimal)
     nps_group_day_flow: dict[tuple[int, date], Decimal] = defaultdict(Decimal)
+    day_cash: dict[date, dict[tuple[int, int], _HoldingDayCash]] = defaultdict(
+        lambda: defaultdict(_HoldingDayCash)
+    )
 
     def add_flow(day: date, amount: Decimal) -> None:
         if amount < ZERO:
             outflows[day] -= amount
         else:
             inflows[day] += amount
+
+    def cash_fill(ev: LedgerEvent, cash: Decimal) -> _Fill:
+        in_rupees = ledger.instruments[ev.instrument_id].kind in CASH_LEDGER_KINDS
+        return _Fill(
+            order=event_source_natural_key(ev, ledger.accounts.get(ev.account_id)),
+            units=cash if in_rupees else abs(ev.quantity),
+            cash=cash,
+        )
 
     # Interest added to an EPF, PPF or FD balance arrives on one day but was earned before it.
     balance_interest: list[LedgerEvent] = []
@@ -1962,6 +2022,8 @@ def _twr_and_series_impl(
                 inside_net_units[key_day] += inside
                 inside_fallback[key_day] += inside_part
             add_flow(ev.trade_date, outside)
+            if ev.event_type not in _CASHLESS_FLOW_TYPES:
+                day_cash[ev.trade_date][holding].bought.append(cash_fill(ev, outside))
         elif ev.event_type in OUTFLOW_TYPES:
             base_value = dividend_cash_received(ev)
             outside = (
@@ -1973,11 +2035,18 @@ def _twr_and_series_impl(
                 inside_net_units[key_day] -= inside
                 inside_fallback[key_day] -= inside_part
             add_flow(ev.trade_date, -outside)
+            if ev.event_type == "DIVIDEND":
+                day_cash[ev.trade_date][holding].income += outside
+            elif ev.event_type not in _CASHLESS_FLOW_TYPES and not rsu_linked_vest_key(ev.detail):
+                # Sell-to-cover proceeds went to the tax on the vest.
+                day_cash[ev.trade_date][holding].sold.append(cash_fill(ev, outside))
         elif ev.event_type == "INTEREST":
             if inst.kind in CASH_LEDGER_KINDS:
                 balance_interest.append(ev)
             elif ev.amount > ZERO:
-                add_flow(ev.trade_date, -max(ZERO, ev.amount - ev.fees))
+                received = max(ZERO, ev.amount - ev.fees)
+                add_flow(ev.trade_date, -received)
+                day_cash[ev.trade_date][holding].income += received
     for (_group_idx, flow_day), net_flow in nps_group_day_flow.items():
         if net_flow != ZERO:
             add_flow(flow_day, net_flow)
@@ -1989,6 +2058,11 @@ def _twr_and_series_impl(
             add_flow(flow_day, net_units * pt.price)
         else:
             add_flow(flow_day, inside_fallback[(flow_day, flow_inst_id)])
+    for flow_day, cash_by_holding in day_cash.items():
+        switched = _cash_switched(cash_by_holding.values())
+        if switched > ZERO:
+            inflows[flow_day] -= switched
+            outflows[flow_day] -= switched
     # Interest on a holding's first day was not earned by anything counted before that day.
     credited: dict[date, Decimal] = defaultdict(Decimal)
     for ev in balance_interest:

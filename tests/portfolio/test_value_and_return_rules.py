@@ -336,6 +336,150 @@ def test_twr_gain_before_new_money_belongs_to_what_was_held(tmp_path: Path) -> N
     assert res.twr_pct == Decimal("20.0")
 
 
+@pytest.mark.parametrize(
+    ("bought", "expected"),
+    [
+        # All ₹11,000 goes into B: only the 10% A earned.
+        ([("B", "110")], "10.0"),
+        # ₹5,000 of new money too: 16,000 / (10,000 + 5,000).
+        ([("B", "160")], "6.7"),
+        # Half goes into B and the rest is taken out.
+        ([("B", "55")], "10.0"),
+        # The same share bought back in another account is a switch as well.
+        ([("A elsewhere", "100")], "10.0"),
+        # B is also day-traded for ₹20,000: that money was at work, 31,000 / 30,000.
+        ([("B", "110"), ("B day trade", "200")], "3.3"),
+    ],
+)
+def test_twr_money_switched_between_holdings_the_same_day_is_not_new_money(
+    tmp_path: Path, bought: list[tuple[str, str]], expected: str
+) -> None:
+    """₹10,000 of A grows to ₹11,000 and is sold; the money buys something else that day."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    other_acc = _account(conn, PAN_A, "ACC-2")
+    a = _inst(conn, isin="INE000A01001", ticker="A", name="Share A")
+    b = _inst(conn, isin="INE000A01002", ticker="B", name="Share B")
+    _event(conn, acc, a, "BUY", "2026-03-02", "100", "100", "10000.00")
+    _event(conn, acc, a, "SELL", "2026-03-12", "100", "110", "11000.00")
+    for name, units in bought:
+        price = "110" if name == "A elsewhere" else "100"
+        amount = str(Decimal(units) * Decimal(price))
+        where = (other_acc, a) if name == "A elsewhere" else (acc, b)
+        _event(conn, *where, "BUY", "2026-03-12", units, price, amount)
+        if name == "B day trade":
+            _event(conn, *where, "SELL", "2026-03-12", units, price, amount)
+    for inst, day, price in (
+        (a, "2026-03-02", "100"),
+        (a, "2026-03-12", "110"),
+        (a, "2026-12-09", "110"),
+        (b, "2026-03-12", "100"),
+        (b, "2026-12-09", "100"),
+    ):
+        _price(conn, inst, day, price)
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal(expected)
+
+
+def test_twr_day_trade_profit_and_loss_are_not_a_switch(tmp_path: Path) -> None:
+    """₹10,000 held; two ₹1,00,000 day trades make ₹20,000 and lose ₹10,000: 220,000 / 210,000."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    held = _inst(conn, isin="INE000A01001", ticker="H", name="Held")
+    _event(conn, acc, held, "BUY", "2026-03-02", "100", "100", "10000.00")
+    for day in ("2026-03-02", "2026-03-12", "2026-12-09"):
+        _price(conn, held, day, "100")
+    for isin, sold_at in (("INE000A01002", "1200"), ("INE000A01003", "900")):
+        traded = _inst(conn, isin=isin, ticker=isin[-3:], name=f"Traded {isin}")
+        _event(conn, acc, traded, "BUY", "2026-03-12", "100", "1000", "100000.00")
+        _event(conn, acc, traded, "SELL", "2026-03-12", "100", sold_at, f"{sold_at}00.00")
+        _price(conn, traded, "2026-03-12", sold_at)
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("4.8")
+
+
+def test_twr_switch_after_a_day_trade_keeps_each_purchase_at_its_own_price(tmp_path: Path) -> None:
+    """A is worth ₹12,000. B is bought for ₹10,000, sold for ₹11,000, then rebought with A's money.
+
+    Only A's ₹12,000 moved: (12,000 + 11,000) / (10,000 + 10,000).
+    """
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    a = _inst(conn, isin="INE000A01001", ticker="A", name="Share A")
+    b = _inst(conn, isin="INE000A01002", ticker="B", name="Share B")
+    _event(conn, acc, a, "BUY", "2026-03-02", "100", "100", "10000.00")
+    # Entered out of order: the trade time decides which purchase was the day trade.
+    for event_type, price, at in (
+        ("BUY", "120", "2026-03-12T14:00:00"),
+        ("BUY", "100", "2026-03-12T10:00:00"),
+        ("SELL", "110", "2026-03-12T11:00:00"),
+    ):
+        _event(conn, acc, b, event_type, "2026-03-12", "100", price, f"{price}00.00",
+               detail={"order_execution_time": at})
+    _event(conn, acc, a, "SELL", "2026-03-12", "100", "120", "12000.00")
+    _price(conn, a, "2026-03-02", "100")
+    _price(conn, a, "2026-03-12", "120")
+    for day in ("2026-03-12", "2026-12-09"):
+        _price(conn, b, day, "120")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("15.0")
+
+
+def test_twr_sell_to_cover_proceeds_do_not_pay_for_a_purchase(tmp_path: Path) -> None:
+    """₹3,000 of a vest covers its tax while ₹3,000 of new money buys B, which falls 10%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    a = _inst(conn, isin="INE000A01001", ticker="A", name="Share A")
+    b = _inst(conn, isin="INE000A01002", ticker="B", name="Share B")
+    _event(conn, acc, a, "RSU_VEST", "2026-03-02", "100", "100", "10000.00",
+           detail={"rsu_vest_key": "rsu:vest-1"})
+    _event(conn, acc, a, "SELL", "2026-03-12", "30", "100", "3000.00",
+           detail={"linked_vest_key": "rsu:vest-1"})
+    _event(conn, acc, b, "BUY", "2026-03-12", "30", "100", "3000.00")
+    for day in ("2026-03-02", "2026-03-12", "2026-12-09"):
+        _price(conn, a, day, "100")
+    for day in ("2026-03-12", "2026-12-09"):
+        _price(conn, b, day, "90")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    # (7,000 + 2,700 + 3,000) / (10,000 + 3,000)
+    assert res.twr_pct == Decimal("-2.3")
+
+
+def test_twr_units_transferred_out_do_not_pay_for_a_purchase(tmp_path: Path) -> None:
+    """₹10,000 of A is between own accounts while ₹10,000 of new money buys B, which falls 10%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    other_acc = _account(conn, PAN_A, "ACC-2")
+    a = _inst(conn, isin="INE000A01001", ticker="A", name="Share A")
+    b = _inst(conn, isin="INE000A01002", ticker="B", name="Share B")
+    _event(conn, acc, a, "BUY", "2026-03-02", "100", "100", "10000.00")
+    _event(conn, acc, a, "TRANSFER_OUT", "2026-03-12", "100", "100", "10000.00")
+    _event(conn, other_acc, a, "TRANSFER_IN", "2026-03-13", "100", "100", "10000.00")
+    _event(conn, acc, b, "BUY", "2026-03-12", "100", "100", "10000.00")
+    for day in ("2026-03-02", "2026-03-12", "2026-03-13", "2026-12-09"):
+        _price(conn, a, day, "100")
+    for day in ("2026-03-12", "2026-03-13", "2026-12-09"):
+        _price(conn, b, day, "90")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    # (9,000 + 10,000) / (10,000 + 10,000)
+    assert res.twr_pct == Decimal("-5.0")
+
+
 def test_twr_keeps_the_interest_of_a_deposit_renewed_the_same_day(tmp_path: Path) -> None:
     """₹1,00,000 earns ₹7,000 in a year; all of it goes into a new deposit that day: +7%."""
     cfg, conn = _setup(tmp_path)
