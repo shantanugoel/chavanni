@@ -140,7 +140,8 @@ def _read_decimal(val: object) -> Decimal | None:
         return None
     if not dec.is_finite():
         return None
-    return -dec if neg else dec
+    # Unlike `-dec`, this never rounds, so a tiny number still reaches the range check.
+    return dec.copy_negate() if neg else dec
 
 
 def _is_percent_cell(val: object) -> bool:
@@ -1311,6 +1312,8 @@ def _parse_gl_expanded(
             continue
 
         pps = _parse_decimal(_cell(row, cols.get("proceeds_per_share")))
+        if pps is not None and pps <= 0:
+            pps = None  # The price then comes from the total proceeds.
         total_proc = _parse_decimal(_cell(row, cols.get("total_proceeds")))
         if total_proc is None and pps is not None:
             total_proc = (qty * pps).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)

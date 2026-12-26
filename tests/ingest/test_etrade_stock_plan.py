@@ -818,9 +818,9 @@ def _espp_history(purchased: str = "12", discount: str = "15%", sold: str = "3")
     )
 
 
-def _gl_sale(qty: str = "1") -> bytes:
+def _gl_sale(qty: str = "1", price: str = "150") -> bytes:
     return make_gl_expanded_xlsx(
-        [{"symbol": "ACME", "qty": qty, "date_acquired": "05/15/2025", "date_sold": "08/10/2025", "proceeds_per_share": "150", "total_proceeds": "150", "order_number": "12081600123456789012"}]
+        [{"symbol": "ACME", "qty": qty, "date_acquired": "05/15/2025", "date_sold": "08/10/2025", "proceeds_per_share": price, "total_proceeds": "150", "order_number": "12081600123456789012"}]
     )
 
 
@@ -846,8 +846,9 @@ def test_ordinary_stock_plan_figures_with_long_reference_numbers_are_read(
         (_espp_history(sold="9e999999"), "is too large"),
         # Would become zero shares when a day's sales are added up.
         (_gl_sale(qty="1e-1000080"), "has too many decimal places"),
+        (_espp_history(sold="(1e-1000080)"), "has too many decimal places"),
     ],
-    ids=["released", "taxes", "purchased", "discount", "reported-sale", "tiny-sale"],
+    ids=["released", "taxes", "purchased", "discount", "reported-sale", "tiny-sale", "bracketed"],
 )
 def test_stock_plan_figures_out_of_range_are_refused(
     tmp_path: Path, raw: bytes, problem: str
@@ -856,6 +857,20 @@ def test_stock_plan_figures_out_of_range_are_refused(
     try:
         with pytest.raises(IngestionError, match=f"A number in this E\\*TRADE file {problem}"):
             preview_import(conn, raw, "etrade.xlsx")
+    finally:
+        conn.close()
+
+
+def test_a_negative_sale_price_is_taken_from_the_total_proceeds(tmp_path: Path) -> None:
+    cfg, conn = _fresh_db(tmp_path)
+    raw = _gl_sale(price="($150.00)")
+    try:
+        preview = preview_import(conn, raw, "etrade.xlsx")
+        assert [d.price for d in preview.diff_events] == [Decimal("150")]
+        pans = {u.account_key: "ABCDE1234F" for u in preview.unconfirmed_accounts}
+        commit_import(conn, cfg, preview, raw, pan_confirmations=pans)
+        # The export reads its own file back and refuses a negative price.
+        assert export_ledger_archive(conn)
     finally:
         conn.close()
 
