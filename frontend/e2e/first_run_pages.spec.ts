@@ -138,9 +138,11 @@ test("one PAN: every page loads and Tax selects the only person automatically", 
   // The family view stays available where it exists.
   const scope = page.getByLabel("PAN scope");
   await expect(scope).toHaveText("Family (All PANs)");
-  const scopes = await optionNames(scope);
-  expect(scopes).toContain("Family (All PANs)");
-  expect(scopes.filter((name) => name.includes(ONE_PAN.pan.slice(-4)))).toHaveLength(1);
+  // The person arrives a moment after the page.
+  await expect
+    .poll(async () => (await optionNames(scope)).filter((name) => name.includes(ONE_PAN.pan.slice(-4))).length)
+    .toBe(1);
+  expect(await optionNames(scope)).toContain("Family (All PANs)");
   await expectMainReady(page);
   await expectNoTechnicalTerms(page);
 
