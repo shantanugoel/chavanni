@@ -21,10 +21,12 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ### Fixed
 - **Inbox:** a file with no PAN now asks whose a new account is, even when only one person is saved, instead of giving it to them.
+- **Inbox:** two dividends that NSE lists in one row, such as an interim and a special dividend, no longer ask for corporate-action details.
 - **Prices:** government bonds, state loans and Treasury bills now get an NSE price, by [shikharvaish28](https://github.com/shikharvaish28) (#409).
 - **Feeds, Imports & Storage:** Protean NPS NAV downloads now use the safe-egress direct-HTTPS path and fail cleanly on invalid HTTP 200 error pages instead of skipping them, Zerodha and CDSL statements in UTF-16 or Windows-1252 decode cleanly without mangling non-ASCII names (and reject undecodable bytes with a clear message), and a disk-full error while writing a pre-migration backup fingerprint cleans up both its temp file and unused backup copy.
 - **Tax & Ledger:** multi-lot FIFO sales and partial lot disposals now conserve exact paise without ±₹0.01 rounding drift (and dividend/income rounding now uses half-up to match tax), segregated-fund cost warnings travel with affected lots across own transfers without leaking to new purchases, cancelled-unit NPS charge cost now carries into incoming scheme changes as well as contributions, and post-2026 SGB maturity exemption checks a 30-day pre-issue lower bound.
 - **CDSL Easi statements:** rows that leave a share's balance unchanged, such as an early pay-in mark and its release around a sale, are no longer asked about as extra credits and debits, by [Himanshu Garg](https://github.com/himanshugarg574) (#405).
+- **NPS NAVs:** a daily Protean file that also lists some NAVs from an earlier day is now read, with each NAV saved under its own date, instead of being refused.
 - **Quality:** restoring a backup no longer shows that backup as a failed run.
 - **Tax pack:** each statement in the accounts list now shows its own date, not the newest statement's, by [AjanRaj](https://github.com/ajanraj) (#397).
 - **Summary:** TWR now reports a total wipeout as -100.0% instead of skipping it (and marks zero-price gaps as unknown), hides the Nifty 50 headline when benchmark history covers only a short tail of the period, and XIRR finds close/extreme roots without warning when only one real root exists.

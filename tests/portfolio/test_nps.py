@@ -825,6 +825,23 @@ def test_nps_feed_parser_and_sync_are_strict_and_update_only_held_schemes(tmp_pa
     finally:
         conn.close()
 
+    # A file that also lists a scheme's NAV for an earlier day: each is saved under its own date.
+    two_days = [
+        "12/18/2026,PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001003,SBI PENSION FUND SCHEME E - TIER I POP,60.5",
+        "12/17/2026,PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001003,SBI PENSION FUND SCHEME E - TIER I POP,59.0291",
+    ]
+    conn = connect_rw(cfg.db_path)
+    try:
+        conn.execute("DELETE FROM prices")
+        two_day_zip = _nps_zip(two_days, name="NAV_File_18122026.out")
+        res = sync_nps_nav(conn, raw_zip=two_day_zip, today=date(2026, 12, 18))
+        assert res["prices_upserted"] == 2
+        assert res["data_date"] == "2026-12-18"
+        stored = conn.execute("SELECT as_of, price FROM prices ORDER BY as_of").fetchall()
+        assert [tuple(r) for r in stored] == [("2026-12-17", "59.0291"), ("2026-12-18", "60.5")]
+    finally:
+        conn.close()
+
     # Plain GET with a generic User-Agent; 404 for the latest unpublished day falls back to the prior weekday.
     seen: list[tuple[str, str]] = []
 

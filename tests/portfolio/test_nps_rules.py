@@ -555,6 +555,24 @@ def test_feed_rejects_future_or_wrong_date_rows(tmp_path: Path) -> None:
             today=date(2026, 12, 18),
         )
 
+    def row(day: str) -> str:
+        return f"{day},PFM001,SBI PENSION FUNDS PRIVATE LIMITED,SM001003,SBI PENSION FUND SCHEME E - TIER I POP,59.0291"
+
+    def parse(*days: str) -> list[date]:
+        rows = parse_nps_nav_zip(
+            z([row(d) for d in days], "NAV_File_18122026.out"), today=date(2026, 12, 19)
+        )
+        return [r.nav_date for r in rows]
+
+    # NAVs up to 7 days older than the file are kept under their own date.
+    assert parse("12/18/2026", "12/11/2026") == [date(2026, 12, 18), date(2026, 12, 11)]
+    with pytest.raises(ValueError, match="more than 7 days"):
+        parse("12/18/2026", "12/10/2026")
+    with pytest.raises(ValueError, match="no NAV for its own date"):
+        parse("12/17/2026")
+    with pytest.raises(ValueError, match="after the file date"):
+        parse("12/18/2026", "12/19/2026")
+
 
 def connect_rw_path(tmp_path: Path):
     cfg = _cfg(tmp_path, "feed-date")
