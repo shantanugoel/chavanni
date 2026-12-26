@@ -18,6 +18,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ### Changed
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
+- **Inbox → To review** says what changes when you approve: each figure before and after, with the difference, and "No change" where a total stays the same. By [Vijay Singh](https://github.com/vijayksingh) (#399).
 
 ### Fixed
 - **Holdings & Summary:** government bonds, state loans and Treasury bills that a broker file lists as shares now count under **Fixed/Gold**, not **Stocks**.
