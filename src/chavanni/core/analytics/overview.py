@@ -685,7 +685,7 @@ def compute_overview(
             if inst is None:
                 continue
             lbl = classify_asset_label(
-                inst.kind,
+                inst.effective_kind,
                 scheme_class_on(ledger, inst.id, ledger.as_of).basis,
                 isin=inst.isin,
                 name=inst.name,
