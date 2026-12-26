@@ -100,7 +100,7 @@ export function LedgerTable<T>({
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative w-full max-w-xs">
+        <div className="relative w-full md:max-w-xs">
           <Input
             ref={inputRef}
             type="text"
@@ -114,7 +114,9 @@ export function LedgerTable<T>({
                   <X />
                 </IconButton>
               ) : (
-                <kbd className="cv-kbd pointer-events-none mr-1.5">/</kbd>
+                <span className="max-md:hidden">
+                  <kbd className="cv-kbd pointer-events-none mr-1.5">/</kbd>
+                </span>
               )
             }
           />

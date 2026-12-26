@@ -45,7 +45,7 @@ function OwnSegmentedControl<V extends string>({
       }}
       aria-label={label}
       className={cx(
-        "inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-track border border-rule bg-surface-track p-0.5 [scrollbar-width:none]",
+        "cv-more-sideways inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-track border border-rule bg-surface-track p-0.5 [scrollbar-width:none]",
         fill && "flex w-full *:flex-1",
         className,
       )}

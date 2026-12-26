@@ -29,10 +29,12 @@ export function scrollActiveTabIntoView(list: HTMLElement | null): void {
   if (!active) return;
   const listRect = list.getBoundingClientRect();
   const activeRect = active.getBoundingClientRect();
-  if (activeRect.left < listRect.left) {
-    list.scrollLeft += activeRect.left - listRect.left;
-  } else if (activeRect.right > listRect.right) {
-    list.scrollLeft += activeRect.right - listRect.right;
+  // Room for the faded edge, so the active tab doesn't stop under it.
+  const room = parseFloat(getComputedStyle(list).scrollPaddingInlineEnd) || 0;
+  if (activeRect.left < listRect.left + room) {
+    list.scrollLeft += activeRect.left - listRect.left - room;
+  } else if (activeRect.right > listRect.right - room) {
+    list.scrollLeft += activeRect.right - listRect.right + room;
   }
 }
 
@@ -57,7 +59,7 @@ function OwnTabs<V extends string>({ value, onValueChange, items, label, classNa
       <BaseTabs.List
         ref={listRef}
         aria-label={label}
-        className="relative flex max-w-full items-end gap-1 overflow-x-auto border-b border-rule [scrollbar-width:none]"
+        className="cv-more-sideways relative flex max-w-full items-end gap-1 overflow-x-auto border-b border-rule [scrollbar-width:none]"
       >
         {items.map((item) => (
           <BaseTabs.Tab
