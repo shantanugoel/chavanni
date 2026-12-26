@@ -112,20 +112,19 @@ def validated_custom_value_order(value: object) -> int:
     return number
 
 
-# `str(Decimal)` writes a number below 0.000001 with an exponent, such as the 1E-7 price of a bond
-# that a statement values at almost nothing.
-_PLAIN_DETAIL_NUMBER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?(?:E-[0-9]{1,2})?$", re.ASCII)
+# `str(Decimal)` writes some worked-out prices with an exponent: 10000.00 / 10.000 is "1.00E+3".
+_DETAIL_NUMBER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?(?:E[+-][0-9]{1,2})?$", re.ASCII)
 
 
 def validated_detail_number(key: str, value: object) -> Decimal:
-    """A strict plain non-negative ASCII decimal the engine reads from event detail."""
-    message = f"{key} must be a plain non-negative number."
+    """A strict non-negative ASCII decimal, as `str(Decimal)` writes it, from event detail."""
+    message = f"{key} must be a non-negative number."
     if value == "":
         return _ZERO
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         raise ValueError(message)
     if isinstance(value, str):
-        if not _PLAIN_DETAIL_NUMBER_RE.fullmatch(value):
+        if not _DETAIL_NUMBER_RE.fullmatch(value):
             raise ValueError(message)
         text = value
     else:
