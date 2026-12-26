@@ -2021,6 +2021,24 @@ def test_reading_a_file_again_does_not_make_it_newer(plan: _StockPlan) -> None:
         _reread(plan, file_id)
 
 
+@pytest.mark.parametrize(("symbol", "grant"), [("OTHR", "GR-9"), ("ACME", "GR-9")])
+def test_a_newer_file_of_other_shares_does_not_make_this_one_newer(
+    plan: _StockPlan, symbol: str, grant: str
+) -> None:
+    plan.benefit_history(VESTS, [], taxed=True, held=130)
+    with write_tx(plan.conn):
+        plan.conn.execute("UPDATE import_files SET imported_at = '2023-01-10T10:00:00+00:00'")
+    other = plan.other_account("Second Broker")
+    plan.by_hand("TRANSFER_OUT", date(2024, 3, 10), "130")
+    plan.by_hand("TRANSFER_IN", date(2024, 3, 10), "130", account=other)
+    plan.by_hand("SELL", SOLD_2025, "130", account=other)
+    rows = _grant_rows([("05/16/2022", 10, 90)], [], grant=grant)
+    plan.import_grants([{**row, "symbol": symbol} for row in rows])
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.unlisted_units == Decimal("70")
+    assert plan.gains().rows == []
+
+
 def test_every_grant_and_vest_to_correct_is_named(plan: _StockPlan) -> None:
     first = [(f"05/15/{year}", 100, 50) for year in range(2016, 2022)]
     plan.import_grants(
@@ -2086,6 +2104,51 @@ def test_a_sale_that_found_too_few_shares_keeps_later_sales_out(plan: _StockPlan
     plan.by_hand("BUY", date(2024, 9, 10), "50")
     plan.by_hand("SELL", date(2025, 9, 11), "95")
     assert [(r.acq_date, r.units) for r in plan.gains().rows] == [(date(2024, 9, 10), Decimal("5"))]
+
+
+def test_withheld_shares_split_wrongly_across_vests_keep_later_sales_out(plan: _StockPlan) -> None:
+    """The total is right, but 2 of the shares sold in 2019 are recorded on the 2021 vest."""
+
+    def withheld(first: int, second: int) -> None:
+        for day, shares in (("2018-05-15", first), ("2021-05-17", second)):
+            vest = plan.conn.execute(
+                "SELECT MAX(id) FROM ledger_events WHERE event_type = 'RSU_VEST' AND trade_date = ?",
+                (day,),
+            ).fetchone()[0]
+            edit_event(plan.conn, vest, quantity=str(100 - shares), withheld_shares=str(shares))
+
+    plan.benefit_history(VESTS, [KEPT_2019, ("08/11/2025", 10)], taxed=True, held=55)
+    withheld(37, 33)
+    plan.gains_and_losses(KEPT_2019)
+    plan.gains_and_losses(("08/11/2025", 10))
+    broker = plan.other_account("Second Broker")
+    plan.by_hand("BUY", date(2022, 9, 12), "5", account=broker)
+    plan.by_hand("SELL", SOLD_2025, "5", account=broker)
+    assert missing_reported_sales(plan.ledger()) == ()
+
+    rep = plan.gains()
+    assert [r.acq_date for r in rep.rows] == [date(2022, 9, 12)]
+    [left_out] = rep.incomplete_rows
+    assert "The ACME sale of 2019-06-20 is 2 shares short" in (left_out.note or "")
+    assert "withheld on each vest may be split wrongly" in (left_out.note or "")
+    assert not plan.pack().complete
+
+    withheld(35, 35)
+    assert sorted(r.acq_date for r in plan.gains().rows) == [date(2021, 5, 17), date(2022, 9, 12)]
+    assert plan.pack().complete
+
+
+def test_a_short_plan_sale_keeps_out_plan_shares_already_moved_elsewhere(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [("06/30/2021", 120)], held=0)
+    broker = plan.other_account("Second Broker")
+    plan.by_hand("TRANSFER_OUT", date(2021, 6, 1), "100")
+    plan.by_hand("TRANSFER_IN", date(2021, 6, 1), "100", account=broker)
+    plan.by_hand("SELL", date(2021, 6, 30), "120")
+    plan.by_hand("SELL", SOLD_2025, "50", account=broker)
+    assert missing_reported_sales(plan.ledger()) == ()
+    rep = plan.gains()
+    assert rep.rows == []
+    assert ["is 20 shares short" in (r.note or "") for r in rep.incomplete_rows] == [True]
 
 
 @pytest.mark.parametrize(

@@ -98,7 +98,10 @@ export const TaxIncompleteSection: React.FC<{
                     />
                     {r.status === "needs_earlier_purchase" ? (
                       <span className="text-sm text-ink-muted max-w-[14rem]">
-                        Import the earlier statement or add the purchase in Holdings
+                        {/* A matched purchase means that an earlier sale is short, not this one. */}
+                        {r.lot_id == null
+                          ? "Import the earlier statement or add the purchase in Holdings"
+                          : "Correct the earlier sale or its vests in Holdings"}
                       </span>
                     ) : r.status === "needs_earlier_sales" || r.status === "sale_not_recorded" ? (
                       <Button

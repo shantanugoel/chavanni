@@ -204,18 +204,26 @@ class MissingSales:
 
 @dataclass(frozen=True, slots=True)
 class ShortSale:
-    """A recorded sale that found too few shares, so older ones it may have sold are left."""
+    """A recorded sale that found too few shares, so ones it may have sold are left."""
 
     event_id: int
     symbol: str
     day: date
     units: Decimal
+    # A sale from the employer's plan puts all the person's plan shares in doubt, also from later
+    # vests: a grant's total can be right while its withheld shares are on the wrong vests.
+    from_plan: bool = False
 
     def requests(self) -> tuple[str, ...]:
-        return (
-            f"The {self.symbol} sale of {self.day.isoformat()} is {_plain(self.units)} shares short. "
-            "Correct that sale, or the vest it is linked to, first.",
+        short = (
+            f"The {self.symbol} sale of {self.day.isoformat()} is {_plain(self.units)} shares short."
         )
+        if self.from_plan:
+            return (
+                f"{short} The shares withheld on each vest may be split wrongly. Correct them, or "
+                "that sale, first.",
+            )
+        return (f"{short} Correct that sale, or the vest it is linked to, first.",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -560,8 +568,14 @@ def _missing_for(
 
     # Shares moved to another account left the plan too. An ESPP sale the file doesn't list can
     # only be told by its record.
-    read_on = max(file.read_on for file in files)
     for gap in sorted(gaps, key=lambda g: g.grant is not None):
+        part = (_ESPP, None) if gap.grant is None else ("RS", gap.grant)
+        # Only a file that shows these shares says when they were already gone.
+        read_on = max(
+            f.read_on
+            for f in files
+            if any((b.symbol, b.plan, b.grant) == (symbol, *part) for b in f.balances or ())
+        )
         first = gap.received[0].trade_date if gap.received else date.max
         gone = [m for m in records.moved_out if first <= m.day <= read_on]
         if gap.grant is None:
@@ -628,6 +642,11 @@ def holdings_in_doubt(
         )
         for missing in missing_sales
     ]
+    plan_accounts = {
+        (ev.account_id, ev.instrument_id)
+        for ev in ledger.events
+        if employee_cost_basis(ev.event_type, ev.detail) is not None
+    }
     for short in replay.unmatched_disposals:
         inst = ledger.instruments.get(short.instrument_id)
         if inst is None or inst.currency == "INR" or short.units <= _TOLERANCE:
@@ -640,6 +659,15 @@ def holdings_in_doubt(
                 [((short.account_id, short.instrument_id), Doubt(short.date, sale))],
             )
         )
+        if (short.account_id, short.instrument_id) in plan_accounts:
+            owner = ledger.accounts[short.account_id].owner_pan
+            doubt = Doubt(short.date, replace(sale, from_plan=True))
+            mine = [aid for aid, acc in ledger.accounts.items() if acc.owner_pan == owner]
+            # First, as its message is the more useful where both apply.
+            out.insert(
+                len(out) - 1,
+                _follow(ledger, replay, [((aid, short.instrument_id), doubt) for aid in mine]),
+            )
     return out
 
 
@@ -670,11 +698,23 @@ def _follow(
     return doubts
 
 
-def _in_doubt(m: ClosedLotMatch, doubt: Doubt, account_id: int, lot: LedgerEvent | None) -> bool:
+def _in_doubt(
+    m: ClosedLotMatch,
+    doubt: Doubt,
+    account_id: int,
+    lot: LedgerEvent | None,
+    origin: LedgerEvent | None,
+) -> bool:
     if doubt.since > m.sell_date:
         return False
     here = lot is not None and (lot.account_id, lot.instrument_id) == (account_id, m.instrument_id)
     missing = doubt.missing
+    if isinstance(missing, ShortSale) and missing.from_plan:
+        return (
+            m.sell_event_id != missing.event_id
+            and origin is not None
+            and employee_cost_basis(origin.event_type, origin.detail) is not None
+        )
     if isinstance(missing, ShortSale):
         # Only shares that were there for the short sale can be the ones it sold.
         return (
@@ -698,10 +738,11 @@ def missing_before(
         # A cover sale draws only from its own vest.
         return None
     lot = events_by_id.get(m.lot_id)
+    origin = lot if m.origin_event_id is None else events_by_id.get(m.origin_event_id)
     for cause in doubts:
         for account_id in (m.account_id, m.lot_account_id):
             doubt = cause.get((account_id, m.instrument_id)) if account_id is not None else None
-            if doubt is None or not _in_doubt(m, doubt, account_id, lot):
+            if doubt is None or not _in_doubt(m, doubt, account_id, lot, origin):
                 continue
             if isinstance(doubt.missing, ShortSale):
                 return doubt.missing

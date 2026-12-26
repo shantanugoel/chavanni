@@ -1,9 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { components } from "../../api/schema";
+import { TaxIncompleteSection } from "./TaxIncompleteSection";
 import { TaxRealizedTab, realizedEmptyMessage } from "./TaxRealizedTab";
 
 type GainsResponse = components["schemas"]["GainsResponse"];
+type IncompleteRow = components["schemas"]["IncompleteGainRowDto"];
 
 const SAMPLE_TAX_YEAR = [2025, 26].join("-");
 
@@ -77,5 +79,38 @@ describe("TaxRealizedTab incomplete-only empty message", () => {
     expect(message).toContain("Sales with unknown figures are listed below.");
     expect(message).not.toContain("Import a statement or add a sale");
     expect(message).not.toMatch(/^No realized disposals/);
+  });
+});
+
+describe("TaxIncompleteSection", () => {
+  it("points a sale held back by an earlier short sale at that sale, not at an import", () => {
+    const row = {
+      sell_event_id: 9,
+      lot_id: 4,
+      status: "needs_earlier_purchase",
+      instrument_name: "ACME",
+      sell_date: "2025-08-11",
+      account_label: "E*TRADE",
+      units: "10",
+      rule_ids: [],
+      assumptions: [],
+      quality: { state: "incomplete", label: "Incomplete", note: "", reasons: [] },
+    } as unknown as IncompleteRow;
+    const show = (rows: IncompleteRow[]) => (
+      <TaxIncompleteSection
+        incompleteRows={rows}
+        privacy={false}
+        costEntryKey={null}
+        setCostEntryKey={() => {}}
+        costEntryBusy={false}
+        setCostEntryBusy={() => {}}
+        onEditEvent={async () => {}}
+      />
+    );
+    const { rerender } = render(show([row]));
+    expect(screen.getByText("Correct the earlier sale or its vests in Holdings")).toBeTruthy();
+    expect(screen.queryByText(/Import the earlier statement/)).toBeNull();
+    rerender(show([{ ...row, lot_id: null }]));
+    expect(screen.getByText(/Import the earlier statement/)).toBeTruthy();
   });
 });
