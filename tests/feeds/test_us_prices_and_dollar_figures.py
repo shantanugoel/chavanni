@@ -1393,3 +1393,49 @@ def test_split_ratio_guard_espp_two_splits_reverse_split_and_non_us_exchanges(
         == 0
     )
     conn.close()
+
+
+def test_asking_again_fills_one_missing_day_of_a_sold_out_share(tmp_path: Path) -> None:
+    """The daily job skips a sold-out share and calls one missing day no gap; this doesn't."""
+    _cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _, inst = _add_us_holding(
+            conn,
+            trades=[
+                ("BUY", "2026-01-12", "10", "180.00", "1800.00"),
+                ("SELL", "2026-01-16", "10", "190.00", "1900.00"),
+            ],
+        )
+        for day in (12, 13, 15, 16):
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+                "VALUES (?, ?, 'yahoo_us', '180', 'USD')",
+                (inst, f"2026-01-{day}"),
+            )
+    asked: list[str] = []
+    new_york = ZoneInfo("America/New_York")
+    bars = [(datetime(2026, 1, day, 9, 30, tzinfo=new_york), 100.0 + day) for day in range(12, 17)]
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        asked.append(str(req.url))
+        return httpx.Response(200, json=_yahoo_payload(bars))
+
+    def run(**kwargs) -> dict[str, object]:  # noqa: ANN003
+        with _mock_client(answer) as http:
+            return sync_us_equity_prices(
+                conn, http=http, as_of=date(2026, 6, 15), instrument_ids={inst}, **kwargs
+            )
+
+    run()
+    assert asked == []
+    run(refetch_history=True)
+    assert len(asked) == 1
+    saved = conn.execute(
+        "SELECT price FROM prices WHERE instrument_id = ? AND as_of = '2026-01-14'", (inst,)
+    ).fetchone()
+    assert Decimal(saved[0]) == Decimal("114")
+
+    set_app_settings(conn, {"per_holding_lookups_enabled": "false"})
+    assert run(refetch_history=True)["skipped"] is True
+    assert len(asked) == 1
+    conn.close()

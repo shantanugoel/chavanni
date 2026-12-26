@@ -925,6 +925,7 @@ def sync_us_equity_prices(
     as_of: date | None = None,
     now_utc: datetime | None = None,
     instrument_ids: set[int] | list[int] | tuple[int, ...] | None = None,
+    refetch_history: bool = False,
 ) -> dict[str, object]:
     """Fetch daily and historical EOD USD closes from Yahoo Finance for US equities/ETFs.
 
@@ -934,6 +935,8 @@ def sync_us_equity_prices(
     - Sold-out shares (only when `include_sold_out=True` or targeted `instrument_ids`) request
       through today so Yahoo includes later splits for accurate unadjustment, then discard bars
       after the last unit-changing trade date.
+    - `refetch_history` asks again from the first trade, to fill single missing days that are too
+      short to count as a gap.
     - Dates bars and splits in the exchange timezone, skips open sessions, refuses mismatched
       currencies and wrong-exchange tickers, preserves saved `prev_close` across incremental
       windows, and withholds prices from any unrecorded split affecting held units.
@@ -1092,7 +1095,9 @@ def sync_us_equity_prices(
 
             has_gap = _has_history_gap(first_trade, us_price_days)
             is_incremental = False
-            if not is_open:
+            if refetch_history:
+                start_d = first_trade - timedelta(days=7)
+            elif not is_open:
                 if not has_gap and us_price_days and max(us_price_days) >= last_unit_trade:
                     continue
                 if only_gaps and not has_gap:

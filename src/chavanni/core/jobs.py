@@ -6,7 +6,7 @@ import fcntl
 import json
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -1033,6 +1033,26 @@ def run_job(config: Config, job_name: str) -> JobResult:
         lambda conn: JOBS[job_name](conn, config),
         clear_stale_running=True,
         delete_row_on_busy=True,
+    )
+
+
+def run_us_price_history_job(config: Config, instrument_ids: Collection[int]) -> JobResult:
+    """Ask again for the whole price history of these US shares, to fill single missing days.
+
+    Recorded under its own name, so the daily `sync-us-prices` still runs for every holding.
+    """
+    if config.sample_mode:
+        raise RuntimeError(
+            "Feeds and sync jobs do not run for sample data; sample mode makes no network requests."
+        )
+    from chavanni.core.feeds.historical_equity import sync_us_equity_prices
+
+    return _execute_locked_job(
+        config,
+        "us-price-history",
+        lambda conn: sync_us_equity_prices(
+            conn, instrument_ids=set(instrument_ids), refetch_history=True
+        ),
     )
 
 
