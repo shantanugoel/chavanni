@@ -107,6 +107,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the parts of `scripts/check.sh`
 
 A pull request that changes only `docs/`, top-level `.md` files (except `README.md` and `THIRD_PARTY_NOTICES.md`, which are build inputs), or the issue and PR templates runs just the `docs` part. Test-only pull requests whose changed files are all ignored by `.dockerignore` skip the redundant Docker image rebuild. `main` requires a single check, **CI passed**, which fails unless every job that should have run passed.
 
+Pin every action to a full commit SHA with its version in a comment (`uses: owner/action@<sha> # v1.2.3`), because a tag can be moved to different code.
+
 `scripts/pytest.sh` runs the suite in parallel and then tests marked `speed` alone, because alongside other tests they measure machine load rather than the code.
 
 ## Releases
@@ -123,7 +125,7 @@ Pushing a `vMAJOR.MINOR.PATCH` tag runs `.github/workflows/release.yml`, which:
 1. Refuses unless the tag matches all version declarations and `CHANGELOG.md` has a bulleted section for that version.
 2. Runs the full `CI` workflow (`.github/workflows/ci.yml`) on the tagged commit in parallel with desktop builds, gating GHCR image publishing and the final GitHub Release on CI passing.
 3. Builds and pushes a multi-arch (`linux/amd64`, `linux/arm64`) image to `ghcr.io/shantanugoel/chavanni`, tagged with version, `MAJOR.MINOR`, and `latest` (prerelease tags skip `latest`), and verifies anonymous pullability.
-4. Builds, signs/notarizes, and smoke-tests the macOS arm64 DMG (`Chavanni-<version>-macos-arm64.dmg`) and builds/smoke-tests the Linux x86_64 `.deb` and `.tar.gz` packages. It also signs the DMG for **Update and restart** and writes `appcast.xml`, which tells the Mac app where the new version is.
+4. Builds, signs/notarizes, and smoke-tests the macOS arm64 DMG (`Chavanni-<version>-macos-arm64.dmg`) and builds/smoke-tests the Linux x86_64 `.deb` and `.tar.gz` packages. It also signs the DMG for **Update and restart** and writes `appcast.xml`, which tells the Mac app where the new version is. The frontend is built in a separate job without secrets, and the Apple keys are deleted before the smoke test runs. The Python build and dependency install still run beside those keys.
 5. Creates the GitHub Release with that version's changelog highlights, download links, desktop artifacts, and `SHA256SUMS.txt`. Read the notes first with `python3 scripts/release_notes.py <version>`.
 
 A failed verification, CI, image, or desktop packaging job stops the release before the GitHub Release is created.
