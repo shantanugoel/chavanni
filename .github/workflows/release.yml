@@ -5,7 +5,8 @@ on:
     tags:
       - "v*"
 
-# Releases are cut only by pushing a vMAJOR.MINOR.PATCH tag.
+# Releases are cut only by pushing a vMAJOR.MINOR.PATCH tag. Jobs that build what users download
+# don't use caches, so nothing an earlier run left behind can end up in a release.
 permissions:
   contents: read
 
@@ -135,8 +136,6 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       - name: Make GHCR package public
         env:
@@ -210,8 +209,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
+          package-manager-cache: false
 
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile --allow-build=esbuild
@@ -271,8 +269,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.15"
-          enable-cache: true
-          cache-dependency-glob: uv.lock
+          enable-cache: false
 
       - name: Install managed Python 3.12
         run: uv python install 3.12
@@ -643,8 +640,7 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.15"
-          enable-cache: true
-          cache-dependency-glob: uv.lock
+          enable-cache: false
 
       - name: Install managed Python 3.12
         run: uv python install 3.12
@@ -658,8 +654,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
+          package-manager-cache: false
 
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile --allow-build=esbuild
