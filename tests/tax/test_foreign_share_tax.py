@@ -558,9 +558,9 @@ def test_espp_market_value_is_the_cost_when_the_statement_gave_no_amount(book: B
     assert [r.cost_of_acquisition for r in book.gains().rows] == [Decimal("172400.00")]
 
 
-def _half_priced_sale(book: Book) -> None:
+def _half_priced_sale(book: Book, name: str = "Example Inc") -> None:
     """One share bought before any bundled rate and one after, sold together."""
-    inst = book.share()
+    inst = book.share(name)
     book.add(inst, "BUY", "2015-02-20", "1", "50")
     book.add(inst, "BUY", "2024-01-15", "1", "150")
     book.add(inst, "SELL", "2026-11-16", "2", "220")
@@ -578,6 +578,16 @@ def test_both_method_totals_are_unknown_while_part_of_a_sale_is(book: Book) -> N
     totals = [r for r in _csv_rows(pack, "foreign_sales.csv") if r["Row Type"] == "total"]
     assert {(r["Gain"], r["Other Method Gain"]) for r in totals} == {("unknown", "unknown")}
     assert "Not known: Example Inc sold on 2026-11-16" in _summary(pack)
+
+
+def test_a_share_name_cannot_break_the_pack_csv_or_show_a_pan(book: Book) -> None:
+    _half_priced_sale(book, f"Example {PAN_B}\nClass A")
+    with zipfile.ZipFile(io.BytesIO(book.pack().zip_bytes)) as zf:
+        text = zf.read("foreign_sales.csv").decode()
+    comments = text.partition("\n# ")[2]
+    assert "Class A sold on 2026-11-16" in comments
+    assert all(line.startswith("# ") for line in f"# {comments}".splitlines())
+    assert PAN_B not in text
 
 
 @pytest.mark.parametrize("missing", ["cost", "date", "purchase"])

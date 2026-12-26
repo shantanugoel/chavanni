@@ -644,7 +644,8 @@ def _csv_text(
     for row in rows:
         writer.writerow(row)
     for comment in extra_comments:
-        buf.write(f"# {comment}\n")
+        # A share's name can hold a line break, which would start a new CSV row.
+        buf.write(f"# {' '.join(mask_pans_in_text(comment).split())}\n")
     unverified = _unverified_entries(rule_ids, fy)
     if unverified:
         buf.write("# Unverified rules this file relies on:\n")
