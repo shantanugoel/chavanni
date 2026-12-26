@@ -832,35 +832,29 @@ def find_saved_mapping(
     conn: sqlite3.Connection, file_kind: str, columns: list[str]
 ) -> sqlite3.Row | None:
     signature = _mapping_signature(file_kind, columns)
-    try:
-        return conn.execute(
-            """
-            SELECT cm.*, f.filename
-            FROM column_mappings cm
-            JOIN import_files f ON f.id = cm.import_file_id
-            WHERE cm.signature = ? AND f.status = 'committed'
-            ORDER BY cm.id DESC LIMIT 1
-            """,
-            (signature,),
-        ).fetchone()
-    except sqlite3.Error:
-        return None
+    return conn.execute(
+        """
+        SELECT cm.*, f.filename
+        FROM column_mappings cm
+        JOIN import_files f ON f.id = cm.import_file_id
+        WHERE cm.signature = ? AND f.status = 'committed'
+        ORDER BY cm.id DESC LIMIT 1
+        """,
+        (signature,),
+    ).fetchone()
 
 
 def list_saved_mappings(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    try:
-        rows = conn.execute(
-            """
-            SELECT cm.id, cm.import_file_id, cm.file_kind, cm.signature, cm.mapping_json,
-                   cm.created_at
-            FROM column_mappings cm
-            JOIN import_files f ON f.id = cm.import_file_id
-            WHERE f.status = 'committed'
-            ORDER BY cm.id DESC
-            """
-        ).fetchall()
-    except sqlite3.Error:
-        return []
+    rows = conn.execute(
+        """
+        SELECT cm.id, cm.import_file_id, cm.file_kind, cm.signature, cm.mapping_json,
+               cm.created_at
+        FROM column_mappings cm
+        JOIN import_files f ON f.id = cm.import_file_id
+        WHERE f.status = 'committed'
+        ORDER BY cm.id DESC
+        """
+    ).fetchall()
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
     for row in rows:

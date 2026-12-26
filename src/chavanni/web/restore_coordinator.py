@@ -140,15 +140,16 @@ def _can_preserve_session_cookie(
 def _reregister_prans_from_db(db_path: Path) -> None:
     try:
         conn = connect_ro(db_path)
-    except Exception:
+    except Exception as exc:
+        log.warning("Restored NPS account numbers were not registered for log masking: %s", type(exc).__name__)
         return
     try:
         rows = conn.execute(
             "SELECT DISTINCT external_id FROM accounts WHERE kind = 'nps' AND external_id IS NOT NULL"
         ).fetchall()
         register_known_prans(str(r["external_id"]) for r in rows if r["external_id"])
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("Restored NPS account numbers were not registered for log masking: %s", type(exc).__name__)
     finally:
         conn.close()
 

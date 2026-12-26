@@ -182,3 +182,16 @@ def test_put_webhook_non_https_returns_400_without_echoing_secret(tmp_path):
     assert resp.status_code == 400
     assert "https://" in resp.json()["detail"]
     assert "DO_NOT_ECHO_SECRET_500" not in resp.text
+
+
+def test_the_poll_gives_no_alerts_version_when_alerts_cannot_be_read(tmp_path):
+    """The page keeps its last count when there is no version, so 0 is never shown as the answer."""
+    client, cfg = _make_client(tmp_path)
+    assert client.get("/api/data-mode").json()["alerts_version"]
+    conn = connect_rw(cfg.db_path)
+    conn.execute("ALTER TABLE alert_deliveries RENAME TO unreadable_deliveries")
+    conn.close()
+    polled = client.get("/api/data-mode")
+    assert polled.status_code == 200
+    assert polled.json()["alerts_version"] == ""
+    assert polled.json()["review_queue_version"]

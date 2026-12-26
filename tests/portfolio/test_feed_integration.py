@@ -511,6 +511,39 @@ def test_equity_metadata_sync_and_lookthrough_fallbacks(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_equity_metadata_fails_when_no_index_list_can_be_read(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    now = "2026-12-01T00:00:00+00:00"
+    with write_tx(conn):
+        conn.execute("INSERT INTO pans (pan, label, created_at) VALUES ('ABCDE1234F', 'Test', ?)", (now,))
+        account_id = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('broker', 'ZERODHA', 'Z1', 'ABCDE1234F', ?)",
+            (now,),
+        ).lastrowid
+        etf_id = conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, name, category, sub_category) "
+            "VALUES ('etf', 'INF204KB14I2', 'NIFTYBEES', 'Nippon India ETF Nifty 50 BeES', "
+            "'Exchange Traded Funds (ETFs)', 'Equity ETF')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events (account_id, instrument_id, event_type, trade_date, quantity, price, "
+            "amount, fees, source_kind, dedup_key, created_at) "
+            "VALUES (?, ?, 'BUY', '2025-01-01', '1', '200', '200', '0', 'manual', 'k1', ?)",
+            (account_id, etf_id, now),
+        )
+    refused = httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(403)))
+    with refused, pytest.raises(RuntimeError, match="HTTP 403"):
+        sync_equity_metadata(conn, refused)
+    # Classifying an ETF needs no download, so it is still saved.
+    row = conn.execute("SELECT sector, market_cap FROM instruments WHERE id = ?", (etf_id,)).fetchone()
+    assert tuple(row) == ("Broad Market Index (ETF)", "Large Cap")
+    conn.close()
+
+
 def test_historical_mf_equity_backfill_split_unadjust_and_smooth_twr(tmp_path: Path) -> None:
     cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
     cfg.ensure_dirs()

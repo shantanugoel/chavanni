@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import sqlite3
 import tempfile
 from collections import defaultdict
@@ -19,6 +20,8 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import per_holding_lookups_enabled
 from chavanni.core.ledger.isin_history import isin_map
 from chavanni.core.ledger.scope import instruments_that_matter
+
+log = logging.getLogger(__name__)
 
 HISTORICAL_MF_RELEASE_API = (
     "https://api.github.com/repos/captn3m0/historical-mf-data/releases/latest"
@@ -160,7 +163,8 @@ def _sync_from_mfapi(
                     batch,
                 )
             upserted += len(batch)
-        except Exception:
+        except Exception as exc:
+            log.warning("Older NAVs of instrument #%s failed: %s", inst_id, type(exc).__name__)
             remaining[code] = inst_id
             errored_ids.append(inst_id)
 
@@ -244,8 +248,8 @@ def sync_historical_mf_navs(
                     if code:
                         amfi_to_id[code] = iid
                         resolved_updates.append((code, iid))
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("AMFI codes could not be looked up offline: %s", type(exc).__name__)
         if resolved_updates:
             with write_tx(conn):
                 for code, iid in resolved_updates:

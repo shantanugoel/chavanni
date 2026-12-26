@@ -66,3 +66,30 @@ test("Inbox -> Alerts runs rules, configures a rule, saves write-only webhook, a
   });
   expect(failures).toEqual([]);
 });
+
+test("the Inbox badge keeps its last counts when a check cannot read them", async ({ page }) => {
+  await signInWithCreateSession(server, page.context());
+  let readable = true;
+  await page.route("**/api/data-mode", async (route) => {
+    const response = await route.fetch();
+    const counts = readable
+      ? { pending_review_count: 2, review_queue_version: "q", active_alert_count: 3, other_alert_count: 3, alerts_version: "a" }
+      : { pending_review_count: 0, review_queue_version: "", active_alert_count: 0, other_alert_count: 0, alerts_version: "" };
+    await route.fulfill({ response, json: { ...(await response.json()), ...counts } });
+  });
+  await page.goto(`${server.url}/#holdings`);
+  await expect(page.getByRole("heading", { name: "Holdings" }).first()).toBeVisible();
+  const checkAgain = async () => {
+    const answered = page.waitForResponse("**/api/data-mode");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await answered;
+  };
+  const badge = page.getByRole("button", { name: /2 items to review, 3 active alerts/ });
+  await checkAgain();
+  await expect(badge).toBeVisible();
+
+  readable = false;
+  await checkAgain();
+  await checkAgain(); // the first answer has been applied by the time the second arrives
+  await expect(badge).toBeVisible();
+});
