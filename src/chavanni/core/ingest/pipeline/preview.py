@@ -1916,128 +1916,152 @@ def preview_statement(
 
             if not inst.ticker:
                 continue
-            # Non-INR ticker without ISIN: if no ISIN-less row with this ticker exists yet,
-            # check (1) an existing non-INR row with the same ticker and an ISIN, and (2) any
-            # tickerless USD company saved earlier (e.g. from Cash Transactions).
+            # Non-INR ticker without ISIN: check (1) an existing non-INR row with the same ticker
+            # and an ISIN whenever no ISIN-less row exists OR the existing ISIN-less row has no
+            # active events for this owner (e.g. another household member created it), and (2) any
+            # tickerless USD company saved earlier (only when no ISIN-less ticker row exists yet).
             if inst_ccy != "INR":
                 if (
                     not inst.isin
                     and ikey not in inst_pins
                     and ikey not in inst_answered_different
-                    and _find_existing_instrument(conn, inst) is None
                 ):
-                    from chavanni.core.ledger.listing import _normalize_ticker
-
-                    want_t = _normalize_ticker(inst.ticker)
                     inst_owner = owner_pan_by_inst.get(ikey)
-                    # Instruments are shared across owners in the ledger: ask whoever owns the
-                    # ISIN-bearing share so another owner doesn't silently create a duplicate
-                    # ISIN-less row that later hijacks the first owner's sales.
-                    isin_query_rows = conn.execute(
-                        """
-                        SELECT DISTINCT i.id, i.name, i.ticker, i.isin, i.exchange, i.currency
-                        FROM instruments i
-                        WHERE i.kind IN ('equity', 'etf')
-                          AND upper(trim(coalesce(i.currency, 'INR'))) = ?
-                          AND trim(coalesce(i.isin, '')) != ''
-                          AND trim(coalesce(i.ticker, '')) != ''
-                        ORDER BY i.id
-                        """,
-                        (inst_ccy,),
-                    ).fetchall()
-                    isin_rows = [
-                        r for r in isin_query_rows if _normalize_ticker(r["ticker"]) == want_t
-                    ]
-                    if isin_rows:
-                        owner_holds_first = False
-                        if inst_owner:
-                            owner_holds_first = (
-                                conn.execute(
-                                    """
-                                    SELECT 1 FROM ledger_events le
-                                    JOIN accounts a ON a.id = le.account_id
-                                    WHERE le.instrument_id = ?
-                                      AND a.status = 'active'
-                                      AND upper(trim(coalesce(a.owner_pan, ''))) = ?
-                                      AND le.event_type != 'REVERSAL'
-                                      AND NOT EXISTS (
-                                          SELECT 1 FROM ledger_events rev
-                                          WHERE rev.event_type = 'REVERSAL'
-                                            AND rev.related_event_id = le.id
-                                      )
-                                    LIMIT 1
-                                    """,
-                                    (int(isin_rows[0]["id"]), inst_owner),
-                                ).fetchone()
-                                is not None
-                            )
-                        isin_cands = tuple(
-                            InstrumentMatchCandidate(
-                                instrument_id=int(r["id"]),
-                                name=str(r["name"]),
-                                ticker=str(r["ticker"]).strip(),
-                                isin=str(r["isin"]).strip(),
-                                exchange=str(r["exchange"]).strip() if r["exchange"] else None,
-                                currency=inst_ccy,
-                            )
-                            for r in isin_rows
+                    existing_no_isin = _find_existing_instrument(conn, inst)
+                    owner_holds_no_isin = False
+                    if existing_no_isin is not None and inst_owner:
+                        owner_holds_no_isin = (
+                            conn.execute(
+                                """
+                                SELECT 1 FROM ledger_events le
+                                JOIN accounts a ON a.id = le.account_id
+                                WHERE le.instrument_id = ?
+                                  AND a.status = 'active'
+                                  AND upper(trim(coalesce(a.owner_pan, ''))) = ?
+                                  AND le.event_type != 'REVERSAL'
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM ledger_events rev
+                                      WHERE rev.event_type = 'REVERSAL'
+                                        AND rev.related_event_id = le.id
+                                  )
+                                LIMIT 1
+                                """,
+                                (int(existing_no_isin["id"]), inst_owner),
+                            ).fetchone()
+                            is not None
                         )
-                        first_ic = isin_cands[0]
-                        where_phrase = (
-                            "your existing holding"
-                            if owner_holds_first
-                            else "a share already in this ledger"
-                        )
-                        instrument_questions.append(
-                            InstrumentMatchQuestion(
-                                instrument_key=ikey,
-                                ticker=inst.ticker,
-                                incoming_name=inst.name,
-                                incoming_isin=None,
-                                kind=inst.kind,
-                                question_kind="company_name_matches_foreign_share",
-                                prompt=(
-                                    f"Ticker {inst.ticker} ({inst_ccy}) has no ISIN and matches "
-                                    f"{where_phrase} {first_ic.name} ({first_ic.isin}). "
-                                    "Are they the same share?"
-                                ),
-                                candidate_instrument_id=first_ic.instrument_id,
-                                candidate_name=first_ic.name,
-                                candidate_isin=first_ic.isin,
-                                candidate_exchange=first_ic.exchange,
-                                row_count=count,
-                                candidates=isin_cands,
-                                blocking=True,
+                    if existing_no_isin is None or (inst_owner is not None and not owner_holds_no_isin):
+                        from chavanni.core.ledger.listing import _normalize_ticker
+
+                        want_t = _normalize_ticker(inst.ticker)
+                        # Instruments are shared across owners in the ledger: ask whoever owns the
+                        # ISIN-bearing share so another owner's ISIN-less row never hijacks sales.
+                        isin_query_rows = conn.execute(
+                            """
+                            SELECT DISTINCT i.id, i.name, i.ticker, i.isin, i.exchange, i.currency
+                            FROM instruments i
+                            WHERE i.kind IN ('equity', 'etf')
+                              AND upper(trim(coalesce(i.currency, 'INR'))) = ?
+                              AND trim(coalesce(i.isin, '')) != ''
+                              AND trim(coalesce(i.ticker, '')) != ''
+                            ORDER BY i.id
+                            """,
+                            (inst_ccy,),
+                        ).fetchall()
+                        isin_rows = [
+                            r for r in isin_query_rows if _normalize_ticker(r["ticker"]) == want_t
+                        ]
+                        if isin_rows:
+                            owner_holds_first = False
+                            if inst_owner:
+                                owner_holds_first = (
+                                    conn.execute(
+                                        """
+                                        SELECT 1 FROM ledger_events le
+                                        JOIN accounts a ON a.id = le.account_id
+                                        WHERE le.instrument_id = ?
+                                          AND a.status = 'active'
+                                          AND upper(trim(coalesce(a.owner_pan, ''))) = ?
+                                          AND le.event_type != 'REVERSAL'
+                                          AND NOT EXISTS (
+                                              SELECT 1 FROM ledger_events rev
+                                              WHERE rev.event_type = 'REVERSAL'
+                                                AND rev.related_event_id = le.id
+                                          )
+                                        LIMIT 1
+                                        """,
+                                        (int(isin_rows[0]["id"]), inst_owner),
+                                    ).fetchone()
+                                    is not None
+                                )
+                            isin_cands = tuple(
+                                InstrumentMatchCandidate(
+                                    instrument_id=int(r["id"]),
+                                    name=str(r["name"]),
+                                    ticker=str(r["ticker"]).strip(),
+                                    isin=str(r["isin"]).strip(),
+                                    exchange=str(r["exchange"]).strip() if r["exchange"] else None,
+                                    currency=inst_ccy,
+                                )
+                                for r in isin_rows
                             )
-                        )
-                        continue
-                    tl_cands = find_tickerless_usd_company_matches(
-                        conn, owner_pan=owner_pan_by_inst.get(ikey)
-                    )
-                    if tl_cands:
-                        first_tl = tl_cands[0]
-                        instrument_questions.append(
-                            InstrumentMatchQuestion(
-                                instrument_key=ikey,
-                                ticker=inst.ticker,
-                                incoming_name=inst.name,
-                                incoming_isin=None,
-                                kind=inst.kind,
-                                question_kind="company_name_matches_foreign_share",
-                                prompt=(
-                                    f"This file gives {inst.ticker} ({inst_ccy}), and your ledger "
-                                    f"has a USD holding without a ticker ({first_tl.name}). "
-                                    "Link them or save as a separate share."
-                                ),
-                                candidate_instrument_id=first_tl.instrument_id,
-                                candidate_name=first_tl.name,
-                                candidate_isin=first_tl.isin,
-                                candidate_exchange=first_tl.exchange,
-                                row_count=count,
-                                candidates=tuple(tl_cands),
-                                blocking=True,
+                            first_ic = isin_cands[0]
+                            where_phrase = (
+                                "your existing holding"
+                                if owner_holds_first
+                                else "a share already in this ledger"
                             )
+                            instrument_questions.append(
+                                InstrumentMatchQuestion(
+                                    instrument_key=ikey,
+                                    ticker=inst.ticker,
+                                    incoming_name=inst.name,
+                                    incoming_isin=None,
+                                    kind=inst.kind,
+                                    question_kind="company_name_matches_foreign_share",
+                                    prompt=(
+                                        f"Ticker {inst.ticker} ({inst_ccy}) has no ISIN and matches "
+                                        f"{where_phrase} {first_ic.name} ({first_ic.isin}). "
+                                        "Are they the same share?"
+                                    ),
+                                    candidate_instrument_id=first_ic.instrument_id,
+                                    candidate_name=first_ic.name,
+                                    candidate_isin=first_ic.isin,
+                                    candidate_exchange=first_ic.exchange,
+                                    row_count=count,
+                                    candidates=isin_cands,
+                                    blocking=True,
+                                )
+                            )
+                            continue
+                    if existing_no_isin is None:
+                        tl_cands = find_tickerless_usd_company_matches(
+                            conn, owner_pan=inst_owner
                         )
+                        if tl_cands:
+                            first_tl = tl_cands[0]
+                            instrument_questions.append(
+                                InstrumentMatchQuestion(
+                                    instrument_key=ikey,
+                                    ticker=inst.ticker,
+                                    incoming_name=inst.name,
+                                    incoming_isin=None,
+                                    kind=inst.kind,
+                                    question_kind="company_name_matches_foreign_share",
+                                    prompt=(
+                                        f"This file gives {inst.ticker} ({inst_ccy}), and your ledger "
+                                        f"has a USD holding without a ticker ({first_tl.name}). "
+                                        "Link them or save as a separate share."
+                                    ),
+                                    candidate_instrument_id=first_tl.instrument_id,
+                                    candidate_name=first_tl.name,
+                                    candidate_isin=first_tl.isin,
+                                    candidate_exchange=first_tl.exchange,
+                                    row_count=count,
+                                    candidates=tuple(tl_cands),
+                                    blocking=True,
+                                )
+                            )
                 continue
             if not inst.isin:
                 # If the user already has an ISIN-less holding for this ticker marked not listed

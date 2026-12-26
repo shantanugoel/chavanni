@@ -1211,7 +1211,7 @@ def test_multi_owner_usd_isin_link_memory_and_shared_employer(tmp_path: Path) ->
         p_a2 = preview_import(conn, gl_a2, "GL_A2.xlsx", pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A})
         assert p_a2.instrument_questions == []
         assert p_a2.instrument_pins.get("EQUITY:ACME") == isin_inst_id
-        commit_import(conn, cfg, p_a2, gl_a2, pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A})
+        res_a2 = commit_import(conn, cfg, p_a2, gl_a2, pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A})
 
         native = load_ledger(conn, basis="native")
         rep = replay_lots(native)
@@ -1220,7 +1220,38 @@ def test_multi_owner_usd_isin_link_memory_and_shared_employer(tmp_path: Path) ->
         assert len(a_holdings) == 1
         assert a_holdings[0].units == Decimal("6")
 
-        # Undoing A's first G&L leaves A's second G&L holding the pin; undoing both clears memory
+        # Undoing A's first G&L leaves A's second G&L holding the remembered pin; undoing both
+        # clears A's memory AND because B's ISIN-less ACME has no active events for A, A is asked
+        # again on their next G&L (also covers the B-first import order!).
         reverse_import(conn, res_a1.import_file_id)
+        p_a1_still_pinned = preview_import(conn, gl_a1, "GL_A1.xlsx", pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A})
+        assert p_a1_still_pinned.instrument_questions == []
+        assert p_a1_still_pinned.instrument_pins.get("EQUITY:ACME") == isin_inst_id
+
+        reverse_import(conn, res_a2.import_file_id)
+        p_a1_after_both_undone = preview_import(conn, gl_a1, "GL_A1.xlsx", pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A})
+        assert len(p_a1_after_both_undone.instrument_questions) == 1
+        assert p_a1_after_both_undone.instrument_questions[0].candidate_instrument_id == isin_inst_id
+        p_a1_relinked = preview_import(
+            conn,
+            gl_a1,
+            "GL_A1.xlsx",
+            pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A},
+            instrument_answers=ans_a,
+        )
+        commit_import(
+            conn,
+            cfg,
+            p_a1_relinked,
+            gl_a1,
+            pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A},
+            instrument_answers=ans_a,
+        )
+        native2 = load_ledger(conn, basis="native")
+        rep2 = replay_lots(native2)
+        assert rep2.unmatched_disposals == []
+        a_holdings2 = compute_holdings(native2, rep2, pan=PAN_A)
+        assert len(a_holdings2) == 1
+        assert a_holdings2[0].units == Decimal("8")
     finally:
         conn.close()
