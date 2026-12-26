@@ -98,6 +98,10 @@ test("bundled recipe drop-in import, manual override + contribute modal, Setting
   // Run axe on Inbox recipe preview (light mode)
   await addAxeFailures(page, "inbox-recipe-preview-light", axeFailures);
 
+  // The file has no PAN, so its new account needs an owner, even with one person saved.
+  await expect(page.getByRole("button", { name: "Fix 1 missing point first" })).toBeDisabled();
+  await choose(page.getByRole("combobox", { name: /^PAN for / }), 1);
+
   // Commit the bundled recipe import
   await page.getByRole("button", { name: /^Commit 1 transaction/ }).click();
   await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();
@@ -116,6 +120,7 @@ test("bundled recipe drop-in import, manual override + contribute modal, Setting
   await choose(page.getByLabel(/Kind of holdings/i), "Shares or ETFs");
   await page.getByLabel(/Account name/i).fill("Custom E2E Broker");
   await page.getByRole("button", { name: /Continue to preview/i }).click();
+  await choose(page.getByRole("combobox", { name: /^PAN for / }), 1);
   await expect(page.getByRole("button", { name: /^Commit 1 transaction/ })).toBeEnabled();
   await page.getByRole("button", { name: /^Commit 1 transaction/ }).click();
   await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();

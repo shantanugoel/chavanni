@@ -7,6 +7,7 @@ import {
   test,
   type AppServer,
 } from "./fixtures";
+import { choose } from "./uiChecks";
 
 let server: AppServer;
 
@@ -67,6 +68,8 @@ test("a broker and demat file in one batch re-reads the later file and waits for
   await expect(page.getByText("2 files queued")).toBeVisible();
   await page.getByRole("button", { name: "Preview 2 files" }).click();
   await expect(page.getByRole("heading", { name: "Batch diff preview: 2 files" })).toBeVisible();
+  // Only the demat file says whose it is.
+  await choose(page.getByRole("combobox", { name: /^PAN for Zerodha/ }), 1);
   await page.getByRole("button", { name: /^Commit 2 files/ }).click();
 
   await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();
