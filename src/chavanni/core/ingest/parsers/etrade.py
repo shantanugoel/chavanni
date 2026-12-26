@@ -31,6 +31,7 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
+from chavanni.core.ledger.mutations import number_range_problem
 
 PARSER_VERSION = "etrade-v1"
 SOURCE_KIND_BENEFIT_HISTORY = "etrade_benefit_history"
@@ -102,6 +103,17 @@ def _normalize_company_key(name: str) -> str:
 
 
 def _parse_decimal(val: object) -> Decimal | None:
+    """Read a cell's number. One out of range refuses the file, before any sum or detail uses it."""
+    dec = _read_decimal(val)
+    problem = number_range_problem(dec) if dec is not None else None
+    if problem is not None:
+        raise IngestionError(
+            f"A number in this E*TRADE file {problem}. Correct it and try again. Nothing was saved."
+        )
+    return dec
+
+
+def _read_decimal(val: object) -> Decimal | None:
     if val is None or isinstance(val, bool):
         return None
     if isinstance(val, Decimal):

@@ -270,8 +270,8 @@ def _dpc9(units: str) -> bytes:
         # Each number fits, but quantity times price doesn't.
         ("t.csv", _tradebook("100000000000000"), "amount for INFY on 2026-01-05"),
         ("d.txt", _dpc9("1e400"), "quantity for INFOSYS LTD"),
-        ("d.txt", _dpc9("1e999999"), "quantity for INFOSYS LTD"),
-        ("d.txt", _dpc9("1e-999999"), "quantity for INFOSYS LTD"),
+        ("d.txt", _dpc9("1e999999"), "can't be read or is out of range"),
+        ("d.txt", _dpc9("1e-999999"), "can't be read or is out of range"),
         ("d.txt", _dpc9("1e-61"), "quantity for INFOSYS LTD.*too many decimal places"),
         # These fail in the parser's own arithmetic.
         ("t.csv", _tradebook("1e-1000080"), "can't be read or is out of range"),

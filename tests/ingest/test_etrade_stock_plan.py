@@ -796,34 +796,66 @@ def test_oversized_cell_refused_in_etrade_child(tmp_path: Path) -> None:
         parse(detect(big_cash, "Cash_Transactions_big.xlsx", None), big_cash, "Cash_Transactions_big.xlsx")
 
 
-@pytest.mark.parametrize(
-    ("released", "taxes", "message"),
-    [
-        ("1e400", "1400", "shares for ACME .* is too large"),
-        ("40", "1e999999", "salary tax withheld for ACME .* is too large"),
-    ],
-)
-def test_vest_figures_out_of_range_are_refused(
-    tmp_path: Path, released: str, taxes: str, message: str
-) -> None:
+def _vest_history(released: str = "40", taxes: str = "1400") -> bytes:
     # The grant number is long on purpose: it is a name, not an amount.
     grant = {"symbol": "ACME", "grant_number": "12081600123456789012"}
+    return make_benefit_history_xlsx(
+        rs_rows=[
+            {"record_type": "Grant", **grant, "granted_qty": 40},
+            {"record_type": "Event", **grant, "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 26},
+            {"record_type": "Vest Schedule", **grant, "vest_period": "1", "vest_date": "05/15/2025", "released_qty": released, "released_amount": 0, "total_taxes_paid": taxes},
+            {"record_type": "Tax Withholding", **grant, "vest_period": "1", "tax_description": "Fed", "taxable_gain": 4000, "effective_tax_rate": "35%", "withholding_amount": 1400},
+        ]
+    )
 
-    def history(released_qty: str, total_taxes: str) -> bytes:
-        return make_benefit_history_xlsx(
-            rs_rows=[
-                {"record_type": "Grant", **grant, "granted_qty": 40},
-                {"record_type": "Event", **grant, "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 26},
-                {"record_type": "Vest Schedule", **grant, "vest_period": "1", "vest_date": "05/15/2025", "released_qty": released_qty, "released_amount": 0, "total_taxes_paid": total_taxes},
-                {"record_type": "Tax Withholding", **grant, "vest_period": "1", "tax_description": "Fed", "taxable_gain": 4000, "effective_tax_rate": "35%", "withholding_amount": 1400},
-            ]
-        )
 
+def _espp_history(purchased: str = "12", discount: str = "15%", sold: str = "3") -> bytes:
+    return make_benefit_history_xlsx(
+        espp_rows=[
+            {"record_type": "Purchase", "symbol": "ACME", "purchase_date": "06/30/2025", "purchase_price": "$85.00", "purchased_qty": purchased, "tax_collection_shares": 2, "net_shares": 10, "discount_pct": discount, "purchase_date_fmv": "$100.00"},
+            {"record_type": "Event", "symbol": "ACME", "event_date": "08/10/2025", "event_type": "SELL", "event_qty": sold},
+        ]
+    )
+
+
+def _gl_sale(qty: str = "1") -> bytes:
+    return make_gl_expanded_xlsx(
+        [{"symbol": "ACME", "qty": qty, "date_acquired": "05/15/2025", "date_sold": "08/10/2025", "proceeds_per_share": "150", "total_proceeds": "150", "order_number": "12081600123456789012"}]
+    )
+
+
+@pytest.mark.parametrize("raw", [_vest_history(), _espp_history(), _gl_sale()])
+def test_ordinary_stock_plan_figures_with_long_reference_numbers_are_read(
+    tmp_path: Path, raw: bytes
+) -> None:
     _cfg, conn = _fresh_db(tmp_path)
     try:
-        assert preview_import(conn, history("40", "1400"), "BenefitHistory.xlsx").new_count == 1
-        with pytest.raises(IngestionError, match=message):
-            preview_import(conn, history(released, taxes), "BenefitHistory.xlsx")
+        assert preview_import(conn, raw, "etrade.xlsx").new_count == 1
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("raw", "problem"),
+    [
+        (_vest_history(released="1e400"), "is too large"),
+        (_vest_history(taxes="1e999999"), "is too large"),
+        (_espp_history(purchased="1e999999"), "is too large"),
+        (_espp_history(discount="1e999999%"), "is too large"),
+        # Kept only to compare with G&L sales in Data Health, which adds them up.
+        (_espp_history(sold="9e999999"), "is too large"),
+        # Would become zero shares when a day's sales are added up.
+        (_gl_sale(qty="1e-1000080"), "has too many decimal places"),
+    ],
+    ids=["released", "taxes", "purchased", "discount", "reported-sale", "tiny-sale"],
+)
+def test_stock_plan_figures_out_of_range_are_refused(
+    tmp_path: Path, raw: bytes, problem: str
+) -> None:
+    _cfg, conn = _fresh_db(tmp_path)
+    try:
+        with pytest.raises(IngestionError, match=f"A number in this E\\*TRADE file {problem}"):
+            preview_import(conn, raw, "etrade.xlsx")
     finally:
         conn.close()
 

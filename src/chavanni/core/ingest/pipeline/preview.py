@@ -111,9 +111,9 @@ from chavanni.core.ledger.models import (
     moves_by_credit,
 )
 from chavanni.core.ledger.mutations import (
-    MAX_INTEGER_DIGITS,
     list_ignored_instruments,
     match_ignored_instrument,
+    number_range_problem,
 )
 from chavanni.core.ledger.quality import (
     statement_display_amount,
@@ -193,44 +193,11 @@ def _refuse_long_names(stmt: ParsedStatement) -> None:
                 )
 
 
-# A price a parser works out by division has up to 28 significant digits, so long fractions are
-# normal. Far longer ones, such as 1e-999999, would be written out in full in every preview.
-_MAX_FRACTION_DIGITS = 60
-
-
-# Amounts and share counts that parsers keep in an event's detail. Named one by one, because other
-# details, such as an order or grant number, can rightly be a long run of digits.
-_DETAIL_NUMBERS = {
-    "stt": "STT",
-    "vested_shares": "vested shares",
-    "withheld_shares": "withheld shares",
-    "salary_tax_withheld": "salary tax withheld",
-    "tax_collection_shares": "tax collection shares",
-    "purchase_price": "purchase price",
-    "purchase_date_fmv": "purchase date value",
-    "grant_date_fmv": "grant date value",
-    "foreign_tax_withheld": "foreign tax withheld",
-}
-
-
-def _range_problem(value: Decimal) -> str | None:
-    if not value.is_finite():
-        return "is not a number"
-    if value == ZERO_DEC:
-        return None
-    if value.adjusted() >= MAX_INTEGER_DIGITS:
-        return f"is too large (at most {MAX_INTEGER_DIGITS} digits before the decimal point)"
-    exponent = value.as_tuple().exponent
-    if isinstance(exponent, int) and exponent < -_MAX_FRACTION_DIGITS:
-        return "has too many decimal places"
-    return None
-
-
 def _refuse_out_of_range_numbers(stmt: ParsedStatement) -> None:
     """Refuse a number the ledger export can't read back; once saved, undo can't remove its row."""
 
     def check(label: str, value: Decimal, instrument_key: str, on: date) -> None:
-        problem = _range_problem(value)
+        problem = number_range_problem(value)
         if problem is None:
             return
         inst = stmt.instruments.get(instrument_key)
@@ -246,11 +213,9 @@ def _refuse_out_of_range_numbers(stmt: ParsedStatement) -> None:
             ("amount", ev.amount),
             ("fees", ev.fees),
         ]
-        numbers += [
-            (label, Decimal(str(ev.detail[key])))
-            for key, label in _DETAIL_NUMBERS.items()
-            if ev.detail.get(key) not in (None, "")
-        ]
+        # CAS keeps STT apart from fees.
+        if ev.detail.get("stt"):
+            numbers.append(("STT", Decimal(str(ev.detail["stt"]))))
         for label, value in numbers:
             check(label, value, ev.instrument_key, ev.trade_date)
     for snap in stmt.snapshots:
@@ -273,7 +238,9 @@ def detect_and_parse(
     """Detect statement format from explicit override or extension/content and parse."""
     try:
         with localcontext() as ctx:
-            # Otherwise a tiny number quietly becomes zero in a parser's arithmetic.
+            # Fail at the first sum on a number such as 1e999999, before it is written out in full
+            # for a dedup key, and never let a tiny one quietly become zero.
+            ctx.Emax, ctx.Emin = 1024, -1024
             ctx.traps[Underflow] = True
             stmt = _detect_and_parse(
                 raw_bytes,
