@@ -2,9 +2,8 @@ import React, { useRef, useState } from "react";
 import importCsvTemplate from "../assets/chavanni_import_template.csv?raw";
 import { ApiError } from "../lib/api";
 import { downloadBlob } from "../lib/download";
-import { maskPanText } from "../lib/pan";
+import { maskPanText, PAN_PATTERN } from "../lib/pan";
 import {
-  PAN_PATTERN,
   batchMissingPoints,
   cardKey,
   choicesForFile,

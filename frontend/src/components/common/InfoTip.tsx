@@ -8,7 +8,7 @@ import { cx } from "../ui/cx";
 import { plainTaxNote } from "../../lib/tax";
 import { popupClass } from "../ui/Select";
 
-export const GLOSSARY = {
+const GLOSSARY = {
   TWR: {
     term: "TWR (Time-Weighted Return)",
     explanation:
@@ -61,7 +61,7 @@ export const GLOSSARY = {
   },
 } as const;
 
-export type GlossaryKey = keyof typeof GLOSSARY;
+type GlossaryKey = keyof typeof GLOSSARY;
 
 export interface InfoTipProps {
   term?: GlossaryKey;

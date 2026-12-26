@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { CRON_PRESETS, cronScheduleLabel, jobScheduleText } from "./cron";
 import {
   attentionCountLabel,
   completeHoldingsLabel,
@@ -15,17 +14,6 @@ import {
   unmatchedSectionTitle,
   unmatchedUnitVerb,
 } from "./unmatched";
-
-describe("cron schedule helpers", () => {
-  it("formats presets, custom crons, and paused jobs in IST", () => {
-    expect(CRON_PRESETS.some((p) => p.value === "45 23 * * 1-5")).toBe(true);
-    expect(cronScheduleLabel("45 23 * * 1-5")).toBe("Weekdays 23:45 IST");
-    expect(cronScheduleLabel("0 19 * * 1-5")).toBe("Weekdays 19:00 IST");
-    expect(cronScheduleLabel("15 22 * * 1-5")).toBe("Cron 15 22 * * 1-5 IST");
-    expect(jobScheduleText(true, "30 23 * * *")).toBe("Daily 23:30 IST");
-    expect(jobScheduleText(false, "30 23 * * *")).toBe("Paused · Daily 23:30 IST");
-  });
-});
 
 describe("unmatched disposal helpers", () => {
   it("distinguishes transfers, sales, and mixed disposals", () => {

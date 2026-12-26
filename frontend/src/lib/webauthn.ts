@@ -1,6 +1,6 @@
 /** Shared WebAuthn encoding and credential-building helpers for AuthScreen and SettingsPage. */
 
-export function bufferToBase64url(buf: ArrayBuffer): string {
+function bufferToBase64url(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
   let str = "";
   for (let i = 0; i < bytes.byteLength; i++) {
@@ -9,7 +9,7 @@ export function bufferToBase64url(buf: ArrayBuffer): string {
   return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-export function base64urlToBuffer(b64u: string): ArrayBuffer {
+function base64urlToBuffer(b64u: string): ArrayBuffer {
   const pad = b64u.length % 4 === 0 ? "" : "=".repeat(4 - (b64u.length % 4));
   const b64 = b64u.replace(/-/g, "+").replace(/_/g, "/") + pad;
   const bin = atob(b64);

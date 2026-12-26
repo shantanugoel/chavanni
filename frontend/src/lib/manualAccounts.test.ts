@@ -145,7 +145,7 @@ describe("event types offered in the manual entry form", () => {
     expect(editEventTypesForKind("nps", "TRANSFER_OUT")).toEqual(["BUY", "TRANSFER_OUT"]);
     expect(editEventTypesForKind("equity", "BUY")).not.toContain("VALUATION");
     expect(editEventTypesForKind("epf", "VALUATION")).toContain("VALUATION");
-    expect(editEventTypesForKind("equity", "OPENING_LOT", undefined, true)).toEqual(["OPENING_LOT"]);
+    expect(editEventTypesForKind("equity", "OPENING_LOT", true)).toEqual(["OPENING_LOT"]);
     expect(editEventTypesForKind("epf", "BUY")).not.toContain("DIVIDEND");
     expect(editEventTypesForKind("epf", "BUY")).toContain("BUY");
     expect(editEventTypesForKind("custom", "BUY")).toContain("TRANSFER_IN");

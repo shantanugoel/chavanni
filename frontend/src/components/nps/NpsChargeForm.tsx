@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import { apiJson, ApiError, type Shortfall } from "../../lib/api";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { Button, Field, Input, NativeSelect } from "../ui";
+import { todayIst } from "../../lib/istDate";
 import {
   accountsForHolding,
-  todayIstDate,
   type NpsAccount,
   type NpsHolding,
 } from "./npsShared";
@@ -30,7 +30,7 @@ export const NpsChargeForm: React.FC<NpsChargeFormProps> = ({
     return {
       account_id: matching.length === 1 ? String(matching[0].id) : "",
       instrument_id: first ? String(first.instrument_id) : "",
-      trade_date: todayIstDate(),
+      trade_date: todayIst(),
       quantity: "",
     };
   });

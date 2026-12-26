@@ -1,8 +1,8 @@
 import { CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff } from "../ui/icons";
 import React, { useEffect, useRef, useState } from "react";
-import { accountNameWithOwner, maskPan, panOptionLabel } from "../../lib/pan";
+import { accountNameWithOwner, maskPan, PAN_PATTERN, panOptionLabel } from "../../lib/pan";
 import type { InboxImportState } from "../../hooks/useInboxImport";
-import { PAN_PATTERN, cardKey, hasUnfinishedPreview, type AccountDto, type PanDto } from "../../lib/inbox";
+import { cardKey, hasUnfinishedPreview, type AccountDto, type PanDto } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
 import { sourceKindLabel } from "../../lib/sourceLabels";
 import { maskPanText } from "../../lib/pan";

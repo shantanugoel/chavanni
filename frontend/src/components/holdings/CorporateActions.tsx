@@ -112,7 +112,7 @@ const CostChange: React.FC<{
 };
 
 /** What the action does to each account, worked out by the same code that saving uses. */
-export const PreviewTable: React.FC<{
+const PreviewTable: React.FC<{
   preview: PreviewResponse;
   privacy: boolean;
   heading: string;
