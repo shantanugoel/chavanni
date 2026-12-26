@@ -11,6 +11,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND
+from chavanni.core.ledger.disclosure_rows import is_government_security_isin
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     DEMAT_LINK_UNVERIFIED,
@@ -290,10 +291,16 @@ def is_etf_instrument(
     return False
 
 
+def is_government_bond_saved_as_share(kind: str, isin: str | None) -> bool:
+    """Whether a broker file's share is really a government security, as its ISIN shows."""
+    return kind == "equity" and is_government_security_isin(isin)
+
+
 def classify_asset_label(
     kind: str,
     scheme_basis: str,
     *,
+    isin: str | None = None,
     name: str = "",
     category: str | None = None,
     sub_category: str | None = None,
@@ -316,6 +323,8 @@ def classify_asset_label(
         return "Gold & SGB"
     if kind == "etf":
         return "Gold & SGB" if ("gold" in text or "silver" in text) else "ETFs"
+    if is_government_bond_saved_as_share(kind, isin):
+        return "Other Assets"
     if kind == "equity":
         return "Direct Stocks"
     if kind == "mutual_fund":
@@ -445,8 +454,14 @@ class Instrument:
         )
 
     @property
-    def bucket(self) -> str:
+    def _bucket_kind(self) -> str:
+        """The effective kind, except that a government bond counts as one whatever file it came from."""
         ek = self.effective_kind
+        return "custom" if is_government_bond_saved_as_share(ek, self.isin) else ek
+
+    @property
+    def bucket(self) -> str:
+        ek = self._bucket_kind
         if ek == "mutual_fund":
             return "mutual_funds"
         if ek in ("equity", "etf"):
@@ -459,7 +474,7 @@ class Instrument:
         """Match either fine-grained asset filters (stocks/etfs/mutual_funds/nps) or broad buckets."""
         if not bucket or bucket == "all":
             return True
-        ek = self.effective_kind
+        ek = self._bucket_kind
         if bucket == "mutual_funds":
             return ek == "mutual_fund"
         if bucket == "stocks":

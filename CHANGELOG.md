@@ -20,6 +20,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed
+- **Holdings & Summary:** government bonds, state loans and Treasury bills that a broker file lists as shares now count under **Fixed/Gold**, not **Stocks**.
 - **Inbox:** two dividends that NSE lists in one row, such as an interim and a special dividend, no longer ask for corporate-action details.
 - **Prices:** government bonds, state loans and Treasury bills now get an NSE price, by [shikharvaish28](https://github.com/shikharvaish28) (#409).
 - **Feeds, Imports & Storage:** Protean NPS NAV downloads now use the safe-egress direct-HTTPS path and fail cleanly on invalid HTTP 200 error pages instead of skipping them, Zerodha and CDSL statements in UTF-16 or Windows-1252 decode cleanly without mangling non-ASCII names (and reject undecodable bytes with a clear message), and a disk-full error while writing a pre-migration backup fingerprint cleans up both its temp file and unused backup copy.

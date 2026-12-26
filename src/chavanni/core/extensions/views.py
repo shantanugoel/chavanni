@@ -22,7 +22,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     scheme_class_on,
 )
-from chavanni.core.ledger.models import classify_asset_label
+from chavanni.core.ledger.models import classify_asset_label, is_government_bond_saved_as_share
 from chavanni.core.log_redaction import mask_pans_in_text, redact_prans, redact_text
 from chavanni.core.nps import nps_details_for_instrument
 
@@ -85,6 +85,8 @@ def classify_holding_asset_class(ledger: Ledger, holding: HoldingSummary) -> tup
     hybrids, arbitrage funds, and equity savings funds are NEVER misclassified as pure equity.
     """
     kind = holding.kind
+    if is_government_bond_saved_as_share(kind, holding.isin):
+        return ("debt", "isin")
     if kind == "equity":
         return ("equity", "kind")
     if kind == "sgb":
@@ -193,6 +195,7 @@ def build_holdings_view(
         alloc_label = classify_asset_label(
             h.kind,
             h.scheme_basis,
+            isin=h.isin,
             name=h.name,
             category=h.category,
             sub_category=h.sub_category,
@@ -259,6 +262,7 @@ def build_overview_view(ledger: Ledger, holdings: list[HoldingSummary]) -> dict[
         lbl = classify_asset_label(
             h.kind,
             h.scheme_basis,
+            isin=h.isin,
             name=h.name,
             category=h.category,
             sub_category=h.sub_category,

@@ -123,10 +123,10 @@ Both views have these fields. An amount is a decimal string in rupees, or `null`
 | `instrument_id` | Number that identifies the holding, also in a proposal |
 | `name` | Name, with PANs and account numbers masked |
 | `kind` | `equity`, `etf`, `mutual_fund`, `sgb`, `fixed_deposit`, `epf`, `ppf`, `nps` or `custom` |
-| `bucket` | `equity` (shares and ETFs), `mutual_funds`, `nps` or `fixed_gold` (all the rest) |
+| `bucket` | `equity` (shares and ETFs), `mutual_funds`, `nps` or `fixed_gold` (all the rest, including a government bond whose `kind` is `equity`) |
 | `allocation_label` | Its row in `allocation_rows` |
 | `asset_class` | `equity`, `debt`, `gold`, `hybrid`, `international`, `other` or `unknown` |
-| `asset_class_source` | How the class was found, such as `kind`, `amfi_category` or `guess` |
+| `asset_class_source` | How the class was found, such as `kind`, `isin`, `amfi_category` or `guess` |
 | `category`, `sub_category` | AMFI's scheme category, such as `Equity Scheme` and `Large Cap Fund`, or `null` |
 | `units` | Units held |
 | `cost_basis`, `cost_known` | Cost of the units held, and whether it is known |

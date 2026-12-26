@@ -674,6 +674,7 @@ def compute_overview(
             lbl = classify_asset_label(
                 hm.kind,
                 hm.scheme_basis,
+                isin=hm.isin,
                 name=hm.name,
                 category=hm.category,
                 sub_category=hm.sub_category,
@@ -686,6 +687,7 @@ def compute_overview(
             lbl = classify_asset_label(
                 inst.kind,
                 scheme_class_on(ledger, inst.id, ledger.as_of).basis,
+                isin=inst.isin,
                 name=inst.name,
                 category=inst.category,
                 sub_category=inst.sub_category,
@@ -700,6 +702,7 @@ def compute_overview(
         lbl = classify_asset_label(
             h.kind,
             h.scheme_basis,
+            isin=h.isin,
             name=h.name,
             category=h.category,
             sub_category=h.sub_category,
