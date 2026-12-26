@@ -810,9 +810,11 @@ def _convert_table(
                 raise IngestionError(
                     f"{file} line {index}: kind is an unknown instrument kind '{kind}'."
                 )
-            from chavanni.core.ingest.instrument_kind import kind_for_isin
+            from chavanni.core.ingest.instrument_kind import is_mislabelled_gold_bond, kind_for_isin
 
             kind = kind_for_isin(kind, row["isin"])
+            if is_mislabelled_gold_bond(kind, row["isin"], row["name"], row["ticker"]):
+                kind = "custom"
             metadata = _need_json(file, index, "metadata", row["metadata"], kind=dict)
             meta_parsed = json.loads(metadata or "{}")
             if "indian_listed" in meta_parsed and not isinstance(meta_parsed["indian_listed"], bool):

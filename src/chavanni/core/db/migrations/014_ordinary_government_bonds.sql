@@ -1,7 +1,7 @@
 -- CDSL and CAS imports saved every central government bond as a gold bond, because both kinds of ISIN
 -- start with IN0020. Correct the ones that are neither one of RBI's gold bond series nor named as one.
 UPDATE instruments
-SET kind = 'custom', exchange = NULL
+SET kind = 'custom'
 WHERE kind = 'sgb'
   AND upper(trim(coalesce(isin, ''))) GLOB 'IN0020[0-9][0-9][0-9A-Z][0-9][0-9][0-9]'
   AND upper(name) NOT LIKE '%GOLD%'

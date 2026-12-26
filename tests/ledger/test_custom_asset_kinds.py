@@ -679,6 +679,7 @@ def test_government_bonds_saved_as_gold_bonds_are_corrected_on_upgrade(tmp_path:
             )
     before = realized_gains(load_ledger(conn, as_of=date(2026, 12, 20)), "2026-27", PAN)
     assert ([r.gain for r in before.rows], before.incomplete_rows) == ([D("1000")], [])
+    old_archive = export_ledger_archive(conn)
     conn.execute("PRAGMA user_version = 13")
     conn.close()
 
@@ -693,6 +694,13 @@ def test_government_bonds_saved_as_gold_bonds_are_corrected_on_upgrade(tmp_path:
         assert (after.rows, len(after.incomplete_rows)) == ([], 1)
     finally:
         conn.close()
+
+    # An archive exported before the upgrade is corrected when it is imported.
+    cfg2, conn2 = setup(tmp_path / "from-archive")
+    commit_import(conn2, cfg2, preview_import(conn2, old_archive, "ledger.zip"), old_archive)
+    assert _kind_of(conn2, GOVERNMENT_BOND) == "custom"
+    assert {isin: _kind_of(conn2, isin) for isin in kept} == dict.fromkeys(kept, "sgb")
+    conn2.close()
 
 
 def test_two_demats_same_day_different_prices_use_last_entered_for_both(tmp_path: Path) -> None:
