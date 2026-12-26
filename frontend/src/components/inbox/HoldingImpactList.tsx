@@ -15,6 +15,13 @@ export const noneHeld = (
   side: "before_units" | "after_units"
 ) => Boolean(impacts?.length) && impacts!.every((imp) => num(imp[side]) === 0);
 
+/**
+ * A stated value on one side of the change. The API sends none both when nothing is held there,
+ * which is worth ₹0, and when what is held has no valuation, which is unknown.
+ */
+const statedValue = (value: string | null | undefined, units: string) =>
+  value ?? (num(units) === 0 ? "0.00" : null);
+
 /** The difference in whole paise, so no decimal is lost on the way. */
 const rupeeDiff = (before: number, after: number) =>
   (Math.round(after * 100) - Math.round(before * 100)) / 100;
@@ -152,7 +159,9 @@ export const HoldingImpactList: React.FC<{
         const moves = (before: string | null | undefined, after: string | null | undefined) =>
           currentOnly || num(before) !== num(after);
         const unitsMove = showUnits && moves(imp.before_units, imp.after_units);
-        const valueMoves = custom && moves(imp.before_value ?? "0.00", imp.after_value ?? "0.00");
+        const beforeValue = statedValue(imp.before_value, imp.before_units);
+        const afterValue = statedValue(imp.after_value, imp.after_units);
+        const valueMoves = custom && moves(beforeValue, afterValue);
         // An unknown cost can't be compared, so it is always shown and never called unchanged.
         const costUnknown = num(imp.before_cost) === null && num(imp.after_cost) === null;
         const costMoves = costUnknown || moves(imp.before_cost, imp.after_cost);
@@ -196,8 +205,8 @@ export const HoldingImpactList: React.FC<{
                   {...figure}
                   label="Stated value"
                   money
-                  before={imp.before_value ?? "0.00"}
-                  after={imp.after_value ?? "0.00"}
+                  before={beforeValue}
+                  after={afterValue}
                   delta={imp.delta_value}
                 />
               )}

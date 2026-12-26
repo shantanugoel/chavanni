@@ -165,6 +165,51 @@ describe("HoldingImpactList", () => {
     ).toEqual({ "Stated value": "₹1,000.00 → ₹1,000.50 +₹0.49" });
   });
 
+  // A custom asset that stays held as one unit, whose cost isn't known.
+  const flat: Partial<Impact> = {
+    impact_kind: "custom",
+    before_units: "1",
+    after_units: "1",
+    delta_units: "0",
+    before_cost: null,
+    after_cost: null,
+  };
+
+  it("says a stated value is no longer known when its only valuation is deleted", () => {
+    expect(
+      figures({ ...flat, before_value: "600000.00", after_value: null, delta_value: "-600000.00" })
+    ).toEqual({ "Stated value": "₹6,00,000 → — No longer known", Cost: "— Not known" });
+  });
+
+  it("says a stated value is now known when a held asset gets its first valuation", () => {
+    expect(
+      figures({ ...flat, before_value: null, after_value: "600000.00", delta_value: "600000.00" })
+    ).toEqual({ "Stated value": "— → ₹6,00,000 Now known", Cost: "— Not known" });
+  });
+
+  it("still counts a stated value from ₹0 when the asset is added, and to ₹0 when it is removed", () => {
+    expect(
+      figures({
+        ...flat,
+        before_units: "0",
+        delta_units: "1",
+        before_value: null,
+        after_value: "600000.00",
+        delta_value: "600000.00",
+      })["Stated value"]
+    ).toBe("₹0 → ₹6,00,000 +₹6,00,000");
+    expect(
+      figures({
+        ...flat,
+        after_units: "0",
+        delta_units: "-1",
+        before_value: "600000.00",
+        after_value: null,
+        delta_value: "-600000.00",
+      })["Stated value"]
+    ).toBe("₹6,00,000 → ₹0 −₹6,00,000");
+  });
+
   it("shows what is held now while the change still needs details", () => {
     expect(figures({ after_units: "10", delta_units: "0" }, true)).toEqual({
       Units: "10",
