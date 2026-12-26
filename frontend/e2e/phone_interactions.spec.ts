@@ -261,11 +261,17 @@ test("Asset allocation on a phone shows weight and gain, and a dash for an unkno
   ).toHaveText(/^Unpriced bucket\s*—/);
 });
 
-test("Look-through on a phone shows each company's total and keeps two of the same name apart", async ({
+test("Look-through on a phone shows each company's total and keeps rows without an ISIN apart", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const company = (name: string, isin: string | null, value: string, pct: string) => ({
+  const company = (
+    name: string,
+    isin: string | null,
+    value: string,
+    pct: string,
+    no_isin = isin === null
+  ) => ({
     isin,
     name,
     sector: "Technology",
@@ -277,24 +283,28 @@ test("Look-through on a phone shows each company's total and keeps two of the sa
     fund_pct: "0.0",
     total_pct: pct,
     via_names: [],
-    no_isin: isin === null,
+    no_isin,
     note: null,
   });
   await page.route("**/api/analytics/look-through*", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     body.underlying_stocks = [
-      company("Wipro Ltd", "INE075A01022", "500.00", "50.0"),
+      // First in the list, because repeated keys leave a row behind only when it comes before a match.
       company("Same Name Ltd", null, "300.00", "30.0"),
       company("Same Name Ltd", null, "200.00", "20.0"),
+      // Two funds list the same code, which isn't an ISIN.
+      company("Local One Ltd", "LOCAL123", "150.00", "15.0", true),
+      company("Local Two Ltd", "LOCAL123", "50.00", "5.0", true),
+      company("Wipro Ltd", "INE075A01022", "300.00", "30.0"),
     ];
     await route.fulfill({ response, json: body });
   });
   await openApp(page, "/overlap");
   const cards = page.getByTestId("underlying-companies-cards").getByRole("article");
-  await expect(cards).toHaveCount(3);
-  await cards.last().scrollIntoViewIfNeeded();
-  for (const [i, pct, value] of [[1, "30.0%", "₹300"], [2, "20.0%", "₹200"]] as const) {
+  await expect(cards).toHaveCount(5);
+  await cards.nth(1).scrollIntoViewIfNeeded();
+  for (const [i, pct, value] of [[0, "30.0%", "₹300"], [1, "20.0%", "₹200"]] as const) {
     await expect(cards.nth(i).getByText(pct, { exact: true })).toBeInViewport({ ratio: 1 });
     await expect(cards.nth(i).getByText(value, { exact: true })).toBeInViewport({ ratio: 1 });
   }
@@ -304,7 +314,7 @@ test("Look-through on a phone shows each company's total and keeps two of the sa
   await expect(cards).toHaveCount(1);
   await expect(cards).toContainText("Wipro Ltd");
   await search.fill("");
-  await expect(cards).toHaveCount(3);
+  await expect(cards).toHaveCount(5);
   await page.getByRole("button", { name: /^(Privacy|Masked)/ }).first().click();
   await expect(page.getByTestId("underlying-companies-cards")).not.toContainText(/₹\d/);
 });

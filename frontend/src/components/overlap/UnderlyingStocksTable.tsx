@@ -104,8 +104,10 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
     ],
     [privacy]
   );
-  // Two companies can share a name and have no ISIN, so their place in the list tells them apart.
-  const rowKey = (r: UnderlyingStockDto) => r.isin ?? `no-isin-${data.underlying_stocks.indexOf(r)}`;
+  // Without a real ISIN, two companies can share a name, or a code we can't read (the API keeps that
+  // code in `isin` and sets `no_isin`). Their place in the list tells them apart.
+  const rowKey = (r: UnderlyingStockDto) =>
+    r.isin && !r.no_isin ? r.isin : `no-isin-${data.underlying_stocks.indexOf(r)}`;
 
   return (
     <section className="space-y-2">
