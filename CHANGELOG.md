@@ -38,7 +38,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Summary:** hovering over a long sector name in Top Sectors shows its full name and amount, not a cut-off name and ₹0, by [AjanRaj](https://github.com/ajanraj) (#359).
 - **Linux:** the sign-in page opens in your default web browser, not in the app set for `.html` files, by [jains99](https://github.com/jains99) (#352).
 
-Other contributors: [AjanRaj](https://github.com/ajanraj) (#388), [Tejesh](https://github.com/tejavision) (#400)
+Other contributors: [AjanRaj](https://github.com/ajanraj) (#388, #415), [Tejesh](https://github.com/tejavision) (#400)
 
 ## [0.6.0] - 2026-12-25
 
