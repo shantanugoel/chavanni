@@ -449,6 +449,8 @@ def compute_risk_notes(
         "etrade_benefit_history": "E*TRADE Benefit History",
         "etrade_gl": "E*TRADE Gains & Losses",
         "etrade_cash_transactions": "E*TRADE Cash Transactions",
+        "schwab_awards_transactions": "Schwab Equity Awards transactions",
+        "schwab_brokerage": "Schwab brokerage history",
     }
     for src_kind, imp_date in sorted(ledger.import_latest_dates.items()):
         threshold = source_staleness_limit(src_kind, limits)

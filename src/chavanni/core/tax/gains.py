@@ -75,6 +75,7 @@ from chavanni.core.ledger.reported_sales import (
 from chavanni.core.log_redaction import mask_pans_in_text
 from chavanni.core.number_format import format_inr
 from chavanni.core.rounding import to_paisa, without_noise
+from chavanni.core.rsu import unmatched_cause_note
 from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.bonus_stripping import (
     bonus_stripping_applies,
@@ -2620,8 +2621,6 @@ def realized_gains(
             ud_reason_list.append(manual_reason)
             ud_reasons: tuple[str, ...] = tuple(ud_reason_list)
             if ud.unmatched_reason is not None and not by_hand_only:
-                from chavanni.core.rsu import unmatched_cause_note
-
                 linked_note = unmatched_cause_note(ud.unmatched_reason)
                 row_note = f"{linked_note} {custom_note}"
                 row_assumptions = (linked_note, *manual_assumptions)

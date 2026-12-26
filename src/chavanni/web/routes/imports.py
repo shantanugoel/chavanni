@@ -1099,6 +1099,7 @@ def list_imports(request: Request, conn: DbDep) -> list[ImportFileDto]:
                COALESCE(json_extract(f.summary, '$.transcribed_by_agent'), 0) AS transcribed_by_agent,
                COALESCE(json_extract(f.summary, '$.auto_applied'), 0) AS auto_applied,
                json_extract(f.summary, '$.producer_label') AS producer_label,
+               json_extract(f.summary, '$.rows_not_added') AS rows_not_added,
                (SELECT count(*) FROM ledger_events le WHERE le.import_file_id = f.id AND le.event_type != 'REVERSAL'
                 AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)) AS cnt
         FROM import_files f
@@ -1122,6 +1123,9 @@ def list_imports(request: Request, conn: DbDep) -> list[ImportFileDto]:
                 if r["producer_label"] is not None
                 else None
             ),
+            rows_not_added=[
+                _file_text(text, known) for text in json.loads(r["rows_not_added"] or "[]")
+            ],
         )
         for r in rows
     ]

@@ -121,11 +121,19 @@ SUPPORTED_FORMATS: tuple[SupportedFormat, ...] = (
         "Gains & Losses (Download Expanded → G&L_Expanded.xlsx), and Transactions / Cash "
         "(Cash_Transactions_*.xlsx).",
     ),
+    SupportedFormat(
+        "Charles Schwab",
+        "CSV",
+        "On Schwab's site, open Accounts → History. For the brokerage file, choose your brokerage "
+        "account; for stock awards, choose Equity Award Center. Set the longest date range, leave "
+        "all transaction types on, then Search → Export → CSV. Upload each file as downloaded.",
+    ),
 )
 
 _BY_NAME = {f.name: f for f in SUPPORTED_FORMATS}
 _KNOWN_BRANDS = (
     "E*TRADE",
+    "Schwab",
     "Groww",
     "Zerodha",
     "Upstox",
@@ -841,26 +849,15 @@ def _etrade_pdf_guidance_note(report_marker: str | None) -> str | None:
     return None
 
 
-def etrade_by_benefit_type_error(
-    filename: str, conn: sqlite3.Connection | None = None
+def _other_report_error(
+    inspection: FileInspection, format_name: str, guidance_note: str, conn: sqlite3.Connection | None
 ) -> UnknownFileError:
-    """Structured guidance when a user uploads E*TRADE's ByBenefitType summary workbook."""
-    inspection = FileInspection(
-        kind="excel",
-        kind_label="Excel workbook",
-        brand="E*TRADE",
-        report_marker="etrade_by_benefit_type",
-    )
-    supported = (*SUPPORTED_FORMATS, *_recipe_formats(conn))
-    recommended = (_BY_NAME["E*TRADE Stock Plan"],)
-    guidance_note = (
-        "This is an E*TRADE ByBenefitType summary workbook (current holdings snapshot), not your "
-        "transaction history. In E*TRADE → At Work → My Account → Benefit History, click Download "
-        "→ Download Expanded to get BenefitHistory.xlsx."
-    )
+    """Structured guidance for a report that is known but can't be imported."""
+    recommended = (_BY_NAME[format_name],)
     message = " ".join(
         [
-            "This looks like an E*TRADE export (Excel workbook).",
+            f"This looks like a{'n' if inspection.brand == 'E*TRADE' else ''} {inspection.brand} "
+            f"export ({inspection.kind_label}).",
             guidance_note,
             "To import this data instead, download: "
             + "; ".join(f"{f.name}: {f.download}" for f in recommended),
@@ -869,12 +866,65 @@ def etrade_by_benefit_type_error(
     return UnknownFileError(
         UnknownFileInfo(
             inspection=inspection,
-            supported=supported,
+            supported=(*SUPPORTED_FORMATS, *_recipe_formats(conn)),
             recommended=recommended,
             message=message,
             can_match_columns=False,
             guidance_note=guidance_note,
         )
+    )
+
+
+def etrade_by_benefit_type_error(
+    filename: str, conn: sqlite3.Connection | None = None
+) -> UnknownFileError:
+    """Structured guidance when a user uploads E*TRADE's ByBenefitType summary workbook."""
+    return _other_report_error(
+        FileInspection(
+            kind="excel",
+            kind_label="Excel workbook",
+            brand="E*TRADE",
+            report_marker="etrade_by_benefit_type",
+        ),
+        "E*TRADE Stock Plan",
+        "This is an E*TRADE ByBenefitType summary workbook (current holdings snapshot), not your "
+        "transaction history. In E*TRADE → At Work → My Account → Benefit History, click Download "
+        "→ Download Expanded to get BenefitHistory.xlsx.",
+        conn,
+    )
+
+
+_SCHWAB_OTHER_FILES = {
+    "equity_details": (
+        "This is Schwab's Equity Details report. Chavanni can't import it yet. Use it to look up "
+        "your vests, then add each as an RSU vest with the shares you received after tax "
+        "withholding. The report shows figures after any later split, so if the share split after "
+        "the vest, convert the count and price back to what they were on the vest date."
+    ),
+    "positions": "This is Schwab's Positions report, which shows what you hold now and not how you got it.",
+    "realized": (
+        "This is a Schwab Realized Gain/Loss report. Its lots can differ from the first-in, "
+        "first-out order Indian tax uses, so Chavanni doesn't import it."
+    ),
+    "json": "This is Schwab's JSON export. Choose CSV in the same export window.",
+    "xml": "This is Schwab's XML export. Choose CSV in the same export window.",
+    "old_layout": (
+        "This file has Schwab's older layout, with a title line above the headings. Export the same "
+        "dates again to get the present one."
+    ),
+}
+
+
+def schwab_other_file_error(report: str, conn: sqlite3.Connection | None = None) -> UnknownFileError:
+    """Structured guidance for a Schwab file that isn't one of the two that are imported."""
+    return _other_report_error(
+        FileInspection(
+            kind="other", kind_label="another report", brand="Charles Schwab",
+            report_marker=f"schwab_{report}",
+        ),
+        "Charles Schwab",
+        _SCHWAB_OTHER_FILES[report],
+        conn,
     )
 
 
@@ -999,6 +1049,7 @@ __all__ = [
     "decode_csv_text",
     "detect_csv_delimiter",
     "etrade_by_benefit_type_error",
+    "schwab_other_file_error",
     "find_heading_row",
     "header_row_score",
     "inspect_file",

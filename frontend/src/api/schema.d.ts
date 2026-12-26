@@ -6789,6 +6789,11 @@ export interface components {
             auto_applied: boolean;
             /** Producer Label */
             producer_label?: string | null;
+            /**
+             * Rows Not Added
+             * @default []
+             */
+            rows_not_added: string[];
         };
         /** ImportPreviewErrorResponse */
         ImportPreviewErrorResponse: {

@@ -62,6 +62,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers import mapped
+from chavanni.core.ingest.parsers.schwab import SCHWAB_SOURCE_KINDS
 from chavanni.core.ingest.pipeline.commit import (
     _import_transaction,
 )
@@ -1034,7 +1035,12 @@ def preview_statement(
                 for ev in parsed.events
             ],
         )
-    if parsed.source_kind in (CHAVANNI_CSV_SOURCE, STATEMENT_V1_SOURCE, MAPPED_SOURCE):
+    if parsed.source_kind in (
+        CHAVANNI_CSV_SOURCE,
+        STATEMENT_V1_SOURCE,
+        MAPPED_SOURCE,
+        *SCHWAB_SOURCE_KINDS,
+    ):
         parsed = dataclasses.replace(
             parsed,
             events=number_repeated_rows(parsed.events, {**account_identities, **existing_acc_ids}),

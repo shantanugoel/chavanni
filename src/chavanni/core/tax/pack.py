@@ -149,6 +149,8 @@ _SOURCE_LABELS = {
     "etrade_benefit_history": "E*TRADE Benefit History",
     "etrade_gl": "E*TRADE Gains & Losses",
     "etrade_cash_transactions": "E*TRADE Cash Transactions",
+    "schwab_awards_transactions": "Schwab Equity Awards transactions",
+    "schwab_brokerage": "Schwab brokerage history",
 }
 
 _WHAT_TO_ENTER = {

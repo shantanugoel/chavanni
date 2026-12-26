@@ -137,8 +137,8 @@ export const InboxUploadTab: React.FC<{
                   </span>
                   <span className="block text-xs">
                     Supports: CAMS / KFintech / MFCentral MF CAS PDF · NSDL / CDSL Demat CAS PDF · Zerodha
-                    Console CSV / XLSX · E*TRADE Stock Plan XLSX · Groww, Kuvera and Upstox CSV ·
-                    CDSL Easi transaction file or CSV · Chavanni CSV · any other CSV or Excel file,
+                    Console CSV / XLSX · E*TRADE Stock Plan XLSX · Charles Schwab CSV · Groww, Kuvera and Upstox
+                    CSV · CDSL Easi transaction file or CSV · Chavanni CSV · any other CSV or Excel file,
                     by matching its columns
                   </span>
                 </span>
@@ -207,6 +207,8 @@ export const InboxUploadTab: React.FC<{
                     { value: "etrade_benefit_history", label: "E*TRADE Stock Plan Benefit History (XLSX)" },
                     { value: "etrade_gl", label: "E*TRADE Stock Plan Gains & Losses Expanded (XLSX)" },
                     { value: "etrade_cash_transactions", label: "E*TRADE Stock Plan Cash Transactions (XLSX)" },
+                    { value: "schwab_awards_transactions", label: "Schwab Equity Awards transactions (CSV)" },
+                    { value: "schwab_brokerage", label: "Schwab brokerage history (CSV)" },
                     { value: "chavanni_csv", label: "Chavanni Universal CSV" },
                   ]}
                 />
@@ -325,6 +327,18 @@ export const InboxUploadTab: React.FC<{
                     <strong>Transactions / Cash</strong> (<code>Cash_Transactions_*.xlsx</code> for
                     dividends). Drop them together in any order. Skip <code>ByBenefitType.xlsx</code>{" "}
                     and 90-day statement PDFs.
+                  </p>
+                </div>
+                <div className="p-3 rounded-box bg-surface border border-rule space-y-1">
+                  <div className="font-semibold text-ink">
+                    Charles Schwab (Brokerage &amp; Equity Awards)
+                  </div>
+                  <p className="text-ink-muted leading-relaxed">
+                    In <strong>Accounts → History</strong>, choose your brokerage account or{" "}
+                    <strong>Equity Award Center</strong>, the longest date range and all transaction
+                    types, then <strong>Search → Export → CSV</strong>. Drop both files in any order,
+                    as downloaded. Trades and dividends are added. Vests, ESPP purchases, share
+                    transfers and splits are listed for you to enter.
                   </p>
                 </div>
                 <div className="p-3 rounded-box bg-surface border border-rule space-y-1">

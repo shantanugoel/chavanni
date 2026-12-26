@@ -881,6 +881,9 @@ def _import_transaction(
         "warnings": preview.warnings,
         "ledger_id_floor": _ledger_id_floor(existing_imp, ledger_end),
     }
+    if rows_not_added := preview.source_facts.get("rows_not_added"):
+        # Kept apart from the warnings, which also hold advice that goes out of date.
+        summary["rows_not_added"] = rows_not_added
     if preview.transcribed_by_agent:
         summary["transcribed_by_agent"] = True
     if extra_summary:

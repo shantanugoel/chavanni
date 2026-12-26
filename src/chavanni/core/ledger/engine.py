@@ -161,6 +161,7 @@ from chavanni.core.rsu import (
     ESPP_MARKET_VALUE_KEY,
     ESPP_VALUE_NEEDED_NOTE,
     RSU_EMPLOYER_TAX_INR_KEY,
+    SOLD_AWARD_LOTS_KEY,
     UNMATCHED_REASON_VEST_AFTER_COVER,
     UNMATCHED_REASON_VEST_AMBIGUOUS,
     UNMATCHED_REASON_VEST_MISSING,
@@ -1631,7 +1632,10 @@ def load_ledger(
             ev.instrument_id
             for ev in live_events
             if has_foreign_currency
-            and employee_cost_basis(ev.event_type, ev.detail) is not None
+            and (
+                employee_cost_basis(ev.event_type, ev.detail) is not None
+                or SOLD_AWARD_LOTS_KEY in ev.detail
+            )
         ),
         benefit_histories=load_benefit_histories(conn),
         per_holding_lookups_enabled=lookups_enabled,

@@ -42,6 +42,7 @@ export const InboxHistoryTab: React.FC<{
   const [confirmReverseId, setConfirmReverseId] = useState<number | null>(null);
   const [checkingId, setCheckingId] = useState<number | null>(null);
   const [lostEdits, setLostEdits] = useState<LostEditDetail[]>([]);
+  const [showNotAddedId, setShowNotAddedId] = useState<number | null>(null);
 
   const askToReverse = async (impId: number) => {
     setError(null);
@@ -138,7 +139,9 @@ export const InboxHistoryTab: React.FC<{
               </tr>
             </thead>
             <tbody>
-              {imports.map((imp) => (
+              {imports.map((imp) => {
+                const notAdded = imp.rows_not_added;
+                return (
                 <React.Fragment key={imp.id}>
                 <tr>
                   <td className="font-mono-figure">#{imp.id}</td>
@@ -151,6 +154,18 @@ export const InboxHistoryTab: React.FC<{
                         </Badge>
                       )}
                       {imp.transcribed_by_agent && <Badge tone="warning">Transcribed by an agent</Badge>}
+                      {notAdded.length > 0 && (
+                        <Button
+                          variant="link"
+                          size="sm"
+                          aria-expanded={showNotAddedId === imp.id}
+                          onClick={() =>
+                            setShowNotAddedId(showNotAddedId === imp.id ? null : imp.id)
+                          }
+                        >
+                          {notAdded.length === 1 ? "1 row" : `${notAdded.length} rows`} not added
+                        </Button>
+                      )}
                     </div>
                   </td>
                   <td>{sourceKindLabel(imp.source_kind)}</td>
@@ -275,6 +290,20 @@ export const InboxHistoryTab: React.FC<{
                     </div>
                   </td>
                 </tr>
+                {showNotAddedId === imp.id && (
+                  <tr>
+                    <td colSpan={7} className="whitespace-normal">
+                      <ul
+                        aria-label={`Rows not added from ${maskPanText(imp.filename)}`}
+                        className="sticky left-3 list-disc pl-5 space-y-1 max-w-[min(48rem,calc(100vw-60px))] wrap-anywhere"
+                      >
+                        {notAdded.map((text, idx) => (
+                          <li key={idx}>{maskPanText(text)}</li>
+                        ))}
+                      </ul>
+                    </td>
+                  </tr>
+                )}
                 {confirmReverseId === imp.id && lostEdits.length > 0 && (
                   <tr>
                     <td colSpan={7} className="whitespace-normal">
@@ -291,7 +320,8 @@ export const InboxHistoryTab: React.FC<{
                   </tr>
                 )}
                 </React.Fragment>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </Card>

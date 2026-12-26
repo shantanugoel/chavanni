@@ -18,7 +18,7 @@ Passkeys are tied to the WebAuthn relying party (`localhost` or the configured h
 
 ### Which statement files can I import? My summary CAS has no dates or prices.
 
-Supported: detailed CAMS/KFintech/MFCentral CAS PDFs (MFCentral Detailed CAS from 1 Jan 2023 onwards), NSDL/CDSL demat CAS PDFs, Zerodha Console Tradebook CSV/XLSX, Groww Stocks Order History, Kotak Neo Transaction Statement, Kuvera Mutual Fund Trades and Upstox Equity Tradebook CSV, CDSL Easi DPC9/UDiFF CSV, Chavanni CSV, and any other CSV or Excel file whose columns you match. Use the **detailed** CAS with transactions and folio dates; a summary CAS lacks dates and prices.
+Supported: detailed CAMS/KFintech/MFCentral CAS PDFs (MFCentral Detailed CAS from 1 Jan 2023 onwards), NSDL/CDSL demat CAS PDFs, Zerodha Console Tradebook CSV/XLSX, Groww Stocks Order History, Kotak Neo Transaction Statement, Kuvera Mutual Fund Trades and Upstox Equity Tradebook CSV, Charles Schwab brokerage and Equity Awards transactions CSV, CDSL Easi DPC9/UDiFF CSV, Chavanni CSV, and any other CSV or Excel file whose columns you match. Use the **detailed** CAS with transactions and folio dates; a summary CAS lacks dates and prices.
 
 ### A figure says "Incomplete", "Cost unknown", "Purchase date unknown", or "can't compare". What do I do?
 
