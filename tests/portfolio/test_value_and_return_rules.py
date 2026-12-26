@@ -411,6 +411,24 @@ def test_twr_switch_after_a_day_trade_keeps_each_purchase_at_its_own_price(tmp_p
     assert res.twr_pct == Decimal("15.0")
 
 
+def test_twr_fund_redeemed_and_bought_back_the_same_day_is_not_new_money(tmp_path: Path) -> None:
+    """₹10,000 in a fund is worth ₹11,000, then rises 1% on the day it is redeemed and bought back."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    fund = _inst(conn, kind="mutual_fund", isin="INF000A01001", ticker=None, name="Sample Fund")
+    _event(conn, acc, fund, "BUY", "2025-06-02", "100", "100", "10000.00")
+    _event(conn, acc, fund, "REDEMPTION", "2026-06-10", "100", "111.10", "11110.00")
+    _event(conn, acc, fund, "BUY", "2026-06-10", "100", "111.10", "11110.00")
+    for day, price in (("2025-06-02", "100"), ("2026-06-09", "110"), ("2026-06-10", "111.10")):
+        _price(conn, fund, day, price, source="amfi_nav")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2025, 6, 2), date(2026, 6, 10), replay=replay_lots(ledger))
+    conn.close()
+    # 11.1% over 373 days
+    assert (res.twr_pct, res.annualised) == (Decimal("10.8"), True)
+
+
 def test_twr_sell_to_cover_proceeds_do_not_pay_for_a_purchase(tmp_path: Path) -> None:
     """₹3,000 of a vest covers its tax while ₹3,000 of new money buys B, which falls 10%."""
     cfg, conn = _setup(tmp_path)

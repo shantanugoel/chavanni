@@ -1756,7 +1756,7 @@ def _annualised_twr_pct(factor: Decimal, span_days: int) -> Decimal | None:
 
 @dataclass(slots=True)
 class _Fill:
-    """One purchase or sale, for cash. In a cash ledger, rupees are the units."""
+    """One purchase or sale, for cash. `units` is what a day trade can match; rupees in a cash ledger."""
 
     order: tuple[object, ...]
     units: Decimal
@@ -1953,10 +1953,14 @@ def _twr_and_series_impl(
             inflows[day] += amount
 
     def cash_fill(ev: LedgerEvent, cash: Decimal) -> _Fill:
-        in_rupees = ledger.instruments[ev.instrument_id].kind in CASH_LEDGER_KINDS
+        inst = ledger.instruments[ev.instrument_id]
+        if inst.effective_kind == "mutual_fund":
+            units = ZERO  # A fund can't be day traded: redeeming and buying back is a switch.
+        else:
+            units = cash if inst.kind in CASH_LEDGER_KINDS else abs(ev.quantity)
         return _Fill(
             order=event_source_natural_key(ev, ledger.accounts.get(ev.account_id)),
-            units=cash if in_rupees else abs(ev.quantity),
+            units=units,
             cash=cash,
         )
 
