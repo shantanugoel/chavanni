@@ -2285,13 +2285,20 @@ def edit_event(
                         "That RSU vest already uses shares withheld for tax and cannot also link "
                         "a cover sale."
                     )
-    elif any_rsu_sent:
-        non_empty_rsu = {k: str(v).strip() for k, v in rsu_inputs.items() if v not in (None, "")}
-        if non_empty_rsu:
-            validate_rsu_detail(
+    else:
+        merged_rsu = {k: str(v).strip() for k, v in rsu_inputs.items() if v not in (None, "")}
+        if (
+            employer_tax_inr_per_share is None
+            and not type_changed
+            and RSU_EMPLOYER_TAX_INR_KEY in old_rsu_values
+        ):
+            merged_rsu[RSU_EMPLOYER_TAX_INR_KEY] = old_rsu_values[RSU_EMPLOYER_TAX_INR_KEY]
+        if merged_rsu:
+            new_rsu_values = validate_rsu_detail(
                 event_type=ev_type,
                 quantity=calc_qty if calc_qty > ZERO else qty_d,
-                detail=non_empty_rsu,
+                detail=merged_rsu,
+                currency=row["currency"],
             )
 
     if new_rsu_values != old_rsu_values:

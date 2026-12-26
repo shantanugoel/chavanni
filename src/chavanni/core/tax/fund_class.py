@@ -779,6 +779,7 @@ _COMPANY_PREFIXES = ("INE", "IN8", "IN9")
 _SHARE_TAX_TYPES = frozenset({"01", "20", "23", "25"})
 
 INDIAN_LISTED_METADATA_KEY = "indian_listed"
+COMPANY_SHARE_METADATA_KEY = "company_share"
 LISTING_STATUS_INDIAN = "listed_in_india"
 LISTING_STATUS_NOT_INDIAN = "not_listed_in_india"
 LISTING_STATUS_UNKNOWN = "listing_unknown"
@@ -792,6 +793,14 @@ def indian_listed_answer(metadata: Mapping[str, object] | None) -> bool | None:
     if not isinstance(metadata, Mapping):
         return None
     val = metadata.get(INDIAN_LISTED_METADATA_KEY)
+    return val if isinstance(val, bool) else None
+
+
+def company_share_answer(metadata: Mapping[str, object] | None) -> bool | None:
+    """The user's answer for a foreign holding: True for a company share, False for an ETF or fund."""
+    if not isinstance(metadata, Mapping):
+        return None
+    val = metadata.get(COMPANY_SHARE_METADATA_KEY)
     return val if isinstance(val, bool) else None
 
 

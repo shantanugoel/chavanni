@@ -936,6 +936,7 @@ def get_holding_detail(
             None,
         )
 
+        from chavanni.core.tax.foreign import foreign_company_share_status
         from chavanni.core.tax.fund_class import (
             indian_listed_answer,
             instrument_listing_status,
@@ -976,6 +977,7 @@ def get_holding_detail(
             indian_listed=(
                 indian_listed_answer(inst_obj.metadata) if inst_obj is not None else None
             ),
+            foreign_company_share=foreign_company_share_status(ledger, inst_obj),
             fixed_deposits=_fixed_deposit_details(ledger, rep, instrument_id, pan),
             lots=lots_out,
             events=evs_out,
@@ -2112,6 +2114,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     detail=rsu_payload,
                     price=px_d,
                     amount=amt_d,
+                    currency=clean_currency,
                 )
             )
     except ValueError as exc:

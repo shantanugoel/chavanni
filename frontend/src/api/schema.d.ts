@@ -741,6 +741,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/instruments/company-share/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Company Share Answers
+         * @description Save whether foreign holdings are company shares, or ETFs or funds.
+         */
+        put: operations["put_company_share_answers_api_instruments_company_share_batch_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reconcile": {
         parameters: {
             query?: never;
@@ -773,6 +793,26 @@ export interface paths {
          */
         get: operations["get_possible_double_counts_api_reconcile_possible_double_counts_get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tax/residency": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Tax Residency
+         * @description Save or clear whether a person was resident and ordinarily resident in one tax year.
+         */
+        put: operations["put_tax_residency_api_tax_residency_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3885,6 +3925,21 @@ export interface components {
              */
             confirm_lost_edits: boolean;
         };
+        /** CompanyShareAnswer */
+        CompanyShareAnswer: {
+            /** Instrument Id */
+            instrument_id: number;
+            /**
+             * Company Share
+             * @description True for a company share, False for an ETF or fund, null to clear the answer.
+             */
+            company_share: boolean | null;
+        };
+        /** CompanyShareRequest */
+        CompanyShareRequest: {
+            /** Answers */
+            answers: components["schemas"]["CompanyShareAnswer"][];
+        };
         /** ConnectedAppRunDto */
         ConnectedAppRunDto: {
             /**
@@ -5188,7 +5243,7 @@ export interface components {
             salary_tax_withheld?: string | null;
             /**
              * Employer Tax Inr Per Share
-             * @description Rupee FMV per share taxed by the employer on an RSU_VEST; empty string clears it.
+             * @description Full market value per share, in rupees, that the employer used for salary tax on an RSU_VEST or a foreign BUY; empty string clears it.
              */
             employer_tax_inr_per_share?: string | null;
             /**
@@ -5247,6 +5302,24 @@ export interface components {
              * @default false
              */
             confirm_shortfall: boolean;
+        };
+        /**
+         * ExchangeRateUsedDto
+         * @description Rupees per unit of the foreign currency, or a null rate when none is known.
+         */
+        ExchangeRateUsedDto: {
+            /** Rate */
+            rate: string | null;
+            /**
+             * Published On
+             * @description Date the rate was published.
+             */
+            published_on: string | null;
+            /**
+             * Needed For
+             * @description Month-end the rate stands for.
+             */
+            needed_for: string;
         };
         /** ExtAppRunRequest */
         ExtAppRunRequest: {
@@ -5452,6 +5525,71 @@ export interface components {
             /** Entered By User */
             entered_by_user: boolean;
         };
+        /** ForeignDividendDto */
+        ForeignDividendDto: {
+            gross_rate: components["schemas"]["ExchangeRateUsedDto"] | null;
+            /**
+             * Foreign Tax
+             * @description Foreign tax in rupees. Not a tax credit.
+             */
+            foreign_tax: string | null;
+            foreign_tax_rate: components["schemas"]["ExchangeRateUsedDto"] | null;
+        };
+        /**
+         * ForeignGainDto
+         * @description A foreign share's sale in its own currency, and its gain by the other common method.
+         */
+        ForeignGainDto: {
+            /** Currency */
+            currency: string;
+            /**
+             * Cost Basis
+             * @description market_rate | employer_value | month_end_fallback (needs the employer's value)
+             */
+            cost_basis: string;
+            /**
+             * Native Cost
+             * @description Null when the cost is a rupee figure.
+             */
+            native_cost: string | null;
+            /** Native Sale */
+            native_sale: string;
+            /** Native Sale Fees */
+            native_sale_fees: string;
+            purchase_rate: components["schemas"]["ExchangeRateUsedDto"] | null;
+            sale_rate: components["schemas"]["ExchangeRateUsedDto"];
+            /**
+             * Other Gain
+             * @description Foreign-currency gain at the sale's rate, in rupees. Never in any total.
+             */
+            other_gain: string | null;
+            /** Other Term */
+            other_term: string | null;
+            /**
+             * Other Note
+             * @description Why other_gain is null.
+             */
+            other_note: string | null;
+            /** Needs Employer Value */
+            needs_employer_value: boolean;
+            /** Warning */
+            warning?: string | null;
+            /** @description The vest or ESPP purchase, to enter the employer's value with PATCH /api/events/{id}. */
+            lot_event?: components["schemas"]["RecentEventDto"] | null;
+        };
+        /**
+         * ForeignTaxDto
+         * @description Sent for one person with foreign shares or income in the year.
+         */
+        ForeignTaxDto: {
+            /**
+             * Residency
+             * @description Resident and ordinarily resident in this year: yes | no | unknown
+             */
+            residency: string;
+            /** Disclaimer */
+            disclaimer: string;
+        };
         /** FreshnessChipDto */
         FreshnessChipDto: {
             /** Source Kind */
@@ -5631,6 +5769,8 @@ export interface components {
             fy: string;
             /** Pan */
             pan: string;
+            foreign_tax?: components["schemas"]["ForeignTaxDto"] | null;
+            other_method?: components["schemas"]["OtherMethodDto"] | null;
             /** Rows */
             rows: components["schemas"]["RealizedGainRowDto"][];
             /**
@@ -6037,6 +6177,11 @@ export interface components {
              * @description User's saved answer to 'Is this listed in India?' (null if unanswered).
              */
             indian_listed?: boolean | null;
+            /**
+             * Foreign Company Share
+             * @description For a foreign share: company_share | fund | unknown. Only company shares are worked out for tax.
+             */
+            foreign_company_share?: string | null;
             /**
              * Reconcile Corporate Action Hint
              * @description Read-only clean-ratio hint when a statement unit mismatch matches a split, bonus, or consolidation ratio.
@@ -6527,6 +6672,7 @@ export interface components {
              */
             rule_version: string;
             quality: components["schemas"]["QualityDto"];
+            foreign?: components["schemas"]["ForeignDividendDto"] | null;
         };
         /** IncomeResponse */
         IncomeResponse: {
@@ -6534,6 +6680,7 @@ export interface components {
             fy: string;
             /** Pan */
             pan: string | null;
+            foreign_tax?: components["schemas"]["ForeignTaxDto"] | null;
             /** Total Income */
             total_income: string | null;
             /** Taxable Dividend */
@@ -6703,7 +6850,7 @@ export interface components {
             tax_rate_pct?: string | null;
             /**
              * Status
-             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | needs_sgb_details_and_cost | nps_tax_unsupported | work_this_out_by_hand
+             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | needs_sgb_details_and_cost | needs_fx_rate | nps_tax_unsupported | work_this_out_by_hand
              */
             status: string;
             /**
@@ -6742,6 +6889,12 @@ export interface components {
             unsupported_note?: string | null;
             /** @description The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}. */
             lot_event?: components["schemas"]["RecentEventDto"] | null;
+            /**
+             * Needs Employer Value
+             * @description The cost needs the rupee value per share the employer used for salary tax.
+             * @default false
+             */
+            needs_employer_value: boolean;
             quality: components["schemas"]["QualityDto"];
         };
         /**
@@ -7217,7 +7370,7 @@ export interface components {
             salary_tax_withheld?: string | null;
             /**
              * Employer Tax Inr Per Share
-             * @description Optional rupee value per share taxed by the employer on an RSU_VEST (used for tax only).
+             * @description Optional full market value per share, in rupees, that the employer used for salary tax on an RSU_VEST or a foreign BUY (used for tax only).
              */
             employer_tax_inr_per_share?: string | null;
             /**
@@ -7883,6 +8036,26 @@ export interface components {
              * @default false
              */
             nav_feed_enabled: boolean;
+        };
+        /**
+         * OtherMethodDto
+         * @description Foreign share gains by the other common method. Not in the totals or the estimated tax.
+         */
+        OtherMethodDto: {
+            /** Short Gain */
+            short_gain: string | null;
+            /** Long Gain */
+            long_gain: string | null;
+            /**
+             * Employee Sales
+             * @description Employee share sales, counted at the same rupee cost.
+             */
+            employee_sales: number;
+            /**
+             * Missing Sales
+             * @description Sales with no figure by this method; the totals are then null.
+             */
+            missing_sales: number;
         };
         /** OverlapCellDto */
         OverlapCellDto: {
@@ -8867,6 +9040,7 @@ export interface components {
              */
             bonus_stripping_note?: string | null;
             quality: components["schemas"]["QualityDto"];
+            foreign?: components["schemas"]["ForeignGainDto"] | null;
         };
         /** ReassignPanRequest */
         ReassignPanRequest: {
@@ -8955,7 +9129,7 @@ export interface components {
             salary_tax_withheld?: string | null;
             /**
              * Employer Tax Inr Per Share
-             * @description Rupee FMV per share taxed by the employer on an RSU_VEST (for tax only), when recorded.
+             * @description Full market value per share, in rupees, that the employer used for salary tax on an RSU_VEST or a foreign BUY, when recorded.
              */
             employer_tax_inr_per_share?: string | null;
             /**
@@ -10596,6 +10770,27 @@ export interface components {
             debt_50aa_label: string;
             /** Debt 50Aa Note */
             debt_50aa_note: string;
+        };
+        /** TaxResidencyRequest */
+        TaxResidencyRequest: {
+            /** Pan Id */
+            pan_id: string;
+            /** Fy */
+            fy: string;
+            /**
+             * Resident Ordinarily
+             * @description Null clears the answer.
+             */
+            resident_ordinarily: boolean | null;
+        };
+        /** TaxResidencyResponse */
+        TaxResidencyResponse: {
+            /** Pan Id */
+            pan_id: string;
+            /** Fy */
+            fy: string;
+            /** Resident Ordinarily */
+            resident_ordinarily: boolean | null;
         };
         /**
          * TaxRuleDto
@@ -12656,6 +12851,39 @@ export interface operations {
             };
         };
     };
+    put_company_share_answers_api_instruments_company_share_batch_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanyShareRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanyShareAnswer"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_reconcile_api_reconcile_get: {
         parameters: {
             query?: {
@@ -12706,6 +12934,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PossibleDoubleCountDto"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_tax_residency_api_tax_residency_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaxResidencyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaxResidencyResponse"];
                 };
             };
             /** @description Validation Error */

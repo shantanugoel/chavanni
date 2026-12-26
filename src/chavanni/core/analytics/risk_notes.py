@@ -289,6 +289,16 @@ def compute_risk_notes(
                     f"ha{'s' if n == 1 else 've'} an unknown Indian listing; answer in Quality "
                     f"or work {'it' if n == 1 else 'them'} out by hand. {ltcg_section} room stays unknown."
                 )
+            elif all(
+                {"foreign_kind_not_known", "residency_not_known"} & set(r.reasons)
+                for r in g.incomplete_rows
+            ):
+                body = (
+                    f"{n} foreign sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
+                    f"need{'s' if n == 1 else ''} an answer in Quality or on the Tax page; answer "
+                    f"or work {'it' if n == 1 else 'them'} out by hand. {ltcg_section} room stays "
+                    "unknown."
+                )
             elif work_by_hand and len(work_by_hand) == len(g.incomplete_rows):
                 body = (
                     f"{n} sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "

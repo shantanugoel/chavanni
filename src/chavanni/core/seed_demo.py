@@ -11,11 +11,12 @@ from decimal import Decimal
 
 from chavanni.core.alert_rules import evaluate_alert_rules
 from chavanni.core.benchmark import TRI_SOURCE
-from chavanni.core.clock import today_ist
+from chavanni.core.clock import indian_fy, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
 from chavanni.core.extensions.corporate_action_proposer import run_corporate_action_proposer
 from chavanni.core.extensions.plugins import toggle_plugin
+from chavanni.core.fx import previous_month_end
 from chavanni.core.ingest.accounts import resolve_manual_account
 from chavanni.core.ingest.parsers.cas_pdf import PARSER_VERSION as CAS_PARSER_VERSION
 from chavanni.core.ingest.parsers.cdsl_dpc9 import PARSER_VERSION as CDSL_DPC9_PARSER_VERSION
@@ -28,6 +29,7 @@ from chavanni.core.ledger.fixed_deposits import (
 from chavanni.core.ledger.mutations import insert_manual_event
 from chavanni.core.ledger.user_actions import added_origin, record_added_row
 from chavanni.core.review_queue import enqueue_statement
+from chavanni.core.tax.residency import set_tax_residency
 
 log = logging.getLogger(__name__)
 
@@ -769,7 +771,8 @@ def _add_us_share_example(conn: sqlite3.Connection, config: Config) -> None:
             conn.execute(
                 """
                 INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata)
-                VALUES ('equity', 'US0378331005', 'AAPL', 'NASDAQ', 'Apple Inc', 'USD', '{}')
+                VALUES ('equity', 'US0378331005', 'AAPL', 'NASDAQ', 'Apple Inc', 'USD',
+                        '{"company_share": true}')
                 """
             ).lastrowid
         )
@@ -899,6 +902,7 @@ def _add_us_rsu_example(conn: sqlite3.Connection, config: Config) -> None:
             """,
             (acc_id, inst_id, cover_d.isoformat(), cover_d.isoformat(), cover_detail, now),
         )
+    set_tax_residency(conn, "ABCDE1234F", indian_fy(cover_d), True)
     refresh_sample_us_data(conn, today=today)
 
 
@@ -947,9 +951,11 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
     for r in buy_rows:
         try:
             bd = date.fromisoformat(str(r["trade_date"])[:10])
-            days_ago = max(0, (cur_day - bd).days)
-            rate = Decimal("86.20") - Decimal(min(days_ago, 400)) * Decimal("0.008")
-            trade_fx_points.append((bd, f"{rate:.4f}"))
+            # Holdings use the trade day's rate and tax the month-end before it.
+            for rate_d in (bd, previous_month_end(bd)):
+                days_ago = max(0, (cur_day - rate_d).days)
+                rate = Decimal("86.20") - Decimal(min(days_ago, 400)) * Decimal("0.008")
+                trade_fx_points.append((rate_d, f"{rate:.4f}"))
         except ValueError:
             continue
 

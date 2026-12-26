@@ -65,8 +65,8 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
     label, status or metadata is detected. For instrument-keyed tables only the rows load_ledger
     can read are hashed: a price for an unheld instrument cannot change a cached figure, and
     keeping it out lets a large legacy database's unheld prices be skipped cheaply.
-    FX rates are hashed only for foreign currencies actually in use, so rupee-only ledgers pay
-    nothing.
+    FX rates are hashed only for foreign currencies actually in use, and tax residency answers
+    only when there is one, so rupee-only ledgers pay nothing.
     """
     matter = instruments_that_matter(conn)
     loaded = sorted(matter.loaded)
@@ -161,6 +161,9 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
             "fx_rates",
             f'SELECT * FROM "fx_rates" WHERE base IN ({marks}) ORDER BY rowid',
             tuple(sorted_bases),
+        )
+        _hash_query(
+            h, conn, "tax_residency", 'SELECT * FROM "tax_residency" ORDER BY pan, fy', ()
         )
     return h.digest(), bool(foreign_bases)
 

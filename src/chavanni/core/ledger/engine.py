@@ -39,9 +39,12 @@ from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.isin_history import link_resolution
 from chavanni.core.ledger.models import (
     CONVERTED_DETAIL_MONEY_KEYS,
+    EMPLOYEE_COST_EMPLOYER_VALUE,
+    EMPLOYEE_COST_UNKNOWN,
     HUNDRED,
     LEDGER_BASIS_BOOK,
     LEDGER_BASIS_NATIVE,
+    LEDGER_BASIS_TAX,
     ONE,
     VALID_LEDGER_BASES,
     ZERO,
@@ -153,10 +156,13 @@ from chavanni.core.ledger.settlement import (
 from chavanni.core.number_format import plain_decimal as _plain_decimal_text
 from chavanni.core.rounding import to_paisa
 from chavanni.core.rsu import (
+    ESPP_VALUE_NEEDED_NOTE,
+    RSU_EMPLOYER_TAX_INR_KEY,
     UNMATCHED_REASON_VEST_AFTER_COVER,
     UNMATCHED_REASON_VEST_AMBIGUOUS,
     UNMATCHED_REASON_VEST_MISSING,
     UNMATCHED_REASON_VEST_SHORTAGE,
+    employee_cost_basis,
     rsu_linked_vest_key,
     rsu_vest_key,
     unmatched_cause_note,
@@ -186,6 +192,7 @@ from chavanni.core.tax.fund_class import (
     instrument_listing_status,
     instrument_requires_manual_tax,
 )
+from chavanni.core.tax.residency import load_tax_residency
 
 # See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
@@ -513,9 +520,16 @@ def _convert_event_to_inr(
         or ev.price != ZERO
         or bool(detail_money)
     )
+    employee_cost: str | None = None
+    if basis == LEDGER_BASIS_TAX:
+        # See docs/tax-rules.md#foreign-shares-and-dividends
+        employee_cost = employee_cost_basis(ev.event_type, raw_detail)
+        if employee_cost == EMPLOYEE_COST_EMPLOYER_VALUE:
+            return _employer_valued_event(ev, orig_ccy, raw_detail, fx_store)
     if not has_money:
         return replace(
             ev,
+            employee_cost=employee_cost,
             currency="INR",
             native_price=ev.price,
             native_amount=ev.amount,
@@ -566,6 +580,7 @@ def _convert_event_to_inr(
             native_detail=raw_detail,
             fx_requested_date=fx_target,
             fx_missing_date=fx_target,
+            employee_cost=employee_cost,
         )
     converted_detail = dict(raw_detail)
     for key, val in detail_money.items():
@@ -586,7 +601,119 @@ def _convert_event_to_inr(
         fx_date=fx.as_of,
         fx_requested_date=fx_target,
         fx_source=fx.source,
+        employee_cost=employee_cost,
     )
+
+
+def _employer_valued_event(
+    ev: LedgerEvent,
+    currency: str,
+    raw_detail: dict[str, Any],
+    fx_store: FxRateStore | None,
+) -> LedgerEvent:
+    """An employee share at the rupee value its employer taxed; only its fees need a rate."""
+    per_share = Decimal(str(raw_detail[RSU_EMPLOYER_TAX_INR_KEY]))
+    target = previous_month_end(acquisition_date(ev))
+    fx = fx_store.lookup(currency, target) if fx_store is not None else None
+    fees_need_rate = fx is None and ev.fees != ZERO
+    return replace(
+        ev,
+        price=ZERO if fees_need_rate else per_share,
+        amount=ZERO if fees_need_rate else per_share * abs(ev.quantity),
+        fees=ev.fees * fx.rate if fx is not None else ZERO,
+        currency="INR",
+        detail={k: v for k, v in raw_detail.items() if k not in CONVERTED_DETAIL_MONEY_KEYS},
+        native_price=ev.price,
+        native_amount=ev.amount,
+        native_fees=ev.fees,
+        native_currency=currency,
+        native_detail=raw_detail,
+        fx_rate=fx.rate if fx is not None else None,
+        fx_date=fx.as_of if fx is not None else None,
+        fx_requested_date=target,
+        fx_source=fx.source if fx is not None else None,
+        fx_missing_date=target if fees_need_rate else None,
+        employee_cost=EMPLOYEE_COST_EMPLOYER_VALUE,
+    )
+
+
+def _native_event(ev: LedgerEvent) -> LedgerEvent:
+    """The event as it was recorded, before any conversion to rupees."""
+    if ev.native_currency is None:
+        return ev
+    return replace(
+        ev,
+        price=ev.raw_price,
+        amount=ev.raw_amount,
+        fees=ev.raw_fees,
+        currency=ev.native_currency,
+        detail=ev.raw_detail,
+        native_price=None,
+        native_amount=None,
+        native_fees=None,
+        native_currency=None,
+        native_detail=None,
+        fx_rate=None,
+        fx_date=None,
+        fx_requested_date=None,
+        fx_source=None,
+        fx_missing_date=None,
+        fx_cost_unknown_no_date=False,
+        employee_cost=None,
+    )
+
+
+def tax_basis_ledger(ledger: Ledger) -> Ledger:
+    """The foreign-currency part of a rupee ledger, converted at the previous month-end rates.
+
+    Holds only instruments recorded in a foreign currency: every other row is the same in both
+    bases, so its figures come from `ledger` itself.
+    """
+    if ledger.basis == LEDGER_BASIS_TAX:
+        return ledger
+    cached = ledger.memo.get("tax_basis_ledger")
+    if cached is not None and cached[0] is ledger.events:
+        return cached[1]
+    foreign = {
+        iid
+        for iid, inst in ledger.instruments.items()
+        if normalize_currency(inst.currency) != "INR"
+    }
+
+    def convert(ev: LedgerEvent) -> LedgerEvent:
+        return _convert_event_to_inr(
+            _native_event(ev), basis=LEDGER_BASIS_TAX, fx_store=ledger.fx_store
+        )
+
+    def convert_all(rows: Mapping[int, LedgerEvent]) -> dict[int, LedgerEvent]:
+        return {eid: convert(ev) for eid, ev in rows.items() if ev.instrument_id in foreign}
+
+    converted = replace(
+        ledger,
+        events=[convert(ev) for ev in ledger.events if ev.instrument_id in foreign],
+        source_events=convert_all(ledger.source_events),
+        settlement_remainders=convert_all(ledger.settlement_remainders),
+        moved_rows=convert_all(ledger.moved_rows),
+        snapshots=[sn for sn in ledger.snapshots if sn.instrument_id in foreign],
+        corporate_actions={
+            iid: rows for iid, rows in ledger.corporate_actions.items() if iid in foreign
+        },
+        basis=LEDGER_BASIS_TAX,
+        memo={},
+    )
+    ledger.memo["tax_basis_ledger"] = (ledger.events, converted)
+    return converted
+
+
+def tax_basis_replay(ledger: Ledger, as_of: date | None = None) -> ReplayResult:
+    """FIFO lots of `tax_basis_ledger`, up to the same day as the replay it stands beside."""
+    converted = tax_basis_ledger(ledger)
+    cutoff = as_of or ledger.as_of
+    key = ("tax_basis_replay", cutoff)
+    cached = converted.memo.get(key)
+    if cached is None or cached[0] is not converted.events:
+        cached = converted.memo[key] = (converted.events, replay_lots(converted, as_of=cutoff))
+    return cached[1]
 
 
 def load_ledger(
@@ -1489,6 +1616,7 @@ def load_ledger(
         basis=effective_basis,
         fx_store=fx_store,
         has_foreign_currency=has_foreign_currency,
+        tax_residency=load_tax_residency(conn) if has_foreign_currency else {},
         per_holding_lookups_enabled=lookups_enabled,
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
@@ -1655,6 +1783,15 @@ def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
             )
     raw_detail = ev.raw_detail
     base = acquisition_facts(ev.event_type, raw_detail, ev.raw_amount, ev.raw_fees)
+    if ev.employee_cost == EMPLOYEE_COST_EMPLOYER_VALUE:
+        # The employer's rupee value is the cost, also when the statement gave none.
+        base = AcquisitionFacts(
+            cost_known=True, acquired_known=base.acquired_known, note=base.note
+        )
+    elif ev.employee_cost == EMPLOYEE_COST_UNKNOWN:
+        return AcquisitionFacts(
+            cost_known=False, acquired_known=base.acquired_known, note=ESPP_VALUE_NEEDED_NOTE
+        )
     if ev.fx_cost_unknown_no_date:
         return AcquisitionFacts(
             cost_known=False,
@@ -8206,6 +8343,7 @@ def _replay_core(
             matched_statement_share_credits=matched_statement_share_credits,
             statement_share_credit_remaining_units=statement_share_credit_remaining_units,
             statement_share_credit_totals_by_action=statement_share_credit_totals_by_action,
+            as_of=cutoff,
         ),
         cp_out,
     )

@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 # 0.1.0 and 0.2.0 numbered their schema 11. Then the numbers started again: the same tables became
 # version 1. So 11 always means that old data, and no migration may be numbered 011.
 EARLY_SCHEMA_VERSION = 11

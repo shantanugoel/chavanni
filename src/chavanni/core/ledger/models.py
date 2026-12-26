@@ -29,6 +29,12 @@ HUNDRED = Decimal("100")
 LEDGER_BASIS_BOOK = "book"
 LEDGER_BASIS_TAX = "tax"
 LEDGER_BASIS_NATIVE = "native"
+# The rupee value per share the employer taxed as salary.
+EMPLOYEE_COST_EMPLOYER_VALUE = "employer_value"
+# No employer value: the recorded market value at the month-end rate.
+EMPLOYEE_COST_MONTH_END = "month_end_fallback"
+# An ESPP purchase recorded at the price paid, with no market value and no employer value.
+EMPLOYEE_COST_UNKNOWN = "market_value_unknown"
 VALID_LEDGER_BASES: frozenset[str] = frozenset(
     {LEDGER_BASIS_BOOK, LEDGER_BASIS_TAX, LEDGER_BASIS_NATIVE}
 )
@@ -510,6 +516,9 @@ class LedgerEvent:
     # True when a foreign acquisition has a native cost but no known purchase date, so its rupee
     # cost cannot be converted until the purchase date is entered (not a missing FX rate).
     fx_cost_unknown_no_date: bool = False
+    # How the tax basis valued an employee share (RSU or ESPP): one of the EMPLOYEE_COST_* values.
+    # None on every other row and on every other basis.
+    employee_cost: str | None = None
 
     @property
     def raw_price(self) -> Decimal:
@@ -1043,6 +1052,9 @@ class Ledger:
     basis: str = "book"
     fx_store: Any = None
     has_foreign_currency: bool = False
+    # (PAN, tax year) -> resident and ordinarily resident. Unanswered years are absent; loaded only
+    # with foreign currency, the only thing the answer affects.
+    tax_residency: dict[tuple[str, str], bool] = field(default_factory=dict)
     per_holding_lookups_enabled: bool = True
 
     @property
@@ -1149,6 +1161,8 @@ class ReplayResult:
     )
     # sale event id -> (not verified note, broker account id) when a demat link is unknown (#154).
     link_notes: dict[int, tuple[str, int]] = field(default_factory=dict)
+    # The day replayed up to, so another basis can be replayed to the same day.
+    as_of: date | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -31,6 +31,7 @@ from chavanni.core.ledger_export import (
 )
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import get_app_settings
+from chavanni.core.tax.residency import load_tax_residency, set_tax_residency
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
@@ -390,3 +391,54 @@ def test_archive_refuses_too_large_numbers_bad_dates_and_wrong_schema_version(
     mutated["manifest.csv"] = _edit_csv_cell(manifest_text, 1, "schema_version", "99")
     msg = attempt(_mutate_archive(archive, mutated))
     assert "schema version 99" in msg and "newer" in msg
+
+
+def test_tax_residency_answers_roundtrip_and_bad_rows_are_refused(tmp_path: Path) -> None:
+    src = _demo(tmp_path, "src")
+    conn = connect_rw(src.db_path)
+    try:
+        set_tax_residency(conn, PAN, "2025-26", True)
+        set_tax_residency(conn, PAN, "2026-27", False)
+        archive = export_ledger_archive(conn)
+    finally:
+        conn.close()
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        files = {name: zf.read(name) for name in zf.namelist()}
+    text = files["tax_residency.csv"].decode()
+    dst = _cfg(tmp_path, "dst")
+    conn = connect_rw(dst.db_path)
+    try:
+        for column, value, message in (
+            ("pan", "PQRST6789K", "unknown PAN"),
+            ("fy", "2025-27", "tax_residency.csv"),
+            ("fy", "2026-27", "repeated"),
+            ("resident_ordinarily", "2", "0 or 1"),
+        ):
+            bad = {**files, "tax_residency.csv": _edit_csv_cell(text, 1, column, value)}
+            data = _mutate_archive(archive, bad)
+            with pytest.raises(IngestionError, match=message):
+                commit_import(conn, dst, preview_import(conn, data, "bad.zip"), data)
+            assert load_tax_residency(conn) == {}
+
+        commit_import(conn, dst, preview_import(conn, archive, "good.zip"), archive)
+        assert load_tax_residency(conn) == {(PAN, "2025-26"): True, (PAN, "2026-27"): False}
+    finally:
+        conn.close()
+
+
+def test_archive_from_before_residency_answers_still_imports(tmp_path: Path) -> None:
+    src = _demo(tmp_path, "src")
+    conn = connect_rw(src.db_path)
+    try:
+        archive = export_ledger_archive(conn)
+    finally:
+        conn.close()
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        files = {name: zf.read(name) for name in zf.namelist()}
+    del files["tax_residency.csv"]
+    files["manifest.csv"] = _edit_csv_cell(files["manifest.csv"].decode(), 1, "schema_version", "12")
+    old = io.BytesIO()
+    with zipfile.ZipFile(old, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    assert parse_ledger_export(old.getvalue()).tables["tax_residency"] == []

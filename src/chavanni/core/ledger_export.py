@@ -84,6 +84,7 @@ _ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
 
 _TABLE_ORDER: dict[str, str] = {
     "pans": "pan",
+    "tax_residency": "pan, fy",
     "accounts": "id",
     "account_links": "account_id, target_kind, instrument_id, id",
     "instruments": "id",
@@ -112,6 +113,7 @@ _TABLE_ORDER: dict[str, str] = {
 # its CSV also carries readable account/instrument columns for the shared importer list.
 _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     "pans": ("pans.csv", TABLE_COLUMNS["pans.csv"]),
+    "tax_residency": ("tax_residency.csv", TABLE_COLUMNS["tax_residency.csv"]),
     "accounts": ("accounts.csv", TABLE_COLUMNS["accounts.csv"]),
     "account_links": ("account_links.csv", TABLE_COLUMNS["account_links.csv"]),
     "instruments": ("instruments.csv", TABLE_COLUMNS["instruments.csv"]),
@@ -668,6 +670,8 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
                 optional_files.add("broker_recipes.csv")
             if schema_version_int < 10:
                 optional_files.add("fx_rates.csv")
+            if schema_version_int < 13:
+                optional_files.add("tax_residency.csv")
             missing_files = sorted((ARCHIVE_FILES - optional_files) - names)
             if missing_files:
                 raise IngestionError(
@@ -741,6 +745,24 @@ def _convert_table(
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
                 "pan_id": _opt(row["pan_id"]),
             }
+        elif table == "tax_residency":
+            from chavanni.core.ledger.engine import fy_bounds
+
+            answer = i("resident_ordinarily")
+            if answer not in (0, 1):
+                raise IngestionError(
+                    f"{file} line {index}: resident_ordinarily must be 0 or 1."
+                )
+            try:
+                fy_bounds(row["fy"])
+            except ValueError as exc:
+                raise IngestionError(f"{file} line {index}: {exc}") from exc
+            rec = {
+                "pan": row["pan"],
+                "fy": row["fy"].strip(),
+                "resident_ordinarily": answer,
+                "updated_at": _need_timestamp(file, index, "updated_at", row["updated_at"]),
+            }
         elif table == "accounts":
             rec = {
                 "id": i("id"),
@@ -796,6 +818,10 @@ def _convert_table(
             if "indian_listed" in meta_parsed and not isinstance(meta_parsed["indian_listed"], bool):
                 raise IngestionError(
                     f"{file} line {index}: metadata.indian_listed must be true or false."
+                )
+            if "company_share" in meta_parsed and not isinstance(meta_parsed["company_share"], bool):
+                raise IngestionError(
+                    f"{file} line {index}: metadata.company_share must be true or false."
                 )
             if kind == "nps":
                 from chavanni.core.nps import normalize_scheme_name, parse_nps_metadata
@@ -1484,7 +1510,12 @@ def _validate_archive_rsu(tables: dict[str, list[dict[str, Any]]]) -> None:
             continue
         try:
             qty = Decimal(str(row["quantity"]))
-            validate_rsu_detail(event_type=ev_type, quantity=qty, detail=det)
+            validate_rsu_detail(
+                event_type=ev_type,
+                quantity=qty,
+                detail=det,
+                currency=str(row.get("currency") or "INR"),
+            )
         except (ValueError, InvalidOperation) as exc:
             raise IngestionError(
                 f"ledger_events.csv: RSU row #{row['id']} ({ev_type}): {exc}"
@@ -1497,6 +1528,18 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
     instruments = {r["id"] for r in tables["instruments"]}
     import_files = {r["id"] for r in tables["import_files"]}
     events = {r["id"] for r in tables["ledger_events"]}
+    answered_years: set[tuple[str, str]] = set()
+    for answer in tables["tax_residency"]:
+        if answer["pan"] not in pans:
+            raise IngestionError(
+                "The ledger archive is damaged: a tax residency answer names an unknown PAN."
+            )
+        answered = (answer["pan"], answer["fy"])
+        if answered in answered_years:
+            raise IngestionError(
+                "The ledger archive is damaged: a tax residency answer is repeated for one tax year."
+            )
+        answered_years.add(answered)
     for acc in tables["accounts"]:
         if acc["owner_pan"] is not None and acc["owner_pan"] not in pans:
             raise IngestionError(
@@ -2174,6 +2217,7 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
     """No user-entered or imported data; feed instruments/prices, jobs and settings do not count."""
     checks = (
         ("pans", ""),
+        ("tax_residency", ""),
         ("accounts", ""),
         ("account_links", ""),
         ("ledger_events", ""),
@@ -2281,6 +2325,12 @@ def commit_ledger_export(
             conn.execute("DELETE FROM plugin_state")
             conn.execute("DELETE FROM user_plugins")
             _insert_rows(conn, "pans", TABLE_COLUMNS["pans.csv"], tables["pans"])
+            _insert_rows(
+                conn,
+                "tax_residency",
+                TABLE_COLUMNS["tax_residency.csv"],
+                tables["tax_residency"],
+            )
             accounts = [dict(r) for r in tables["accounts"]]
             for row in accounts:
                 row["superseded_by"] = None

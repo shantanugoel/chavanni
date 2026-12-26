@@ -573,7 +573,7 @@ class RecentEventDto(BaseModel):
     )
     employer_tax_inr_per_share: str | None = Field(
         default=None,
-        description="Rupee FMV per share taxed by the employer on an RSU_VEST (for tax only), when recorded.",
+        description="Full market value per share, in rupees, that the employer used for salary tax on an RSU_VEST or a foreign BUY, when recorded.",
     )
     grant_number: str | None = Field(
         default=None,
@@ -1461,6 +1461,11 @@ class HoldingDetailResponse(BaseModel):
         default=None,
         description="User's saved answer to 'Is this listed in India?' (null if unanswered).",
     )
+    foreign_company_share: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="For a foreign share: company_share | fund | unknown. Only company shares are worked out for tax.",
+    )
     reconcile_corporate_action_hint: str | None = Field(
         default=None,
         description=(
@@ -1711,6 +1716,84 @@ class DataHealthResponse(BaseModel):
     backup: DataHealthBackupDto
 
 
+class ExchangeRateUsedDto(BaseModel):
+    """Rupees per unit of the foreign currency, or a null rate when none is known."""
+
+    rate: str | None
+    published_on: str | None = Field(description="Date the rate was published.")
+    needed_for: str = Field(description="Month-end the rate stands for.")
+
+
+class ForeignGainDto(BaseModel):
+    """A foreign share's sale in its own currency, and its gain by the other common method."""
+
+    currency: str
+    cost_basis: str = Field(
+        description="market_rate | employer_value | month_end_fallback (needs the employer's value)"
+    )
+    native_cost: str | None = Field(description="Null when the cost is a rupee figure.")
+    native_sale: str
+    native_sale_fees: str
+    purchase_rate: ExchangeRateUsedDto | None
+    sale_rate: ExchangeRateUsedDto
+    other_gain: str | None = Field(
+        description="Foreign-currency gain at the sale's rate, in rupees. Never in any total."
+    )
+    other_term: str | None
+    other_note: str | None = Field(description="Why other_gain is null.")
+    needs_employer_value: bool
+    warning: str | None = None
+    lot_event: RecentEventDto | None = Field(
+        default=None,
+        description="The vest or ESPP purchase, to enter the employer's value with PATCH /api/events/{id}.",
+    )
+
+
+class ForeignTaxDto(BaseModel):
+    """Sent for one person with foreign shares or income in the year."""
+
+    residency: str = Field(description="Resident and ordinarily resident in this year: yes | no | unknown")
+    disclaimer: str
+
+
+class OtherMethodDto(BaseModel):
+    """Foreign share gains by the other common method. Not in the totals or the estimated tax."""
+
+    short_gain: str | None
+    long_gain: str | None
+    employee_sales: int = Field(description="Employee share sales, counted at the same rupee cost.")
+    missing_sales: int = Field(description="Sales with no figure by this method; the totals are then null.")
+
+
+class ForeignDividendDto(BaseModel):
+    gross_rate: ExchangeRateUsedDto | None
+    foreign_tax: str | None = Field(description="Foreign tax in rupees. Not a tax credit.")
+    foreign_tax_rate: ExchangeRateUsedDto | None
+
+
+class TaxResidencyRequest(BaseModel):
+    pan_id: str
+    fy: str
+    resident_ordinarily: StrictBool | None = Field(description="Null clears the answer.")
+
+
+class TaxResidencyResponse(BaseModel):
+    pan_id: str
+    fy: str
+    resident_ordinarily: bool | None
+
+
+class CompanyShareAnswer(BaseModel):
+    instrument_id: SqliteId
+    company_share: StrictBool | None = Field(
+        description="True for a company share, False for an ETF or fund, null to clear the answer."
+    )
+
+
+class CompanyShareRequest(BaseModel):
+    answers: list[CompanyShareAnswer] = Field(min_length=1, max_length=200)
+
+
 class RealizedGainRowDto(BaseModel):
     sell_event_id: int
     lot_id: int
@@ -1805,6 +1888,7 @@ class RealizedGainRowDto(BaseModel):
         default=None, description="Not verified line for bonus-stripping treatment (#62)."
     )
     quality: QualityDto
+    foreign: ForeignGainDto | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class IncompleteGainRowDto(BaseModel):
@@ -1850,7 +1934,8 @@ class IncompleteGainRowDto(BaseModel):
         description=(
             "needs_sale_price | needs_cost | needs_purchase_date | "
             "needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | "
-            "needs_sgb_details_and_cost | nps_tax_unsupported | work_this_out_by_hand"
+            "needs_sgb_details_and_cost | needs_fx_rate | nps_tax_unsupported | "
+            "work_this_out_by_hand"
         )
     )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
@@ -1867,6 +1952,10 @@ class IncompleteGainRowDto(BaseModel):
     lot_event: RecentEventDto | None = Field(
         default=None,
         description="The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}.",
+    )
+    needs_employer_value: bool = Field(
+        default=False,
+        description="The cost needs the rupee value per share the employer used for salary tax.",
     )
     quality: QualityDto
 
@@ -1919,6 +2008,12 @@ class SpeculativeGainRowDto(BaseModel):
 class GainsResponse(BaseModel):
     fy: str
     pan: str
+    foreign_tax: ForeignTaxDto | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    other_method: OtherMethodDto | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     rows: list[RealizedGainRowDto]
     incomplete_rows: list[IncompleteGainRowDto] = Field(
         default_factory=list,
@@ -3094,7 +3189,7 @@ class ManualEventRequest(BaseModel):
     )
     employer_tax_inr_per_share: str | None = Field(
         default=None,
-        description="Optional rupee value per share taxed by the employer on an RSU_VEST (used for tax only).",
+        description="Optional full market value per share, in rupees, that the employer used for salary tax on an RSU_VEST or a foreign BUY (used for tax only).",
     )
     grant_number: str | None = Field(
         default=None,
@@ -3392,6 +3487,9 @@ class IncomeEventDto(BaseModel):
     assumptions: list[str] = Field(default_factory=list)
     rule_version: str = ""
     quality: QualityDto
+    foreign: ForeignDividendDto | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class IncomeRuleNoteDto(BaseModel):
@@ -3441,6 +3539,9 @@ class MonthlyIncomePointDto(BaseModel):
 class IncomeResponse(BaseModel):
     fy: str
     pan: str | None
+    foreign_tax: ForeignTaxDto | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     total_income: str | None
     taxable_dividend: str | None
     exempt_dividend: str | None
@@ -4157,7 +4258,7 @@ class EventUpdateRequest(BaseModel):
     )
     employer_tax_inr_per_share: str | None = Field(
         default=None,
-        description="Rupee FMV per share taxed by the employer on an RSU_VEST; empty string clears it.",
+        description="Full market value per share, in rupees, that the employer used for salary tax on an RSU_VEST or a foreign BUY; empty string clears it.",
     )
     rsu_vest_key: str | None = Field(
         default=None,

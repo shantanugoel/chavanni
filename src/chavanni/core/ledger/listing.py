@@ -1,7 +1,7 @@
-"""User answer to 'Is this listed in India?' stored on instruments (issue #327).
+"""User answers about what an instrument is, stored on the instrument (issue #327).
 
-The answer lives in `instruments.metadata['indian_listed']` (`true` / `false`, absent when
-unanswered). Writes use SQLite `json_set` / `json_remove` inside a transaction so concurrent
+`metadata['indian_listed']` answers 'Is this listed in India?' and `metadata['company_share']`
+whether a foreign holding is a company share, not an ETF or fund (absent when unanswered). Writes use SQLite `json_set` / `json_remove` inside a transaction so concurrent
 metadata updates (such as AMFI scheme names) are preserved, and propagate to every instrument
 in an ISIN-link group so both `load_ledger` and feed queries see the same answer.
 """
@@ -15,8 +15,9 @@ from typing import Any
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.isin_history import instrument_group_ids
-from chavanni.core.ledger.models import effective_instrument_kind
+from chavanni.core.ledger.models import effective_instrument_kind, normalize_currency
 from chavanni.core.tax.fund_class import (
+    COMPANY_SHARE_METADATA_KEY,
     INDIAN_LISTED_METADATA_KEY,
     LISTING_STATUS_NOT_APPLICABLE,
     indian_listed_answer,
@@ -141,6 +142,54 @@ def _validate_listing_target(
     return eff_kind, meta
 
 
+def _write_answer(
+    conn: sqlite3.Connection, key: str, answer: bool | None, group_ids: Sequence[int]
+) -> None:
+    for target_id in group_ids:
+        if answer is None:
+            conn.execute(
+                """
+                UPDATE instruments
+                SET metadata = json_remove(
+                    COALESCE(NULLIF(trim(metadata), ''), '{}'),
+                    ?
+                )
+                WHERE id = ?
+                """,
+                (f"$.{key}", target_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE instruments
+                SET metadata = json_set(
+                    COALESCE(NULLIF(trim(metadata), ''), '{}'),
+                    ?,
+                    json(?)
+                )
+                WHERE id = ?
+                """,
+                (f"$.{key}", "true" if answer else "false", target_id),
+            )
+
+
+def set_company_share_batch(
+    conn: sqlite3.Connection, answers: Sequence[tuple[int, bool | None]]
+) -> None:
+    """Save or clear whether foreign shares are company shares (False for an ETF or fund)."""
+    with write_tx(conn):
+        for instrument_id, company_share in answers:
+            row = conn.execute(
+                "SELECT kind, currency FROM instruments WHERE id = ?", (instrument_id,)
+            ).fetchone()
+            if row is None:
+                raise LookupError(f"Instrument {instrument_id} not found.")
+            if row["kind"] != "equity" or normalize_currency(row["currency"]) == "INR":
+                raise ValueError("This question is only for shares in a foreign currency.")
+            group = instrument_group_ids(conn, instrument_id) or (instrument_id,)
+            _write_answer(conn, COMPANY_SHARE_METADATA_KEY, company_share, group)
+
+
 def _apply_one(
     conn: sqlite3.Connection,
     instrument_id: int,
@@ -158,32 +207,7 @@ def _apply_one(
     if row is None:
         raise LookupError(f"Instrument {instrument_id} not found.")
     eff_kind, meta = _validate_listing_target(row, indian_listed)
-    for target_id in group_ids:
-        if indian_listed is None:
-            conn.execute(
-                """
-                UPDATE instruments
-                SET metadata = json_remove(
-                    COALESCE(NULLIF(trim(metadata), ''), '{}'),
-                    ?
-                )
-                WHERE id = ?
-                """,
-                (f"$.{INDIAN_LISTED_METADATA_KEY}", target_id),
-            )
-        else:
-            conn.execute(
-                """
-                UPDATE instruments
-                SET metadata = json_set(
-                    COALESCE(NULLIF(trim(metadata), ''), '{}'),
-                    ?,
-                    json(?)
-                )
-                WHERE id = ?
-                """,
-                (f"$.{INDIAN_LISTED_METADATA_KEY}", "true" if indian_listed else "false", target_id),
-            )
+    _write_answer(conn, INDIAN_LISTED_METADATA_KEY, indian_listed, group_ids)
     updated_meta = dict(meta)
     if indian_listed is None:
         updated_meta.pop(INDIAN_LISTED_METADATA_KEY, None)

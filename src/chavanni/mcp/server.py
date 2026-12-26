@@ -126,6 +126,11 @@ from chavanni.core.settings import (
     touch_mcp_token,
 )
 from chavanni.core.sgb import effective_sgb_details
+from chavanni.core.tax.foreign import (
+    foreign_dividend_payload,
+    foreign_gain_payload,
+    other_method_payload,
+)
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_GUESS
 from chavanni.core.tax.gains import (
     HARVEST_OPTION_NOTE,
@@ -231,6 +236,7 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
     return dataclasses.replace(
         ledger,
         pans={p: info for p, info in ledger.pans.items() if p in allowed_pans},
+        tax_residency={k: v for k, v in ledger.tax_residency.items() if k[0] in allowed_pans},
         accounts=accounts,
         events=[e for e in ledger.events if e.account_id in accounts],
         moved_rows={i: e for i, e in ledger.moved_rows.items() if e.account_id in accounts},
@@ -786,6 +792,10 @@ def _format_gains_report(
         "loss_set_off_rule_ref": LOSS_SET_OFF_RULE_REF,
         "loss_set_off_note": loss_set_off_note(rep.fy),
     }
+    if rep.foreign_tax is not None:
+        out["foreign_tax"] = dataclasses.asdict(rep.foreign_tax)
+    if rep.other_method is not None:
+        out["other_method"] = other_method_payload(rep.other_method)
     if ledger is not None:
         src = full_rep or rep
         gains_q = gains_report_quality(ledger, src, pan_id=pan_id, tax=False)
@@ -842,6 +852,7 @@ def _format_gains_report(
                     f"{to_paisa(r.bonus_stripping_unallocated_loss):.2f}"
                 ),
                 "bonus_stripping_note": r.bonus_stripping_note,
+                **({"foreign": foreign_gain_payload(r.foreign)} if r.foreign is not None else {}),
                 **(
                     {
                         "quality": quality_payload(
@@ -873,6 +884,7 @@ def _format_incomplete_row(
         "status": r.status,
         "reasons": list(r.reasons),
         "note": r.note,
+        "needs_employer_value": r.needs_employer_value,
         "scheme_basis": r.scheme_basis,
         "scheme_basis_source": r.basis_source,
         "acq_date": r.acq_date.isoformat() if r.acq_date else None,
@@ -2758,10 +2770,16 @@ def create_ext_read_service(
                     "assumptions": list(e.assumptions),
                     "rule_version": e.rule_version,
                     "quality": quality_payload(e.quality, pan_id=rep_pan_id),
+                    **(
+                        {"foreign": foreign_dividend_payload(e.foreign)}
+                        if e.foreign is not None
+                        else {}
+                    ),
                 }
                 for e in rep.events[:50]
             ],
             "rules_disclaimer": RULES_DISCLAIMER,
+            **({"foreign_tax": dataclasses.asdict(rep.foreign_tax)} if rep.foreign_tax is not None else {}),
         }
 
     return ExtReadService(

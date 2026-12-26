@@ -112,7 +112,7 @@ _EVIDENCE_ORDER = {"verified": 0, "supported": 1, "unverified": 2}
 
 # The latest date on which docs/tax-rules.md was checked (see its "Checked." lines).
 # The footer date is taken from here and nowhere else, including the frontend.
-RULES_CHECKED_ON = date(2026, 12, 19)
+RULES_CHECKED_ON = date(2026, 12, 26)
 TAX_FOOTER = (
     "Estimate, not tax advice. Rules checked against published sources on "
     f"{RULES_CHECKED_ON.isoformat()}. Not reviewed by a tax professional."
@@ -292,6 +292,66 @@ _RULES: tuple[TaxRule, ...] = (
         "unverified", "fund-classifier",
         "When a fund's tax class is a guess, the class with more tax is used at a gain and a loss after 12 months is counted as a long-term capital loss that can be set off only against long-term gains.",
         ("A guessed class is settled from the fund's AMFI category or a manual choice once known.",),
+    ),
+    TaxRule(
+        "holding_foreign_share", "2(42A)", "2(101)", date(2024, 7, 23), None, "long-term after more than 24 months",
+        "verified", "foreign-shares-and-dividends",
+        "A foreign company's share is not listed on a recognised stock exchange in India, so it is long-term when held for more than 24 months.",
+        ("A depositary receipt (ADR or GDR) is treated as a foreign company share.",),
+    ),
+    TaxRule(
+        "foreign_sale_rate", None, None, date(2024, 7, 23), None, "SBI TT buying rate, month-end before the sale",
+        "verified", "foreign-shares-and-dividends",
+        "Foreign sale proceeds and selling expenses are converted at the SBI TT buying rate on the last day of the month before the sale (Rule 115 up to FY 2025-26, Rule 206 from tax year 2026-27).",
+        ("When SBI published no rate on that day, the last rate in the seven days before it is used.",),
+    ),
+    TaxRule(
+        "foreign_cost_rate", None, None, date(2024, 7, 23), None, "SBI TT buying rate, month-end before the purchase",
+        "unverified", "foreign-shares-and-dividends",
+        "What you paid for a foreign share is converted at the month-end rate before the purchase, because the rules don't clearly say which rate to use.",
+        ("Another common method converts the whole foreign-currency gain at the month-end rate before the sale; the tax pack shows it too.",),
+    ),
+    TaxRule(
+        "employee_share_cost", "49(2AA)", "73 Table Sl. 4", date(2024, 7, 23), None, "value taxed as salary",
+        "verified", "foreign-shares-and-dividends",
+        "The cost of an RSU or ESPP share is the full market value your employer used for salary tax.",
+        ("The rupee value per share is the one you entered.",),
+    ),
+    TaxRule(
+        "employee_share_cost_month_end", "49(2AA)", "73 Table Sl. 4", date(2024, 7, 23), None, "market value at the month-end rate",
+        "unverified", "foreign-shares-and-dividends",
+        "Without your employer's rupee value, the cost of an RSU or ESPP share is its market value on the vest or purchase date at the month-end rate before it.",
+        ("Enter the rupee value per share your employer used for salary tax to replace this figure.",),
+    ),
+    TaxRule(
+        "foreign_same_day", "43(5)", "66(31)", date(2024, 7, 23), None, "capital gain",
+        "unverified", "foreign-shares-and-dividends",
+        "A foreign share bought and sold on the same day is a capital gain, not speculation, because the shares are delivered, and a loss on it is not set off.",
+        ("Sales on the vest or ESPP purchase day are ordinary capital gains or losses.",),
+    ),
+    TaxRule(
+        "foreign_share_by_hand", None, None, None, None, "work this out by hand",
+        "unverified", "foreign-shares-and-dividends",
+        "Foreign ETFs and funds, foreign shares sold before 23 July 2024, and foreign gains of anyone not resident and ordinarily resident that year are left out of totals for you to work out by hand.",
+        (),
+    ),
+    TaxRule(
+        "foreign_dividend_rate", None, None, None, None, "SBI TT buying rate, month-end before payment",
+        "verified", "foreign-shares-and-dividends",
+        "A foreign dividend, before foreign tax, is converted at the SBI TT buying rate on the last day of the month before it was declared, distributed or paid (Rule 115 up to FY 2025-26, Rule 206 from tax year 2026-27).",
+        ("When SBI published no rate on that day, the last rate in the seven days before it is used.",),
+    ),
+    TaxRule(
+        "foreign_dividend_payment_date", None, None, None, None, "payment date used",
+        "unverified", "foreign-shares-and-dividends",
+        "The payment date decides a foreign dividend's rate, because the date it was declared is not recorded.",
+        (),
+    ),
+    TaxRule(
+        "foreign_tax_rate", None, None, None, None, "SBI TT buying rate, month-end before the tax",
+        "verified", "foreign-shares-and-dividends",
+        "Foreign tax is converted at the SBI TT buying rate on the last day of the month before it was paid or deducted (Rule 128 up to FY 2025-26, Rule 76 from tax year 2026-27).",
+        ("Foreign tax is shown but no Foreign Tax Credit is worked out.",),
     ),
     TaxRule(
         "gift_or_inheritance", "47(iii), 49(1)", "70(1)(b), 73 Table Sl. 1", date(2017, 4, 1), None,
@@ -865,7 +925,7 @@ SGB_ISSUE_PRE_GRACE = timedelta(days=30)
 SGB_ISSUE_ENTRY_GRACE = timedelta(days=7)
 
 
-def _split_note(split_date: date, *, gain: bool) -> str:
+def _split_note(split_date: date, *, gain: bool, uses_2018_value: bool = True) -> str:
     """The "not verified" line for shares that went through a split or consolidation."""
     # See docs/tax-rules.md#corporate-actions-and-transfers, decision 1
     when = f"{split_date.day} {split_date:%b %Y}"
@@ -874,7 +934,7 @@ def _split_note(split_date: date, *, gain: bool) -> str:
             f"Not verified: split shares sold at a gain count as bought on the split date, {when} (the "
             "ex-date: no allotment date is recorded)."
         )
-        if split_date > GRANDFATHERING_DATE:
+        if uses_2018_value and split_date > GRANDFATHERING_DATE:
             text += " The 31-Jan-2018 value does not apply."
     else:
         text = (
@@ -883,6 +943,43 @@ def _split_note(split_date: date, *, gain: bool) -> str:
             "other reading gives more tax."
         )
     return f"{text} (docs/tax-rules.md#corporate-actions-and-transfers)"
+
+
+def classify_foreign_share(
+    *,
+    acq_date: date,
+    sell_date: date,
+    gain: bool,
+    split_date: date | None = None,
+) -> TaxRuleDecision:
+    """Classify a foreign company share sold on or after 23 July 2024.
+
+    It is not listed on a recognised stock exchange in India, so it is long-term only after 24
+    months and never falls under s.111A, s.112A or the 31-Jan-2018 value.
+    See docs/tax-rules.md#foreign-shares-and-dividends
+    """
+    if sell_date < BUDGET_2024_CUTOFF:
+        raise ValueError("Foreign shares sold before 23 July 2024 are worked out by hand.")
+    rule_ids = ["holding_foreign_share"]
+    note: str | None = None
+    if split_date is not None:
+        note = _split_note(split_date, gain=gain, uses_2018_value=False)
+        rule_ids.append("holding_split_gain" if gain else "holding_split_loss")
+        if gain:
+            acq_date = max(acq_date, split_date)
+    anniversary = add_months(acq_date, 24)
+    long_term = sell_date > anniversary
+    return TaxRuleDecision(
+        rule_version=RULE_VERSION,
+        section="112" if long_term else "SLAB",
+        term="LTCG" if long_term else "STCG",
+        rate_pct=LTCG_112_RATE_FROM_BUDGET_2024 if long_term else None,
+        holding_days=(sell_date - acq_date).days,
+        ltcg_threshold_days=(anniversary - acq_date).days,
+        holding_from=acq_date,
+        not_verified_note=note,
+        rule_ids=("ltcg_112_from_2024" if long_term else "stcg_slab", *rule_ids),
+    )
 
 
 def lot_is_gain(*, sale: Decimal, sell_costs: Decimal, cost: Decimal) -> bool:

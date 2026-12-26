@@ -79,6 +79,7 @@ EVENT_COLUMNS = (
 # Columns exported for every other table in the zip archive, in one place for writer and reader.
 TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "pans.csv": ("pan", "label", "is_primary", "created_at", "pan_id"),
+    "tax_residency.csv": ("pan", "fy", "resident_ordinarily", "updated_at"),
     "accounts.csv": (
         "id",
         "kind",
@@ -249,6 +250,7 @@ ARCHIVE_FILES = frozenset({MANIFEST_FILE, *TABLE_COLUMNS})
 EXPORTED_TABLES = frozenset(
     {
         "pans",
+        "tax_residency",
         "accounts",
         "account_links",
         "instruments",

@@ -33,15 +33,19 @@ from chavanni.core.analytics.income import (
     IncomeReport,
 )
 from chavanni.core.clock import IST, now_ist
+from chavanni.core.fx import FxRateLookup
 from chavanni.core.labels import (
     account_kind_label,
     event_type_label,
     instrument_kind_label,
     without_rule_refs,
 )
-from chavanni.core.ledger.models import ZERO, Ledger
+from chavanni.core.ledger.models import EMPLOYEE_COST_EMPLOYER_VALUE, ZERO, Ledger
 from chavanni.core.ledger.quality import (
     FMV_2018_MISSING,
+    FOREIGN_BY_HAND_RULE_ID,
+    FOREIGN_KIND_NOT_KNOWN,
+    RESIDENCY_NOT_KNOWN,
     gains_report_quality,
     realized_row_quality,
     reason_spec,
@@ -55,6 +59,12 @@ from chavanni.core.log_redaction import (
 from chavanni.core.number_format import format_inr, format_units
 from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan
+from chavanni.core.tax.foreign import (
+    COST_AT_MARKET_RATE,
+    FOREIGN_TAX_DISCLAIMER,
+    NO_FOREIGN_TAX_CREDIT_NOTE,
+    OtherMethodTotals,
+)
 from chavanni.core.tax.gains import (
     MERGER_FRACTION_NOTE,
     SPECULATIVE_NOTE,
@@ -95,7 +105,10 @@ SALES_LEFT_OUT_CSV = "sales_left_out.csv"
 ACCOUNTS_AND_STATEMENTS_CSV = "accounts_and_statements.csv"
 RULES_CSV = "rules.csv"
 TAX_TOTALS_CSV = "tax_totals.csv"
+FOREIGN_SALES_CSV = "foreign_sales.csv"
+FOREIGN_DIVIDENDS_CSV = "foreign_dividends.csv"
 
+# In every pack. The two foreign files are added only when the year has something to put in them.
 PACK_FILES = (
     SUMMARY_HTML,
     CAPITAL_GAINS_CSV,
@@ -143,6 +156,7 @@ _WHAT_TO_ENTER = {
         "Enter the Sovereign Gold Bond's issue date, maturity date, series and cost of acquisition."
     ),
     "needs_fmv_2018": "Enter the 31-Jan-2018 value for this holding in Holdings.",
+    "needs_fx_rate": "Enter the missing exchange rate in Settings.",
     "nps_tax_unsupported": "NPS tax is not supported by Chavanni; work this entry out by hand.",
     "work_this_out_by_hand": "Work this sale out by hand; the app has no tax rule for custom assets or bonds.",
 }
@@ -156,6 +170,7 @@ _STATUS_LABELS = {
     "needs_cost_and_purchase_date": "Needs cost and purchase date",
     "needs_sgb_details": "Needs SGB details",
     "needs_sgb_details_and_cost": "Needs cost and SGB details",
+    "needs_fx_rate": "Needs exchange rate",
     "nps_tax_unsupported": "NPS tax not supported",
     "work_this_out_by_hand": "Work this out by hand",
 }
@@ -191,6 +206,23 @@ def _what_to_enter_for_row(row: Any) -> str:
     status = row.status
     if "listing_not_known" in tuple(getattr(row, "reasons", ()) or ()):
         return "Answer whether this share or ETF is listed in India (in Quality or Holdings), or work this sale out by hand."
+    if row.status == "work_this_out_by_hand" and FOREIGN_BY_HAND_RULE_ID in row.rule_ids:
+        if FOREIGN_KIND_NOT_KNOWN in row.reasons:
+            return (
+                "Answer whether this is a company share, or an ETF or fund (in Quality), or work "
+                "this sale out by hand."
+            )
+        if RESIDENCY_NOT_KNOWN in row.reasons:
+            return (
+                "Answer the residency question for this tax year on the Tax page, or work this "
+                "sale out by hand."
+            )
+        return "Work this sale out by hand; the note says why."
+    if row.needs_employer_value:
+        return (
+            "Enter the full market value per share, in rupees, that your employer used for salary "
+            "tax."
+        )
     if status == "needs_sale_price" and getattr(row, "sale_price_note", None) == MERGER_FRACTION_NOTE:
         return "Enter the cash received for the fraction (if any)."
     return _WHAT_TO_ENTER.get(status, "Enter the missing details for this sale.")
@@ -280,6 +312,25 @@ def missing_items(
                     detail=mask_pans_in_text(ev.quality.note) if ev.quality is not None else None,
                 )
             )
+            continue
+        if ev.foreign is not None:
+            rate_date = ev.foreign.gross_missing_for or ev.foreign.foreign_tax_missing_for
+            if rate_date is not None:
+                out.append(
+                    TaxPackMissing(
+                        kind="foreign_income",
+                        instrument_name=mask_pans_in_text(ev.instrument_name),
+                        sell_date=ev.trade_date,
+                        units=None,
+                        amount=ev.amount,
+                        what_to_enter=(
+                            f"Enter the {ev.currency} exchange rate for {rate_date.isoformat()} "
+                            "in Settings."
+                        ),
+                        status="needs_fx_rate",
+                        detail=mask_pans_in_text(ev.quality.note) if ev.quality.note else None,
+                    )
+                )
             continue
         if ev.kind != "epf" or ev.event_type != "INTEREST":
             continue
@@ -436,15 +487,13 @@ def _fmv_text(
     acq_date: date | None,
     split_date: date | None,
     *,
-    complete: bool,
+    section: str,
 ) -> str:
     if value is not None:
         return _money(value)
-    if complete and acq_date is not None and not grandfathering_applies(acq_date, split_date):
-        return "not applicable"
-    if complete and acq_date is not None and grandfathering_applies(acq_date, split_date):
+    if section == "112A" and acq_date is not None and grandfathering_applies(acq_date, split_date):
         return "unknown"
-    return "unknown" if not complete else "not applicable"
+    return "not applicable"
 
 
 def _yes_no(value: bool) -> str:
@@ -507,6 +556,7 @@ def _rule_ids_gains(
                 and (
                     "custom_asset_tax_by_hand" in row.rule_ids
                     or "listing_not_known_by_hand" in row.rule_ids
+                    or FOREIGN_BY_HAND_RULE_ID in row.rule_ids
                 )
             ):
                 # A custom asset sale is left out of every total, so its by-hand rule is not a
@@ -1372,6 +1422,293 @@ def _build_sales_left_out_csv(gains: GainsReport, complete: bool, missing_count:
     )
 
 
+def _fx_text(rate: Decimal | None, published: date | None, needed_for: date | None) -> list[object]:
+    """A rate, the date it was published and the month-end it stands for."""
+    if rate is None:
+        return ["unknown", "unknown", _date(needed_for)]
+    return [format(rate, "f"), _date(published), _date(needed_for)]
+
+
+def _lookup_text(fx: FxRateLookup | None, missing_for: date | None) -> list[object]:
+    if fx is None:
+        return _fx_text(None, None, missing_for)
+    return _fx_text(fx.rate, fx.as_of, fx.requested_date)
+
+
+def _build_foreign_sales_csv(gains: GainsReport, complete: bool, missing_count: int) -> str:
+    header = [
+        "PAN",
+        "FY",
+        "Row Type",
+        "Sell Event ID",
+        "Lot ID",
+        "Account",
+        "Instrument",
+        "Units",
+        "Purchase Date",
+        "Sale Date",
+        "Currency",
+        "Cost (Currency)",
+        "Purchase Rate",
+        "Purchase Rate Date",
+        "Purchase Rate For",
+        "Cost",
+        "Cost Source",
+        "Sale Consideration (Currency)",
+        "Sale Expenses (Currency)",
+        "Sale Rate",
+        "Sale Rate Date",
+        "Sale Rate For",
+        "Sale Consideration",
+        "Sale Expenses",
+        "Gain",
+        "Term",
+        "Other Method Gain",
+        "Other Method Term",
+        "Other Method Note",
+        "Evidence",
+        "Note",
+    ]
+    rows: list[list[object]] = []
+    for r in gains.rows:
+        f = r.foreign
+        if f is None:
+            continue
+        rupee_cost = f.cost_basis == EMPLOYEE_COST_EMPLOYER_VALUE
+        rows.append(
+            [
+                _text(gains.pan),
+                _text(gains.fy),
+                "sale",
+                str(r.sell_event_id),
+                str(r.lot_id),
+                _account_text(r.account_label),
+                _name_text(r.instrument_name),
+                _units(r.units),
+                _date(r.acq_date),
+                _date(r.sell_date),
+                _text(f.currency),
+                "not applicable" if rupee_cost else _money(f.native_cost),
+                *(
+                    ["not applicable"] * 3
+                    if rupee_cost
+                    else _fx_text(f.purchase_rate, f.purchase_rate_date, f.purchase_rate_for)
+                ),
+                _money(r.cost_of_acquisition),
+                _text(r.cost_source),
+                _money(f.native_sale),
+                _money(f.native_sale_fees),
+                *_fx_text(f.sale_rate, f.sale_rate_date, f.sale_rate_for),
+                _money(r.sale_consideration),
+                _money(r.transfer_expenses),
+                _money(r.gain),
+                _text(r.term),
+                _money(f.other_gain) if f.cost_basis == COST_AT_MARKET_RATE else "not applicable",
+                _text(f.other_term or ""),
+                _text(f.other_note or ""),
+                _text(_evidence_text(r.rule_evidence)),
+                _text(r.rule_note or ""),
+            ]
+        )
+    other = gains.other_method
+    if other is not None:
+        gain_at, term_at = header.index("Gain"), header.index("Term")
+        other_at = header.index("Other Method Gain")
+        for term, other_total in (("STCG", other.short_gain), ("LTCG", other.long_gain)):
+            total: list[object] = [""] * len(header)
+            total[:3] = [_text(gains.pan), _text(gains.fy), "total"]
+            total[gain_at] = _money(_foreign_gain_total(gains, term))
+            total[term_at] = term
+            total[other_at] = _money(other_total)
+            total[other_at + 1] = term
+            total[header.index("Evidence")] = "Not verified"
+            rows.append(total)
+    return _csv_text(
+        header,
+        rows,
+        fy=gains.fy,
+        complete=complete,
+        missing_count=missing_count,
+        rule_ids=_rule_ids_gains(gains, rows=[r for r in gains.rows if r.foreign is not None]),
+        extra_comments=[
+            FOREIGN_TAX_DISCLAIMER,
+            *([f"Other method totals: {note}"] if (note := other and _other_method_note(other)) else []),
+        ],
+    )
+
+
+def _build_foreign_dividends_csv(income: IncomeReport, complete: bool, missing_count: int) -> str:
+    header = [
+        "PAN",
+        "FY",
+        "Event ID",
+        "Date",
+        "Account",
+        "Instrument",
+        "Currency",
+        "Dividend (Currency)",
+        "Dividend Rate",
+        "Dividend Rate Date",
+        "Dividend Rate For",
+        "Dividend",
+        "Foreign Tax (Currency)",
+        "Foreign Tax Date",
+        "Foreign Tax Country",
+        "Foreign Tax Rate",
+        "Foreign Tax Rate Date",
+        "Foreign Tax Rate For",
+        "Foreign Tax",
+        "Evidence",
+    ]
+    rows: list[list[object]] = []
+    events = [e for e in income.events if e.foreign is not None]
+    for e in events:
+        f = e.foreign
+        assert f is not None
+        rows.append(
+            [
+                _text(income.pan or ""),
+                _text(income.fy),
+                str(e.event_id),
+                _date(e.trade_date),
+                _account_text(e.account_label),
+                _name_text(e.instrument_name),
+                _text(e.currency),
+                _money(e.native_amount),
+                *_lookup_text(f.gross_rate, f.gross_missing_for),
+                _money(f.gross),
+                *(
+                    ["not recorded"] * 7
+                    if e.foreign_tax_withheld is None
+                    else [
+                        _money(e.foreign_tax_withheld),
+                        _text(e.dividend_tax_date or e.trade_date.isoformat()),
+                        _text(e.dividend_tax_country or ""),
+                        *_lookup_text(f.foreign_tax_rate, f.foreign_tax_missing_for),
+                        _money(f.foreign_tax),
+                    ]
+                ),
+                "Not verified",
+            ]
+        )
+    return _csv_text(
+        header,
+        rows,
+        fy=income.fy,
+        complete=complete,
+        missing_count=missing_count,
+        rule_ids=_rule_ids_income(income, events=events),
+        extra_comments=[FOREIGN_TAX_DISCLAIMER, NO_FOREIGN_TAX_CREDIT_NOTE],
+    )
+
+
+def _foreign_gain_total(gains: GainsReport, term: str) -> Decimal:
+    return sum(
+        (
+            r.gain
+            for r in gains.rows
+            if r.foreign is not None and r.term == term and not r.loss_not_set_off
+        ),
+        ZERO,
+    )
+
+
+def _other_method_note(other: OtherMethodTotals) -> str:
+    notes = []
+    if other.employee_sales:
+        n = other.employee_sales
+        notes.append(f"Includes {n} employee share sale{'' if n == 1 else 's'} at the same rupee cost.")
+    if other.missing_sales:
+        n = other.missing_sales
+        notes.append(f"Not known: {n} sale{'' if n == 1 else 's'} can't be worked out this way.")
+    return " ".join(notes)
+
+
+def _foreign_summary_body(
+    gains: GainsReport, sales: list[RealizedGainRow], dividends: list[IncomeEventRow]
+) -> str:
+    esc = _html_esc
+    residency = {
+        "yes": "Resident and ordinarily resident in India.",
+        "no": "Not resident and ordinarily resident in India, so nothing here is worked out.",
+        "unknown": "Residency not answered, so nothing here is worked out.",
+    }[gains.foreign_tax.residency if gains.foreign_tax is not None else "unknown"]
+    parts = [f"<p>{esc(FOREIGN_TAX_DISCLAIMER)}</p><p>{esc(residency)}</p>"]
+    other = gains.other_method
+    if other is not None:
+        parts.append(
+            "<h3>Foreign share gains by both methods</h3>"
+            + _html_table(
+                ["Term", "Month-end rate before each purchase and sale", "Gain in the foreign currency at the sale's rate"],
+                [
+                    ["Short term", _html_money(_foreign_gain_total(gains, "STCG")), _html_money(other.short_gain)],
+                    ["Long term", _html_money(_foreign_gain_total(gains, "LTCG")), _html_money(other.long_gain)],
+                ],
+                numeric={1, 2},
+            )
+            + "<p class=\"note\">Not verified. Only the first method is in the totals and the "
+            f"estimated tax. {esc(_other_method_note(other))}</p>"
+        )
+    if sales:
+        parts.append(
+            "<h3>Foreign share sales</h3>"
+            + _html_table(
+                ["Sale date", "Instrument", "Units", "Cost", "Proceeds", "Gain", "Term", "Other method gain", "Other method term", "Note"],
+                [
+                    [
+                        r.sell_date.isoformat(),
+                        r.instrument_name,
+                        _html_units(r.units),
+                        _html_money(r.cost_of_acquisition),
+                        _html_money(r.sale_consideration),
+                        _html_money(r.gain),
+                        r.term,
+                        "—" if r.foreign.other_gain is None else _html_money(r.foreign.other_gain),
+                        r.foreign.other_term or "—",
+                        " ".join(filter(None, (r.rule_note, r.foreign.other_note))),
+                    ]
+                    for r in sales
+                    if r.foreign is not None
+                ],
+                numeric={2, 3, 4, 5, 7},
+            )
+        )
+    if dividends:
+        parts.append(
+            "<h3>Foreign dividends</h3>"
+            + _html_table(
+                ["Date", "Instrument", "Currency", "Dividend", "Dividend (₹)", "Foreign tax", "Foreign tax (₹)"],
+                [
+                    [
+                        e.trade_date.isoformat(),
+                        e.instrument_name,
+                        e.currency,
+                        _money(e.native_amount),
+                        _html_money(e.foreign.gross),
+                        "not recorded" if e.foreign_tax_withheld is None else _money(e.foreign_tax_withheld),
+                        "not recorded" if e.foreign_tax_withheld is None else _html_money(e.foreign.foreign_tax),
+                    ]
+                    for e in dividends
+                    if e.foreign is not None
+                ],
+                numeric={3, 4, 5, 6},
+            )
+            + f'<p class="note">Not verified. {esc(NO_FOREIGN_TAX_CREDIT_NOTE)}</p>'
+        )
+    if sales or dividends:
+        names = [
+            name
+            for name, used in ((FOREIGN_SALES_CSV, sales), (FOREIGN_DIVIDENDS_CSV, dividends))
+            if used
+        ]
+        parts.append(
+            "<p>Exchange rates and their dates are in "
+            + " and ".join(f"<code>{name}</code>" for name in names)
+            + ".</p>"
+        )
+    return "".join(parts)
+
+
 def _build_accounts_csv(ledger: Ledger, pan: str, fy: str, complete: bool, missing_count: int) -> str:
     header = [
         "PAN",
@@ -1608,6 +1945,7 @@ _TAX_BUCKET_LABELS = {
     "epf_split": "Taxable in part",
     "exempt": "Exempt",
     "manual_foreign_income": "Work out by hand (foreign currency)",
+    "foreign_dividend_needs_rate": "Needs an exchange rate",
     "unknown": "Unknown",
 }
 
@@ -1683,8 +2021,9 @@ def _html_missing_list(missing: tuple[TaxPackMissing, ...]) -> str:
     for m in missing:
         bits = [f"<strong>{_html_esc(m.instrument_name)}</strong>"]
         if m.sell_date is not None:
+            what = {"sale": "sale on", "foreign_income": "payment on"}.get(m.kind, "interest on")
             bits.append(
-                f"{'sale on' if m.kind == 'sale' else 'interest on'} "
+                f"{what} "
                 f"{_html_esc(m.sell_date.isoformat())}"
             )
         if m.units is not None:
@@ -1858,7 +2197,7 @@ def _summary_html(
             + ("" if r.tax_rate_pct is None else "%"),
             _html_money(r.fmv_2018_total)
             if r.fmv_2018_total is not None
-            else _fmv_text(None, r.acq_date, r.split_date, complete=True),
+            else _fmv_text(None, r.acq_date, r.split_date, section=r.section),
             _evidence_text(r.rule_evidence),
         ]
         for r in gains.rows
@@ -1978,6 +2317,24 @@ def _summary_html(
             empty=not schedule_rows and not incomplete_112a,
         )
     )
+
+    # Foreign shares and dividends, only for a person who has them
+    foreign_rows = [r for r in gains.rows if r.foreign is not None]
+    foreign_dividends = [e for e in income.events if e.foreign is not None]
+    if gains.foreign_tax is not None or income.foreign_tax is not None:
+        sections.append(
+            section(
+                "Foreign shares and dividends",
+                _foreign_summary_body(gains, foreign_rows, foreign_dividends),
+                _unique_ids(
+                    [
+                        *(rid for r in foreign_rows for rid in r.rule_ids),
+                        *(rid for e in foreign_dividends for rid in e.rule_ids),
+                    ]
+                ),
+                rows=len(foreign_rows) + len(foreign_dividends),
+            )
+        )
 
     # Same-day trades
     spec_rows = [
@@ -2425,11 +2782,16 @@ def build_tax_pack(
         gains, income, display, complete, missing_count
     )
 
+    if any(r.foreign is not None for r in gains.rows):
+        files[FOREIGN_SALES_CSV] = _build_foreign_sales_csv(gains, complete, missing_count)
+    if any(e.foreign is not None for e in income.events):
+        files[FOREIGN_DIVIDENDS_CSV] = _build_foreign_dividends_csv(income, complete, missing_count)
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for name in PACK_FILES:
+        for name, text in files.items():
             assert name.isascii()
-            zf.writestr(name, files[name].encode("utf-8"))
+            zf.writestr(name, text.encode("utf-8"))
     return TaxPackResult(
         filename=tax_pack_filename(fy, raw_label, pan),
         zip_bytes=buf.getvalue(),
@@ -2437,7 +2799,7 @@ def build_tax_pack(
         missing_count=missing_count,
         missing=missing,
         generated_at_ist=generated_at_ist,
-        files=PACK_FILES,
+        files=tuple(files),
         unverified=unverified_figures,
     )
 
@@ -2512,7 +2874,7 @@ def _build_capital_gains_csv_with_status(
                 _money(r.transfer_expenses),
                 _money(r.stt),
                 _money(r.actual_cost),
-                _fmv_text(r.fmv_2018_total, r.acq_date, r.split_date, complete=True),
+                _fmv_text(r.fmv_2018_total, r.acq_date, r.split_date, section=r.section),
                 _yes_no(r.grandfathered),
                 _money(r.cost_of_acquisition),
                 _money(r.gain),

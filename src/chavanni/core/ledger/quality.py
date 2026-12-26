@@ -24,6 +24,7 @@ from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+from chavanni.core.clock import indian_fy
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
 from chavanni.core.ledger.cash import CASH_LEDGER_KINDS, FIXED_DEPOSIT_KIND
 from chavanni.core.ledger.fmv_2018 import unverified_rule_note
@@ -63,10 +64,17 @@ PROVIDENT_INVESTED_UNKNOWN = "provident_invested_unknown"
 GIFT_MATCH_AMBIGUOUS = "gift_match_ambiguous"
 # The app has no tax rule for custom assets or bonds; each sale is left out, to be worked out by hand.
 CUSTOM_ASSET_TAX_UNSUPPORTED = "custom_asset_tax_unsupported"
-# Foreign-currency dividends and interest are left out of Indian tax totals until #334.
+# A foreign-currency dividend or interest payment left out of Indian tax totals.
 FOREIGN_INCOME_TAX_UNSUPPORTED = "foreign_income_tax_unsupported"
 # A share or ETF has no Indian ISIN and the user has not answered whether it is listed in India.
 LISTING_NOT_KNOWN = "listing_not_known"
+# A foreign holding not known to be a company share rather than an ETF or fund.
+FOREIGN_KIND_NOT_KNOWN = "foreign_kind_not_known"
+# Foreign gains or dividends of a tax year whose residency question is unanswered.
+RESIDENCY_NOT_KNOWN = "residency_not_known"
+FOREIGN_BY_HAND_RULE_ID = "foreign_share_by_hand"
+# A foreign gain or dividend that is worked out; none of them is settled by an official source.
+FOREIGN_TAX_UNVERIFIED = "foreign_tax_unverified"
 # A custom asset's latest price is from an earlier date than today.
 CUSTOM_PRICE_OLD = "custom_price_old"
 # An open fixed deposit has passed maturity or has no interest recorded in over a year.
@@ -726,6 +734,30 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/data-health",
         "Answer in Quality",
     ),
+    FOREIGN_KIND_NOT_KNOWN: ReasonSpec(
+        FOREIGN_KIND_NOT_KNOWN,
+        "Company share or fund not known",
+        "Chavanni does not know whether this foreign holding is a company share, or an ETF or fund. Answer in Quality, or work this sale out by hand.",
+        UNKNOWN,
+        "/data-health",
+        "Answer in Quality",
+    ),
+    RESIDENCY_NOT_KNOWN: ReasonSpec(
+        RESIDENCY_NOT_KNOWN,
+        "Residency not answered",
+        "Foreign gains and dividends count only for someone resident and ordinarily resident in India. Answer for this tax year on the Tax page.",
+        UNKNOWN,
+        "/tax",
+        "Answer on the Tax page",
+    ),
+    FOREIGN_TAX_UNVERIFIED: ReasonSpec(
+        FOREIGN_TAX_UNVERIFIED,
+        "Not verified",
+        "Foreign gains and dividends are a best effort. Ask a chartered accountant.",
+        ESTIMATED,
+        None,
+        None,
+    ),
     CUSTOM_PRICE_OLD: ReasonSpec(
         CUSTOM_PRICE_OLD,
         "Price not from today",
@@ -986,6 +1018,8 @@ REASON_ORDER: tuple[str, ...] = (
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
     LISTING_NOT_KNOWN,
+    FOREIGN_KIND_NOT_KNOWN,
+    RESIDENCY_NOT_KNOWN,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
     FOREIGN_INCOME_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
@@ -998,6 +1032,7 @@ REASON_ORDER: tuple[str, ...] = (
     FD_BALANCE_ESTIMATED,
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
+    FOREIGN_TAX_UNVERIFIED,
     DEMAT_LINK_UNVERIFIED,
     SGB_MATURITY_UNKNOWN,
     TAX_RULE_UNSUPPORTED,
@@ -1084,6 +1119,9 @@ _REALIZED_CODES = frozenset(
         TAX_RULE_UNSUPPORTED,
         NPS_TAX_UNSUPPORTED,
         LISTING_NOT_KNOWN,
+        FOREIGN_KIND_NOT_KNOWN,
+        RESIDENCY_NOT_KNOWN,
+        FOREIGN_TAX_UNVERIFIED,
         CUSTOM_ASSET_TAX_UNSUPPORTED,
     }
 )
@@ -1148,6 +1186,8 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
             EPF_SPLIT_UNKNOWN,
             FX_RATE_MISSING,
             FOREIGN_INCOME_TAX_UNSUPPORTED,
+            RESIDENCY_NOT_KNOWN,
+            FOREIGN_TAX_UNVERIFIED,
         }
     ),
     "row": frozenset(REASON_ORDER),
@@ -2063,6 +2103,11 @@ def _nps_change_cause_reason(ledger, ev, mv, replay=None) -> QualityReason | Non
 
 def fx_missing_link(missing_date: date) -> str:
     return f"/settings?tab=system&fx_date={missing_date.isoformat()}"
+
+
+def residency_reason(fy: str, *, value: Decimal | None = None) -> QualityReason:
+    """The unanswered residency question of one tax year, linked to that year's Tax page."""
+    return make_reason(RESIDENCY_NOT_KNOWN, value=value, link_path=f"/tax?fy={fy}")
 
 
 def fx_missing_reason(
@@ -3161,6 +3206,8 @@ def realized_row_quality(
         reasons.append(
             make_reason(CLASSIFICATION_GUESSED, value=value, detail=rule_note)
         )
+    elif getattr(row, "foreign", None) is not None:
+        reasons.append(make_reason(FOREIGN_TAX_UNVERIFIED, value=value, detail=rule_note))
     elif rule_note:
         reasons.append(
             make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
@@ -3246,10 +3293,17 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
         (
             fx_missing_reason(fx_missing_ccy, fx_missing_d, value=row.sale_consideration)
             if code == FX_RATE_MISSING and fx_missing_d is not None
+            else residency_reason(indian_fy(row.sell_date), value=row.sale_consideration)
+            if code == RESIDENCY_NOT_KNOWN
             else make_reason(
                 code,
                 value=row.sale_consideration,
-                detail=first_detail if i == 0 else None,
+                detail=(
+                    row.unsupported_note
+                    if FOREIGN_BY_HAND_RULE_ID in getattr(row, "rule_ids", ())
+                    and code == CUSTOM_ASSET_TAX_UNSUPPORTED
+                    else first_detail if i == 0 else None
+                ),
             )
         )
         for i, code in enumerate(row.reasons)
@@ -3257,7 +3311,13 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
     if getattr(row, "unsupported", False) and not (
-        {NPS_TAX_UNSUPPORTED, CUSTOM_ASSET_TAX_UNSUPPORTED, LISTING_NOT_KNOWN}
+        {
+            NPS_TAX_UNSUPPORTED,
+            CUSTOM_ASSET_TAX_UNSUPPORTED,
+            LISTING_NOT_KNOWN,
+            FOREIGN_KIND_NOT_KNOWN,
+            RESIDENCY_NOT_KNOWN,
+        }
         & set(getattr(row, "reasons", ()))
     ):
         reasons.append(
@@ -3402,7 +3462,12 @@ def gains_report_quality(
         assigned = False
         updated: list[QualityReason] = []
         for r in reasons:
-            if r.code in (CLASSIFICATION_GUESSED, HOLDING_PERIOD_UNVERIFIED, BONUS_STRIPPING):
+            if r.code in (
+                CLASSIFICATION_GUESSED,
+                HOLDING_PERIOD_UNVERIFIED,
+                FOREIGN_TAX_UNVERIFIED,
+                BONUS_STRIPPING,
+            ):
                 if not assigned:
                     updated.append(replace(r, detail=report.estimate_note))
                     assigned = True

@@ -51,7 +51,7 @@ Chavanni exposes 14 strictly read-only tools backed by `connect_ro` (`?mode=ro` 
 | `list_events` | Ledger events in scope (includes both rounded display values and exact stored `exact_quantity`, `exact_price`, `exact_amount`, `exact_fees`, `instrument_kind`, `cost_known`, `acquired_known`, `acquired_on`, EPF/NPS detail amounts, and NPS flags) |
 | `get_reconcile_status` | Statement reconciliation comparisons |
 | `get_job_status` | Recent feed/job status. PAN-limited tokens get each job's status and data date, without counts, tickers or error texts. |
-| `get_realized_gains` | Realized gains for a PAN and financial year |
+| `get_realized_gains` | Realized gains for a PAN and financial year. Foreign share sales add the currency figures, the rates used and the gain by the other common method |
 | `get_tax_harvesting` | Harvesting candidates and headroom |
 | `get_look_through` | Look-through company exposure and coverage |
 | `get_income_summary` | Dividends and interest for a PAN and financial year |

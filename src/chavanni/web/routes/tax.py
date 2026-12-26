@@ -30,7 +30,11 @@ from chavanni.core.ledger.fmv_2018 import (
     set_user_fmv_2018,
 )
 from chavanni.core.ledger.isin_history import canonical_instrument_id
-from chavanni.core.ledger.listing import set_indian_listed, set_indian_listed_batch
+from chavanni.core.ledger.listing import (
+    set_company_share_batch,
+    set_indian_listed,
+    set_indian_listed_batch,
+)
 from chavanni.core.ledger.models import (
     Ledger,
 )
@@ -52,6 +56,13 @@ from chavanni.core.tax.class_override import (
     set_user_override,
     user_override,
 )
+from chavanni.core.tax.foreign import (
+    COST_AT_MARKET_RATE,
+    ForeignTaxStatus,
+    foreign_dividend_payload,
+    foreign_gain_payload,
+    other_method_payload,
+)
 from chavanni.core.tax.fund_class import BASES
 from chavanni.core.tax.gains import (
     LOSS_SET_OFF_RULE_REF,
@@ -68,6 +79,7 @@ from chavanni.core.tax.gains import (
     tax_harvesting,
 )
 from chavanni.core.tax.pack import build_tax_pack, missing_items
+from chavanni.core.tax.residency import set_tax_residency
 from chavanni.core.tax.rules import (
     RULES_DISCLAIMER,
     fy_tax_labels,
@@ -96,9 +108,14 @@ from chavanni.web.schemas import (
     ChangedSaleDto,
     ChangedYearDto,
     ClassPreviewResponse,
+    CompanyShareAnswer,
+    CompanyShareRequest,
     DividendQuarterDto,
     Fmv2018Request,
     Fmv2018Response,
+    ForeignDividendDto,
+    ForeignGainDto,
+    ForeignTaxDto,
     GainSectionTotalDto,
     GainsResponse,
     HarvestLeftOutDto,
@@ -115,6 +132,7 @@ from chavanni.web.schemas import (
     InstrumentListingRequest,
     InstrumentListingResponse,
     MonthlyIncomePointDto,
+    OtherMethodDto,
     RealizedGainRowDto,
     SpeculativeGainRowDto,
     SqliteId,
@@ -122,6 +140,8 @@ from chavanni.web.schemas import (
     TaxClassPeriodDto,
     TaxHarvestResponse,
     TaxLabelsResponse,
+    TaxResidencyRequest,
+    TaxResidencyResponse,
     TaxRuleDto,
 )
 
@@ -458,6 +478,49 @@ def put_instrument_listing(
     )
 
 
+@instrument_router.put(
+    "/api/instruments/company-share/batch",
+    response_model=list[CompanyShareAnswer],
+    tags=["tax"],
+)
+def put_company_share_answers(
+    body: CompanyShareRequest, request: Request, conn: DbDep
+) -> list[CompanyShareAnswer]:
+    """Save whether foreign holdings are company shares, or ETFs or funds."""
+    require_full_session(request, conn, get_config(request))
+    answers = [
+        (_canonical_instrument(conn, item.instrument_id), item.company_share)
+        for item in body.answers
+    ]
+    try:
+        set_company_share_batch(conn, answers)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return [CompanyShareAnswer(instrument_id=iid, company_share=answer) for iid, answer in answers]
+
+
+@router.put("/api/tax/residency", response_model=TaxResidencyResponse, tags=["tax"])
+def put_tax_residency(
+    body: TaxResidencyRequest, request: Request, conn: DbDep
+) -> TaxResidencyResponse:
+    """Save or clear whether a person was resident and ordinarily resident in one tax year."""
+    require_full_session(request, conn, get_config(request))
+    pan = _scope_pan(conn, body.pan_id, required=True)
+    fy = _validate_fy_param(body.fy)
+    set_tax_residency(conn, pan, fy, body.resident_ordinarily)
+    return TaxResidencyResponse(
+        pan_id=body.pan_id, fy=fy, resident_ordinarily=body.resident_ordinarily
+    )
+
+
+def _foreign_tax_dto(status: ForeignTaxStatus | None) -> ForeignTaxDto | None:
+    if status is None:
+        return None
+    return ForeignTaxDto(residency=status.residency, disclaimer=status.disclaimer)
+
+
 @router.get("/api/tax-labels", response_model=TaxLabelsResponse, tags=["tax"])
 def get_tax_labels(
     request: Request,
@@ -520,18 +583,19 @@ def get_gains(
             ledger, full_rep, pack_income, tax_quality=tax_q, gains_quality=gains_q
         )
         section_totals = gain_section_totals_display(full_rep, unknown_figures)
-        incomplete_edit_ids = {
-            r.order_source_event_id or r.lot_id
-            for r in rep.incomplete_rows
-            if (r.order_source_event_id or r.lot_id) is not None
+        employee_lot_ids = {
+            r.foreign.origin_event_id
+            for r in rep.rows
+            if r.foreign is not None and r.foreign.cost_basis != COST_AT_MARKET_RATE
         }
+        edit_ids = {r.edit_event_id for r in rep.incomplete_rows} | employee_lot_ids
         lot_events = (
             {
                 ev.id: ledger.settlement_remainders.get(ev.id, ev)
                 for ev in ledger.events
-                if ev.event_type in ACQUISITION_EVENTS or ev.id in incomplete_edit_ids
+                if ev.event_type in ACQUISITION_EVENTS or ev.id in edit_ids
             }
-            if rep.incomplete_rows
+            if edit_ids
             else {}
         )
         return GainsResponse(
@@ -588,6 +652,19 @@ def get_gains(
                         pan_id=g_pan_id,
                         instrument_id=r.instrument_id,
                     ),
+                    foreign=(
+                        ForeignGainDto(
+                            **foreign_gain_payload(r.foreign),
+                            lot_event=(
+                                _event_dto(ledger, lot_events[r.foreign.origin_event_id])
+                                if r.foreign.origin_event_id in employee_lot_ids
+                                and r.foreign.origin_event_id in lot_events
+                                else None
+                            ),
+                        )
+                        if r.foreign is not None
+                        else None
+                    ),
                 )
                 for r in rep.rows
             ],
@@ -596,9 +673,8 @@ def get_gains(
                     sell_event_id=r.sell_event_id,
                     lot_id=r.lot_id,
                     event_id=(
-                        (r.order_source_event_id or r.lot_id)
-                        if (r.order_source_event_id or r.lot_id) is not None
-                        and (r.order_source_event_id or r.lot_id) > 0
+                        r.edit_event_id
+                        if r.edit_event_id is not None and r.edit_event_id > 0
                         else None
                     ),
                     account_label=r.account_label,
@@ -633,14 +709,11 @@ def get_gains(
                     upper_limit=r.upper_limit,
                     unsupported_note=r.unsupported_note,
                     lot_event=(
-                        _event_dto(
-                            ledger,
-                            lot_events[r.order_source_event_id or r.lot_id],
-                        )
-                        if (r.order_source_event_id or r.lot_id) is not None
-                        and (r.order_source_event_id or r.lot_id) in lot_events
+                        _event_dto(ledger, lot_events[r.edit_event_id])
+                        if r.edit_event_id in lot_events
                         else None
                     ),
+                    needs_employer_value=r.needs_employer_value,
                     quality=_quality_dto(
                         incomplete_row_quality(r, pan_id=g_pan_id),
                         pan_id=g_pan_id,
@@ -733,6 +806,12 @@ def get_gains(
             rows_filter=rep.rows_filter,
             gains_quality=_quality_dto(gains_q, pan_id=g_pan_id),
             tax_quality=_quality_dto(tax_q, pan_id=g_pan_id),
+            foreign_tax=_foreign_tax_dto(rep.foreign_tax),
+            other_method=(
+                OtherMethodDto(**other_method_payload(rep.other_method))
+                if rep.other_method is not None
+                else None
+            ),
         )
 
     return ledger_cache.derived(ledger, key, build)
@@ -947,6 +1026,7 @@ def get_income(
         )
         return IncomeResponse(
             fy=rep.fy,
+            foreign_tax=_foreign_tax_dto(rep.foreign_tax),
             pan=rep.pan,
             total_income=_s(rep.total_income),
             taxable_dividend=_s(rep.taxable_dividend),
@@ -1021,6 +1101,11 @@ def get_income(
                     assumptions=list(e.assumptions),
                     rule_version=e.rule_version,
                     quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+                    foreign=(
+                        ForeignDividendDto(**foreign_dividend_payload(e.foreign))
+                        if e.foreign is not None
+                        else None
+                    ),
                 )
                 for e in rep.events
             ],

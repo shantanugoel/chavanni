@@ -15,12 +15,24 @@ from chavanni.core.ledger.models import ZERO, Instrument, Ledger, LedgerEvent, R
 from chavanni.core.ledger.quality import (
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
+    FOREIGN_INCOME_TAX_UNSUPPORTED,
+    FOREIGN_TAX_UNVERIFIED,
     Quality,
     QualityReason,
     build_quality,
     exact_quality,
+    fx_missing_reason,
     group_items,
     make_reason,
+    residency_reason,
+)
+from chavanni.core.tax.foreign import (
+    NO_FOREIGN_TAX_CREDIT_NOTE,
+    ForeignDividend,
+    ForeignTaxStatus,
+    convert_foreign_dividend,
+    detail_decimal,
+    foreign_tax_status,
 )
 from chavanni.core.tax.gains import _csv_safe
 from chavanni.core.tax.rules import (
@@ -98,6 +110,8 @@ class IncomeEventRow:
     foreign_tax_withheld: Decimal | None = None
     dividend_tax_date: str | None = None
     dividend_tax_country: str | None = None
+    # Rates and rupee foreign tax of a dividend that is worked out; None when left by hand.
+    foreign: ForeignDividend | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +184,8 @@ class IncomeReport:
     dividend_quarters: list[DividendQuarter] = field(default_factory=list)
     dividend_quarter_basis: str = DIVIDEND_QUARTER_BASIS
     dividend_period_rule_ids: tuple[str, ...] = ()
+    # Set only for one person with foreign holdings or income in the year, never for a family.
+    foreign_tax: ForeignTaxStatus | None = None
 
 
 def _known_or_none(value: Decimal, unknown: Decimal) -> Decimal | None:
@@ -370,7 +386,8 @@ def _compute_income(
     saw_left_out_income = False
     saw_left_out_div = False
     saw_left_out_int = False
-    saw_foreign_ccy_income = False
+    saw_foreign_by_hand = False
+    saw_foreign_dividend = False
 
     for ev in ledger.events:
         if ev.event_type not in INCOME_EVENT_TYPES:
@@ -388,18 +405,19 @@ def _compute_income(
         ev_raw_ccy = str(getattr(ev, "raw_currency", inst.currency) or "INR").strip().upper() or "INR"
         ev_fx_missing = getattr(ev, "fx_missing_date", None)
         is_div_ev = ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST")
+        foreign_dividend: ForeignDividend | None = None
         if ev_raw_ccy != "INR":
-            # Foreign-currency dividends and interest stay out of Indian tax totals until #334;
-            # list them as "work this out by hand" while keeping FX_RATE_MISSING if a rate lacks.
-            from chavanni.core.ledger.quality import (
-                FOREIGN_INCOME_TAX_UNSUPPORTED,
-                fx_missing_reason,
-            )
-
             raw_amt = _q2(ev.raw_amount)
             if raw_amt <= ZERO:
                 continue
-            saw_foreign_ccy_income = True
+            residency = ledger.tax_residency.get((acc.owner_pan or "", fy))
+            if ev.event_type == "DIVIDEND" and residency:
+                # See docs/tax-rules.md#foreign-shares-and-dividends
+                foreign_dividend = convert_foreign_dividend(ledger, ev)
+                ev_fx_missing = foreign_dividend.gross_missing_for
+        if ev_raw_ccy != "INR" and (foreign_dividend is None or foreign_dividend.gross is None):
+            # Left out of the totals: worked out by hand, or waiting for an exchange rate.
+            saw_foreign_by_hand = saw_foreign_by_hand or foreign_dividend is None
             saw_left_out_income = True
             if is_div_ev:
                 saw_left_out_div = True
@@ -426,16 +444,21 @@ def _compute_income(
                 if raw_detail.get("dividend_tax_country")
                 else None
             )
-            ev_reasons: list[QualityReason] = [
-                make_reason(
-                    FOREIGN_INCOME_TAX_UNSUPPORTED,
-                    detail=(
-                        f"{ev.event_type.replace('_', ' ').title()} of {ev_raw_ccy} {raw_amt:.2f} "
-                        f"on {ev.trade_date.isoformat()} is left out of tax totals; work out the "
-                        "tax by hand."
-                    ),
+            needs_rate_only = foreign_dividend is not None
+            ev_reasons: list[QualityReason] = []
+            if not needs_rate_only:
+                ev_reasons.append(
+                    make_reason(
+                        FOREIGN_INCOME_TAX_UNSUPPORTED,
+                        detail=(
+                            f"{ev.event_type.replace('_', ' ').title()} of {ev_raw_ccy} "
+                            f"{raw_amt:.2f} on {ev.trade_date.isoformat()} is left out of tax "
+                            "totals; work out the tax by hand."
+                        ),
+                    )
                 )
-            ]
+            if ev.event_type == "DIVIDEND" and acc.owner_pan and residency is None:
+                ev_reasons.append(residency_reason(fy))
             if ev_fx_missing is not None:
                 ev_reasons.append(fx_missing_reason(ev_raw_ccy, ev_fx_missing))
             report_reasons.extend(ev_reasons)
@@ -462,9 +485,11 @@ def _compute_income(
                     amount=None if ev_fx_missing is not None else _q2(ev.amount),
                     taxable_amount=None,
                     exempt_amount=None,
-                    tax_bucket="manual_foreign_income",
-                    rule_section="Work out by hand",
-                    rule_status="unsupported",
+                    tax_bucket=(
+                        "foreign_dividend_needs_rate" if needs_rate_only else "manual_foreign_income"
+                    ),
+                    rule_section="IFOS" if needs_rate_only else "Work out by hand",
+                    rule_status="not_verified" if needs_rate_only else "unsupported",
                     quality=ev_q,
                     rule_ids=(),
                     rule_evidence=None,
@@ -475,6 +500,7 @@ def _compute_income(
                     foreign_tax_withheld=withheld_dec,
                     dividend_tax_date=tax_date_str,
                     dividend_tax_country=tax_country_str,
+                    foreign=foreign_dividend,
                 )
             )
             entry = inst_acc.setdefault(
@@ -495,18 +521,42 @@ def _compute_income(
             entry["left_out"] = True
             entry["reasons"] = list(entry["reasons"]) + ev_reasons
             continue
-        amt = _q2(ev.amount)
+        amt = (
+            foreign_dividend.gross
+            if foreign_dividend is not None and foreign_dividend.gross is not None
+            else _q2(ev.amount)
+        )
         if amt <= ZERO:
             continue
         rule_section: str | None = None
         rule_status: str | None = None
         rule_ids: tuple[str, ...] = ()
-        event_reasons: list[QualityReason] = []  # only EPF interest has any
+        event_reasons: list[QualityReason] = []
 
         if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
             # See docs/tax-rules.md#dividends-and-interest
             payer = _dividend_payer(inst, ev)
-            if ev.trade_date >= DIVIDEND_TAXABLE_FROM:
+            if foreign_dividend is not None:
+                saw_foreign_dividend = True
+                tax_amt = amt
+                ex_amt = ZERO
+                tax_bucket = "taxable_ifos"
+                rule_section = "IFOS"
+                rule_status = "not_verified"
+                rule_ids = (
+                    "dividend_foreign_taxable",
+                    "foreign_dividend_rate",
+                    "foreign_dividend_payment_date",
+                )
+                event_reasons.append(make_reason(FOREIGN_TAX_UNVERIFIED, value=amt))
+                if foreign_dividend.foreign_tax is not None:
+                    rule_ids = (*rule_ids, "foreign_tax_rate")
+                if foreign_dividend.foreign_tax_missing_for is not None:
+                    event_reasons.append(
+                        fx_missing_reason(ev_raw_ccy, foreign_dividend.foreign_tax_missing_for)
+                    )
+                report_reasons.extend(event_reasons)
+            elif ev.trade_date >= DIVIDEND_TAXABLE_FROM:
                 tax_amt = amt
                 ex_amt = ZERO
                 tax_bucket = "taxable_ifos"
@@ -695,7 +745,7 @@ def _compute_income(
         event_quality = (
             exact_quality(note="This income entry has all its inputs.")
             if not event_reasons
-            else build_quality(event_reasons)
+            else build_quality(event_reasons, cap_unknown=foreign_dividend is not None)
         )
         events_out.append(
             IncomeEventRow(
@@ -719,6 +769,22 @@ def _compute_income(
                 rule_evidence=rule_evidence_for(rule_ids),
                 assumptions=_income_assumptions(rule_ids),
                 rule_version=RULE_VERSION,
+                currency=ev_raw_ccy,
+                native_amount=_q2(ev.raw_amount) if foreign_dividend is not None else None,
+                foreign_tax_withheld=(
+                    detail_decimal(ev.raw_detail.get("foreign_tax_withheld"))
+                    if foreign_dividend is not None
+                    else None
+                ),
+                dividend_tax_date=(
+                    ev.raw_detail.get("dividend_tax_date") if foreign_dividend is not None else None
+                ),
+                dividend_tax_country=(
+                    ev.raw_detail.get("dividend_tax_country")
+                    if foreign_dividend is not None
+                    else None
+                ),
+                foreign=foreign_dividend,
             )
         )
 
@@ -1001,13 +1067,31 @@ def _compute_income(
             )
         )
 
-    if saw_foreign_ccy_income:
+    if saw_foreign_dividend:
+        foreign_ids = (
+            "dividend_foreign_taxable",
+            "foreign_dividend_rate",
+            "foreign_dividend_payment_date",
+            "foreign_tax_rate",
+        )
+        rule_notes.append(
+            IncomeRuleNote(
+                section="IFOS",
+                status="not_verified",
+                note=" ".join(rule_sentence(rule_id) for rule_id in foreign_ids)
+                + f" {NO_FOREIGN_TAX_CREDIT_NOTE}"
+                " See docs/tax-rules.md#foreign-shares-and-dividends.",
+                rule_ids=foreign_ids,
+            )
+        )
+    if saw_foreign_by_hand:
         rule_notes.append(
             IncomeRuleNote(
                 section="Work out by hand",
                 status="not_verified",
                 note=(
-                    "Dividends and interest recorded in a foreign currency are left out of "
+                    ("Some dividends" if saw_foreign_dividend else "Dividends")
+                    + " and interest recorded in a foreign currency are left out of "
                     "Indian tax totals; work out their tax and any Foreign Tax Credit by hand. "
                     "Foreign dividends already recorded in rupees count as before."
                 ),
@@ -1062,6 +1146,7 @@ def _compute_income(
             or saw_unknown_payer
             or saw_epf_post_2021
             or saw_epf_unknown_split
+            or saw_foreign_dividend
         ),
         dividend_115bbda_taxable=_q2(tot_115bbda),
         rule_notes=rule_notes,
@@ -1090,6 +1175,7 @@ def _compute_income(
         dividend_quarters=dividend_quarters,
         dividend_quarter_basis=dividend_period_basis(fy),
         dividend_period_rule_ids=dividend_period_rule_ids(fy),
+        foreign_tax=foreign_tax_status(ledger, fy, pan, rep) if pan else None,
     )
 
 

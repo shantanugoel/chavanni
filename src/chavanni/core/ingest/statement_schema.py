@@ -140,7 +140,7 @@ EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("vested_shares", "decimal_string", "Gross shares vested before tax withholding (quantity = vested_shares - withheld_shares). RSU_VEST only."),
     FieldSpec("withheld_shares", "decimal_string", "Shares withheld for tax and never issued (not a sale). RSU_VEST only."),
     FieldSpec("salary_tax_withheld", "decimal_string", "Salary tax withheld on an RSU vest in the row's currency (never foreign dividend tax credit). RSU_VEST only."),
-    FieldSpec("employer_tax_inr_per_share", "decimal_string", "Rupee market value per share taxed by the employer on vest (used for tax only). RSU_VEST only."),
+    FieldSpec("employer_tax_inr_per_share", "decimal_string", "Full market value per share, in rupees, that the employer used for salary tax (used for tax only). RSU_VEST, or a BUY in a foreign currency such as an ESPP purchase."),
     FieldSpec("grant_number", "string", "Employer grant identifier for RSU_VEST or linked SELL.", max_length=80),
     FieldSpec("vest_date", "date", "Vest date (YYYY-MM-DD) for RSU_VEST or linked SELL.", ),
     FieldSpec("vest_period", "string", "Vest tranche/period identifier for RSU_VEST.", max_length=40),
@@ -960,6 +960,7 @@ def build_parsed_statement(
                         detail=rsu_inputs,
                         price=price,
                         amount=amount,
+                        currency=row_currency,
                     )
                 )
         except ValueError as exc:

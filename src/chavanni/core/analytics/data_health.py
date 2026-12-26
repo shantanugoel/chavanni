@@ -67,6 +67,7 @@ from chavanni.core.ledger.quality import (
     DISCLOSURE_STALE,
     DISPOSAL_VALUE_UNKNOWN,
     FD_SNAPSHOT_ONLY,
+    FOREIGN_KIND_NOT_KNOWN,
     LISTING_NOT_KNOWN,
     NO_DISCLOSURE,
     PARTIAL_DISCLOSURE,
@@ -2410,6 +2411,7 @@ def build_data_health(
 
         # Shares/ETFs with no Indian ISIN and no user answer to "Is this listed in India?" (#327).
         from chavanni.core.ledger.listing import indian_ticker_matches
+        from chavanni.core.tax.foreign import foreign_company_share_status
         from chavanni.core.tax.fund_class import (
             LISTING_STATUS_UNKNOWN,
             instrument_listing_status,
@@ -2425,6 +2427,23 @@ def build_data_health(
             inst = ledger.instruments.get(inst_id)
             if inst is None or not inst.matches_bucket(bucket):
                 continue
+            if foreign_company_share_status(ledger, inst) == "unknown":
+                add_reason(
+                    make_reason(
+                        FOREIGN_KIND_NOT_KNOWN,
+                        detail=(
+                            "Company shares can be worked out for Indian tax; sales of foreign "
+                            "ETFs and funds stay by hand."
+                        ),
+                    ),
+                    subject=inst.name,
+                    instrument_id=inst_id,
+                    person_key=holding_person_by_inst.get(
+                        inst_id, _instrument_people_key(ledger, inst_id, pan, pan_id)
+                    ),
+                    category="holding" if inst_id in holding_ids else "tax",
+                    source="fact",
+                )
             if instrument_listing_status(inst) != LISTING_STATUS_UNKNOWN:
                 continue
             hints = indian_ticker_matches(conn, inst.ticker, kind=inst.effective_kind)

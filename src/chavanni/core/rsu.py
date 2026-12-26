@@ -10,6 +10,12 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from chavanni.core.ledger.models import (
+    EMPLOYEE_COST_EMPLOYER_VALUE,
+    EMPLOYEE_COST_MONTH_END,
+    EMPLOYEE_COST_UNKNOWN,
+    normalize_currency,
+)
 from chavanni.core.ledger.quality import UNMATCHED_SALE_NOTE
 
 ZERO = Decimal("0")
@@ -37,6 +43,15 @@ RSU_VEST_ONLY_DETAIL_KEYS: frozenset[str] = frozenset(
 RSU_SHARED_DETAIL_KEYS: frozenset[str] = frozenset({RSU_GRANT_NUMBER_KEY, RSU_VEST_DATE_KEY})
 RSU_ALL_DETAIL_KEYS: frozenset[str] = (
     RSU_VEST_ONLY_DETAIL_KEYS | RSU_SHARED_DETAIL_KEYS | frozenset({RSU_LINKED_VEST_KEY})
+)
+
+# Written by the E*TRADE import on an ESPP purchase, and kept when the purchase is edited.
+STOCK_PLAN_KEY = "plan_type"
+ESPP_MARKET_VALUE_KEY = "purchase_date_fmv"
+ESPP_PRICE_PAID_KEY = "purchase_price"
+ESPP_VALUE_NEEDED_NOTE = (
+    "This ESPP purchase has no market value. Enter the full market value per share, in rupees, "
+    "that your employer used for salary tax."
 )
 
 UNMATCHED_REASON_VEST_MISSING = "linked_vest_missing"
@@ -92,6 +107,37 @@ def _format_plain_decimal(value: Decimal) -> str:
     return text or "0"
 
 
+def employee_cost_basis(event_type: str, detail: Mapping[str, Any] | None) -> str | None:
+    """How an RSU vest or ESPP purchase is valued for tax, or None for any other event.
+
+    A purchase is an employee purchase when it carries the employer's rupee value or came from a
+    stock-plan file. See docs/tax-rules.md#foreign-shares-and-dividends
+    """
+    if not isinstance(detail, Mapping) or event_type not in ("RSU_VEST", "BUY"):
+        return None
+    if detail.get(RSU_EMPLOYER_TAX_INR_KEY) not in (None, ""):
+        return EMPLOYEE_COST_EMPLOYER_VALUE
+    if event_type == "RSU_VEST":
+        return EMPLOYEE_COST_MONTH_END
+    if not is_espp_detail(detail):
+        return None
+    try:
+        market_value = Decimal(str(detail.get(ESPP_MARKET_VALUE_KEY) or "0"))
+    except InvalidOperation:
+        market_value = ZERO
+    return EMPLOYEE_COST_MONTH_END if market_value > ZERO else EMPLOYEE_COST_UNKNOWN
+
+
+def takes_employer_value(event_type: str, currency: str | None) -> bool:
+    return event_type == "RSU_VEST" or (
+        event_type == "BUY" and normalize_currency(currency) != "INR"
+    )
+
+
+def is_espp_detail(detail: Mapping[str, Any] | None) -> bool:
+    return isinstance(detail, Mapping) and detail.get(STOCK_PLAN_KEY) == "ESPP"
+
+
 def rsu_vest_key(detail: Mapping[str, Any] | None) -> str | None:
     """Stable source key identifying an RSU vest lot."""
     if not isinstance(detail, Mapping):
@@ -136,8 +182,11 @@ def validate_rsu_detail(
     detail: Mapping[str, Any] | None,
     price: Decimal | None = None,
     amount: Decimal | None = None,
+    currency: str = "INR",
 ) -> dict[str, Any]:
     """Validate and normalize RSU vest / cover-sale detail keys.
+
+    A foreign BUY also takes the employer's rupee value: it may be an employee purchase.
 
     Returns a normalized dict of the RSU keys present (omitting None/blank ones).
     Raises ValueError on invalid combinations or malformed numbers/dates.
@@ -203,10 +252,15 @@ def validate_rsu_detail(
     has_salary_tax = raw_salary_tax not in (None, "")
     has_emp_inr = raw_emp_inr not in (None, "")
 
-    if etype != "RSU_VEST" and (has_vested or has_withheld or has_salary_tax or has_emp_inr):
+    if etype != "RSU_VEST" and (has_vested or has_withheld or has_salary_tax):
         raise ValueError(
-            "vested_shares, withheld_shares, salary_tax_withheld and "
-            "employer_tax_inr_per_share are only supported on RSU_VEST events."
+            "vested_shares, withheld_shares and salary_tax_withheld are only supported on "
+            "RSU_VEST events."
+        )
+    if has_emp_inr and not takes_employer_value(etype, currency):
+        raise ValueError(
+            "employer_tax_inr_per_share is only supported on RSU_VEST events and on BUY events "
+            "in a foreign currency."
         )
 
     vested_dec: Decimal | None = None

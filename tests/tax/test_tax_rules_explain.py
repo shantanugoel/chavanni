@@ -276,6 +276,34 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "unverified",
             "work this out by hand",
         ),
+        "holding_foreign_share": ("verified", "it is long-term after more than 24 months"),
+        "foreign_sale_rate": ("verified", "on the last day of the month before the sale"),
+        "foreign_cost_rate": (
+            "unverified",
+            "the rate on the last day of the month before the purchase",
+        ),
+        "employee_share_cost": (
+            "verified",
+            "the full market value the employer used for salary tax",
+        ),
+        "employee_share_cost_month_end": (
+            "unverified",
+            "the market value on the vest or purchase date at the month-end rate before it",
+        ),
+        "foreign_same_day": ("unverified", "is a capital gain, not speculation"),
+        "foreign_share_by_hand": (
+            "unverified",
+            "foreign ETFs and funds, foreign shares sold before 23 July 2024",
+        ),
+        "foreign_dividend_rate": (
+            "verified",
+            "the amount before foreign tax, at the rate on the last day of the month before payment",
+        ),
+        "foreign_dividend_payment_date": ("unverified", "the payment date as the dividend's date"),
+        "foreign_tax_rate": (
+            "verified",
+            "on the last day of the month before it was paid or deducted",
+        ),
     }
     assert set(expected) == set(TAX_RULES), (
         sorted(set(TAX_RULES) - set(expected)),
