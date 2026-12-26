@@ -1839,9 +1839,9 @@ class ForeignAssetsDto(BaseModel):
     )
     rows: list[ForeignAssetRowDto]
     untied: list[UntiedAmountDto]
-    closing_total: AssetFigureDto
-    dividends_total: AssetFigureDto
-    proceeds_total: AssetFigureDto
+    closing_total: AssetFigureDto | None = Field(description="Null unless residency is yes.")
+    dividends_total: AssetFigureDto | None = Field(description="Null unless residency is yes.")
+    proceeds_total: AssetFigureDto | None = Field(description="Null unless residency is yes.")
     missing: list[MissingAssetFactDto]
     can_fetch_prices: bool
     disclaimer: str
@@ -1854,7 +1854,9 @@ class ForeignTaxRowDto(BaseModel):
     currency: str
     tax_status: Literal["taxed", "none", "not_recorded"]
     dividends: int
-    native_income: str
+    native_income: str | None = Field(
+        description="Null while another payment of the same share needs correcting."
+    )
     income: str | None
     native_tax: str | None
     tax: str | None

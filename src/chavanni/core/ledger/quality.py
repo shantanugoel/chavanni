@@ -66,6 +66,7 @@ GIFT_MATCH_AMBIGUOUS = "gift_match_ambiguous"
 CUSTOM_ASSET_TAX_UNSUPPORTED = "custom_asset_tax_unsupported"
 # A foreign-currency dividend or interest payment left out of Indian tax totals.
 FOREIGN_INCOME_TAX_UNSUPPORTED = "foreign_income_tax_unsupported"
+FOREIGN_INCOME_AMOUNT_NEEDED = "foreign_income_amount_needed"
 # A share or ETF has no Indian ISIN and the user has not answered whether it is listed in India.
 LISTING_NOT_KNOWN = "listing_not_known"
 # A foreign holding not known to be a company share rather than an ETF or fund.
@@ -723,6 +724,14 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    FOREIGN_INCOME_AMOUNT_NEEDED: ReasonSpec(
+        FOREIGN_INCOME_AMOUNT_NEEDED,
+        "Payment amount to correct",
+        "A foreign-currency payment has no amount, or a negative one, so it is left out of tax totals. Correct it in Holdings.",
+        UNKNOWN,
+        None,
+        None,
+    ),
     FOREIGN_INCOME_TAX_UNSUPPORTED: ReasonSpec(
         FOREIGN_INCOME_TAX_UNSUPPORTED,
         "Work this out by hand",
@@ -1045,6 +1054,7 @@ REASON_ORDER: tuple[str, ...] = (
     RESIDENCY_NOT_KNOWN,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
     FOREIGN_INCOME_TAX_UNSUPPORTED,
+    FOREIGN_INCOME_AMOUNT_NEEDED,
     FMV_2018_MISSING,
     POSSIBLE_DOUBLE_COUNT,
     UNITS_MISMATCH,
@@ -1211,6 +1221,7 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
             EPF_SPLIT_UNKNOWN,
             FX_RATE_MISSING,
             FOREIGN_INCOME_TAX_UNSUPPORTED,
+            FOREIGN_INCOME_AMOUNT_NEEDED,
             RESIDENCY_NOT_KNOWN,
             FOREIGN_TAX_UNVERIFIED,
         }

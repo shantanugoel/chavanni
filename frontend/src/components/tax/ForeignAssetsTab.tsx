@@ -217,7 +217,7 @@ const MissingList: React.FC<{
 const AssetsTable: React.FC<{ assets: Assets; privacy: boolean }> = ({ assets, privacy }) => {
   const [openRow, setOpenRow] = useState<string | null>(null);
   const toggle = (id: string) => setOpenRow((prev) => (prev === id ? null : id));
-  const totals: Record<string, Figure> = {
+  const totals: Record<string, Figure | null> = {
     closing: assets.closing_total,
     dividends: assets.dividends_total,
     proceeds: assets.proceeds_total,
@@ -288,11 +288,14 @@ const AssetsTable: React.FC<{ assets: Assets; privacy: boolean }> = ({ assets, p
           <tfoot>
             <tr>
               <td>Total</td>
-              {COLUMNS.map(([key]) => (
-                <td key={key} className="num">
-                  {totals[key] && <FigureAmount figure={totals[key]} privacy={privacy} />}
-                </td>
-              ))}
+              {COLUMNS.map(([key]) => {
+                const total = totals[key];
+                return (
+                  <td key={key} className="num">
+                    {total && <FigureAmount figure={total} privacy={privacy} />}
+                  </td>
+                );
+              })}
               <td />
             </tr>
           </tfoot>
@@ -338,14 +341,17 @@ const AssetsTable: React.FC<{ assets: Assets; privacy: boolean }> = ({ assets, p
         <Card className="p-4">
           <h3 className="font-semibold text-md">Total</h3>
           <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm">
-            {COLUMNS.filter(([key]) => totals[key]).map(([key, label]) => (
-              <React.Fragment key={key}>
-                <dt className="text-ink-muted">{label}</dt>
-                <dd className="text-right font-semibold">
-                  <FigureAmount figure={totals[key]} privacy={privacy} />
-                </dd>
-              </React.Fragment>
-            ))}
+            {COLUMNS.map(([key, label]) => {
+              const total = totals[key];
+              return total ? (
+                <React.Fragment key={key}>
+                  <dt className="text-ink-muted">{label}</dt>
+                  <dd className="text-right font-semibold">
+                    <FigureAmount figure={total} privacy={privacy} />
+                  </dd>
+                </React.Fragment>
+              ) : null;
+            })}
           </dl>
         </Card>
       </div>

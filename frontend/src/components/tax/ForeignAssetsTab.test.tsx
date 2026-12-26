@@ -139,7 +139,14 @@ describe("ForeignAssetsTab", () => {
   });
 
   it("asks for residency with no figures, and says it doesn't apply after a no", async () => {
-    answer = { fy: FY, assets: assets({ residency: "unknown", rows: [], missing: [] }), tax: null };
+    answer = { fy: FY, assets: assets({
+        residency: "unknown",
+        rows: [],
+        missing: [],
+        closing_total: null,
+        dividends_total: null,
+        proceeds_total: null,
+      }), tax: null };
     const { onAnswer } = show();
     await userEvent.click(await screen.findByRole("button", { name: "Yes" }));
     expect(onAnswer).toHaveBeenCalledWith(true);

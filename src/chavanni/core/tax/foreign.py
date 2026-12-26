@@ -443,6 +443,20 @@ class ForeignDividend:
     foreign_tax_missing_for: date | None
 
 
+def payment_correction_request(ev: LedgerEvent) -> str | None:
+    """What to correct when a foreign payment's amount can't be used. An amount left blank in a
+    file is stored as zero, so zero is never taken as a known nil."""
+    amount = to_paisa(ev.raw_amount)
+    if amount > ZERO:
+        return None
+    if amount < ZERO:
+        return (
+            "This payment is negative. Edit the payment it corrects to the right amount, then "
+            "delete this row."
+        )
+    return "No amount is recorded. Edit this payment to enter it, or delete it if nothing was paid."
+
+
 def detail_decimal(value: object) -> Decimal | None:
     if value in (None, ""):
         return None

@@ -17,6 +17,7 @@ from chavanni.core import clock
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds import historical_equity
+from chavanni.core.fx import load_fx_store
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.reported_sales import BenefitHistory, ListedSale
 from chavanni.core.settings import create_mcp_token, set_app_settings
@@ -326,7 +327,88 @@ def test_a_transfer_out_with_no_match_has_no_closing_or_highest_value(book: Asse
     assert row.first.native == D("960.00")
     [missing] = sheet.missing
     assert (missing.kind, missing.dates) == ("transfer", (date(2025, 12, 29),))
-    assert sheet.closing_total.amount is None
+    assert sheet.closing_total is not None and sheet.closing_total.amount is None
+
+
+@pytest.fixture
+def moved_out(book: AssetBook) -> int:
+    """12 shares that left on 10 June, with nothing to say where they went."""
+    inst = book.share(isin="US0000000001")
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "12", "80")
+    book.add(inst, "TRANSFER_OUT", "2025-06-10", "12", "0")
+    [missing] = book.assets().missing
+    assert missing.kind == "transfer"
+    return inst
+
+
+def _add_by_hand(book: AssetBook, inst: int, pan: str, day: str) -> None:
+    with book.client() as client:
+        added = client.post(
+            "/api/manual-events",
+            json={
+                "pan": pan, "kind": "equity", "currency": "USD", "name": "Example Inc",
+                "existing_instrument_id": inst, "isin": "US0000000001",
+                "account_institution": "Third Broker", "event_type": "TRANSFER_IN",
+                "trade_date": day, "quantity": "12", "price": "0", "amount": "0", "fees": "0",
+            },
+            headers=HDRS,
+        )
+    assert added.status_code == 200, added.text
+
+
+def test_adding_the_transfer_into_ones_own_account_clears_the_prompt(
+    book: AssetBook, moved_out: int
+) -> None:
+    _add_by_hand(book, moved_out, PAN_A, "2025-06-12")
+    sheet = book.assets()
+    assert sheet.missing == ()
+    assert _only(sheet).units_end == D(12)
+
+
+def test_adding_the_transfer_into_another_persons_account_clears_the_prompt(
+    book: AssetBook, moved_out: int
+) -> None:
+    _add_by_hand(book, moved_out, PAN_B, "2025-06-12")
+    sheet = book.assets()
+    assert sheet.missing == ()
+    row = _only(sheet)
+    assert (row.closing.amount, row.highest.native) == (D(0), D("1200.00"))
+    assert "2025-06-10" in " ".join(row.notes)
+
+
+@pytest.mark.parametrize("out_type", ["TRANSFER_OUT", "SWITCH_OUT_MERGER"])
+def test_recording_the_merger_instead_of_its_transfers_clears_the_prompt(
+    book: AssetBook, january: None, out_type: str
+) -> None:
+    old, new = book.share(isin="US0000000001"), book.share("New Inc", isin="US0000000002")
+    book.prices(old, "100")
+    book.prices(new, "200")
+    book.add(old, "BUY", "2024-05-15", "12", "80")
+    out = book.add(old, out_type, "2025-06-10", "12", "0")
+    into = book.add(new, "TRANSFER_IN", "2025-06-10", "6", "0")
+    [asked] = [m for m in book.assets().missing if m.kind == "transfer"]
+    assert "merger" in asked.what_to_do
+    with book.client() as client:
+        for event in (out, into):
+            gone = client.request(
+                "DELETE", f"/api/events/{event}", json={"confirm_shortfall": False}, headers=HDRS
+            )
+            assert gone.status_code == 200, gone.text
+        saved = client.post(
+            "/api/corporate-actions",
+            json={
+                "instrument_id": old, "action_kind": "MERGER", "ex_date": "2025-06-10",
+                "ratio_num": "1", "ratio_den": "2", "new_instrument_id": new,
+            },
+            headers=HDRS,
+        )
+        assert saved.status_code == 200, saved.text
+    sheet = book.assets()
+    assert not [m for m in sheet.missing if m.kind == "transfer"]
+    rows = {r.instrument_id: r for r in sheet.rows}
+    assert rows[old].closing.amount == D(0)
+    assert (rows[new].units_end, rows[new].closing.native) == (D(6), D("1200.00"))
 
 
 def test_shares_given_away_have_a_nil_closing_value(book: AssetBook) -> None:
@@ -468,6 +550,23 @@ def test_a_missing_rate_is_listed_and_its_figure_left_unknown(book: AssetBook) -
     assert (row.first.state, row.first.native, row.first.amount) == ("missing", D("800.00"), None)
     [missing] = sheet.missing
     assert (missing.kind, missing.dates) == ("rate", (date(2019, 5, 15),))
+    # SBI's published rates start later, so a sync can't bring this one.
+    assert "Sync" not in missing.what_to_do and "Settings" in missing.what_to_do
+    book.rate("2019-05-15", "69.50")
+    assert book.assets().missing == ()
+
+
+def test_a_missing_rate_a_sync_can_bring_says_so(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    # The first day since SBI's rates start with none within a week before it.
+    store = load_fx_store(book.conn)
+    day = date(2020, 2, 1)
+    while store.lookup("USD", day) is not None:
+        day += timedelta(days=1)
+    book.add(inst, "BUY", day.isoformat(), "10", "80")
+    [missing] = [m for m in book.assets().missing if m.kind == "rate"]
+    assert missing.what_to_do.startswith("Sync exchange rates")
 
 
 def test_an_older_rate_waits_for_a_later_one_before_it_stands_in(book: AssetBook) -> None:
@@ -564,6 +663,86 @@ def test_payments_across_many_lots_add_up_to_the_ledger(book: AssetBook) -> None
     assert sheet.proceeds_total.amount == D("160657.07")
 
 
+@pytest.mark.parametrize(
+    ("amount", "says"),
+    [("-4", "delete this row"), ("0", "No amount is recorded"), ("0.001", "No amount is recorded")],
+)
+def test_a_dividend_without_a_usable_amount_leaves_dividends_unknown(
+    book: AssetBook, amount: str, says: str
+) -> None:
+    inst, other = book.share(), book.share("Sample Corp")
+    for share in (inst, other):
+        book.prices(share, "100")
+        book.add(share, "BUY", "2025-01-02", "10", "80")
+        book.add(share, "DIVIDEND", "2025-06-02", "0", "0", amount="10")
+    book.rate("2025-12-31", "89.47")
+    assert book.assets().dividends_total.amount == D("1789.40")
+    book.add(inst, "DIVIDEND", "2025-06-20", "0", "0", amount=amount)
+
+    sheet = book.assets()
+    rows = {r.instrument_id: r for r in sheet.rows}
+    assert (rows[inst].dividends.state, rows[inst].dividend_payments) == ("missing", ())
+    assert rows[inst].closing.state == "known"
+    assert rows[other].dividends.amount == D("894.70")
+    assert (sheet.dividends_total.state, sheet.dividends_total.amount) == ("missing", None)
+    [missing] = sheet.missing
+    assert (missing.columns, missing.dates) == (("dividends",), (date(2025, 6, 20),))
+    assert says in missing.what_to_do
+
+    ledger = book.ledger(AFTER)
+    income = compute_income(ledger, FY, pan=PAN_A)
+    [listed] = [e for e in income.events if e.trade_date == date(2025, 6, 20)]
+    assert (listed.amount, listed.taxable_amount) == (None, None)
+    assert income.quality.state == "incomplete"
+    tax = foreign_tax_worksheet(income)
+    assert tax is not None
+    [group] = tax.rows
+    assert (group.income, group.native_income, tax.tax_total) == (None, None, None)
+    [left_out] = tax.left_out
+    assert "2025-06-20" in left_out and says in left_out
+    [item] = [m for m in book.assets_pack().missing if m.kind == "foreign_income"]
+    assert says in item.what_to_enter
+
+
+def test_a_negative_dividend_on_a_share_with_no_lots_is_still_listed(book: AssetBook) -> None:
+    inst = book.share()
+    book.add(inst, "DIVIDEND", "2025-06-02", "0", "0", amount="10")
+    book.add(inst, "DIVIDEND", "2025-06-20", "0", "0", amount="-4")
+    sheet = book.assets()
+    assert [u.figure.state for u in sheet.untied] == ["missing"]
+    assert sheet.dividends_total.amount is None
+    assert [m.columns for m in sheet.missing] == [("dividends",)]
+
+
+def test_a_zero_rupee_dividend_stays_out_of_the_income_report(book: AssetBook) -> None:
+    inst = book.share("Indian Ltd", currency="INR")
+    for amount in ("0", "-4"):
+        book.add(inst, "DIVIDEND", "2025-06-20", "0", "0", amount=amount, currency="INR")
+    income = compute_income(book.ledger(AFTER), FY, pan=PAN_A)
+    assert (income.events, income.quality.state) == ([], "exact")
+
+
+def test_correcting_the_original_dividend_as_asked_clears_the_list(
+    book: AssetBook, january: None
+) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2025-01-02", "10", "80")
+    original = book.add(inst, "DIVIDEND", "2025-06-02", "0", "0", amount="10")
+    correction = book.add(inst, "DIVIDEND", "2025-06-20", "0", "0", amount="-4")
+    with book.client() as client:
+        edited = client.patch(f"/api/events/{original}", json={"amount": "6"}, headers=HDRS)
+        assert edited.status_code == 200, edited.text
+        gone = client.request(
+            "DELETE", f"/api/events/{correction}", json={"confirm_shortfall": False}, headers=HDRS
+        )
+        assert gone.status_code == 200, gone.text
+    sheet = book.assets()
+    assert sheet.missing == ()
+    assert sheet.dividends_total.state == "known"
+    assert _only(sheet).dividends.native == D("6.00")
+
+
 def test_a_sale_with_no_purchase_is_kept_apart_and_asked_about(book: AssetBook) -> None:
     inst = book.share()
     book.prices(inst, "100")
@@ -658,6 +837,17 @@ def test_figures_need_a_yes_for_the_same_tax_year(book: AssetBook) -> None:
         book.resident(True, fy="2026-27")
         sheet = book.assets()
         assert (sheet.residency, sheet.rows, sheet.missing) == (residency, (), ())
+        ledger = book.ledger(AFTER)
+        payload = foreign_worksheets_payload(
+            FY, sheet, foreign_tax_worksheet(compute_income(ledger, FY, pan=PAN_A))
+        )
+        # A total of 0.00 here would read as "nothing held", which nobody has worked out.
+        assert {k: v for k, v in payload["assets"].items() if k.endswith("_total")} == {
+            "closing_total": None,
+            "dividends_total": None,
+            "proceeds_total": None,
+        }
+        assert payload["tax"] is None
 
 
 def test_someone_who_sold_out_before_april_is_still_asked(book: AssetBook) -> None:
@@ -740,6 +930,23 @@ def test_form_44_needs_an_accountant_from_one_lakh_of_foreign_tax(
     sheet = book.tax("2026-27")
     assert sheet is not None
     assert (sheet.form, sheet.accountant) == ("Form 44", accountant)
+
+
+def test_tax_on_a_share_with_a_payment_to_correct_cannot_reach_the_accountant_limit(
+    book: AssetBook,
+) -> None:
+    inst = book.share()
+    book.resident(True, fy="2026-27")
+    book.add(
+        inst, "DIVIDEND", "2026-06-02", "0", "0", amount="20000",
+        detail={"foreign_tax_withheld": "5000", "dividend_tax_country": "US"},
+    )
+    certain = book.tax("2026-27")
+    assert certain is not None and certain.accountant == "needed"
+    book.add(inst, "DIVIDEND", "2026-06-20", "0", "0", amount="-15000")
+    unsure = book.tax("2026-27")
+    assert unsure is not None
+    assert (unsure.accountant, unsure.tax_total, unsure.rows[0].tax) == ("unknown", None, None)
 
 
 def test_no_foreign_tax_figures_without_a_yes_on_residency(book: AssetBook) -> None:

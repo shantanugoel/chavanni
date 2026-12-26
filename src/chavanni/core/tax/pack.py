@@ -311,6 +311,19 @@ def missing_items(
             )
         )
     for ev in income.events:
+        if ev.amount_request is not None:
+            out.append(
+                TaxPackMissing(
+                    kind="foreign_income",
+                    instrument_name=mask_pans_in_text(ev.instrument_name),
+                    sell_date=ev.trade_date,
+                    units=None,
+                    amount=None,
+                    what_to_enter=ev.amount_request,
+                    status="needs_amount",
+                )
+            )
+            continue
         if ev.tax_bucket == "manual_foreign_income":
             out.append(
                 TaxPackMissing(
@@ -2254,6 +2267,7 @@ _TAX_BUCKET_LABELS = {
     "exempt": "Exempt",
     "manual_foreign_income": "Work out by hand (foreign currency)",
     "foreign_dividend_needs_rate": "Needs an exchange rate",
+    "foreign_income_amount_needed": "Needs the right amount",
     "unknown": "Unknown",
 }
 

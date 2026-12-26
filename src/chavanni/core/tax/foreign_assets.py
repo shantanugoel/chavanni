@@ -15,6 +15,8 @@ from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from typing import TYPE_CHECKING
 
+from chavanni.core.analytics.family_gifts import GIFT_DAY_WINDOW_DAYS
+from chavanni.core.analytics.returns import family_gift_match
 from chavanni.core.feeds.historical_equity import is_us_exchange
 from chavanni.core.fx import FxRateLookup
 from chavanni.core.labels import event_type_label
@@ -45,7 +47,9 @@ from chavanni.core.tax.foreign import (
     foreign_tax_status,
     is_foreign_company_share,
     is_foreign_currency,
+    payment_correction_request,
 )
+from chavanni.core.tax.rules import uses_2025_act
 from chavanni.core.us_market_days import last_us_trading_day
 
 if TYPE_CHECKING:
@@ -69,11 +73,17 @@ FUND_TABLE_NOTE = "The department doesn't say whether an ETF or fund belongs in 
 BONUS_NOTE = "Bonus shares have no price paid. Enter the first value by hand."
 CARRIED_NOTE = "These shares came from a merger or demerger. Enter the first value by hand."
 GIFT_NOTE = "Given away on {day}."
-MOVED_NOTE = (
-    "Moved out on {day}, with no matching transfer into your own account. If you moved them, "
-    f"correct the transfer in: same shares, no more than {OWN_TRANSFER_MATCH_DAYS} days later."
+MERGER_STEPS = (
+    "delete this row and the transfer in of the new shares, then record the merger under corporate "
+    "actions on the holding."
 )
-FOREIGN_TAX_FORM_CHANGE = "2026-27"
+MOVED_NOTE = (
+    "Moved out on {day}, with no matching transfer in. To your own account: add or correct the "
+    f"transfer in, with the same shares and no more than {OWN_TRANSFER_MATCH_DAYS} days later. To "
+    "someone else: add the transfer into an account under their PAN, with the same shares and no "
+    f"more than {GIFT_DAY_WINDOW_DAYS} days apart. If it was a merger: {MERGER_STEPS}"
+)
+MERGED_NOTE = "Shares left in a merger on {day}. If you got new shares: " + MERGER_STEPS
 ACCOUNTANT_THRESHOLD = Decimal("100000")
 ACCOUNTANT_NOTES = {
     "needed": "Foreign tax is ₹1,00,000 or more, so an accountant must verify Form 44.",
@@ -181,7 +191,7 @@ class UntiedAmount:
 
 @dataclass(frozen=True, slots=True)
 class MissingAssetFact:
-    kind: str  # price | rate | purchase | transfer | earlier_sales | sale_price | by_hand | mismatch
+    kind: str  # price | rate | purchase | transfer | earlier_sales | sale_price | payment | by_hand
     instrument_id: int
     instrument_name: str
     columns: tuple[str, ...]
@@ -200,9 +210,10 @@ class ForeignAssetsWorksheet:
     year_confirmed: bool
     rows: tuple[ForeignAssetRow, ...] = ()
     untied: tuple[UntiedAmount, ...] = ()
-    closing_total: AssetFigure = _NOTHING
-    dividends_total: AssetFigure = _NOTHING
-    proceeds_total: AssetFigure = _NOTHING
+    # None when nothing was worked out, which without a "yes" on residency is always.
+    closing_total: AssetFigure | None = None
+    dividends_total: AssetFigure | None = None
+    proceeds_total: AssetFigure | None = None
     missing: tuple[MissingAssetFact, ...] = ()
     # Shares that asking Yahoo Finance again may complete.
     price_instrument_ids: tuple[int, ...] = ()
@@ -251,6 +262,7 @@ class _Lot:
     left: list[_Left] = field(default_factory=list)
     sales: list[ClosedLotMatch] = field(default_factory=list)
     unmatched_out: date | None = None
+    left_in_merger: bool = False
     given_on: date | None = None
     order_uncertain: bool = False
     by_hand: str | None = None
@@ -293,6 +305,8 @@ class _Builder:
         self.missing_prices: dict[int, set[date]] = defaultdict(set)
         self.missing_rates: dict[tuple[int, date], set[str]] = defaultdict(set)
         self.newest_rate: dict[str, date | None] = {}
+        # Shares with a payment whose amount can't be used, so no total of theirs is right.
+        self.unusable_payments: set[int] = set()
         self.change_days = self._change_days()
 
     def _add_move(self, move: MatchedMove) -> None:
@@ -345,6 +359,11 @@ class _Builder:
             m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known
         )
 
+    def _given_away(self, ev: LedgerEvent) -> bool:
+        """Whether the row says so, or all its shares arrived with someone else in the ledger."""
+        inside = family_gift_match(self.ledger, self.ledger.as_of).inside_units.get(ev.id, ZERO)
+        return says_gift(ev) or inside >= abs(ev.quantity)
+
     def _collect_lots(self) -> None:
         def lot_for(source: OpenLot | ClosedLotMatch) -> _Lot:
             key = _lot_key(source)
@@ -376,10 +395,11 @@ class _Builder:
             if self._is_sale(m):
                 lot.sales.append(m)
                 lot.order_uncertain = lot.order_uncertain or m.order_uncertain
-            elif says_gift(self.events[m.sell_event_id]):
+            elif self._given_away(self.events[m.sell_event_id]):
                 lot.given_on = m.sell_date
             else:
                 lot.unmatched_out = m.sell_date
+                lot.left_in_merger = m.sell_event_type == "SWITCH_OUT_MERGER"
 
     def _units(self, lot: _Lot, day: date) -> Decimal:
         open_units = sum(
@@ -620,7 +640,10 @@ class _Builder:
         if lot.unmatched_out is not None:
             self._lose(
                 lot, "transfer", (HIGHEST, CLOSING),
-                MOVED_NOTE.format(day=lot.unmatched_out.isoformat()), lot.unmatched_out,
+                (MERGED_NOTE if lot.left_in_merger else MOVED_NOTE).format(
+                    day=lot.unmatched_out.isoformat()
+                ),
+                lot.unmatched_out,
             )
 
     # --- Dividends and sale proceeds -----------------------------------------------------------
@@ -691,7 +714,6 @@ class _Builder:
         )
         self._share_out_dividends(payments, loose, by_event)
         self._share_out_sales(payments, loose, by_event)
-        self._check_totals(by_event)
 
         rows = [
             self._row(lot, first_days[key], payments) for key, lot in self.lots.items()
@@ -701,7 +723,9 @@ class _Builder:
                 instrument_id,
                 self._inst(instrument_id).name,
                 column,
-                self._total(instrument_id, column, parts),
+                _MISSING
+                if column == DIVIDENDS and instrument_id in self.unusable_payments
+                else self._total(instrument_id, column, parts),
                 tuple(p for p, _ in parts),
                 reason,
             )
@@ -734,8 +758,17 @@ class _Builder:
                 or not self.start <= ev.trade_date <= self.last
                 or not self._mine(ev.account_id)
                 or not self._foreign(ev.instrument_id)
-                or to_paisa(ev.raw_amount) <= ZERO
             ):
+                continue
+            correction = payment_correction_request(ev)
+            if correction is not None:
+                self.unusable_payments.add(ev.instrument_id)
+                self._note_missing(
+                    "payment", ev.instrument_id, (DIVIDENDS,), correction, ev.trade_date
+                )
+                for key, lot in self.lots.items():
+                    if key[0] == ev.instrument_id:
+                        lot.lost[DIVIDENDS] = None
                 continue
             before = self._held_at_end_of(ev.trade_date - timedelta(days=1))
             holders = [
@@ -808,24 +841,10 @@ class _Builder:
             if doubted:
                 self.lots[key].lost[column] = None
 
-    def _check_totals(self, by_event) -> None:
-        """A share whose lots don't add up to what the ledger recorded shows no such figures."""
-        for (event_id, column), parts in by_event.items():
-            ev = self.events[event_id]
-            if sum((p.native for p, _ in parts), ZERO) != to_paisa(ev.raw_amount):
-                for key, lot in self.lots.items():
-                    if key[0] == ev.instrument_id:
-                        lot.lost[column] = None
-                self._note_missing(
-                    "mismatch", ev.instrument_id, (column,),
-                    "The parts don't add up to the amount recorded. Work this out by hand.",
-                    ev.trade_date,
-                )
-
     def _payments_total(self, column: str, by_event, rows: Sequence[ForeignAssetRow]) -> AssetFigure:
         """What the person was paid in the year. Known even when its split across lots is not."""
         unusable = any(
-            m.kind in ("mismatch", "sale_price", "by_hand") and column in m.columns
+            m.kind in ("payment", "sale_price", "by_hand") and column in m.columns
             for m in self.missing.values()
         )
         by_instrument: dict[int, list[tuple[AssetPayment, Decimal | None]]] = defaultdict(list)
@@ -930,9 +949,15 @@ class _Builder:
             )
         for (instrument_id, day), rate_columns in sorted(self.missing_rates.items()):
             currency = normalize_currency(self._inst(instrument_id).currency)
+            store = self.ledger.fx_store
+            starts = store.first_published_date(currency) if store is not None else None
+            before = starts is not None and day < starts
             self._note_missing(
                 "rate", instrument_id, sorted(rate_columns),
-                f"Sync exchange rates, or enter SBI's {currency} buying rate in Settings.", day,
+                f"Enter SBI's {currency} buying rate for this day in Settings."
+                if before
+                else f"Sync exchange rates, or enter SBI's {currency} buying rate in Settings.",
+                day,
             )
         return tuple(
             sorted(iid for iid in self.missing_prices if self._inst(iid).ticker)
@@ -981,7 +1006,7 @@ class ForeignTaxRow:
     # taxed: foreign tax recorded; none: recorded as zero; not_recorded: nobody said.
     tax_status: str
     dividends: int
-    native_income: Decimal
+    native_income: Decimal | None
     income: Decimal | None
     native_tax: Decimal | None
     tax: Decimal | None
@@ -1014,11 +1039,20 @@ def foreign_tax_worksheet(income: IncomeReport) -> ForeignTaxWorksheet | None:
     """
     if income.foreign_tax is None or income.foreign_tax.residency != "yes":
         return None
-    form = "Form 44" if income.fy >= FOREIGN_TAX_FORM_CHANGE else "Form 67"
+    form = "Form 44" if uses_2025_act(income.fy) else "Form 67"
     groups: dict[tuple[str, str, str], list[tuple[str | None, Decimal, Decimal | None, Decimal | None, Decimal | None]]] = defaultdict(list)
     left_out: list[str] = []
+    # A payment to correct belongs with an unknown one of the same share's others.
+    to_correct = {ev.instrument_id for ev in income.events if ev.amount_request is not None}
+    unsure: set[tuple[str, str, str]] = set()
     for ev in income.events:
         if ev.currency == "INR":
+            continue
+        if ev.amount_request is not None:
+            left_out.append(
+                f"{event_type_label(ev.event_type)} of {ev.instrument_name} on "
+                f"{ev.trade_date.isoformat()}: {ev.amount_request}"
+            )
             continue
         if ev.foreign is None:
             left_out.append(
@@ -1030,13 +1064,16 @@ def foreign_tax_worksheet(income: IncomeReport) -> ForeignTaxWorksheet | None:
         withheld = ev.foreign_tax_withheld
         status = "not_recorded" if withheld is None else "taxed" if withheld > ZERO else "none"
         country = _country(ev.dividend_tax_country)
-        groups[((country or "").casefold(), ev.currency, status)].append(
+        key = ((country or "").casefold(), ev.currency, status)
+        if ev.instrument_id in to_correct:
+            unsure.add(key)
+        groups[key].append(
             (country, ev.native_amount, ev.foreign.gross, withheld, ev.foreign.foreign_tax)
         )
     rows = []
-    for (_folded, currency, status), items in sorted(
-        groups.items(), key=lambda kv: (kv[0][0] == "", kv[0])
-    ):
+    for key, items in sorted(groups.items(), key=lambda kv: (kv[0][0] == "", kv[0])):
+        _folded, currency, status = key
+        sure = key not in unsure
         incomes = [i[2] for i in items if i[2] is not None]
         taxes = [i[4] for i in items if i[4] is not None]
         rows.append(
@@ -1045,16 +1082,23 @@ def foreign_tax_worksheet(income: IncomeReport) -> ForeignTaxWorksheet | None:
                 currency=currency,
                 tax_status=status,
                 dividends=len(items),
-                native_income=sum((i[1] for i in items), ZERO),
-                income=sum(incomes, ZERO) if len(incomes) == len(items) else None,
+                native_income=sum((i[1] for i in items), ZERO) if sure else None,
+                income=sum(incomes, ZERO) if sure and len(incomes) == len(items) else None,
                 native_tax=None
-                if status == "not_recorded"
+                if status == "not_recorded" or not sure
                 else sum((i[3] for i in items if i[3] is not None), ZERO),
-                tax=sum(taxes, ZERO) if len(taxes) == len(items) else None,
+                tax=sum(taxes, ZERO) if sure and len(taxes) == len(items) else None,
             )
         )
     known = sum(
-        (i[4] for items in groups.values() for i in items if i[4] is not None), ZERO
+        (
+            i[4]
+            for key, items in groups.items()
+            if key not in unsure
+            for i in items
+            if i[4] is not None
+        ),
+        ZERO,
     )
     complete = all(r.tax is not None for r in rows) and not left_out
     accountant = None
@@ -1096,6 +1140,10 @@ def _figure_payload(figure: AssetFigure) -> dict[str, object]:
         "rate": _text(figure.rate, places=False),
         "rate_date": _day(figure.rate_date),
     }
+
+
+def _total_payload(figure: AssetFigure | None) -> dict[str, object] | None:
+    return None if figure is None else _figure_payload(figure)
 
 
 def _payments_payload(payments: Iterable[AssetPayment]) -> list[dict[str, object]]:
@@ -1154,9 +1202,9 @@ def _assets_payload(sheet: ForeignAssetsWorksheet) -> dict[str, object]:
             }
             for u in sheet.untied
         ],
-        "closing_total": _figure_payload(sheet.closing_total),
-        "dividends_total": _figure_payload(sheet.dividends_total),
-        "proceeds_total": _figure_payload(sheet.proceeds_total),
+        "closing_total": _total_payload(sheet.closing_total),
+        "dividends_total": _total_payload(sheet.dividends_total),
+        "proceeds_total": _total_payload(sheet.proceeds_total),
         "missing": [
             {
                 "kind": m.kind,

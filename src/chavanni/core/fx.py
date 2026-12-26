@@ -241,6 +241,15 @@ class FxRateStore:
         ]
         return max(dates) if dates else None
 
+    def first_published_date(self, base: str) -> date | None:
+        """The first day SBI's own rates cover. Only a manual rate can fill an earlier one."""
+        clean_base = base.strip().upper()
+        dates = [
+            *self.sbi.get(clean_base, {}).keys(),
+            *self.bundled.get(clean_base, {}).keys(),
+        ]
+        return min(dates) if dates else None
+
     def lookup(
         self,
         base: str,

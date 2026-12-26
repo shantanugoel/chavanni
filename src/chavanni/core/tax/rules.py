@@ -718,7 +718,7 @@ def _bracket_pair(newer: str, older: str) -> str:
 
 def rule_section_label(rule: TaxRule, fy: str | None = None) -> str | None:
     """Section label for a rule, showing the 2025 Act number with the 1961 Act's in brackets."""
-    use_2025 = fy is not None and _fy_start_year(fy) >= 2026
+    use_2025 = fy is not None and uses_2025_act(fy)
     if use_2025 and rule.section_2025:
         newer = _with_section_prefix(rule.section_2025)
         older = _with_section_prefix(rule.section_1961)
@@ -757,7 +757,7 @@ def section_label(section: str | None, fy: str | None) -> str | None:
     if pair is None:
         return section
     older, newer = pair
-    use_2025 = fy is not None and _fy_start_year(fy) >= 2026
+    use_2025 = fy is not None and uses_2025_act(fy)
     if use_2025 and newer:
         new_lbl = _with_section_prefix(newer)
         old_lbl = _with_section_prefix(older)
@@ -864,6 +864,11 @@ def _fy_start_year(fy: str) -> int:
     if int(match.group(2)) != (start + 1) % 100:
         raise ValueError(f"Invalid Indian FY '{fy}'; end year does not follow start year.")
     return start
+
+
+def uses_2025_act(fy: str) -> bool:
+    """Whether the Income-tax Act, 2025 and its rules and forms apply to this tax year."""
+    return _fy_start_year(fy) >= 2026
 
 
 @dataclass(frozen=True, slots=True)

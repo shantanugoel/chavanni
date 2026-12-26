@@ -34,6 +34,8 @@ export function plainBucket(bucket: string): string {
       return "Work out by hand (foreign currency)";
     case "foreign_dividend_needs_rate":
       return "Needs an exchange rate";
+    case "foreign_income_amount_needed":
+      return "Needs the right amount";
     case "unknown":
       return "Unknown";
     default:

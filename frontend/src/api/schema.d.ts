@@ -5717,9 +5717,12 @@ export interface components {
             rows: components["schemas"]["ForeignAssetRowDto"][];
             /** Untied */
             untied: components["schemas"]["UntiedAmountDto"][];
-            closing_total: components["schemas"]["AssetFigureDto"];
-            dividends_total: components["schemas"]["AssetFigureDto"];
-            proceeds_total: components["schemas"]["AssetFigureDto"];
+            /** @description Null unless residency is yes. */
+            closing_total: components["schemas"]["AssetFigureDto"] | null;
+            /** @description Null unless residency is yes. */
+            dividends_total: components["schemas"]["AssetFigureDto"] | null;
+            /** @description Null unless residency is yes. */
+            proceeds_total: components["schemas"]["AssetFigureDto"] | null;
             /** Missing */
             missing: components["schemas"]["MissingAssetFactDto"][];
             /** Can Fetch Prices */
@@ -5817,8 +5820,11 @@ export interface components {
             tax_status: "taxed" | "none" | "not_recorded";
             /** Dividends */
             dividends: number;
-            /** Native Income */
-            native_income: string;
+            /**
+             * Native Income
+             * @description Null while another payment of the same share needs correcting.
+             */
+            native_income: string | null;
             /** Income */
             income: string | null;
             /** Native Tax */
