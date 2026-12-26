@@ -96,6 +96,10 @@
   .cv-ledger-table td.num { @apply type-code; }
   /* A sentence in a number column is words, not a figure. */
   .cv-ledger-table td.num .text-warning { font-family: var(--font-sans); letter-spacing: 0; }
+  /* When a phone hides the columns after a figure, that figure is the last one and keeps the edge gutter. */
+  @media (max-width: 767px) {
+    .cv-ledger-table .num:not(.hidden):has(+ .hidden) { @apply pe-inset; }
+  }
   /* A phone has room for three columns only when their gutters are small. */
   @media (max-width: 639px) {
     .cv-ledger-table.cv-ledger-table-compact :is(th, td) { padding-inline: 4px; }

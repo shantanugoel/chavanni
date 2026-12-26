@@ -3,6 +3,8 @@ import React, { useMemo } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
 import { Money } from "../money/Money";
+import { Card } from "../ui";
+import { ChevronDown } from "../ui/icons";
 
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 type UnderlyingStockDto = components["schemas"]["UnderlyingStockDto"];
@@ -110,10 +112,10 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
           True Underlying Company Exposure ({data.underlying_stocks.length} companies)
         </h2>
         <div className="flex items-center gap-3 text-xs text-ink-muted">
-          <span className="inline-flex items-center gap-1">
+          <span className="hidden md:inline-flex items-center gap-1">
             <span className="w-2.5 h-2 rounded-swatch bg-chart-main" /> Direct
           </span>
-          <span className="inline-flex items-center gap-1">
+          <span className="hidden md:inline-flex items-center gap-1">
             <span className="w-2.5 h-2 rounded-swatch bg-chart-compare" /> Via funds &amp; ETFs
           </span>
           <span>% of {data.stock_pct_base}</span>
@@ -125,6 +127,51 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
         columns={stockColumns}
         searchPlaceholder="Search company, ISIN, sector, or fund…"
         numericColumnIds={["direct_pct", "fund_pct", "total_pct", "total_value"]}
+        renderCards={(rows) => (
+          <Card className="divide-y divide-rule" data-testid="underlying-companies-cards">
+            {rows.length === 0 ? (
+              <div className="p-4 text-center text-sm text-ink-muted">No matching records.</div>
+            ) : (
+              rows.map((r) => (
+                <article key={r.isin ?? r.name} className="px-3 py-2.5 text-sm">
+                  <details>
+                    <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-3 font-semibold">
+                          <span className="min-w-0 break-words">{r.name}</span>
+                          <span className="shrink-0 tabular-nums">{r.total_pct}%</span>
+                        </div>
+                        {/* Two long figures wrap instead of running past the edge. */}
+                        <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-ink-muted">
+                          <span>
+                            {r.via_names.length > 0
+                              ? `${Number(r.direct_pct) > 0 ? `${r.direct_pct}% direct · ` : ""}${r.fund_pct}% via funds`
+                              : "Direct only"}
+                          </span>
+                          <span className="ml-auto">
+                            <Money value={r.total_value} privacy={privacy} />
+                          </span>
+                        </div>
+                      </div>
+                      <ChevronDown
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-ink-muted motion-slide motion-reduce:transition-none [details[open]>summary>&]:rotate-180"
+                      />
+                    </summary>
+                    <div className="mt-2 space-y-0.5 text-xs text-ink-muted">
+                      <div>
+                        {r.sector} · {r.market_cap}
+                        {r.isin && <span className="font-mono-code"> · {r.isin}</span>}
+                      </div>
+                      {r.via_names.length > 0 && <div>Through {r.via_names.join(", ")}</div>}
+                    </div>
+                  </details>
+                  {r.note && <div className="mt-1 text-xs text-warning leading-snug">{r.note}</div>}
+                </article>
+              ))
+            )}
+          </Card>
+        )}
       />
     </section>
   );
