@@ -1014,23 +1014,20 @@ def load_ledger(
             return None
         return live_row
 
-    try:
-        skipped_rows = conn.execute(
-            """
-            SELECT sc.pan, sc.account_kind, sc.account_institution, sc.account_external_id,
-                   le.id AS ledger_event_id, le.account_id, le.instrument_id, le.event_type,
-                   le.trade_date, le.quantity
-            FROM skipped_conflicts sc
-            JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
-            JOIN ledger_events le ON le.origin = sc.ledger_origin
-            WHERE sc.ledger_origin IS NOT NULL
-              AND le.event_type IN ('BUY', 'SELL', 'REDEMPTION', 'SWITCH_OUT', 'SWITCH_OUT_MERGER')
-              AND le.trade_date <= ?
-            """,
-            (as_of_iso,),
-        ).fetchall()
-    except sqlite3.Error:
-        skipped_rows = []
+    skipped_rows = conn.execute(
+        """
+        SELECT sc.pan, sc.account_kind, sc.account_institution, sc.account_external_id,
+               le.id AS ledger_event_id, le.account_id, le.instrument_id, le.event_type,
+               le.trade_date, le.quantity
+        FROM skipped_conflicts sc
+        JOIN import_files f ON f.id = sc.import_file_id AND f.status = 'committed'
+        JOIN ledger_events le ON le.origin = sc.ledger_origin
+        WHERE sc.ledger_origin IS NOT NULL
+          AND le.event_type IN ('BUY', 'SELL', 'REDEMPTION', 'SWITCH_OUT', 'SWITCH_OUT_MERGER')
+          AND le.trade_date <= ?
+        """,
+        (as_of_iso,),
+    ).fetchall()
     for row in skipped_rows:
         live_row = _current_row(row, "ledger_event_id")
         if live_row is None:
@@ -1081,27 +1078,24 @@ def load_ledger(
             paired_folio_sales.append(
                 (live_event_id, ledger_acc.id, incoming.id, instrument_id)
             )
-    try:
-        replaced_rows = conn.execute(
-            """
-            SELECT old.account_id AS old_account_id, old.instrument_id AS old_instrument_id,
-                   old.event_type AS old_event_type,
-                   ne.id AS new_event_id, ne.account_id, ne.instrument_id, ne.event_type,
-                   ne.trade_date, ne.quantity
-            FROM ledger_events rev
-            JOIN ledger_events old ON old.id = rev.related_event_id
-            JOIN ledger_events ne
-              ON ne.origin = json_extract(rev.detail, '$.replaced_by_origin')
-            WHERE rev.event_type = 'REVERSAL'
-              AND json_extract(rev.detail, '$.reason') = 'replace_existing'
-              AND json_extract(rev.detail, '$.replaced_by_origin') IS NOT NULL
-              AND ne.event_type != 'REVERSAL'
-              AND old.trade_date <= ? AND ne.trade_date <= ?
-            """,
-            (as_of_iso, as_of_iso),
-        ).fetchall()
-    except sqlite3.Error:
-        replaced_rows = []
+    replaced_rows = conn.execute(
+        """
+        SELECT old.account_id AS old_account_id, old.instrument_id AS old_instrument_id,
+               old.event_type AS old_event_type,
+               ne.id AS new_event_id, ne.account_id, ne.instrument_id, ne.event_type,
+               ne.trade_date, ne.quantity
+        FROM ledger_events rev
+        JOIN ledger_events old ON old.id = rev.related_event_id
+        JOIN ledger_events ne
+          ON ne.origin = json_extract(rev.detail, '$.replaced_by_origin')
+        WHERE rev.event_type = 'REVERSAL'
+          AND json_extract(rev.detail, '$.reason') = 'replace_existing'
+          AND json_extract(rev.detail, '$.replaced_by_origin') IS NOT NULL
+          AND ne.event_type != 'REVERSAL'
+          AND old.trade_date <= ? AND ne.trade_date <= ?
+        """,
+        (as_of_iso, as_of_iso),
+    ).fetchall()
     for row in replaced_rows:
         live_row = _current_row(row, "new_event_id")
         if live_row is None:
@@ -1139,22 +1133,19 @@ def load_ledger(
         if inst is None or inst.kind != "mutual_fund":
             continue
         paired_folio_sales.append((new_id, new_acc.id, old_acc.id, instrument_id))
-    try:
-        kept_rows = conn.execute(
-            """
-            SELECT ne.id AS kept_event_id, ne.account_id, ne.instrument_id, ne.event_type,
-                   ne.trade_date, ne.quantity,
-                   json_extract(ne.detail, '$.kept_both_conflict_origin') AS other_origin
-            FROM ledger_events ne
-            WHERE ne.event_type != 'REVERSAL'
-              AND json_extract(ne.detail, '$.kept_both_conflict') = 1
-              AND json_extract(ne.detail, '$.kept_both_conflict_origin') IS NOT NULL
-              AND ne.trade_date <= ?
-            """,
-            (as_of_iso,),
-        ).fetchall()
-    except sqlite3.Error:
-        kept_rows = []
+    kept_rows = conn.execute(
+        """
+        SELECT ne.id AS kept_event_id, ne.account_id, ne.instrument_id, ne.event_type,
+               ne.trade_date, ne.quantity,
+               json_extract(ne.detail, '$.kept_both_conflict_origin') AS other_origin
+        FROM ledger_events ne
+        WHERE ne.event_type != 'REVERSAL'
+          AND json_extract(ne.detail, '$.kept_both_conflict') = 1
+          AND json_extract(ne.detail, '$.kept_both_conflict_origin') IS NOT NULL
+          AND ne.trade_date <= ?
+        """,
+        (as_of_iso,),
+    ).fetchall()
     for row in kept_rows:
         live_kept = _current_row(row, "kept_event_id")
         if live_kept is None:

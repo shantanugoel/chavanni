@@ -594,13 +594,14 @@ const AppRoot: React.FC = () => {
         if (!stopped && res.plugins_version) {
           notePluginsVersionRef.current(res.plugins_version);
         }
-        if (!stopped && typeof res.pending_review_count === "number") {
+        // Without its version a count was not read, so its 0 means unknown: keep the last one.
+        if (!stopped && res.review_queue_version && typeof res.pending_review_count === "number") {
           setPolledPendingReviewCount(res.pending_review_count);
         }
         if (!stopped && res.review_queue_version) {
           setPolledReviewQueueVersion(res.review_queue_version);
         }
-        if (!stopped && typeof res.active_alert_count === "number") {
+        if (!stopped && res.alerts_version && typeof res.active_alert_count === "number") {
           setPolledActiveAlertCount(res.active_alert_count);
           setPolledOtherAlertCount(res.other_alert_count ?? res.active_alert_count);
         }

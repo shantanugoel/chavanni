@@ -333,12 +333,12 @@ def _recent_job_runs_for_diagnostics(
     known_pans: tuple[str, ...],
     known_prans: tuple[str, ...],
     limit: int = DIAGNOSTICS_JOB_RUNS_LIMIT,
-) -> list[dict[str, str | None]]:
-    """Return last `limit` job runs with scrubbed errors only (never summary JSON)."""
+) -> list[dict[str, str | None]] | None:
+    """Last `limit` job runs with scrubbed errors only (never summary JSON); None if unreadable."""
     try:
         conn = connect_ro(real_config.db_path, check_version=False)
     except Exception:
-        return []
+        return None
     try:
         rows = conn.execute(
             """
@@ -350,7 +350,7 @@ def _recent_job_runs_for_diagnostics(
             (limit,),
         ).fetchall()
     except Exception:
-        return []
+        return None
     finally:
         conn.close()
 
@@ -448,7 +448,9 @@ def build_diagnostics_text(
         "",
         f"=== Recent Job Runs (last {DIAGNOSTICS_JOB_RUNS_LIMIT}) ===",
     ]
-    if not job_runs:
+    if job_runs is None:
+        out.append("(job runs could not be read from the database)")
+    elif not job_runs:
         out.append("(no job runs recorded)")
     else:
         for jr in job_runs:

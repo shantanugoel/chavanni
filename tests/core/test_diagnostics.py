@@ -237,3 +237,13 @@ def test_redact_prans_known_prans_is_thread_safe_and_does_not_mutate_global() ->
     assert global_pran in _KNOWN_PRANS
     assert local_pran not in _KNOWN_PRANS
 
+
+def test_diagnostics_text_tells_unreadable_job_runs_from_none(tmp_path: Path) -> None:
+    cfg = _make_cfg(tmp_path)
+    assert "(no job runs recorded)" in build_diagnostics_text(cfg, launch_mode="web", data_mode="real")
+    conn = connect_rw(cfg.db_path)
+    conn.execute("ALTER TABLE job_runs RENAME TO unreadable_job_runs")
+    conn.close()
+    text = build_diagnostics_text(cfg, launch_mode="web", data_mode="real")
+    assert "(job runs could not be read from the database)" in text
+    assert "(no job runs recorded)" not in text

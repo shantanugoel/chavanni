@@ -752,30 +752,27 @@ def alerts_status(conn: sqlite3.Connection) -> tuple[int, int, str]:
     The second count leaves out alerts about an item that is itself waiting in To review, so the
     number on Inbox counts it once.
     """
-    try:
-        row = conn.execute(
-            """
-            SELECT
-                SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END) AS active_count,
-                SUM(CASE WHEN state = 'active' AND COALESCE(rule_id, '') <> 'corporate_action_review'
-                    THEN 1 ELSE 0 END) AS other_count,
-                COUNT(*) AS total_count,
-                MAX(updated_at) AS max_updated,
-                MAX(id) AS max_id
-            FROM alerts
-            """
-        ).fetchone()
-        deliv = conn.execute(
-            """
-            SELECT COUNT(*) AS cnt, MAX(updated_at) AS max_updated, MAX(id) AS max_id
-            FROM alert_deliveries
-            """
-        ).fetchone()
-        wh = conn.execute(
-            "SELECT enabled, paused_at, config_revision, last_test_at FROM alert_webhook_config WHERE id = 1"
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return 0, 0, ""
+    row = conn.execute(
+        """
+        SELECT
+            SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END) AS active_count,
+            SUM(CASE WHEN state = 'active' AND COALESCE(rule_id, '') <> 'corporate_action_review'
+                THEN 1 ELSE 0 END) AS other_count,
+            COUNT(*) AS total_count,
+            MAX(updated_at) AS max_updated,
+            MAX(id) AS max_id
+        FROM alerts
+        """
+    ).fetchone()
+    deliv = conn.execute(
+        """
+        SELECT COUNT(*) AS cnt, MAX(updated_at) AS max_updated, MAX(id) AS max_id
+        FROM alert_deliveries
+        """
+    ).fetchone()
+    wh = conn.execute(
+        "SELECT enabled, paused_at, config_revision, last_test_at FROM alert_webhook_config WHERE id = 1"
+    ).fetchone()
 
     active_count = int(row["active_count"] or 0) if row is not None else 0
     other_count = int(row["other_count"] or 0) if row is not None else 0
@@ -1897,7 +1894,9 @@ def has_due_alert_deliveries(conn: sqlite3.Connection, now_iso: str | None = Non
             (ts,),
         ).fetchone()
         return row is not None
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as exc:
+        # The scheduler still has its other jobs to run; the next tick asks again.
+        log.warning("Could not check for waiting alert deliveries: %s", exc)
         return False
 
 

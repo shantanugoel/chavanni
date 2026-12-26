@@ -6,6 +6,7 @@ All PANs, names and statements are made up. Expected figures are worked out by h
 from __future__ import annotations
 
 import contextlib
+import sqlite3
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -1396,3 +1397,11 @@ def test_hand_entered_same_day_costs_filled_later_are_order_independent(tmp_path
         (D("1000.00"), D("2000.00")),
         (D("2000.00"), D("1000.00")),
     ]
+
+
+def test_a_ledger_whose_skipped_rows_cannot_be_read_does_not_load(tmp_path: Path):
+    _cfg, conn = setup(tmp_path)
+    conn.execute("ALTER TABLE skipped_conflicts RENAME TO unreadable_conflicts")
+    with pytest.raises(sqlite3.OperationalError):
+        load_ledger(conn)
+    conn.close()

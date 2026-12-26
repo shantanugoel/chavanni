@@ -2098,18 +2098,15 @@ def parse_with_recipe(
 
 
 def _has_saved_excel_mapping(conn: sqlite3.Connection) -> bool:
-    try:
-        row = conn.execute(
-            """
-            SELECT 1 FROM column_mappings cm
-            JOIN import_files f ON f.id = cm.import_file_id
-            WHERE cm.file_kind = 'excel' AND f.status = 'committed'
-            LIMIT 1
-            """
-        ).fetchone()
-        return row is not None
-    except sqlite3.Error:
-        return False
+    row = conn.execute(
+        """
+        SELECT 1 FROM column_mappings cm
+        JOIN import_files f ON f.id = cm.import_file_id
+        WHERE cm.file_kind = 'excel' AND f.status = 'committed'
+        LIMIT 1
+        """
+    ).fetchone()
+    return row is not None
 
 
 def parse_with_saved_mapping_or_recipe(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 import zipfile
 from pathlib import Path
 
@@ -599,5 +600,15 @@ def test_upload_refuses_hidden_or_personal_text(tmp_path: Path, toml: bytes, mes
         assert [r.id for r in list_user_recipes(conn)] == ["acme_equity_csv"]
         # Hindi, Tamil and other scripts need joiners.
         install_user_recipe(conn, _custom_toml("joined", name="\u0915\u094d\u200d\u0937"))
+    finally:
+        conn.close()
+
+
+def test_a_file_is_not_read_with_a_recipe_when_saved_mappings_cannot_be_read(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    try:
+        conn.execute("ALTER TABLE column_mappings RENAME TO unreadable_mappings")
+        with pytest.raises(sqlite3.OperationalError):
+            preview_import(conn, GROWW_SAMPLE_CSV, "groww.csv")
     finally:
         conn.close()

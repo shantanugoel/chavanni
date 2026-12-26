@@ -1679,6 +1679,16 @@ def _run_command(
         except IngestionError as exc:
             print(f"Import failed: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
+        except sqlite3.Error as exc:
+            if known_problem(exc):
+                raise  # main() explains it
+            print(
+                f"Import failed: Chavanni could not use its database ({redact_text(str(exc))}). If this "
+                "keeps happening, restore a copy from the `backups` folder in your data folder: "
+                "`chavanni restore <file>`.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1) from exc
         finally:
             conn.close()
         return

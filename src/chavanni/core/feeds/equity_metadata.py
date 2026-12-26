@@ -157,6 +157,7 @@ def sync_equity_metadata(
     meta_by_isin: dict[str, tuple[str | None, str | None]] = {}
     meta_by_symbol: dict[str, tuple[str | None, str | None]] = {}
     indices_fetched = 0
+    last_failure = "no usable rows"
 
     own_client = http is None and csv_overrides is None
     client = http or (httpx.Client(timeout=20.0, follow_redirects=True, headers=BROWSER_HEADERS) if csv_overrides is None else None)
@@ -172,8 +173,9 @@ def sync_equity_metadata(
                         if resp.status_code == 200 and "ISIN" in resp.text[:300].upper():
                             csv_text = resp.text
                             break
-                    except Exception:
-                        continue
+                        last_failure = f"HTTP {resp.status_code}"
+                    except Exception as exc:
+                        last_failure = type(exc).__name__
             if not csv_text:
                 continue
 
@@ -309,6 +311,13 @@ def sync_equity_metadata(
                 (cur_sec or sec, cur_cap or cap, int(r["id"])),
             )
             etfs_classified += 1
+
+    # Raised after the ETF classification above is saved: that needs no download.
+    if csv_overrides is None and indices_fetched == 0:
+        raise RuntimeError(
+            f"None of NSE's index lists could be read ({last_failure}), so sectors and market caps "
+            "were not updated."
+        )
 
     return {
         "indices_fetched": indices_fetched,

@@ -16,10 +16,12 @@ from chavanni.core.alerts import (
     PrivacyGuardError,
     PrivacySnapshot,
     _encode_rfc2047_header,
+    alerts_status,
     assert_outbound_privacy,
     deliver_due_alerts,
     dismiss_alert,
     get_webhook_config_dto,
+    has_due_alert_deliveries,
     ingest_alerts,
     list_alerts,
     render_custom_template,
@@ -881,3 +883,15 @@ def test_webhook_429_retry_after_clamping_backoff_and_max_attempts_exhaustion(
                 )
         finally:
             conn.close()
+
+
+def test_an_unreadable_alerts_table_is_an_error_not_zero_alerts(tmp_path, caplog):
+    cfg, conn = _make_cfg(tmp_path)
+    save_webhook_config(conn, cfg, {"enabled": True, "preset": "ntfy", "server_url": "https://ntfy.example.test", "ntfy_topic": "made-up"})
+    conn.execute("DROP TABLE alert_deliveries")
+    with pytest.raises(sqlite3.OperationalError):
+        alerts_status(conn)
+    # The scheduler's quick check must not stop its other jobs, so it only says so in the log.
+    assert has_due_alert_deliveries(conn) is False
+    assert "waiting alert deliveries" in caplog.text
+    conn.close()

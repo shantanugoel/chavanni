@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -25,6 +26,8 @@ from chavanni.core.ingest.models import (
     IngestionError,
     PasswordRequiredError,
 )
+
+log = logging.getLogger(__name__)
 
 PDF_REFUSAL = (
     "This PDF is too large or too complex to open safely and was refused. If it is a valid "
@@ -94,8 +97,9 @@ try:
     payload = pack_result_strings(run_child_job(header, data))
 except MemoryError:
     payload = {"ok": False, "kind": "refused", "message": ""}
-except BaseException:
-    payload = {"ok": False, "kind": "refused", "message": ""}
+except BaseException as exc:
+    # The type only: a message can hold text from the statement.
+    payload = {"ok": False, "kind": "refused", "message": "", "error_type": type(exc).__name__}
 
 try:
     out = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -316,6 +320,8 @@ def run_limited_job(
             )
         if kind == "ingestion" and message:
             raise IngestionError(message)
+        if result.get("error_type"):
+            log.warning("Reading a file failed in %s: %s", job, result["error_type"])
         raise IngestionError(refusal_message)
 
 __all__ = [

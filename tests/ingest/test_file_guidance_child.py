@@ -189,3 +189,16 @@ def test_a_rejected_order_before_many_blank_rows_is_refused(heading):
                "columns": heads, "kind": "shares_etf", "account_name": "Made up"}
     with pytest.raises(IngestionError, match="not closed|quoted cell spans lines"):
         analyze_mapping(None, "\n".join(lines).encode(), "a.csv", mapping=mapping)
+
+
+def test_an_unexpected_reader_error_is_logged_by_type_only(caplog):
+    # Options of the wrong type make the reader itself fail, not the file.
+    with pytest.raises(IngestionError, match="made-up refusal"):
+        limited_child.run_limited_job(
+            "xlsx_mapped",
+            _book([["Date", "Private Name"]]),
+            options=["Private Name"],
+            refusal_message="made-up refusal",
+        )
+    assert "xlsx_mapped: " in caplog.text and "Error" in caplog.text
+    assert "Private Name" not in caplog.text

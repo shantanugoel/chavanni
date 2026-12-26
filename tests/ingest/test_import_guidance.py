@@ -279,6 +279,23 @@ def test_cli_unknown_file_prints_the_same_useful_message(
     assert "GRW-ONE" not in text
 
 
+def test_cli_import_explains_a_database_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cfg, conn = setup(tmp_path)
+    conn.execute("ALTER TABLE column_mappings RENAME TO unreadable_mappings")
+    conn.close()
+    path = tmp_path / "groww_orders.csv"
+    path.write_bytes(GROWW_CSV)
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["import", str(path), "--commit"])
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "Import failed" in err and "column_mappings" in err and "chavanni restore" in err
+
+
 # --------------------------------------------------------------------------------------
 # 2. Commit stays disabled until PANs and questions are settled; conflicts default to skip
 # --------------------------------------------------------------------------------------
