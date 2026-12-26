@@ -2195,7 +2195,8 @@ def test_cross_file_withholding_zero_cover_prices_and_multi_tranche_change_sets(
     assert prev_relink["change_set_preview"]["can_apply"] is False
     assert any("link transaction" in e.lower() for e in prev_relink["change_set_preview"]["blocking_errors"])
 
-    # 5. Two pre-generated previews for withheld vest + linked cover: second commit MUST be refused!
+    # 5. Two pre-generated previews for withheld vest + linked cover: second commit MUST be refused
+    #    in BOTH orders (vest-then-cover AND cover-then-vest)!
     f_conc_wh = (
         header
         + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,RSU_VEST,2025-05-22,USD,26,100,2600,0,K-CONC,,40,14\n"
@@ -2212,6 +2213,97 @@ def test_cross_file_withholding_zero_cover_prices_and_multi_tranche_change_sets(
     assert c_wh_res.inserted_events == 1
     with pytest.raises(IngestionError, match="withheld"):
         commit_import(conn, cfg, p_c_cov, f_conc_cov)
+
+    # Reverse concurrent order: cover committed first, withheld vest committed second -> refused!
+    with write_tx(conn):
+        for d in ("2025-05-24", "2025-05-25"):
+            _add_fx(conn, d, "85.00")
+    f_rev_cov = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,SELL,2025-05-25,USD,14,102,1428,0,,K-CONC-REV,,\n"
+    ).encode()
+    f_rev_wh = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,RSU_VEST,2025-05-24,USD,26,100,2600,0,K-CONC-REV,,40,14\n"
+    ).encode()
+    p_r_cov = preview_statement(conn, parse_chavanni_csv(f_rev_cov), _sha(f_rev_cov), "r_cov.csv")
+    p_r_wh = preview_statement(conn, parse_chavanni_csv(f_rev_wh), _sha(f_rev_wh), "r_wh.csv")
+    assert p_r_cov.diff_events[0].status == "new"
+    assert p_r_wh.diff_events[0].status == "new"
+    assert commit_import(conn, cfg, p_r_cov, f_rev_cov).inserted_events == 1
+    with pytest.raises(IngestionError, match="withheld"):
+        commit_import(conn, cfg, p_r_wh, f_rev_wh)
+
+    # Two owners sharing an instrument and vest key on different dates never pollute each other's ambiguity!
+    pan_b = "FGHIJ5678K"
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Spouse', 0, '2025-01-01')",
+            (pan_b,),
+        )
+        acc_b = int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, status, created_at) "
+                "VALUES ('broker', 'E*TRADE', 'ET-B2', ?, 'active', '2025-01-01')",
+                (pan_b,),
+            ).lastrowid
+        )
+        inst_iso = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                "VALUES ('equity', 'US0000010066', 'ISOX', 'NASDAQ', 'Iso Corp', 'USD', '{}')"
+            ).lastrowid
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_iso,
+            event_type="RSU_VEST",
+            trade_date="2025-05-15",
+            quantity="20",
+            price="100.00",
+            amount="2000.00",
+            dedup_key="iso-a-v",
+            detail={"rsu_vest_key": "K-SHARED"},
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_iso,
+            event_type="SELL",
+            trade_date="2025-05-16",
+            quantity="7",
+            price="101.00",
+            amount="707.00",
+            dedup_key="iso-a-c",
+            detail={"linked_vest_key": "K-SHARED"},
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_b,
+            inst_id=inst_iso,
+            event_type="RSU_VEST",
+            trade_date="2025-05-22",
+            quantity="20",
+            price="110.00",
+            amount="2200.00",
+            dedup_key="iso-b-v",
+            detail={"rsu_vest_key": "K-SHARED"},
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_b,
+            inst_id=inst_iso,
+            event_type="SELL",
+            trade_date="2025-05-23",
+            quantity="7",
+            price="111.00",
+            amount="777.00",
+            dedup_key="iso-b-c",
+            detail={"linked_vest_key": "K-SHARED"},
+        )
+    rep_iso = replay_lots(load_ledger(conn, as_of=date(2025, 6, 1), basis="native"))
+    assert [ud for ud in rep_iso.unmatched_disposals if ud.instrument_id == inst_iso] == []
 
     # 6. Deleting instrument A's vest does NOT block relinking instrument B's sale with the same key!
     with write_tx(conn):

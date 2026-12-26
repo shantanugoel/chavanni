@@ -1209,6 +1209,8 @@ def _import_transaction(
 
     # Re-validate cross-file RSU integrity inside the commit transaction after owner PANs and
     # instruments are resolved, so concurrent previews or commit-time PAN picks cannot slip past.
+    # Iterates `preview.diff_events` directly (not `incoming_rows`, which filters by BROKER_EVENT_TYPES
+    # and excludes RSU_VEST).
     if not force_reparse and not dry_run:
         from chavanni.core.rsu import (
             rsu_linked_vest_key,
@@ -1217,10 +1219,8 @@ def _import_transaction(
         )
 
         excl_rsu_ids = set(replaced_ids)
-        for row in incoming_rows:
-            ev = row.event
-            if row.instrument_id is None:
-                continue
+        for diff in preview.diff_events:
+            ev = diff.event
             if ev.event_type == "SELL":
                 if not rsu_linked_vest_key(ev.detail):
                     continue
@@ -1229,11 +1229,36 @@ def _import_transaction(
                     continue
             else:
                 continue
+            if diff.status == "problem":
+                continue
+            if diff.status == "duplicate" and not _duplicate_row_is_now_new(diff):
+                continue
+            if diff.status == "conflict":
+                action = conflict_actions.get(diff.row_index, resolutions.get(diff.row_index))
+                if action == "skip":
+                    continue
+            else:
+                action = None
+            acc_id = account_ids.get(ev.account_key)
+            inst_id_chk = instrument_ids.get(ev.instrument_key)
+            if acc_id is None or inst_id_chk is None:
+                continue
+            if action != "keep_both":
+                held = _occurrences_held(acc_id, ev)
+                if replaced_ids and ev.occurrence_index < held:
+                    held -= sum(
+                        r["id"] in replaced_ids
+                        for r in _active_events_for_dedup(
+                            conn, preview.source_kind, acc_id, ev.dedup_key,
+                        )
+                    )
+                if ev.occurrence_index < held:
+                    continue
             try:
                 validate_rsu_cross_file_event(
                     conn,
-                    instrument_id=int(row.instrument_id),
-                    owner_pan=row.pan,
+                    instrument_id=int(inst_id_chk),
+                    owner_pan=account_pans.get(ev.account_key),
                     event_type=ev.event_type,
                     trade_date=ev.trade_date,
                     detail=ev.detail,

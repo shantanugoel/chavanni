@@ -7652,7 +7652,7 @@ def _replay_core(
                             }
                             | {
                                 m.acq_date
-                                for m in closed_matches
+                                for m in closed_matches[group_match_start:]
                                 if m.rsu_vest_key == linked_vest
                                 and m.instrument_id == instrument_id
                                 and m.acq_date <= ev.trade_date
@@ -8020,7 +8020,7 @@ def _replay_core(
                                 ) or any(
                                     m.rsu_vest_key == linked_vest
                                     and m.instrument_id == instrument_id
-                                    for m in closed_matches
+                                    for m in closed_matches[group_match_start:]
                                 )
                                 vest_after = (
                                     not vest_seen
