@@ -24,7 +24,9 @@ from chavanni.core.ledger.quality import (
     CLASSIFICATION_GUESSED,
     COST_UNKNOWN,
     EXACT,
+    FOREIGN_KIND_NOT_KNOWN,
     INCOMPLETE,
+    LISTING_NOT_KNOWN,
     PRICE_MISSING,
     PRICE_STALE,
     build_quality,
@@ -550,6 +552,11 @@ def test_a_total_over_several_holdings_never_links_to_one_holdings_form() -> Non
     assert cost_link(42, 42) == "/holdings?instrument=42&fix=cost"
     assert cost_link(42, 43) == "/health"
     assert cost_link(42, None) == "/health"
+
+
+@pytest.mark.parametrize("code", [LISTING_NOT_KNOWN, FOREIGN_KIND_NOT_KNOWN])
+def test_a_question_answered_in_quality_links_to_the_quality_page(code: str) -> None:
+    assert quality_payload(build_quality([make_reason(code)]))["link_path"] == "/health"
 
 
 def test_quality_links_never_contain_a_pan() -> None:

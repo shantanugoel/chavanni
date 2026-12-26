@@ -734,7 +734,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "Listing not known",
         "Chavanni does not know whether this share or ETF is listed in India. Answer in Quality or Holdings, or work this sale out by hand.",
         UNKNOWN,
-        "/data-health",
+        "/health",
         "Answer in Quality",
     ),
     FOREIGN_KIND_NOT_KNOWN: ReasonSpec(
@@ -742,7 +742,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "Company share or fund not known",
         "Chavanni does not know whether this foreign holding is a company share, or an ETF or fund. Answer in Quality, or work this sale out by hand.",
         UNKNOWN,
-        "/data-health",
+        "/health",
         "Answer in Quality",
     ),
     RESIDENCY_NOT_KNOWN: ReasonSpec(

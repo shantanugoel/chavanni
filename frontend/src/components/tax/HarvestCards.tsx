@@ -95,7 +95,7 @@ export function HarvestSuggestionCard({
       {c.warnings.length > 0 && (
         <ul className="space-y-1 text-sm leading-snug text-warning">
           {c.warnings.map((w) => (
-            <li key={w.code}>{w.message}</li>
+            <li key={w.code}>{privacy ? maskInrText(w.message) : w.message}</li>
           ))}
         </ul>
       )}

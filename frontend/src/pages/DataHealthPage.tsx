@@ -815,7 +815,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
           <div className="space-y-3">
             {typedGroups.map((group) => {
               const isOpen = !!expanded[group.key];
-              const long = group.items.length > PREVIEW_ITEMS;
+              const long = !INSTRUMENT_QUESTIONS[group.code] && group.items.length > PREVIEW_ITEMS;
               const visible = long && !isOpen ? group.items.slice(0, PREVIEW_ITEMS) : group.items;
               const hiddenCount = group.items.length - visible.length;
               return (
