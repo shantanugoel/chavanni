@@ -518,7 +518,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<App
       }
       lastLogs = candidate.logText;
       await stopServerProcess(candidate);
-      if (/address already in use|Errno 98|EADDRINUSE/i.test(lastLogs)) {
+      if (/already in use|Errno 98|EADDRINUSE/i.test(lastLogs)) {
         continue;
       }
       throw new Error(`Chavanni web failed to start:\n${lastLogs}`);
