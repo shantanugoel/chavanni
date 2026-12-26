@@ -12,17 +12,9 @@ import pytest
 
 from chavanni.core import clock
 from chavanni.core.clock import today_ist
-from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds import immediate
-
-
-def _cfg(tmp_path: Path) -> Config:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg
+from tests.support.app import fresh_config as _cfg
 
 
 def _seed(conn, kind: str, *, isin: str | None, ticker: str | None = None, amfi_code: str | None = None) -> tuple[int, int]:

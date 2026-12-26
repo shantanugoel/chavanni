@@ -33,7 +33,6 @@ OTHER_PAN = t153.OTHER_PAN
 THIRD_PAN = "ZZZZZ9999Z"
 HDFC = t153.HDFC
 FUND = t153.FUND_ISIN
-HDFC_FUND = t153.HDFC_FUND_ISIN
 D = Decimal
 
 
@@ -398,11 +397,6 @@ def test_xlsx_merged_title_and_empty_first_column_keep_every_content_column(tmp_
 
 
 # --- B8: reissued Zerodha duplicates still go through the duplicate check ---------------
-
-
-def _reissued(conn, cfg, *, extra_new=False):
-    old = undo._infy(10, 10, 50) if hasattr(undo, "_infy") else b5._infy(10, 10, 50)
-    return old
 
 
 def test_reissued_zerodha_duplicate_preview_refuses_after_old_import_is_undone(

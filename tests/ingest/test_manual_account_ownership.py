@@ -28,9 +28,7 @@ from casparser.types import (
 )
 from fastapi.testclient import TestClient
 
-from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
 from chavanni.core.ingest.pipeline import (
@@ -42,13 +40,12 @@ from chavanni.core.ingest.pipeline import (
 )
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger_export import export_ledger_archive
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for
+from tests.support.app import fresh_db as setup
 
 PAN = "ABCDE1234F"
 OTHER_PAN = "QQQQQ1111Q"
 SAME_LAST_PAN = "QQQQQ1234F"  # privacy-scan: allow
-SAME_LAST_PAN_2 = "ZZZZZ1234F"  # privacy-scan: allow
 PRAN = "110000000041"
 OTHER_PRAN = "220000000087"
 HDFC = "INE040A01034"
@@ -56,20 +53,6 @@ FUND_ISIN = "INF879O01027"
 HDFC_FUND_ISIN = "INF179K01XQ0"
 ORIGIN = {"Origin": "https://localhost"}
 CHAVANNI_HEADER = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
-
-
-def setup(path: Path) -> tuple[Config, object]:
-    cfg = Config.load(data_dir=path / "data", config_dir=path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
-
-
-def client_for(cfg: Config, conn) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def chavanni(*rows: tuple[str, ...], header: str = CHAVANNI_HEADER) -> bytes:

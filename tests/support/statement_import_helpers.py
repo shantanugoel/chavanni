@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import itertools
-import sqlite3
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -24,9 +23,6 @@ from casparser.types import (
     StatementPeriod,
 )
 
-from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import (
     compute_holdings,
@@ -34,6 +30,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
+from tests.support.app import fresh_db as setup
 
 PAN = "ABCDE1234F"
 OTHER_PAN = "QQQQQ1111Q"
@@ -47,13 +44,6 @@ ZERODHA_HEADER = (
 CHAV_HEADER = (
     "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
 )
-
-
-def setup(path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=path / "data", config_dir=path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
 
 
 def _owner(pan: str = PAN) -> list[DematOwner]:

@@ -64,8 +64,6 @@ from chavanni.web.runtime_state import (
 
 verify_running_start_instance = start_cli.verify_running_start_instance
 
-ORIGIN_FORM = {"content-type": "application/x-www-form-urlencoded"}
-ORIGIN_JSON = {"content-type": "application/json"}
 
 
 @pytest.fixture(autouse=True)

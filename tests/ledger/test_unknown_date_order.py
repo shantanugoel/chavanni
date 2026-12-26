@@ -514,34 +514,17 @@ import json  # noqa: E402
 import sqlite3  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from fastapi.testclient import TestClient  # noqa: E402
-
 from chavanni.core.config import Config  # noqa: E402
-from chavanni.core.db.connect import connect_rw, write_tx  # noqa: E402
-from chavanni.core.db.migrate import migrate  # noqa: E402
+from chavanni.core.db.connect import write_tx  # noqa: E402
 from chavanni.core.ingest.pipeline import commit_import, preview_import  # noqa: E402
 from chavanni.core.ledger_export import export_ledger_archive  # noqa: E402
 from chavanni.core.pans import pan_ids  # noqa: E402
 from chavanni.mcp.server import create_mcp_server  # noqa: E402
-from chavanni.web.app import create_app  # noqa: E402
-from chavanni.web.auth import create_session, session_cookie_name  # noqa: E402
+from tests.support.app import client_for as _client  # noqa: E402
+from tests.support.app import fresh_db as _setup  # noqa: E402
 
 ORIGIN = {"Origin": "https://localhost"}
 ISIN = "INE040A01034"
-
-
-def _setup(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
-
-
-def _client(cfg: Config, conn: sqlite3.Connection) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def _mcp(cfg: Config, tool: str, args: dict) -> dict:
@@ -626,7 +609,7 @@ def _price(conn, instrument_id: int, day: str, price: str) -> None:
         )
 
 
-def _seed_issue_129_db(tmp_path: Path) -> tuple[Config, sqlite3.Connection, int, int]:
+def _seed_undated_opening_db(tmp_path: Path) -> tuple[Config, sqlite3.Connection, int, int]:
     cfg, conn = _setup(tmp_path)
     with write_tx(conn):
         conn.execute(
@@ -673,7 +656,7 @@ def _seed_issue_129_db(tmp_path: Path) -> tuple[Config, sqlite3.Connection, int,
 
 
 def test_api_mcp_health_overview_and_csv_show_no_known_gain_until_fixed(tmp_path: Path) -> None:
-    cfg, conn, inst, opening_id = _seed_issue_129_db(tmp_path)
+    cfg, conn, inst, opening_id = _seed_undated_opening_db(tmp_path)
     pid = _pid(conn)
     with _client(cfg, conn) as client:
         g = client.get(f"/api/gains?fy=2026-27&pan_id={pid}").json()
@@ -819,7 +802,7 @@ def test_statement_before_buy_does_not_make_gain_known():
         assert sum(r.units for r in report.incomplete_rows) == D("50")
 
 
-def test_story_1b_old_units_after_statement_are_older_than_april_buy():
+def test_old_units_after_statement_are_older_than_april_buy():
     b = Book()
     broker = b.account("Z001", kind="broker", institution="Zerodha")
     demat = b.account("D001", kind="demat", institution="CDSL")
@@ -1042,7 +1025,7 @@ def test_note_unmatched_transfer_credit_does_not_make_buy_sale_unknown():
 
 
 @pytest.mark.parametrize("narration", ["Off-Market Transfer", "Market Purchase"])
-def test_b_unmatched_credit_after_buy_keeps_the_buy_sale_known(narration: str):
+def test_unmatched_credit_after_buy_keeps_the_buy_sale_known(narration: str):
     """Review B note: a credit after a known buy queues after it, so the buy's sale is known."""
     b = Book()
     broker = b.account("Z001", kind="broker", institution="Zerodha")
@@ -1249,7 +1232,7 @@ def test_story_3_tradebook_linked_to_cas_account_by_override(tmp_path: Path) -> 
     conn.close()
 
 
-def test_b_older_cas_without_the_share_does_not_make_gain_known(tmp_path: Path) -> None:
+def test_older_cas_without_the_share_does_not_make_gain_known(tmp_path: Path) -> None:
     from chavanni.core.ledger.engine import load_ledger
     from chavanni.core.tax.gains import realized_gains
     from tests.support.statement_import_helpers import demat_cas_model
@@ -1393,7 +1376,7 @@ def _detailed_folio_model(start: str, end: str, transactions, *, open_units: int
     )
 
 
-def test_b_mf_folio_detailed_summary_detailed_redemption_is_unknown_until_entered(
+def test_mf_folio_detailed_summary_detailed_redemption_is_unknown_until_entered(
     tmp_path: Path,
 ) -> None:
     from casparser.enums import TransactionType

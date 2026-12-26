@@ -23,7 +23,6 @@ from tests.tax.test_tax_cases import (
     observe_app,
 )
 
-ROOT = Path(__file__).resolve().parents[2]
 CALCULATOR = Path(__file__).resolve().parents[1] / "support" / "independent_tax_calculator.py"
 SEEDS = int(os.environ.get("TAX_CALCULATOR_SEEDS", "100"))
 TOTAL_KEYS = [

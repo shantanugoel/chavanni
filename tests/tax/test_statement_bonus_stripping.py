@@ -6,7 +6,6 @@ All PANs, names, accounts, statements and figures are made up.
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -15,9 +14,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.corporate_actions import delete_action
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
@@ -33,6 +30,7 @@ from chavanni.core.tax.gains import realized_gains
 from chavanni.mcp.server import create_mcp_server
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import fresh_db as _setup
 from tests.support.corporate_action_world import PAN_A, World
 
 D = Decimal
@@ -492,13 +490,6 @@ def test_bonus_credit_prefill_ratio_clean_or_empty_and_account_by_account(world:
 # ---------------------------------------------------------------------------------------
 # Import preview warns when the files create the case
 # ---------------------------------------------------------------------------------------
-
-
-def _setup(path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=path / "data", config_dir=path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
 
 
 def _csv_file(*rows: str) -> bytes:

@@ -260,8 +260,12 @@ def test_limited_token_family_totals_equal_the_allowed_pans_own_totals(ro_env, t
     assert not err, text
     err2, text2, own = _call(client, ro_env["full"], tool, {**args, "pan": PAN_A})
     assert not err2, text2
-    err3, _t3, everyone = _call(client, ro_env["full"], tool, args)
+    err3, text3, everyone = _call(client, ro_env["full"], tool, args)
     assert _strip(limited) == _strip(own)
+    if tool == "get_foreign_tax_worksheets":
+        assert err3 and "one person at a time" in text3
+        return
+    assert not err3, text3
     # ...and it is not just the whole family's numbers.
     assert _strip(limited) != _strip(everyone) or tool in (
         "get_look_through",

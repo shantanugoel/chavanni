@@ -46,10 +46,6 @@ def _report(ledger, fy=FY):
     return rep, realized_gains(ledger, fy, PAN, replay=rep)
 
 
-def _rows(ledger, fy=FY):
-    return _report(ledger, fy)[1].rows
-
-
 @pytest.mark.parametrize("old_first", [True, False])
 def test_known_link_sale_uses_own_demat_queue_not_another_demat(old_first: bool):
     b = Book()

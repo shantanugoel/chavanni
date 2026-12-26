@@ -26,26 +26,18 @@ from fastapi.testclient import TestClient
 
 from chavanni.core import clock
 from chavanni.core.analytics.income import compute_income
-from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.mutations import delete_events
 from chavanni.mcp.server import create_mcp_server
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import fresh_db as _db
 
 PAN_A = "ABCDE1234F"
 PAN_B = "FGHIJ5678K"
 ORIGIN = {"Origin": "https://localhost"}
-
-
-def _db(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
 
 
 def _pan(conn: sqlite3.Connection, pan: str, label: str = "Test Person") -> None:

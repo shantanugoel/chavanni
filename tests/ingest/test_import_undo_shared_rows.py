@@ -28,8 +28,6 @@ from casparser.types import (
 )
 
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ingest.pipeline.common import _cross_source_conflicts
 from chavanni.core.ingest.pipeline.undo import _insert_row_copy
@@ -42,6 +40,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.mutations import delete_events, edit_event, remove_instrument_events
+from tests.support.app import fresh_db as _setup
 
 PAN = "ABCDE1234F"
 HDFC = "INE040A01034"
@@ -61,13 +60,6 @@ ROWS = [R_BUY1, R_BUY2, R_SELL, R_INFY, R_REL, R_SELL2]
 
 def tradebook(*rows: bytes) -> bytes:
     return HEADER + b"".join(rows)
-
-
-def _setup(path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=path / "data", config_dir=path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
 
 
 def _import(
@@ -174,10 +166,6 @@ def _state(conn: sqlite3.Connection) -> dict[str, object]:
             for pan in (None, PAN)
         ],
     }
-
-
-def _row_count(conn: sqlite3.Connection) -> int:
-    return int(conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0])
 
 
 @dataclass

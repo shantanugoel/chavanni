@@ -15,7 +15,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.core import clock
 from chavanni.core.config import Config
@@ -34,8 +33,7 @@ from chavanni.core.ledger.quality import fmv_2018_missing
 from chavanni.core.pans import pan_ids
 from chavanni.core.tax.gains import realized_gains
 from chavanni.mcp.server import create_mcp_server
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _client
 
 PAN = "QQQQQ1111Q"  # allow-listed made-up sample PAN
 FY = "2026-27"
@@ -112,13 +110,6 @@ def _event(
             """,
             (event_type, account_id, instrument_id, day, qty, price, amount, dedup or f"{event_type}-{day}-{qty}"),
         )
-
-
-def _client(cfg: Config, conn: sqlite3.Connection) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def _pid(conn: sqlite3.Connection) -> str:

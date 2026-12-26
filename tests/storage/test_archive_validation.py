@@ -8,7 +8,6 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
@@ -32,8 +31,7 @@ from chavanni.core.ledger_export import (
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import get_app_settings
 from chavanni.core.tax.residency import load_tax_residency, set_tax_residency
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_with_own_connection as _client
 
 PAN = "ABCDE1234F"
 
@@ -55,17 +53,6 @@ def _demo(tmp_path: Path, name: str = "demo") -> Config:
     return cfg
 
 
-def _client(cfg: Config) -> TestClient:
-    conn = connect_rw(cfg.db_path)
-    try:
-        sess = create_session(conn, scope="full")
-    finally:
-        conn.close()
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
-
-
 def _import_commit(cfg: Config, raw: bytes, name: str = "x.csv") -> int:
     conn = connect_rw(cfg.db_path)
     try:
@@ -82,10 +69,6 @@ def _trade_csv(name: str, *, account: str = "MANUAL-234F", qty: str = "5", date:
     w.writerow(["account", "pan", "kind", "isin", "name", "event_type", "trade_date", "quantity", "price", "amount", "fees"])
     w.writerow([account, PAN, "equity", "INE009A01021", name, "BUY", date, qty, "1600.00", str(float(qty) * 1600), "0"])
     return buf.getvalue().encode()
-
-
-def _rows(conn, sql: str, params=()) -> list[tuple]:
-    return [tuple(r) for r in conn.execute(sql, params).fetchall()]
 
 
 def test_large_import_commit_cell_roundtrips_through_archive(tmp_path: Path) -> None:

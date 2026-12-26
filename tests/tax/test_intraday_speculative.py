@@ -50,7 +50,6 @@ from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
 PAN = "QQQQQ1111Q"
-OTHER_PAN = "WWWWW1234W"
 FY = "2026-27"
 MONEY = Decimal("0.01")
 
@@ -161,22 +160,6 @@ def add_event(
 
 def _gain_by_id(conn: Any, pan: str = PAN, fy: str = "2025-26"):
     return realized_gains(load_ledger(conn, as_of=date(2026, 3, 31)), fy, pan)
-
-
-def _spec(row):
-    return (
-        row.buy_event_id,
-        row.sell_event_id,
-        row.account_label,
-        row.units,
-        row.buy_amount,
-        row.buy_fees,
-        row.buy_stt,
-        row.sale_amount,
-        row.sale_fees,
-        row.sale_stt,
-        row.gain,
-    )
 
 
 # --------------------------------------------------------------------------------------

@@ -308,11 +308,6 @@ def _statement_event(b: Book, account: int, inst: int, day: str, qty: str) -> in
     )
 
 
-def _book_units(b: Book, ledger):
-    rep = replay_lots(ledger)
-    return rep, compute_holdings(ledger, rep)
-
-
 def test_statements_of_both_demats_on_the_same_day():
     b = Book()
     d1 = b.account("11111111", kind="demat", institution="CDSL")

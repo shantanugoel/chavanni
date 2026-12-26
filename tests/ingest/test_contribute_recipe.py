@@ -11,9 +11,6 @@ import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
-from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline.commit import commit_import
 from chavanni.core.ingest.pipeline.preview import preview_import
@@ -30,6 +27,7 @@ from chavanni.core.ingest.recipes import (
 )
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import fresh_db as _setup
 
 SAMPLE_PAN = "ABCDE1234F"
 
@@ -46,13 +44,6 @@ CANARIES = [
     "My Secret Personal Account",
     SAMPLE_PAN,
 ]
-
-
-def _setup(tmp_path: Path):
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
 
 
 def _assert_zero_canaries(generated, is_xlsx: bool = False) -> None:

@@ -377,7 +377,7 @@ def _left_reasons(entry) -> set[str]:
 # --- Review A's hand table -----------------------------------------------------------------------
 
 
-def test_table_1_gain_before_newer_loss_lot():
+def test_gain_before_newer_loss_lot():
     b = Book()
     _simple_case(
         b,
@@ -389,7 +389,7 @@ def test_table_1_gain_before_newer_loss_lot():
     assert r.loss_suggestions == []
 
 
-def test_table_1b_gain_before_newer_loss_lot_worth_more():
+def test_gain_before_newer_loss_lot_worth_more():
     b = Book()
     _simple_case(
         b,
@@ -401,7 +401,7 @@ def test_table_1b_gain_before_newer_loss_lot_worth_more():
     assert r.loss_suggestions == []
 
 
-def test_table_2_loss_before_newer_gain_nothing_realised():
+def test_loss_before_newer_gain_nothing_realised():
     b = Book()
     _simple_case(
         b,
@@ -412,7 +412,7 @@ def test_table_2_loss_before_newer_gain_nothing_realised():
     assert r.gain_suggestions == [] and r.loss_suggestions == []
 
 
-def test_table_2b_loss_before_newer_gain_with_realised_gain():
+def test_loss_before_newer_gain_with_realised_gain():
     b2 = Book()
     acc2 = b2.account()
     _existing_gain(b2, acc2, "300000")
@@ -431,7 +431,7 @@ def test_table_2b_loss_before_newer_gain_with_realised_gain():
     assert r2.gain_suggestions == []
 
 
-def test_table_2d_loss_saves_nothing_when_gain_already_exempt():
+def test_loss_saves_nothing_when_gain_already_exempt():
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "200000")  # 1,00,000 gain, inside the exemption
@@ -446,7 +446,7 @@ def test_table_2d_loss_saves_nothing_when_gain_already_exempt():
     assert r.loss_offset_note is not None
 
 
-def test_table_3_sized_to_remaining_tax_free_limit():
+def test_sized_to_remaining_tax_free_limit():
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "200000")  # 1,00,000 gain used
@@ -457,7 +457,7 @@ def test_table_3_sized_to_remaining_tax_free_limit():
     assert _only_units_gain(r) == (D("500"), D("0.00"), D("25000.00"), D("25000.00"))
 
 
-def test_table_4_no_room_left():
+def test_no_room_left():
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "225000")  # 1,25,000 gain uses the whole limit
@@ -469,7 +469,7 @@ def test_table_4_no_room_left():
     assert "tax_free_limit_used" in _left_reasons(r.left_out[0])
 
 
-def test_table_5a_realised_112a_loss_gives_room():
+def test_realised_112a_loss_gives_room():
     b = Book()
     acc = b.account()
     loser = b.instrument("Realised Loser")
@@ -482,7 +482,7 @@ def test_table_5a_realised_112a_loss_gives_room():
     assert _only_units_gain(r) == (D("8250"), D("0.00"), D("165000.00"), D("165000.00"))
 
 
-def test_table_5b_realised_111a_loss_gives_room():
+def test_realised_111a_loss_gives_room():
     b = Book()
     acc = b.account()
     loser = b.instrument("Realised ST Loser")
@@ -495,7 +495,7 @@ def test_table_5b_realised_111a_loss_gives_room():
     assert _only_units_gain(r) == (D("7750"), D("0.00"), D("155000.00"), D("155000.00"))
 
 
-def test_table_6_two_options_share_headroom():
+def test_two_options_share_headroom():
     b = Book()
     acc = b.account()
     x = b.instrument("A Sample X Ltd")
@@ -512,7 +512,7 @@ def test_table_6_two_options_share_headroom():
 
 
 @pytest.mark.parametrize("day", ["2024-01-10", "2026-06-01"])
-def test_table_7a_7b_loss_limited_to_taxed_part(day: str):
+def test_loss_limited_to_taxed_part(day: str):
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "275000")  # 1,75,000 gain: 50,000 above the limit
@@ -525,7 +525,7 @@ def test_table_7a_7b_loss_limited_to_taxed_part(day: str):
     assert loss.short_term_gain == (D("-50000.00") if day == "2026-06-01" else D("0.00"))
 
 
-def test_table_8a_8b_long_term_loss_only_against_long_term_gain():
+def test_long_term_loss_only_against_long_term_gain():
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "160000", day="2026-05-01", short_term=True)  # 60,000 ST 111A gain
@@ -551,7 +551,7 @@ def test_table_8a_8b_long_term_loss_only_against_long_term_gain():
     )
 
 
-def test_table_9_st_loss_nothing_or_only_exempt_gain():
+def test_st_loss_nothing_or_only_exempt_gain():
     b = Book()
     acc = b.account()
     inst = b.instrument("Sample Ltd")
@@ -572,7 +572,7 @@ def test_table_9_st_loss_nothing_or_only_exempt_gain():
     assert "loss_saves_no_tax" in _left_reasons(r2.left_out[0])
 
 
-def test_table_10_10b_elss_locked_lot_behind_unlocked_and_exact_anniversary():
+def test_elss_locked_lot_behind_unlocked_and_exact_anniversary():
     b = Book()
     acc = b.account()
     inst = b.instrument(
@@ -608,7 +608,7 @@ def test_table_10_10b_elss_locked_lot_behind_unlocked_and_exact_anniversary():
     assert entry2.unlocks_on == date(2026, 12, 19)
 
 
-def test_table_11_elss_only_locked():
+def test_elss_only_locked():
     b = Book()
     acc = b.account()
     inst = b.instrument(
@@ -625,7 +625,7 @@ def test_table_11_elss_only_locked():
     assert entry.unlocks_on == date(2027, 3, 1) and "elss_locked" in _left_reasons(entry)
 
 
-def test_table_11b_older_unlocked_transfer_comes_first():
+def test_older_unlocked_transfer_comes_first():
     b = Book()
     acc = b.account()
     inst = b.instrument(
@@ -653,7 +653,7 @@ def test_table_11b_older_unlocked_transfer_comes_first():
     assert entry.units == D("200") and "elss_locked" in _left_reasons(entry)
 
 
-def test_table_12_12a_12b_long_term_boundary_and_no_st_gain():
+def test_long_term_boundary_and_no_st_gain():
     b = Book()
     _simple_case(b, [("2025-12-18", "100", "10000")], "150")
     _, r = _result(b)
@@ -674,7 +674,7 @@ def test_table_12_12a_12b_long_term_boundary_and_no_st_gain():
     assert _only_units_gain(r3) == (D("100"), D("0.00"), D("5000.00"), D("5000.00"))
 
 
-def test_table_13_grandfathering_values():
+def test_grandfathering_values():
     def make(price: str, *, realised: bool) -> object:
         b = Book()
         acc = b.account()
@@ -701,7 +701,7 @@ def test_table_13_grandfathering_values():
     assert loss.long_term_gain == D("-1000.00")
 
 
-def test_table_14_whole_units_vs_fund_decimals_with_room():
+def test_whole_units_vs_fund_decimals_with_room():
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "200000")  # 25,000 room left
@@ -726,7 +726,7 @@ def test_table_14_whole_units_vs_fund_decimals_with_room():
     assert _only_units_gain(r2) == (D("750.075"), D("0.00"), D("25000.00"), D("25000.00"))
 
 
-def test_table_15_unknown_front_and_behind():
+def test_unknown_front_and_behind():
     b = Book()
     acc = b.account()
     unknown = b.instrument("Unknown Front Ltd")
@@ -741,7 +741,6 @@ def test_table_15_unknown_front_and_behind():
     acc2 = b2.account()
     inst = b2.instrument("Unknown Behind Ltd")
     b2.buy(acc2, inst, "2022-01-10", "100", "10000")
-    b2.buy(acc2, inst, "2024-01-10", "100", "20000", detail={"purchase_date_unknown": True}) if False else None
     b2.buy(acc2, inst, "2024-01-10", "100", "20000", detail={"acquired_known": False})
     b2.price(inst, TODAY.isoformat(), "150")
     _, r2 = _result(b2)
@@ -751,7 +750,7 @@ def test_table_15_unknown_front_and_behind():
     assert entry2.units == D("200") and "purchase_date_unknown" in _left_reasons(entry2)
 
 
-def test_table_16_net_total_across_long_term_lots():
+def test_net_total_across_long_term_lots():
     b = Book()
     _simple_case(
         b,
@@ -762,7 +761,7 @@ def test_table_16_net_total_across_long_term_lots():
     assert _only_units_gain(r) == (D("200"), D("0.00"), D("10000.00"), D("10000.00"))
 
 
-def test_table_17_18_only_short_term_gain_and_shared_loss_budget():
+def test_only_short_term_gain_and_shared_loss_budget():
     b = Book()
     _simple_case(b, [("2026-06-01", "100", "10000")], "150")
     _, r = _result(b)
@@ -784,7 +783,7 @@ def test_table_17_18_only_short_term_gain_and_shared_loss_budget():
     assert any(e.instrument_id == loser2 for e in r2.left_out)
 
 
-def test_table_19_two_pans_have_separate_rooms():
+def test_two_pans_have_separate_rooms():
     b = Book()
     acc1 = b.account(pan=PAN)
     acc2 = b.account("TestBroker · B2", pan=PAN2)

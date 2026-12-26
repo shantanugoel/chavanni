@@ -38,7 +38,6 @@ from chavanni.core.tax.gains import realized_gains, tax_harvesting
 from tests.support.corporate_action_world import PAN_A, World
 
 D = Decimal
-ORIGIN = {"Origin": "https://localhost"}
 PAN = "ABCDE1234F"
 
 

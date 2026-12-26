@@ -27,14 +27,13 @@ from casparser.types import (
 from fastapi.testclient import TestClient
 
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.models import ImportPreview, ImportResult, IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import compute_reconcile, load_ledger, replay_lots
 from chavanni.core.ledger.mutations import delete_events, edit_event
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import fresh_db as _setup
 
 PAN = "ABCDE1234F"
 HEADER = b"symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
@@ -51,13 +50,6 @@ CSV_B = HEADER + b"HDFCBANK,INE040A01034,2026-04-10,NSE,EQ,buy,10,1650.00,T-FIX-
 HDFC = "INE040A01034"
 INFY = "INE009A01021"
 RELIANCE = "INE002A01018"
-
-
-def _setup(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
 
 
 def _import(

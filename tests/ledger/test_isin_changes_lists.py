@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -31,7 +30,6 @@ from tests.ledger.test_isin_changes_credits import _damage_archive
 from tests.ledger.test_isin_changes_dates import _cdsl, _demat, _holdings, _import
 from tests.support.corporate_action_world import World, bump_far_ids
 
-D = Decimal
 BO = "1208160011111111"
 OLD, NEW, THIRD = "INE000A01011", "INE000A01029", "INE000A01037"
 

@@ -760,21 +760,6 @@ def _commit(env: Env, raw: bytes, name: str, *, answer: str | None = "add") -> i
     return int(res.import_file_id)
 
 
-def _live_depository_ids(env: Env) -> list[int]:
-    return [
-        int(r["id"])
-        for r in env.conn.execute(
-            """
-            SELECT le.id FROM ledger_events le
-            WHERE json_extract(le.detail, '$.cdsl_depository_txn') = 1
-              AND le.event_type != 'REVERSAL'
-              AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
-            ORDER BY le.id
-            """
-        )
-    ]
-
-
 def _depository_row(env: Env, event_type: str, qty: str) -> int:
     ids = [
         int(r["id"])

@@ -20,9 +20,7 @@ from fastapi.testclient import TestClient
 from chavanni.cli.main import main as cli_main
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.income import compute_income
-from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.file_guidance import UnknownFileError
 from chavanni.core.ingest.models import (
     CommitBlockedError,
@@ -52,6 +50,7 @@ from chavanni.core.tax.residency import set_tax_residency
 from chavanni.mcp.server import restrict_ledger
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import fresh_db as _fresh_db
 
 PAN_A = "ABCDE1234F"
 PAN_B = "FGHIJ5678K"
@@ -319,13 +318,6 @@ def make_minimal_pdf(page_text: str) -> bytes:
         )
     )
     return bytes(out)
-
-
-def _fresh_db(tmp_path: Path):
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
 
 
 def test_detection_and_wrong_file_guidance(tmp_path: Path) -> None:

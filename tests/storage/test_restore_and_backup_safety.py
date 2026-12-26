@@ -10,7 +10,6 @@ import struct
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.core.backup_folders import (
     marker_path,
@@ -33,10 +32,9 @@ from chavanni.core.db.restore import RestoreError, restore_database
 from chavanni.core.jobs import run_job
 from chavanni.core.secrets import get_secret, master_key_path, set_secret
 from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_with_own_connection as _client
 
 PASS = "a long test passphrase 33"
-PASS2 = "another long test passphrase 33"
 
 
 def _cfg(root: Path, name: str) -> Config:
@@ -700,17 +698,6 @@ def test_unverified_bundle_has_no_restore_command_and_daily_backups_say_what_the
     entry = next(e for e in entries if e["path"] == str(bad_bundle))
     assert entry["verified"] is False
     assert entry["restore_command"] is None
-
-
-def _client(cfg: Config) -> TestClient:
-    conn = connect_rw(cfg.db_path)
-    try:
-        sess = create_session(conn, scope="full")
-    finally:
-        conn.close()
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def test_interrupted_restore_is_recovered_by_web_and_cli_start(tmp_path: Path) -> None:

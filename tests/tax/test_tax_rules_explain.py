@@ -52,22 +52,6 @@ def _doc_sections() -> dict[str, str]:
     return out
 
 
-def _doc_levels(section: str) -> set[str]:
-    low = section.lower()
-    levels: set[str] = set()
-    if re.search(r"(?<!un)\bverified\b", low):
-        levels.add("verified")
-    if re.search(r"\bsupported\b", low):
-        levels.add("supported")
-    if (
-        re.search(r"\bunverified\b", low)
-        or re.search(r"\bnot verified\b", low)
-        or re.search(r"\bnot checked\b", low)
-    ):
-        levels.add("unverified")
-    return levels
-
-
 def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
     text = DOC.read_text(encoding="utf-8").replace("**", "").replace("`", "")
     sections = _doc_sections()

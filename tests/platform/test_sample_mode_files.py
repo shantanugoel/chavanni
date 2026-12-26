@@ -16,20 +16,13 @@ from chavanni.core.data_mode import (
     write_active_mode,
 )
 from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import fresh_config as _cfg
 
 ORIGIN = {"Origin": "https://localhost"}
-
-
-def _cfg(tmp_path: Path) -> Config:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg
 
 
 def _seed(cfg: Config) -> str:

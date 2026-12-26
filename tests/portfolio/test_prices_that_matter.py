@@ -20,7 +20,6 @@ from chavanni.core import clock
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds import immediate
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.feeds.benchmark import MFAPI_NIFTY50_URL, sync_nifty_benchmark
@@ -32,13 +31,7 @@ from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import create_mcp_token
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
-
-
-def _cfg(tmp_path: Path) -> Config:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg
+from tests.support.app import fresh_config as _cfg
 
 
 def _add_account_and_event(

@@ -17,16 +17,9 @@ from chavanni.core import clock
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds import immediate
 from chavanni.core.ledger.cache import LedgerCache
-
-
-def _cfg(base: Path) -> Config:
-    cfg = Config.load(data_dir=base / "data", config_dir=base / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg
+from tests.support.app import fresh_config as _cfg
 
 
 def _seed_instrument(

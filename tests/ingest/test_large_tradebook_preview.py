@@ -104,14 +104,6 @@ def test_quoted_and_plain_files_preview_the_same(tmp_path: Path):
     conn.close()
 
 
-def _read(text: str):
-    """The rows with their line numbers, or the refusal's words."""
-    try:
-        return read_csv_strict(text, ",", "CSV")
-    except IngestionError as exc:
-        return str(exc)
-
-
 def test_plain_lines_read_like_quoted_ones():
     """A line without a quotation mark takes a short way: it must give what the long way gives."""
     rng = random.Random(200)

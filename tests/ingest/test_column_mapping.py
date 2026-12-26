@@ -12,12 +12,9 @@ from pathlib import Path
 
 import openpyxl
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.cli.main import main as cli_main
-from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.mapped import (
     analyze_mapping,
@@ -34,8 +31,8 @@ from chavanni.core.ingest.pipeline import (
 )
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger_export import export_ledger_archive
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for
+from tests.support.app import fresh_db as setup
 
 PAN = "ABCDE1234F"
 REL = "INE002A01018"
@@ -44,20 +41,6 @@ ORIGIN = {"Origin": "https://localhost"}
 MF_REGULAR = "INF123A01010"
 MF_DIRECT = "INF123A01011"
 MF_NEW = "INF123A01012"
-
-
-def setup(tmp_path: Path) -> tuple[Config, object]:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
-
-
-def client_for(cfg: Config, conn) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def add_instrument(
@@ -425,7 +408,7 @@ def test_mutual_fund_xlsx_layout_with_title_rows_total_and_rupee_sign(tmp_path: 
     assert "Switch In" in joined
     assert "Total" in joined
     assert "add" in joined.lower() and "by hand" in joined.lower()
-    assert any("Switch In" in w for w in plan["left_out"]) is False if False else True
+    assert any("Switch In" in left["reason"] for left in plan["left_out"])
     commit_import(
         conn,
         cfg,
@@ -2018,13 +2001,6 @@ def ensure_random_instruments(conn) -> None:
                 ticker=inst["ticker"],
                 name=inst["name"],
             )
-
-
-def _fmt_plain(value: Decimal) -> str:
-    text = format(value, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
 
 
 def _group_indian(int_text: str) -> str:

@@ -33,8 +33,7 @@ from casparser.types import (
 from chavanni.core import clock
 from chavanni.core.analytics.returns import twr_and_series
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.parsers.cdsl_dpc9 import parse_cdsl_csv, parse_cdsl_dpc9
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import (
@@ -47,9 +46,9 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.quality import is_bonus_credit
 from chavanni.core.ledger.settlement import classify_narration, is_market_sale
 from chavanni.core.seed_demo import seed_demo_data
+from tests.support.app import fresh_db as _setup
 
 PAN = "ABCDE1234F"
-OTHER = "FGHIJ5678K"
 HDFC = "INE040A01034"
 INFY = "INE009A01021"
 REL = "INE002A01018"
@@ -60,13 +59,6 @@ CHAV_HEADER = (
 ZERODHA_HEADER = (
     "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
 )
-
-
-def _setup(path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=path / "data", config_dir=path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
 
 
 def _import(

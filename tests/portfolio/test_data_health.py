@@ -5,7 +5,6 @@ All PANs, accounts, instruments, statements and backups here are made up.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
@@ -21,8 +20,7 @@ from chavanni.core.analytics import data_health as data_health_mod
 from chavanni.core.config import Config
 from chavanni.core.db import restore as restore_mod
 from chavanni.core.db.backup import write_checked_backup
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger import quality as quality_mod
 from chavanni.core.ledger.quality import (
     ReasonSpec,
@@ -31,9 +29,9 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.pans import pan_ids
 from chavanni.core.settings import create_mcp_token, set_app_settings
-from chavanni.mcp.server import create_mcp_server
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _client
+from tests.support.app import fresh_db as _setup
+from tests.support.app import mcp_call as _mcp
 
 PAN_A = "QQQQQ1111Q"
 PAN_B = "WWWWW1234W"
@@ -48,30 +46,9 @@ def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clock, "now_utc", lambda: fixed)
 
 
-def _setup(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
-
-
-def _client(cfg: Config, conn: sqlite3.Connection) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
-
-
 def _shared(web: dict[str, Any]) -> dict[str, Any]:
     """What MCP gives too. How old the whole family's imports are stays in the web app."""
     return {k: v for k, v in web.items() if k != "freshness_chips"}
-
-
-def _mcp(cfg: Config, tool: str, args: dict[str, Any]) -> Any:
-    res = asyncio.run(create_mcp_server(cfg).call_tool(tool, args))
-    sc = getattr(res, "structured_content", None)
-    assert isinstance(sc, dict)
-    return sc.get("result", sc)
 
 
 def _rpc(client: TestClient, token: str, method: str, params: dict | None = None):
