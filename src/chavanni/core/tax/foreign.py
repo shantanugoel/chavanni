@@ -13,8 +13,9 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
+from chavanni.core.clock import indian_fy
 from chavanni.core.fx import FxRateLookup, previous_month_end
-from chavanni.core.ledger.engine import fy_bounds
+from chavanni.core.ledger.engine import fy_bounds, tax_basis_ledger, tax_basis_replay
 from chavanni.core.ledger.models import (
     EMPLOYEE_COST_EMPLOYER_VALUE,
     ZERO,
@@ -22,6 +23,7 @@ from chavanni.core.ledger.models import (
     Instrument,
     Ledger,
     LedgerEvent,
+    OpenLot,
     ReplayResult,
     normalize_currency,
 )
@@ -30,6 +32,14 @@ from chavanni.core.ledger.quality import (
     FOREIGN_BY_HAND_RULE_ID,
     FOREIGN_KIND_NOT_KNOWN,
     RESIDENCY_NOT_KNOWN,
+)
+from chavanni.core.ledger.reported_sales import (
+    LotSale,
+    MissingSales,
+    ShortSale,
+    holdings_in_doubt,
+    missing_before,
+    missing_reported_sales,
 )
 from chavanni.core.number_format import format_inr
 from chavanni.core.rounding import to_paisa
@@ -227,6 +237,71 @@ def foreign_sale_by_hand(
         )
         return CUSTOM_ASSET_TAX_UNSUPPORTED, note, FOREIGN_BY_HAND_RULE_ID
     return None
+
+
+def _missing_before_lot(ledger: Ledger, lot: OpenLot, on_date: date) -> object | None:
+    """What may already have taken this lot, by the same rules as for a recorded sale."""
+    converted = tax_basis_ledger(ledger)
+    # Worked out once per ledger; the lots of a page ask for it one by one.
+    cached = converted.memo.get("open_lot_doubts")
+    if cached is None or cached[0] is not converted.events:
+        doubts = holdings_in_doubt(
+            ledger, tax_basis_replay(ledger), missing_reported_sales(ledger)
+        )
+        events = {ev.id: ev for ev in converted.events}
+        cached = converted.memo["open_lot_doubts"] = (converted.events, doubts, events)
+    _events, doubts, events_by_id = cached
+    sale = LotSale(
+        lot_id=lot.lot_id,
+        origin_event_id=lot.origin_event_id,
+        account_id=lot.account_id,
+        instrument_id=lot.instrument_id,
+        acq_date=lot.acq_date,
+        sell_date=on_date,
+    )
+    return missing_before(sale, doubts, events_by_id)
+
+
+def foreign_lot_no_term_reason(ledger: Ledger, lot: OpenLot, on_date: date) -> str | None:
+    """Why an open foreign lot has no term if sold on this day, by the rules for sales, else None."""
+    by_hand = foreign_sale_by_hand(
+        ledger,
+        ledger.instruments[lot.instrument_id],
+        pan=lot.owner_pan or "",
+        fy=(fy := indian_fy(on_date)),
+        sell_date=on_date,
+    )
+    if by_hand is None:
+        missing = _missing_before_lot(ledger, lot, on_date)
+        if missing is not None:
+            cause = (
+                "Earlier sales may not be recorded"
+                if isinstance(missing, MissingSales)
+                else "An earlier sale is short"
+                if isinstance(missing, ShortSale)
+                else "A vest may be missing"
+            )
+            return f"{cause}, so it isn't known which shares are left. See Quality."
+        if lot.split_date is not None and lot.acquired_known:
+            terms = {
+                classify_foreign_share(
+                    acq_date=lot.acq_date, sell_date=on_date, gain=gain, split_date=lot.split_date
+                ).term
+                for gain in (True, False)
+            }
+            if len(terms) > 1:
+                # A price in rupees can't settle it: a sale is converted at month-end rates.
+                when = f"{lot.split_date.day} {lot.split_date:%b %Y}"
+                return f"Split on {when}, so the term depends on whether the sale is at a gain."
+        return None
+    code, note, _rule_id = by_hand
+    if code == FOREIGN_KIND_NOT_KNOWN:
+        return "Company share or fund? Answer in its Holdings panel."
+    if code == RESIDENCY_NOT_KNOWN:
+        if not lot.owner_pan:
+            return "Set the account's owner in Settings."
+        return f"Answer the residency question for FY {fy} on the Tax page."
+    return f"{note.partition(';')[0]}."
 
 
 def employer_value_request(currency: str, rate_date: date | None) -> str:

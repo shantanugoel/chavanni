@@ -22,7 +22,7 @@ from chavanni.core.ledger.reported_sales import missing_vests, unheld_dividends
 from chavanni.core.rsu import SOLD_AWARD_LOTS_KEY, check_vests_note
 from chavanni.core.settings import create_mcp_token, set_app_settings
 from tests.tax.test_foreign_assets import AFTER, FY, AssetBook
-from tests.tax.test_foreign_share_tax import PAN_A
+from tests.tax.test_foreign_share_tax import PAN_A, open_lot_terms
 
 D = Decimal
 VESTED = "2021-01-25"
@@ -145,6 +145,48 @@ def test_a_sale_with_no_vests_on_record_names_the_vest_everywhere(book: AwardBoo
     assert not any(book.places(sale).values())
     assert book.held() == {(date(2021, 1, 25), D(80)): D("0.5")}
     assert book.cost() == D(1000)
+
+
+VEST_MAY_BE_MISSING = "A vest may be missing, so it isn't known which shares are left. See Quality."
+
+
+def _sale_agrees_with_the_open_lots(
+    book: AwardBook, qty: str, shown: list[tuple[str | None, str | None]]
+) -> None:
+    """Open lots read this way, and selling them that day gives a row only for each with a term."""
+    day = "2025-12-15"
+    book.rate(day, "80")
+    assert open_lot_terms(book.ledger(date.fromisoformat(day)), D(8000)) == shown
+    sale = book.add(book.acme, "SELL", day, qty, "110")
+    rows = [r.term for r in book.gains(FY).rows if r.sell_event_id == sale]
+    assert rows == [term for term, _reason in shown if term is not None]
+
+
+@pytest.mark.parametrize("vest_entered", [False, True])
+def test_an_open_lot_has_no_term_while_a_sold_vest_is_missing(
+    book: AwardBook, vest_entered: bool
+) -> None:
+    book.rate("2019-05-31", "70")
+    book.vest("2019-06-03", "20")
+    book.award_sale()
+    if vest_entered:
+        book.vest(qty="12.5")
+    _sale_agrees_with_the_open_lots(
+        book,
+        "20" if vest_entered else "7.5",
+        [("LTCG", None)] * 2 if vest_entered else [(None, VEST_MAY_BE_MISSING)],
+    )
+
+
+@pytest.mark.parametrize("unheld", [False, True])
+def test_an_open_lot_has_no_term_after_a_dividend_on_no_shares(book: AwardBook, unheld: bool) -> None:
+    if unheld:
+        book.dividend("2025-03-14")
+    book.rate("2025-09-02", "80")
+    book.vest("2025-09-02", "13", "90")
+    _sale_agrees_with_the_open_lots(
+        book, "13", [(None, VEST_MAY_BE_MISSING)] if unheld else [("STCG", None)]
+    )
 
 
 def test_an_award_sale_shows_that_it_is_a_company_share(book: AwardBook) -> None:

@@ -129,6 +129,14 @@ describe("ForeignAssetsTab", () => {
     expect(screen.getByText(/1 January to 31 December 2025, for the FY 2025-26 return/)).toBeTruthy();
   });
 
+  it("shows a row's note without opening its details", async () => {
+    const note = "A later rate can make another value larger.";
+    const [row] = assets().rows;
+    answer = { fy: FY, assets: assets({ rows: [{ ...row, notes: [note] }] }), tax: null };
+    show();
+    expect(within(await screen.findByRole("table")).getByText(note)).toBeTruthy();
+  });
+
   it("gives each payment at its own day's rate only in the details", async () => {
     show();
     const table = await screen.findByRole("table");

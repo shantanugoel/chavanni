@@ -992,7 +992,7 @@ def unmatched_sale_note(ledger: Ledger, replay: ReplayResult, short: UnmatchedDi
         return unmatched_cause_note(short.unmatched_reason)
     sale = next((ev for ev in ledger.events if ev.id == short.event_id), None)
     request = award_sale_request(ledger, replay, sale) if sale is not None else None
-    return request or unmatched_cause_note(short.unmatched_reason)
+    return request or unmatched_cause_note(short.unmatched_reason, foreign=True)
 
 
 def _short_sale(
@@ -1102,8 +1102,24 @@ def _follow(
     return doubts
 
 
+@dataclass(frozen=True, slots=True)
+class LotSale:
+    """A sale of an open lot that hasn't happened, for the checks a recorded sale goes through."""
+
+    lot_id: int
+    origin_event_id: int | None
+    account_id: int
+    instrument_id: int
+    acq_date: date
+    sell_date: date
+    lot_account_id: int | None = None
+    sell_event_id: int | None = None
+    linked_vest_key: str | None = None
+    rsu_vest_key: str | None = None
+
+
 def _in_doubt(
-    m: ClosedLotMatch,
+    m: ClosedLotMatch | LotSale,
     doubt: Doubt,
     account_id: int,
     lot: LedgerEvent | None,
@@ -1135,7 +1151,7 @@ def _in_doubt(
 
 
 def missing_before(
-    m: ClosedLotMatch,
+    m: ClosedLotMatch | LotSale,
     doubts: list[dict[tuple[int, int], Doubt]],
     events_by_id: dict[int, LedgerEvent],
 ) -> MissingSales | ShortSale | MissingVest | UnheldDividends | None:

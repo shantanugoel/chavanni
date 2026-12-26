@@ -696,6 +696,9 @@ def get_gains(
         return GainsResponse(
             fy=rep.fy,
             pan=rep.pan,
+            slab_includes_foreign=any(
+                r.foreign is not None and r.section == "SLAB" for r in full_rep.rows
+            ),
             rows=[
                 RealizedGainRowDto(
                     sell_event_id=r.sell_event_id,
@@ -811,7 +814,7 @@ def get_gains(
                     ),
                     needs_employer_value=r.needs_employer_value,
                     quality=_quality_dto(
-                        incomplete_row_quality(r, pan_id=g_pan_id),
+                        incomplete_row_quality(r, pan_id=g_pan_id, pan=pan),
                         pan_id=g_pan_id,
                         instrument_id=r.instrument_id,
                     ),

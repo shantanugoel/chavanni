@@ -134,6 +134,8 @@ from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.foreign import (
     foreign_dividend_payload,
     foreign_gain_payload,
+    foreign_lot_no_term_reason,
+    is_foreign_currency,
     other_method_payload,
 )
 from chavanni.core.tax.foreign_assets import (
@@ -922,7 +924,7 @@ def _format_incomplete_row(
         "upper_limit": r.upper_limit,
         "unsupported_note": r.unsupported_note,
         "quality": quality_payload(
-            incomplete_row_quality(r, pan_id=pan_id),
+            incomplete_row_quality(r, pan_id=pan_id, pan=masked_pan),
             pan_id=pan_id,
             instrument_id=r.instrument_id,
         ),
@@ -1821,7 +1823,13 @@ def create_ext_read_service(
                     "unrealized_gain": f"{to_paisa(ug):.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
                     "holding_days": decision.holding_days if decision else None,
                     "holding_from": decision.holding_from.isoformat() if decision else None,
-                    "rule_note": _join_notes(lot_rule_note, lot.bonus_stripping_note),
+                    "rule_note": _join_notes(
+                        lot_rule_note,
+                        foreign_lot_no_term_reason(ledger, lot, eff_date)
+                        if is_foreign_currency(inst)
+                        else None,
+                        lot.bonus_stripping_note,
+                    ),
                     "tax_term": decision.term if decision else None,
                     "tax_section": decision.section if decision else None,
                     "tax_rate_pct": str(decision.rate_pct) if decision and decision.rate_pct is not None else None,

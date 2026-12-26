@@ -6050,6 +6050,12 @@ export interface components {
             pan: string;
             foreign_tax?: components["schemas"]["ForeignTaxDto"] | null;
             other_method?: components["schemas"]["OtherMethodDto"] | null;
+            /**
+             * Slab Includes Foreign
+             * @description True when stcg_slab_gain counts short-term gains on foreign shares.
+             * @default false
+             */
+            slab_includes_foreign: boolean;
             /** Rows */
             rows: components["schemas"]["RealizedGainRowDto"][];
             /**
@@ -7531,6 +7537,11 @@ export interface components {
              * @description Set when the term rests on a reading marked not verified (a split lot, an SGB), or says why a split lot's term is unknown.
              */
             rule_note?: string | null;
+            /**
+             * Term Unknown Reason
+             * @description Why a foreign lot has no term, and what to answer, where that is known.
+             */
+            term_unknown_reason?: string | null;
             /** Market Value */
             market_value: string | null;
             /** Unrealized Gain */

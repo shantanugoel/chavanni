@@ -194,12 +194,17 @@ const NAV_TABS: readonly NavTab[] = [
   "settings",
 ];
 
+function isoDate(value: string | null | undefined): string | null {
+  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+}
+
 function settingsPathParts(hash: string): {
   tab: SettingsSubTab | null;
   account: number | null;
   instrument: number | null;
+  fxDate: string | null;
 } {
-  if (typeof window === "undefined") return { tab: null, account: null, instrument: null };
+  if (typeof window === "undefined") return { tab: null, account: null, instrument: null, fxDate: null };
   const search = new URLSearchParams(window.location.search);
   const hashQuery = hash.includes("?") ? new URLSearchParams(hash.split("?")[1]) : null;
   const tabParam = search.get("tab") ?? hashQuery?.get("tab");
@@ -209,6 +214,7 @@ function settingsPathParts(hash: string): {
     tab: parseSettingsSubTab(tabParam),
     account: account && /^\d+$/.test(account) ? Number(account) : null,
     instrument: instrument && /^\d+$/.test(instrument) ? Number(instrument) : null,
+    fxDate: isoDate(search.get("fx_date") ?? hashQuery?.get("fx_date")),
   };
 }
 
@@ -344,6 +350,13 @@ const AppRoot: React.FC = () => {
   const [settingsInstrumentRequest, setSettingsInstrumentRequest] = useState<number | null>(
     () => settingsPathParts(typeof window === "undefined" ? "" : window.location.hash).instrument
   );
+  const [settingsFxDateRequest, setSettingsFxDateRequest] = useState<string | null>(
+    () => settingsPathParts(typeof window === "undefined" ? "" : window.location.hash).fxDate
+  );
+  useEffect(() => {
+    // A later visit to Settings must not open at the old date.
+    if (tab !== "settings") setSettingsFxDateRequest(null);
+  }, [tab]);
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
   const [holdingsNotice, setHoldingsNotice] = useState<string | null>(null);
@@ -761,6 +774,7 @@ const AppRoot: React.FC = () => {
         setSettingsSubTabRequest(parts.tab);
         setSettingsAccountRequest(parts.account);
         setSettingsInstrumentRequest(parts.instrument);
+        setSettingsFxDateRequest(parts.fxDate);
       }
       setHashPanTick((n) => n + 1);
     };
@@ -957,6 +971,7 @@ const AppRoot: React.FC = () => {
       setSettingsInstrumentRequest(
         fundInstrument && /^\d+$/.test(fundInstrument) ? Number(fundInstrument) : null
       );
+      setSettingsFxDateRequest(isoDate(params.get("fx_date")));
     } else {
       setSettingsAccountRequest(null);
       setSettingsInstrumentRequest(null);
@@ -1719,10 +1734,12 @@ const AppRoot: React.FC = () => {
               initialSubTab={settingsSubTabRequest ?? (inboxJob ? "system" : DEFAULT_SETTINGS_TAB)}
               onChangeSubTab={(next) => {
                 setSettingsSubTabRequest(next);
+                setSettingsFxDateRequest(null);
                 if (next !== "system") setInboxJob(null);
               }}
               initialAccountId={settingsAccountRequest}
               initialInstrumentId={settingsInstrumentRequest}
+              initialFxDate={settingsFxDateRequest}
               onUpdatePreferences={async (prefs, confirmBackupSecondDir = false) => {
                 const res = await apiJson<PreferencesUpdateResponse>("/api/settings/preferences", {
                   method: "PATCH",

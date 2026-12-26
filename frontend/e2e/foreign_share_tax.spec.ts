@@ -220,3 +220,74 @@ test("a sale waits for the earlier E*TRADE sales, then for the employer's value"
     await disposeServer(plan);
   }
 });
+
+// One person's sale waits for a rate the bundled rates lack; the other's waits for an answer.
+const GAPS_CSV = [
+  "account,pan,kind,ticker,name,event_type,trade_date,quantity,price,amount,fees,currency",
+  "E2E-A,ABCDE1234F,equity,OLDX,Old Buy Inc,BUY,2018-05-15,10,50,500,0,USD",
+  "E2E-A,ABCDE1234F,equity,SHRT,Short Sale Inc,BUY,2024-01-15,10,100,1000,0,USD",
+  "E2E-A,ABCDE1234F,equity,SHRT,Short Sale Inc,SELL,2026-02-16,15,60,900,0,USD",
+  "E2E-B,FGHIJ5678K,equity,STFF,Staff Shares Inc,RSU_VEST,2025-02-20,10,100,1000,0,USD",
+  "E2E-B,FGHIJ5678K,equity,STFF,Staff Shares Inc,SELL,2026-02-16,4,150,600,0,USD",
+  "",
+].join("\n");
+
+test("Quality opens the right person's residency question and the rate form for the missing day", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const gaps = await startServer({ dataset: "empty" });
+  const issues: string[] = [];
+  try {
+    gaps.runPython([
+      "-c",
+      "from chavanni.core.config import Config; from chavanni.core.db.connect import connect_rw; " +
+        "from chavanni.core.settings import set_app_settings; " +
+        "set_app_settings(connect_rw(Config.load().db_path), {'per_holding_lookups_enabled': 'false'})",
+    ]);
+    const csv = path.join(gaps.temp.root, "gaps.csv");
+    fs.writeFileSync(csv, GAPS_CSV, { mode: 0o600 });
+    gaps.runPython([path.resolve("e2e/prepare_dataset.py"), "--csv", csv]);
+    await signInWithCreateSession(gaps, page.context());
+    const openQuality = () =>
+      page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: /^Quality/ }).click();
+
+    await page.goto(gaps.url);
+    await openQuality();
+    await expect(page.getByText(`Not answered for ******678K in FY ${FY}.`)).toBeVisible();
+    await expect(page.getByText("A split may also not be recorded.")).toBeVisible();
+    await checkLooks(page, "8-quality-requests", issues);
+    await page.getByRole("link", { name: /Answer on the Tax page/ }).first().click();
+    const panel = page.getByRole("region", { name: "Foreign shares and dividends" });
+    await expect(panel).toContainText(`resident and ordinarily resident in India in FY ${FY}?`);
+    await expect(panel).toBeInViewport();
+    await expect(page.getByLabel("PAN scope")).toContainText("678K");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(page.url()).not.toContain("instrument=");
+    await checkLooks(page, "9-residency-from-quality", issues);
+
+    await openQuality();
+    await choose(page.getByLabel("PAN scope"), /234F/);
+    await page.getByRole("link", { name: /Enter exchange rate/ }).first().click();
+    const form = page.locator("form").filter({ hasText: "Enter a rate by hand" });
+    const rate = page.getByLabel("USD → INR (₹)");
+    await expect(rate).toBeFocused();
+    await expect(rate).toBeInViewport();
+    await expect(form.getByLabel("Date")).toHaveValue("2018-05-15");
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "10-rate-form-in-view.png") });
+    await checkLooks(page, "10-rate-form", issues);
+    await rate.fill("67.50");
+    await page.getByRole("button", { name: "Save rate" }).click();
+    await openQuality();
+    await expect(page.getByRole("link", { name: /Enter exchange rate/ })).toHaveCount(0);
+
+    await page.goto(`${gaps.url}/holdings`);
+    await page.getByRole("tab", { name: /Open lots/ }).click();
+    await expect(page.getByText(/^Unknown\. Company share or fund\? Answer in its Holdings panel/).first()).toBeVisible();
+    await checkLooks(page, "11-lot-terms", issues);
+    expect(issues).toEqual([]);
+    gaps.assertNoOutside("during foreign share request browser checks");
+  } finally {
+    await disposeServer(gaps);
+  }
+});

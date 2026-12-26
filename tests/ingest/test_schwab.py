@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import logging
+import zipfile
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -25,9 +26,12 @@ from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse
 from chavanni.core.ingest.pipeline.reread import commit_reread_import, reread_import_preview
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.reported_sales import unheld_dividends
+from chavanni.core.pans import pan_ids
 from chavanni.core.settings import set_app_settings
+from chavanni.core.tax.residency import set_tax_residency
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.ingest.test_etrade_stock_plan import make_benefit_history_xlsx, make_gl_expanded_xlsx
 
 D = Decimal
 PAN = "ABCDE1234F"
@@ -923,3 +927,107 @@ def test_a_dividend_on_no_shares_can_be_entered_by_hand_instead(files: Files) ->
     files.add(raw, prev=again)
     assert len(files.events("DIVIDEND")) == 1
     assert not unheld_dividends(load_ledger(files.conn))
+
+
+# --- One household, two brokers --------------------------------------------------------------------
+
+
+def test_the_same_share_at_etrade_and_schwab_stays_with_each_person_through_to_the_pack(files: Files) -> None:
+    """Bundled SBI rates. Each expected figure was worked out by hand from the dollar amounts."""
+    etrade_pan, schwab_pan, fy = PAN, "FGHIJ5678K", "2025-26"
+    grant = {"symbol": "ACME", "grant_number": "GR-1"}
+    history = make_benefit_history_xlsx(
+        rs_rows=[
+            {**grant, "record_type": "Grant", "granted_qty": 40, "grant_sellable_qty": 16},
+            {**grant, "record_type": "Event", "event_date": "05/16/2022", "event_type": "Shares released", "event_qty": 26},
+            {**grant, "record_type": "Event", "event_date": "08/11/2025", "event_type": "Shares sold", "event_qty": 10},
+            {**grant, "record_type": "Vest Schedule", "vest_period": "1", "vest_date": "05/16/2022", "released_qty": 40, "released_amount": 0, "total_taxes_paid": 1400},
+            {**grant, "record_type": "Tax Withholding", "vest_period": "1", "tax_description": "Fed", "taxable_gain": 4000, "effective_tax_rate": "35%", "withholding_amount": 1400},
+        ]
+    )
+    sales = make_gl_expanded_xlsx(
+        [{"symbol": "ACME", "qty": 10, "date_sold": "08/11/2025", "proceeds_per_share": 150, "total_proceeds": 1500, "order_number": "ORD-1"}]
+    )
+
+    def add(raw: bytes, name: str, pan: str) -> int:
+        preview = files.preview(raw, name)
+        owners = {a.account_key: pan for a in preview.unconfirmed_accounts}
+        preview = files.preview(raw, name, pan_confirmations=owners)
+        return commit_import(files.conn, files.cfg, preview, raw, pan_confirmations=owners).import_file_id
+
+    add(history, "BenefitHistory.xlsx", etrade_pan)
+    add(sales, "G&L_Expanded.xlsx", etrade_pan)
+    awards = add(sample_awards(), AWARDS_NAME, schwab_pan)
+    vest = _csv(
+        ["account", "institution", "pan", "kind", "ticker", "name", "event_type", "trade_date", "quantity", "price", "currency"],
+        [
+            {
+                "account": "EQUITY-AWARDS", "institution": "Charles Schwab", "pan": schwab_pan, "kind": "equity",
+                "ticker": "ACME", "name": "ACME", "event_type": "RSU_VEST", "trade_date": "2021-01-25",
+                "quantity": "13", "price": "80", "currency": "USD",
+            }
+        ],
+    )
+    add(vest, "vests.csv", schwab_pan)
+    ((share,),) = files.conn.execute("SELECT id FROM instruments WHERE ticker = 'ACME'").fetchall()
+    with write_tx(files.conn):
+        files.conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency)"
+            " VALUES (?, '2025-12-31', 'manual', '162', 'USD')",
+            (share,),
+        )
+    for pan in (etrade_pan, schwab_pan):
+        set_tax_residency(files.conn, pan, fy, True)
+
+    session = create_session(files.conn, scope="full")
+    client = TestClient(create_app(files.cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(files.cfg), session.session_id)
+    ids = pan_ids(files.conn)
+
+    def figures(pan: str) -> tuple[Any, ...]:
+        """Gains, then first and closing value, dividends and sale proceeds, on screen and in the pack."""
+        params = {"pan_id": ids[pan], "fy": fy}
+        gains = client.get("/api/gains", params=params).json()
+        sheet = client.get("/api/tax/foreign-worksheets", params=params).json()["assets"]
+        screen = (
+            [row["gain"] for row in gains["rows"]],
+            [
+                tuple(row[part]["amount"] for part in ("first", "closing", "dividends", "proceeds"))
+                for row in sheet["rows"]
+            ],
+        )
+        with zipfile.ZipFile(io.BytesIO(client.get("/api/tax-pack.zip", params=params).content)) as pack:
+
+            def table(name: str) -> list[dict[str, str]]:
+                if name not in pack.namelist():
+                    return []
+                lines = pack.read(name).decode("utf-8-sig").splitlines()
+                return list(csv.DictReader(line for line in lines if not line.startswith("#")))
+
+            packed = (
+                [row["Gain"] for row in table("foreign_sales.csv") if row["Row Type"] == "sale"],
+                [
+                    tuple(row[c] for c in ("First Value", "Closing Value", "Dividends", "Sale Proceeds"))
+                    for row in table("schedule_fa.csv")
+                    if row["Row"] == "Lot"
+                ],
+            )
+        assert packed == screen
+        return screen
+
+    at_etrade = (["54725.00"], [("200070.00", "231906.24", "0.00", "134205.00")])
+    at_schwab = (["32514.07"], [("75472.80", "7247.07", "894.70", "111837.50")])
+    assert figures(etrade_pan) == at_etrade
+    assert figures(schwab_pan) == at_schwab
+
+    # Undoing one person's import and adding it again leaves both as they were.
+    reverse_import(files.conn, awards)
+    assert figures(etrade_pan) == at_etrade
+    assert figures(schwab_pan)[0] == []
+    add(sample_awards(), AWARDS_NAME, schwab_pan)
+    assert figures(schwab_pan) == at_schwab
+
+    # One person's residency answer never moves the other's figures.
+    set_tax_residency(files.conn, etrade_pan, fy, False)
+    assert figures(etrade_pan) == ([], [])
+    assert figures(schwab_pan) == at_schwab

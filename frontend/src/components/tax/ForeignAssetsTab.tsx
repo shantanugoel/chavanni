@@ -117,9 +117,6 @@ const RowDetails: React.FC<{ row: AssetRow; privacy: boolean }> = ({ row, privac
       currency={row.currency}
       privacy={privacy}
     />
-    {row.notes.map((note) => (
-      <p key={note}>{note}</p>
-    ))}
   </div>
 );
 
@@ -130,6 +127,11 @@ const ShareName: React.FC<{ row: AssetRow }> = ({ row }) => (
       {row.acquired_as} · {row.acquired ?? "date not known"}
     </div>
     {KIND_NOTE[row.kind] && <div className="text-xs text-warning">{KIND_NOTE[row.kind]}</div>}
+    {row.notes.map((note) => (
+      <p key={note} className="text-xs text-ink-muted max-w-xs">
+        {note}
+      </p>
+    ))}
   </div>
 );
 

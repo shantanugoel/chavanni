@@ -17,7 +17,7 @@ from chavanni.core.ledger.models import (
     EMPLOYEE_COST_UNKNOWN,
     normalize_currency,
 )
-from chavanni.core.ledger.quality import UNMATCHED_SALE_NOTE
+from chavanni.core.ledger.quality import UNMATCHED_FOREIGN_SALE_NOTE, UNMATCHED_SALE_NOTE
 
 ZERO = Decimal("0")
 
@@ -175,7 +175,7 @@ def new_manual_rsu_vest_key() -> str:
             return candidate
 
 
-def unmatched_cause_note(reason: str | None) -> str:
+def unmatched_cause_note(reason: str | None, *, foreign: bool = False) -> str:
     """User-facing explanation for an unmatched disposal or linked cover-sale shortage."""
     if reason == UNMATCHED_REASON_VEST_MISSING:
         return LINKED_VEST_MISSING_NOTE
@@ -185,7 +185,7 @@ def unmatched_cause_note(reason: str | None) -> str:
         return LINKED_VEST_AFTER_COVER_NOTE
     if reason == UNMATCHED_REASON_VEST_AMBIGUOUS:
         return LINKED_VEST_AMBIGUOUS_NOTE
-    return UNMATCHED_SALE_NOTE
+    return UNMATCHED_FOREIGN_SALE_NOTE if foreign else UNMATCHED_SALE_NOTE
 
 
 @dataclass(frozen=True, slots=True)

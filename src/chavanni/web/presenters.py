@@ -61,6 +61,7 @@ from chavanni.core.settings import (
 from chavanni.core.sgb import (
     effective_sgb_details,
 )
+from chavanni.core.tax.foreign import foreign_lot_no_term_reason, is_foreign_currency
 from chavanni.web.schemas import (
     AllocationRowDto,
     BreakdownSliceDto,
@@ -572,6 +573,9 @@ def _lot_figures(
         "holding_from": decision.holding_from.isoformat() if decision else None,
         "term_status": decision.term if decision else None,
         "rule_note": _join_notes(rule_note, lot.bonus_stripping_note, getattr(lot, "link_note", None)),
+        "term_unknown_reason": foreign_lot_no_term_reason(ledger, lot, ledger.as_of)
+        if is_foreign_currency(inst_lot)
+        else None,
         "market_value": _s(mv),
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,

@@ -8,26 +8,33 @@ type FxRatesOverviewResponse = components["schemas"]["FxRatesOverviewResponse"];
 
 const MIN_FX_DATE = [1900, "01", "01"].join("-");
 
-function initialFxDateFromUrl(): string {
-  if (typeof window === "undefined") return "";
-  const raw = new URLSearchParams(window.location.search).get("fx_date") || "";
-  return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : "";
-}
-
 export const ExchangeRatesCard: React.FC<{
   onMessage?: (message: string) => void;
-}> = ({ onMessage }) => {
-  const deepLinkedDate = initialFxDateFromUrl();
+  /** The date of a missing rate, when a link asks for it. */
+  askedDate?: string | null;
+}> = ({ onMessage, askedDate = null }) => {
   const [data, setData] = useState<FxRatesOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
-  const [lookupDate, setLookupDate] = useState(deepLinkedDate || todayIst());
-  const [manualDate, setManualDate] = useState(deepLinkedDate || todayIst());
+  const [lookupDate, setLookupDate] = useState(askedDate || todayIst());
+  const [manualDate, setManualDate] = useState(askedDate || todayIst());
   const [manualRate, setManualRate] = useState("");
   const [saving, setSaving] = useState(false);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
   const maxDate = todayIst();
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  // The form is far down the page, and the cards above it can still be loading.
+  useEffect(() => {
+    if (!askedDate || !data) return;
+    formRef.current?.scrollIntoView?.({ block: "center" });
+    formRef.current
+      ?.querySelector<HTMLInputElement>('input[inputmode="decimal"]')
+      ?.focus({ preventScroll: true });
+    // Only for the link: a later lookup or a saved rate must not move the page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askedDate, data === null]);
 
   const load = useCallback(async (asOf: string) => {
     const reqId = ++requestSeqRef.current;
@@ -194,6 +201,7 @@ export const ExchangeRatesCard: React.FC<{
         </div>
 
         <form
+          ref={formRef}
           onSubmit={(e) => void handleSaveManual(e)}
           className="p-3.5 rounded-box border border-rule bg-surface-raised space-y-3"
         >

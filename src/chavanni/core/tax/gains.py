@@ -2677,7 +2677,9 @@ def realized_gains(
         elif not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
         ud_request = award_requests.get(ud.event_id)
-        ud_note = ud_request or unmatched_cause_note(ud.unmatched_reason)
+        ud_note = ud_request or unmatched_cause_note(
+            ud.unmatched_reason, foreign=is_foreign_currency(inst)
+        )
         incomplete.append(
             _incomplete_row(
                 sell_event_id=ud.event_id,
