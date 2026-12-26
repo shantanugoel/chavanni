@@ -515,10 +515,22 @@ def _cell(row: list[Any], idx: int | None) -> Any:
 _HELD_COLUMNS = ("sellable qty.", "blocked qty.", "pending sale qty.")
 
 
-def _held_shares(row: list[Any], cols: dict[str, int]) -> Decimal | None:
-    """None when the row doesn't say, which is not the same as holding none."""
-    held = [_parse_decimal(_cell(row, cols.get(name))) for name in _HELD_COLUMNS]
-    return None if held[0] is None else sum((h for h in held if h is not None), Decimal("0"))
+def _held_shares(row: list[Any], cols: dict[str, int], *, espp: bool) -> Decimal | None:
+    """None when the row doesn't say, which is not the same as holding none.
+
+    A Restricted Stock grant can have blocked shares and none sellable, so there the two don't
+    overlap. ESPP rows repeat blocked shares as sellable. Where an overlap isn't known, the larger
+    figure is taken: counting shares twice would hide that some are gone.
+    """
+    sellable, blocked, pending = (
+        _parse_decimal(_cell(row, cols.get(name))) for name in _HELD_COLUMNS
+    )
+    if sellable is None:
+        return None
+    zero = Decimal("0")
+    if espp:
+        return max(sellable, blocked or zero, pending or zero)
+    return max(sellable, pending or zero) + (blocked or zero)
 
 
 def _map_restricted_stock_columns(header: list[Any]) -> dict[str, int]:
@@ -655,7 +667,7 @@ def _parse_benefit_history(
                 blk = blocks[current_key]
 
                 if rec == "grant":
-                    blk.held = _held_shares(row, cols)
+                    blk.held = _held_shares(row, cols, espp=False)
                 elif rec == "event":
                     ev_type = _clean_text(_cell(row, cols.get("event_type"))).casefold()
                     raw_ev_date = _cell(row, cols.get("event_date"))
@@ -1047,7 +1059,7 @@ def _parse_benefit_history(
                 if qty <= 0:
                     continue
 
-                held = _held_shares(row, espp_cols)
+                held = _held_shares(row, espp_cols, espp=True)
                 last, total = espp_held.get(sym, (p_date, Decimal("0")))
                 espp_held[sym] = (
                     max(last, p_date),
@@ -1208,8 +1220,8 @@ def _parse_benefit_history(
     source_facts: dict[str, Any] = {}
     if reported_sales:
         source_facts["etrade_reported_sales"] = reported_sales
-    if plan_balances:
-        source_facts["etrade_plan_balances"] = plan_balances
+    # Also when empty: without this key the file was read before balances were kept.
+    source_facts["etrade_plan_balances"] = plan_balances
 
     return ParsedStatement(
         source_kind=SOURCE_KIND_BENEFIT_HISTORY,

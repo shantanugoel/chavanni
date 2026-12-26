@@ -42,7 +42,7 @@ from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger.models import Ledger
 from chavanni.core.ledger.mutations import delete_events, edit_event, insert_manual_event
-from chavanni.core.ledger.reported_sales import missing_reported_sales
+from chavanni.core.ledger.reported_sales import UnlistedShares, missing_reported_sales
 from chavanni.core.ledger_export import export_ledger_archive
 from chavanni.core.pans import pan_ids
 from chavanni.core.rsu import new_manual_rsu_vest_key
@@ -169,7 +169,7 @@ def make_benefit_history_xlsx(
         ws_espp.append(
             [
                 "Record Type", "Symbol", "Purchase Date", "Purchase Price", "Purchased Qty.",
-                "Tax Collection Shares", "Net Shares", "Sellable Qty.", "Discount Percent",
+                "Tax Collection Shares", "Net Shares", "Sellable Qty.", "Blocked Qty.", "Discount Percent",
                 "Grant Date", qual_hdr, "Grant Date FMV", "Purchase Date FMV",
                 "Date", "Event Type", "Qty",
             ]
@@ -185,6 +185,7 @@ def make_benefit_history_xlsx(
                     row.get("tax_collection_shares"),
                     row.get("net_shares"),
                     row.get("sellable_qty"),
+                    row.get("blocked_qty"),
                     row.get("discount_pct"),
                     row.get("grant_date"),
                     row.get("qualified_plan"),
@@ -722,7 +723,7 @@ def test_manual_vest_conflicts_with_etrade_import_and_data_health_reminders(tmp_
     """Pins Opus B5 (manual vest conflict), B6 & Astra #3 (Data Health reminders, re-read, archive)."""
     bh = make_benefit_history_xlsx(
         rs_rows=[
-            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-10", "granted_qty": 20},
+            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-10", "granted_qty": 20, "grant_sellable_qty": 15},
             {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-10", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 20},
             {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-10", "event_date": "08/10/2025", "event_type": "Shares sold", "event_qty": 5},
             {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-10", "vest_period": "1", "vest_date": "05/15/2025", "released_qty": 20, "released_amount": 0, "total_taxes_paid": 0},
@@ -1277,12 +1278,15 @@ def _grant_rows(
     sales: list[tuple[str, int]],
     *,
     grant: str = "GR-1",
-    held: int | None = None,
+    held: float | str | None = "the rest",
     blocked: int | None = None,
     taxed: bool = False,
     released: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """One grant's rows. `released` gives the shares received when they aren't the gross vest."""
+    if held == "the rest":
+        gone = sum(qty for _day, qty in sales)
+        held = sum((released or {}).get(day, qty) for day, qty, _value in vests) - gone
     base = {"symbol": "ACME", "grant_number": grant}
     rows: list[dict[str, Any]] = [
         {**base, "record_type": "Grant", "granted_qty": 1000, "grant_sellable_qty": held, "grant_blocked_qty": blocked}
@@ -1716,7 +1720,7 @@ def test_same_day_sales_of_two_grants_or_plans_are_separate_sales(plan: _StockPl
             "symbol": "ACME",
             "purchase_date": "06/30/2021",
             "purchase_price": 85,
-            "purchased_qty": 40,
+            "sellable_qty": 0, "purchased_qty": 40,
             "purchase_date_fmv": 100,
         },
         {
@@ -1785,19 +1789,22 @@ def _sold_for_tax(plan: _StockPlan, **grant: Any) -> None:
 def test_shares_sold_for_tax_without_a_listed_sale_keep_later_sales_out(plan: _StockPlan) -> None:
     _sold_for_tax(plan)
     [missing] = missing_reported_sales(plan.ledger())
-    assert (missing.unlisted_units, missing.unlisted_vests) == (
-        Decimal("70"),
-        (date(2018, 5, 15), date(2021, 5, 17)),
+    assert missing.unlisted == (
+        UnlistedShares("GR-1", Decimal("70"), (date(2018, 5, 15), date(2021, 5, 17))),
     )
     [left_out] = plan.gains().incomplete_rows
     assert left_out.status == "needs_earlier_sales"
-    for words in ("70 ACME shares", "2018-05-15", "2021-05-17", "withheld", "link it to the vest"):
+    for words in (
+        "70 of grant GR-1 (vests 2018-05-15, 2021-05-17)",
+        "enter the shares withheld and lower the shares received to match",
+        "link it to its vest",
+    ):
         assert words in (left_out.note or "")
     assert not plan.pack().complete
     # Each vest's own year says so too; how many of the 70 are from it isn't known.
     [vest_year] = plan.gains("2021-22").incomplete_rows
     assert (vest_year.status, vest_year.units) == ("sale_not_recorded", None)
-    assert "Up to 70" in (vest_year.note or "")
+    assert "up to 70 of grant GR-1 (vests 2021-05-17)" in (vest_year.note or "")
     assert not plan.pack("2021-22").complete
 
 
@@ -1808,7 +1815,10 @@ def test_tax_sales_are_covered_by_a_file_a_linked_sale_or_withheld_shares(
     # From a Gains & Losses file: two days after the vest, not marked as a cover sale.
     plan.gains_and_losses(("05/17/2018", 35))
     [missing] = missing_reported_sales(plan.ledger())
-    assert (missing.unlisted_units, missing.unlisted_vests) == (Decimal("35"), (date(2021, 5, 17),))
+    # Which vest the other 35 are from isn't known, so both stay in question.
+    assert missing.unlisted == (
+        UnlistedShares("GR-1", Decimal("35"), (date(2018, 5, 15), date(2021, 5, 17))),
+    )
     vest = plan.vest("2021-05-17")
     key = json.loads(vest["detail"])["rsu_vest_key"]
     plan.by_hand("SELL", date(2021, 6, 30), "35", detail={"linked_vest_key": key})
@@ -1820,7 +1830,7 @@ def test_tax_sales_are_covered_by_a_file_a_linked_sale_or_withheld_shares(
         "SELECT id FROM ledger_events WHERE event_type = 'SELL' AND trade_date = '2021-06-30'"
     ).fetchone()[0]
     delete_events(plan.conn, [cover])
-    assert plan.reminder() == "2021" and plan.gains().rows == []
+    assert plan.reminder() == "2018, 2021" and plan.gains().rows == []
     edit_event(plan.conn, vest["id"], quantity="65", withheld_shares="35")
     assert plan.reminder() is None and len(plan.gains().rows) == 1
 
@@ -1856,7 +1866,7 @@ def test_dividend_units_and_fractions_are_not_a_gap(plan: _StockPlan) -> None:
         _grant_rows([("05/17/2021", 100.6, 80)], [("08/11/2025", 100)], grant="GR-2", **TAXED),
     )
     [missing] = missing_reported_sales(plan.ledger())
-    assert missing.unlisted_vests == () and missing.unchecked_vests == ()
+    assert missing.first_unlisted is None
 
 
 def test_shares_moved_out_of_the_plan_are_not_sold_for_tax(plan: _StockPlan) -> None:
@@ -1869,8 +1879,8 @@ def test_shares_moved_out_of_the_plan_are_not_sold_for_tax(plan: _StockPlan) -> 
     assert missing.unlisted_units == Decimal("70")
 
 
-def test_a_file_read_before_this_check_is_asked_for_again(plan: _StockPlan) -> None:
-    _sold_for_tax(plan)
+def _as_read_before_balances(plan: _StockPlan) -> int:
+    """Rewrite the Benefit History import as an earlier version saved it."""
     seq, file_id, instruments, saved = plan.conn.execute(
         "SELECT ic.seq, f.id, ic.instruments, ic.content FROM import_commits ic"
         " JOIN import_files f ON f.id = ic.import_file_id"
@@ -1884,13 +1894,119 @@ def test_a_file_read_before_this_check_is_asked_for_again(plan: _StockPlan) -> N
             "UPDATE import_commits SET content = ?, content_sha = ?, checksum = ? WHERE seq = ?",
             (json.dumps(earlier), sha, commit_checksum(seq, file_id, instruments, sha), seq),
         )
+    return int(file_id)
+
+
+def _reread(plan: _StockPlan, file_id: int) -> None:
+    prev, content, context = reread_import_preview(plan.conn, plan.cfg, file_id)
+    commit_reread_import(plan.conn, plan.cfg, prev, content, context)
+
+
+@pytest.mark.parametrize("taxed", [True, False])
+def test_a_file_read_before_this_check_is_asked_for_again(plan: _StockPlan, taxed: bool) -> None:
+    """Also when the import has no salary tax: that doesn't show that nothing was sold for it."""
+    _sold_for_tax(plan, taxed=taxed)
+    file_id = _as_read_before_balances(plan)
     [left_out] = plan.gains().incomplete_rows
     assert "Read this file again" in (left_out.note or "")
     assert plan.reminder() == "Read BenefitHistory.xlsx again"
+    # Entering sales isn't a substitute for reading the file.
+    plan.gains_and_losses(("05/17/2018", 35), ("05/19/2021", 35))
+    assert plan.reminder() == "Read BenefitHistory.xlsx again" and not plan.pack().complete
 
-    prev, content, context = reread_import_preview(plan.conn, plan.cfg, file_id)
-    commit_reread_import(plan.conn, plan.cfg, prev, content, context)
-    assert plan.reminder() == "2018, 2021"
+    _reread(plan, file_id)
+    assert plan.reminder() is None and len(plan.gains().rows) == 1
+
+
+def test_a_file_that_does_not_say_what_is_held_is_not_taken_as_no_gap(plan: _StockPlan) -> None:
+    _sold_for_tax(plan, taxed=False, held=None)
+    assert plan.reminder() == "Download BenefitHistory.xlsx again"
+    assert plan.gains().rows == []
+    plan.benefit_history(VESTS, [KEPT_2019], held=135)
+    assert plan.reminder() is None and len(plan.gains().rows) == 1
+
+
+def test_reading_a_file_again_does_not_make_it_newer(plan: _StockPlan) -> None:
+    """The file is from 2023, so a transfer in 2024 can't explain the 70 it says are gone."""
+    file_id = plan.benefit_history(VESTS, [], taxed=True, held=130)
+    with write_tx(plan.conn):
+        plan.conn.execute("UPDATE import_files SET imported_at = '2023-01-10T10:00:00+00:00'")
+    other = plan.other_account("Second Broker")
+    plan.by_hand("TRANSFER_OUT", date(2024, 3, 10), "130")
+    plan.by_hand("TRANSFER_IN", date(2024, 3, 10), "130", account=other)
+    plan.by_hand("SELL", SOLD_2025, "130", account=other)
+    for _ in range(3):
+        [missing] = missing_reported_sales(plan.ledger())
+        assert missing.unlisted_units == Decimal("70")
+        assert plan.gains().rows == []
+        _reread(plan, file_id)
+
+
+def test_every_grant_and_vest_to_correct_is_named(plan: _StockPlan) -> None:
+    first = [(f"05/15/{year}", 100, 50) for year in range(2016, 2022)]
+    plan.import_grants(
+        _grant_rows(first, [], taxed=True, held=390),
+        _grant_rows([("06/15/2021", 40, 80)], [], grant="GR-2", taxed=True, held=26),
+    )
+    plan.gains_and_losses(("08/11/2025", 10))
+    vests = ", ".join(f"{year}-05-15" for year in range(2016, 2022))
+    [asked] = plan.pack().missing
+    assert (
+        f"210 of grant GR-1 (vests {vests}); 14 of grant GR-2 (vests 2021-06-15)"
+        in asked.what_to_enter
+    )
+    [item] = [
+        it
+        for it in build_data_health(plan.ledger(), plan.conn, plan.cfg)["items"]
+        if it["code"] == "etrade_missing_gl"
+    ]
+    assert asked.what_to_enter in item["explanation"]
+
+
+def test_a_stray_sale_near_one_vest_does_not_rule_that_vest_out(plan: _StockPlan) -> None:
+    _sold_for_tax(plan)
+    plan.gains_and_losses(("05/16/2018", 1))
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.unlisted == (
+        UnlistedShares("GR-1", Decimal("69"), (date(2018, 5, 15), date(2021, 5, 17))),
+    )
+
+
+def test_a_past_date_does_not_make_later_sales_a_gap(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [("08/12/2024", 50), ("08/11/2025", 150)])
+    plan.gains_and_losses(("08/12/2024", 50))
+    assert missing_reported_sales(load_ledger(plan.conn, as_of=date(2025, 3, 31))) == ()
+
+
+def test_espp_shares_shown_as_sellable_and_blocked_are_counted_once(plan: _StockPlan) -> None:
+    """60 of 100 are still held, so 40 left: 60 counted twice would hide them."""
+    purchase = {"record_type": "Purchase", "symbol": "ACME", "purchase_date": "06/30/2021", "purchase_price": 85, "purchased_qty": 100, "purchase_date_fmv": 100, "sellable_qty": 60, "blocked_qty": 60}
+    plan.import_grants(espp=[purchase])
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.unlisted == (UnlistedShares(None, Decimal("40"), (date(2021, 6, 30),)),)
+    assert plan.reminder() == "Check the ESPP shares that left the plan"
+    plan.by_hand("SELL", date(2022, 6, 20), "40")
+    assert plan.reminder() is None
+
+
+def test_a_sale_that_found_too_few_shares_keeps_later_sales_out(plan: _StockPlan) -> None:
+    """Its vest had 100 of the 120 it sold. The other 20 may be from the shares left of 2018."""
+    plan.benefit_history(VESTS, [("06/30/2021", 120)])
+    key = json.loads(plan.vest("2021-05-17")["detail"])["rsu_vest_key"]
+    plan.by_hand("SELL", date(2021, 6, 30), "120", detail={"linked_vest_key": key})
+    plan.by_hand("SELL", SOLD_2025, "10")
+    assert missing_reported_sales(plan.ledger()) == ()
+    rep = plan.gains()
+    assert rep.rows == []
+    [left_out] = rep.incomplete_rows
+    assert left_out.reasons == ("unmatched_disposal",)
+    assert "The ACME sale of 2021-06-30 is 20 shares short" in (left_out.note or "")
+    assert not plan.pack().complete
+
+    # Shares bought after the short sale can't be the ones it sold.
+    plan.by_hand("BUY", date(2024, 9, 10), "50")
+    plan.by_hand("SELL", date(2025, 9, 11), "95")
+    assert [(r.acq_date, r.units) for r in plan.gains().rows] == [(date(2024, 9, 10), Decimal("5"))]
 
 
 @pytest.mark.parametrize(
@@ -1898,11 +2014,10 @@ def test_a_file_read_before_this_check_is_asked_for_again(plan: _StockPlan) -> N
     [
         # Nothing was sold for tax: the 135 left are 270 after the split.
         (270, None),
-        # After a split, 200 left may be 70 sold for tax or a restated figure.
-        (200, "Read BenefitHistory.xlsx again"),
+        (200, "2018, 2021"),
     ],
 )
-def test_after_a_split_only_matching_figures_settle_the_vests(
+def test_shares_held_after_a_split_are_compared_in_the_same_units(
     plan: _StockPlan, held: int, asked: str | None
 ) -> None:
     plan.benefit_history(VESTS, [KEPT_2019], taxed=True, held=held)
@@ -1915,6 +2030,9 @@ def test_after_a_split_only_matching_figures_settle_the_vests(
             (plan.share_id(),),
         )
     assert plan.reminder() == asked
+    # The 70 missing are 35 of the shares that vested.
+    plan.gains_and_losses(("05/19/2021", 35))
+    assert plan.reminder() is None
 
 
 def test_lots_already_in_the_receiving_account_are_sold_first(plan: _StockPlan) -> None:

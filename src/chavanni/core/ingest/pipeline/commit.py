@@ -852,7 +852,7 @@ def _import_transaction(
     pins = preview.account_pins if account_pins is None else account_pins
 
     existing_imp = conn.execute(
-        "SELECT id, status, summary FROM import_files WHERE sha256 = ? AND parser_version = ?",
+        "SELECT id, status, summary, imported_at FROM import_files WHERE sha256 = ? AND parser_version = ?",
         (preview.file_sha256, preview.parser_version),
     ).fetchone()
     if existing_imp is not None and existing_imp["status"] == "committed" and not force_reparse:
@@ -888,6 +888,11 @@ def _import_transaction(
 
     if existing_imp is not None:
         import_file_id = int(existing_imp["id"])
+        # The same file can't have been downloaded later than this, however often it is read.
+        summary["first_imported_at"] = (
+            json.loads(existing_imp["summary"] or "{}").get("first_imported_at")
+            or existing_imp["imported_at"]
+        )
         conn.execute(
             "UPDATE import_files SET filename = ?, status = 'committed', imported_at = ?, summary = ? WHERE id = ?",
             (preview.filename, now, json.dumps(summary), import_file_id),

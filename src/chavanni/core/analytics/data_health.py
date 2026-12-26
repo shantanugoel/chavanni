@@ -1610,11 +1610,23 @@ def _etrade_companion_file_items(
                 explanation=explanation,
                 detail=(
                     f"Missing G&L_Expanded.xlsx for {year_list}"
-                    if year_list
+                    if year_list and not missing.unread
                     else "Read BenefitHistory.xlsx again"
+                    if missing.unread
+                    else "Check the ESPP shares that left the plan"
+                    if missing.unlisted
+                    else "Download BenefitHistory.xlsx again"
                 ),
-                link_path=_link("/inbox", pan_id=pan_id, tab="upload"),
-                link_label="Import G&L_Expanded.xlsx",
+                link_path=_link(
+                    "/inbox", pan_id=pan_id, tab="history" if missing.unread else "upload"
+                ),
+                link_label=(
+                    "Open import history"
+                    if missing.unread
+                    else "Import G&L_Expanded.xlsx"
+                    if missing.years
+                    else "Open Inbox"
+                ),
             )
         )
 

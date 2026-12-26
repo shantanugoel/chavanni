@@ -8,6 +8,7 @@ import {
 } from "../components/ui/icons";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
+import { LongText } from "../components/common/LongText";
 import { BackupHealthSection } from "../components/datahealth/BackupHealthSection";
 import { Money } from "../components/money/Money";
 import { Badge, Button, buttonClass, Callout, Card } from "../components/ui";
@@ -681,9 +682,10 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                         {group.items.length} item{group.items.length === 1 ? "" : "s"}
                       </Badge>
                     </div>
-                    <p className="text-sm text-ink-muted leading-relaxed max-w-3xl">
-                      {maskText(group.explanation, privacy)}
-                    </p>
+                    <LongText
+                      className="text-sm text-ink-muted leading-relaxed max-w-3xl"
+                      text={maskText(group.explanation, privacy)}
+                    />
                   </div>
                   <ul className="divide-y divide-rule">
                     {group.items.map((item) => (
@@ -828,9 +830,10 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                           {group.items.length} item{group.items.length === 1 ? "" : "s"}
                         </Badge>
                       </div>
-                      <p className="text-sm text-ink-muted leading-relaxed max-w-3xl">
-                        {maskText(group.explanation, privacy)}
-                      </p>
+                      <LongText
+                        className="text-sm text-ink-muted leading-relaxed max-w-3xl"
+                        text={maskText(group.explanation, privacy)}
+                      />
                     </div>
                   </div>
                   {INSTRUMENT_QUESTIONS[group.code] ? (

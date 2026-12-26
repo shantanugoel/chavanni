@@ -1,6 +1,7 @@
 import React, { useContext } from "react";
 import type { components } from "../../api/schema";
 import { CostEntryForm } from "../holdings/CostEntryForm";
+import { LongText } from "../common/LongText";
 import { QualityBadge, QualityUiContext } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { Badge, Button, Card } from "../ui";
@@ -105,7 +106,7 @@ export const TaxIncompleteSection: React.FC<{
                         size="sm"
                         onClick={() => qualityUi.navigate?.("/inbox?tab=upload")}
                       >
-                        Import G&amp;L_Expanded.xlsx
+                        Open Inbox
                       </Button>
                     ) : r.status === "needs_sale_price" && !sgbProblem ? (
                       <span className="text-sm text-ink-muted max-w-[14rem]">
@@ -157,7 +158,7 @@ export const TaxIncompleteSection: React.FC<{
                     )}
                   </div>
                   {r.quality_note && (
-                    <p className="text-sm leading-snug text-ink">{plainTaxNote(r.quality_note)}</p>
+                    <LongText className="text-sm leading-snug text-ink" text={plainTaxNote(r.quality_note)} />
                   )}
                   {r.figures_note && (
                     <p className="text-sm leading-snug text-ink-muted">{r.figures_note}</p>

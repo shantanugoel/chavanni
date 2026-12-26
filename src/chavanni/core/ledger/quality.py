@@ -757,7 +757,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     EARLIER_SALES_MISSING: ReasonSpec(
         EARLIER_SALES_MISSING,
         "Earlier sales missing",
-        "E*TRADE's Benefit History shows earlier sales of this share that are not recorded, so it isn't known which shares were sold.",
+        "Earlier sales of this share in E*TRADE's Benefit History, or tax sales on a vest, may not be recorded, so it isn't known which shares were sold.",
         UNKNOWN,
         "/inbox?tab=upload",
         "Import G&L_Expanded.xlsx",
@@ -765,7 +765,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     SALE_NOT_RECORDED: ReasonSpec(
         SALE_NOT_RECORDED,
         "Sale not recorded",
-        "E*TRADE's Benefit History shows shares sold in this year that are not recorded.",
+        "E*TRADE's Benefit History shows shares that left the plan and are not recorded.",
         UNKNOWN,
         "/inbox?tab=upload",
         "Import G&L_Expanded.xlsx",
@@ -3335,7 +3335,7 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
                     if FOREIGN_BY_HAND_RULE_ID in getattr(row, "rule_ids", ())
                     and code == CUSTOM_ASSET_TAX_UNSUPPORTED
                     else row.note
-                    if code in (EARLIER_SALES_MISSING, SALE_NOT_RECORDED)
+                    if getattr(row, "missing_sales_request", None) is not None
                     else first_detail
                     if i == 0
                     else None

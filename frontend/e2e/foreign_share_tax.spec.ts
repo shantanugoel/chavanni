@@ -39,7 +39,7 @@ from tests.ingest.test_etrade_stock_plan import make_benefit_history_xlsx, make_
 grant = {"symbol": "ACME", "grant_number": "GR-1"}
 vest = {**grant, "vest_period": "1"}
 history = make_benefit_history_xlsx(rs_rows=[
-    {**grant, "record_type": "Grant", "granted_qty": 100},
+    {**grant, "record_type": "Grant", "granted_qty": 100, "grant_sellable_qty": 10},
     {**grant, "record_type": "Event", "event_date": "05/15/2018", "event_type": "Shares released", "event_qty": 100},
     {**grant, "record_type": "Event", "event_date": "06/20/2019", "event_type": "Shares sold", "event_qty": 40},
     {**grant, "record_type": "Event", "event_date": "08/11/2025", "event_type": "Shares sold", "event_qty": 50},
@@ -193,7 +193,7 @@ test("a sale waits for the earlier E*TRADE sales, then for the employer's value"
     await choose(page.getByLabel("Financial Year"), MISSING_SALE_FY);
     await expect(page.getByText(/40 on 2019-06-20/).first()).toBeVisible();
     await checkLooks(page, "6b-sale-not-recorded", issues);
-    await page.getByRole("button", { name: "Import G&L_Expanded.xlsx" }).click();
+    await page.getByRole("button", { name: "Open Inbox" }).click();
     await expect(page).toHaveURL(/inbox\?.*tab=upload/);
 
     await page.locator('input[type="file"]').setInputFiles(missingFile);

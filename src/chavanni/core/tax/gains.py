@@ -66,6 +66,7 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.ledger.reported_sales import (
     MissingSales,
+    ShortSale,
     holdings_in_doubt,
     missing_before,
     missing_reported_sales,
@@ -1378,21 +1379,19 @@ def _unrecorded_sale_rows(
             (
                 day,
                 units,
-                replace(part, listed=((day, units),), unlisted_vests=(), unchecked_vests=()),
+                replace(part, listed=((day, units),), unlisted=(), unread=(), unknown=()),
                 "E*TRADE's Benefit History lists this sale, but it is not recorded.",
             )
             for day, units in part.listed
         ]
-        if part.unlisted_vests or part.unchecked_vests:
+        if part.first_unlisted is not None:
             sales.append(
                 (
-                    min((*part.unlisted_vests, *part.unchecked_vests)),
-                    part.unlisted_units
-                    if part.unlisted_exact and not part.unchecked_vests
-                    else None,
+                    part.first_unlisted,
+                    part.unlisted_units,
                     replace(part, listed=()),
-                    "Shares may have been sold for tax on a vest. The date shown is the first such "
-                    "vest in the year.",
+                    "Shares may have left the plan without a record. The date shown is the first "
+                    "vest or purchase in the year that they can be from.",
                 )
             )
         for day, units, sale, note in sales:
@@ -1464,6 +1463,7 @@ def _foreign_share_rows(
         if missing_first is not None:
             request = " ".join(missing_first.requests())
             ids = ("foreign_sale_rate",)
+            short = isinstance(missing_first, ShortSale)
             # The purchase FIFO gave this sale is probably not the one sold, so its date, cost and
             # what it lacks are not shown.
             incomplete.append(
@@ -1489,11 +1489,14 @@ def _foreign_share_rows(
                     term=None,
                     section=None,
                     possibly_112a=False,
-                    reasons=(EARLIER_SALES_MISSING,),
-                    note=(
-                        "It isn't known which shares were sold, because of earlier sales that "
-                        f"E*TRADE's Benefit History shows and the ledger doesn't. {request}"
-                    ),
+                    reasons=(UNMATCHED_DISPOSAL if short else EARLIER_SALES_MISSING,),
+                    note="It isn't known which shares were sold, because "
+                    + (
+                        "an earlier sale didn't find all its shares and may have sold these. "
+                        if short
+                        else "earlier sales or tax sales on a vest may not be recorded. "
+                    )
+                    + request,
                     rule_ids=ids,
                     cost_source="unknown",
                     assumptions=_assumptions_for(ids, None, (_LEFT_OUT_ASSUMPTION,)),
