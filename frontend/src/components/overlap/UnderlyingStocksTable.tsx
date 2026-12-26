@@ -104,6 +104,8 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
     ],
     [privacy]
   );
+  // Two companies can share a name and have no ISIN, so their place in the list tells them apart.
+  const rowKey = (r: UnderlyingStockDto) => r.isin ?? `no-isin-${data.underlying_stocks.indexOf(r)}`;
 
   return (
     <section className="space-y-2">
@@ -133,7 +135,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
               <div className="p-4 text-center text-sm text-ink-muted">No matching records.</div>
             ) : (
               rows.map((r) => (
-                <article key={r.isin ?? r.name} className="px-3 py-2.5 text-sm">
+                <article key={rowKey(r)} className="px-3 py-2.5 text-sm">
                   <details>
                     <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
                       <div className="min-w-0 flex-1">

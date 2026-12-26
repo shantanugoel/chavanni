@@ -205,6 +205,110 @@ test("Overview Unrealized P&L stays inside its cell, also for crores", async ({ 
   }
 });
 
+test("Unrealized P&L in crores is not cut off on the narrowest phones", async ({ page }) => {
+  await page.route("**/api/overview*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({
+      response,
+      json: { ...body, total_gain: "-124965000", total_gain_pct: "-90.0" },
+    });
+  });
+  await signInWithCreateSession(server, page.context());
+  // Quartz has the least room and clips whatever runs over.
+  for (const look of ["passbook", "quartz"]) {
+    await page.goto(`${server.url}/overview`);
+    await page.evaluate((name) => localStorage.setItem("chavanni_look", name), look);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-look", look);
+    for (const width of [320, 340, 360]) {
+      await page.setViewportSize({ width, height: 844 });
+      const cell = page.getByText("Unrealized P&L", { exact: true }).locator("..");
+      await expect(cell).toContainText("90.0%");
+      const space = await cell.evaluate((el) => {
+        const edge = el.getBoundingClientRect().right;
+        const parts = Array.from(el.querySelectorAll("span"));
+        return edge - Math.max(...parts.map((part) => part.getBoundingClientRect().right));
+      });
+      // Half a pixel for rounding.
+      expect(space, `${look} at ${width} px`).toBeGreaterThanOrEqual(-0.5);
+    }
+  }
+});
+
+test("Asset allocation on a phone shows weight and gain, and a dash for an unknown weight", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/overview*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const [row] = body.allocation_rows;
+    body.allocation_rows = [
+      { ...row, label: "Priced bucket", pct: "61.5", unrealized_gain: "4321.00", unrealized_gain_pct: "12.3" },
+      { ...row, label: "Unpriced bucket", pct: null, market_value: null, unrealized_gain: null, unrealized_gain_pct: null },
+    ];
+    await route.fulfill({ response, json: body });
+  });
+  await openApp(page, "/overview");
+  const table = page.locator("table").filter({ has: page.getByRole("columnheader", { name: "Bucket" }) });
+  const priced = table.getByRole("row", { name: /^Priced bucket/ });
+  await priced.scrollIntoViewIfNeeded();
+  await expect(priced.getByText("61.5%").filter({ visible: true })).toBeInViewport({ ratio: 1 });
+  await expect(priced.getByText(/4,321/).filter({ visible: true })).toBeInViewport({ ratio: 1 });
+  await expect(
+    table.getByRole("row", { name: /^Unpriced bucket/ }).getByRole("cell").first()
+  ).toHaveText(/^Unpriced bucket\s*—/);
+});
+
+test("Look-through on a phone shows each company's total and keeps two of the same name apart", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const company = (name: string, isin: string | null, value: string, pct: string) => ({
+    isin,
+    name,
+    sector: "Technology",
+    market_cap: "Large Cap",
+    direct_value: value,
+    fund_value: "0.00",
+    total_value: value,
+    direct_pct: pct,
+    fund_pct: "0.0",
+    total_pct: pct,
+    via_names: [],
+    no_isin: isin === null,
+    note: null,
+  });
+  await page.route("**/api/analytics/look-through*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.underlying_stocks = [
+      company("Wipro Ltd", "INE075A01022", "500.00", "50.0"),
+      company("Same Name Ltd", null, "300.00", "30.0"),
+      company("Same Name Ltd", null, "200.00", "20.0"),
+    ];
+    await route.fulfill({ response, json: body });
+  });
+  await openApp(page, "/overlap");
+  const cards = page.getByTestId("underlying-companies-cards").getByRole("article");
+  await expect(cards).toHaveCount(3);
+  await cards.last().scrollIntoViewIfNeeded();
+  for (const [i, pct, value] of [[1, "30.0%", "₹300"], [2, "20.0%", "₹200"]] as const) {
+    await expect(cards.nth(i).getByText(pct, { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(cards.nth(i).getByText(value, { exact: true })).toBeInViewport({ ratio: 1 });
+  }
+
+  const search = page.getByPlaceholder("Search company, ISIN, sector, or fund…");
+  await search.fill("Wipro");
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("Wipro Ltd");
+  await search.fill("");
+  await expect(cards).toHaveCount(3);
+  await page.getByRole("button", { name: /^(Privacy|Masked)/ }).first().click();
+  await expect(page.getByTestId("underlying-companies-cards")).not.toContainText(/₹\d/);
+});
+
 test("Show as table works on the income chart, Overview and holding panel", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openApp(page, "/tax");
@@ -357,7 +461,7 @@ test("keyboard focus is visible and not hidden under fixed bars; popup notes are
   page,
 }) => {
   test.setTimeout(120_000);
-  await page.setViewportSize({ width: 390, height: 500 });
+  await page.setViewportSize({ width: 390, height: 440 });
   await openApp(page, "/overview");
   await expect(page.getByText("Invested Capital")).toBeVisible();
 

@@ -36,7 +36,7 @@ export const OverviewAllocationTable: React.FC<{
                           <span>{row.label}</span>
                         </span>
                         <div className="pl-4 text-xs font-normal text-ink-muted md:hidden">
-                          {row.pct !== null ? `${row.pct}% ` : ""}
+                          {row.pct !== null ? `${row.pct}%` : "—"}{" "}
                           <QualityBadge
                             quality={row.quality}
                             subject={`${row.label} allocation`}
