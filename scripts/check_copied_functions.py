@@ -42,11 +42,24 @@ class _RenameLocals(ast.NodeTransformer):
         return node
 
 
-def _fingerprint(function: FunctionDef) -> str | None:
-    """A hash of what the function does, or None when it is too short to matter."""
-    body = function.body[1:] if ast.get_docstring(function) is not None else function.body
+def _body(function: FunctionDef) -> list[ast.stmt]:
+    return function.body[1:] if ast.get_docstring(function) is not None else function.body
+
+
+def _outline(function: FunctionDef) -> tuple[str, ...] | None:
+    """The kinds of statement in order, or None when the function is too short to matter.
+
+    Copies always share an outline, so only functions that do need the slow fingerprint.
+    """
+    body = _body(function)
     if not body or (body[-1].end_lineno or 0) - body[0].lineno + 1 < MIN_LINES:
         return None
+    return tuple(type(n).__name__ for top in body for n in ast.walk(top) if isinstance(n, ast.stmt))
+
+
+def _fingerprint(function: FunctionDef) -> str:
+    """A hash of what the function does."""
+    body = _body(function)
     same = ast.FunctionDef(name="_", args=function.args, body=body, decorator_list=[], type_params=[])
     copy = ast.parse(ast.unparse(ast.fix_missing_locations(same)))
     local_names = {n.arg for n in ast.walk(copy) if isinstance(n, ast.arg)} | {
@@ -58,11 +71,16 @@ def _fingerprint(function: FunctionDef) -> str | None:
 
 def copied_functions(root: Path, folder: str) -> dict[str, list[str]]:
     """Where each copied function is, by fingerprint."""
-    places: dict[str, list[str]] = defaultdict(list)
+    alike: dict[tuple[str, ...], list[tuple[str, FunctionDef]]] = defaultdict(list)
     for path in sorted((root / folder).rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, FunctionDef) and (key := _fingerprint(node)):
-                places[key].append(f"{path.relative_to(root)}:{node.lineno} {node.name}")
+            if isinstance(node, FunctionDef) and (outline := _outline(node)):
+                alike[outline].append((f"{path.relative_to(root)}:{node.lineno} {node.name}", node))
+    places: dict[str, list[str]] = defaultdict(list)
+    for functions in alike.values():
+        if len(functions) > 1:
+            for place, node in functions:
+                places[_fingerprint(node)].append(place)
     return {key: found for key, found in places.items() if len(found) > 1}
 
 

@@ -1,6 +1,8 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  "entry": ["src/design-system/main.tsx", "src/theme/boot.js"],
+  "entry": ["src/design-system/main.tsx", "src/theme/boot.js", "e2e/**/*.spec.ts", "playwright.config.ts"],
+  // Its config stops when Chromium isn't installed, so Knip must not run it to find the tests.
+  "playwright": false,
   // Copied theme files: keep them as they came (docs/design-system.md#themes).
   "ignore": ["src/systems/*/{ui,lib}/**", "src/systems/*/icon.tsx"],
   // scripts/check.sh runs it.
