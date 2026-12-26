@@ -149,9 +149,10 @@ def test_restore_marks_running_job_rows_finished(tmp_path: Path) -> None:
         conn.close()
     assert rows
     for row in rows:
-        assert row["status"] != "running"
+        # The restored file is the copy this run wrote, so the run succeeded.
+        assert row["status"] == "ok"
         assert row["finished_at"]
-        assert "restore" in (row["error"] or "").lower()
+        assert not row["error"]
 
 
 def test_enospc_on_migration_marker_write_cleans_up_temp_and_backup_files(
