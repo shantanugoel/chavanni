@@ -34,7 +34,6 @@ from tests.support.corporate_action_world import PAN_A, World
 from tests.support.statement_import_helpers import (
     PAN,
     SUMMARY_ISIN,
-    chavanni_file,
     setup,
     summary_cas_model,
     zerodha_file,
@@ -543,14 +542,6 @@ def test_two_demats_different_dates_with_a_move_are_cannot_compare(tmp_path: Pat
 # --------------------------------------------------------------------------------------
 # Point 4: fixed same-day order independent of import order
 # --------------------------------------------------------------------------------------
-
-
-def _csv_two_buys(rows: list[tuple[str, str]]) -> bytes:
-    data = [
-        ("Broker · Z001", PAN, "demat", SUMMARY_ISIN, "FUND", "Fund One", "BUY", "2025-02-05", "100", "0", price, "0")
-        for price, _tid in rows
-    ]
-    return chavanni_file(data)
 
 
 def test_two_same_day_purchases_order_independent_of_import_order(tmp_path: Path):

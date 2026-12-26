@@ -5,14 +5,12 @@ All PANs, names, accounts and statements here are made up.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import sqlite3
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -20,8 +18,7 @@ from fastapi.testclient import TestClient
 
 from chavanni.core import clock
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.quality import (
     CLASSIFICATION_GUESSED,
@@ -42,9 +39,9 @@ from chavanni.core.ledger.quality import (
     worst_state,
 )
 from chavanni.core.pans import pan_ids
-from chavanni.mcp.server import create_mcp_server
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _client
+from tests.support.app import fresh_db as _setup
+from tests.support.app import mcp_call as _mcp
 
 PAN = "QQQQQ1111Q"  # allow-listed made-up sample PAN
 FY = "2026-27"
@@ -58,27 +55,6 @@ INFY = "INE009A01021"
 def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     fixed = datetime.combine(TODAY, datetime.min.time(), tzinfo=UTC).replace(hour=6)
     monkeypatch.setattr(clock, "now_utc", lambda: fixed)
-
-
-def _setup(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
-
-
-def _client(cfg: Config, conn: sqlite3.Connection) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
-
-
-def _mcp(cfg: Config, tool: str, args: dict[str, Any]) -> Any:
-    res = asyncio.run(create_mcp_server(cfg).call_tool(tool, args))
-    sc = getattr(res, "structured_content", None)
-    assert isinstance(sc, dict)
-    return sc.get("result", sc)
 
 
 def _manual(client: TestClient, **overrides: object) -> int:

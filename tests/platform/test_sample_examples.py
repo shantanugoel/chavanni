@@ -8,10 +8,8 @@ from pathlib import Path
 import pytest
 
 from chavanni.core import clock, seed_demo
-from chavanni.core.config import Config
 from chavanni.core.data_mode import ensure_sample_database
 from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import migrate
 from chavanni.core.extensions import plugins
 from chavanni.core.extensions.wasm_runner import WasmSandboxError
 from chavanni.core.review_queue import (
@@ -20,13 +18,7 @@ from chavanni.core.review_queue import (
     preview_review_item,
     undo_review_item,
 )
-
-
-def _real(tmp_path: Path) -> Config:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg
+from tests.support.app import fresh_config as _real
 
 
 def _count(conn, table: str, where: str = "1") -> int:

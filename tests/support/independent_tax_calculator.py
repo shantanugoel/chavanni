@@ -20,7 +20,6 @@ from datetime import date, timedelta
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
 
 ZERO = Decimal("0")
-ONE = Decimal("1")
 HUNDRED = Decimal("100")
 PAISA = Decimal("0.01")
 _UNIT_PART = Decimal("1E-18")
@@ -77,19 +76,10 @@ def indian_fy(value: date) -> str:
     return f"{start}-{(start + 1) % 100:02d}"
 
 
-def fy_bounds(fy: str) -> tuple[date, date]:
-    start = int(fy.split("-")[0])
-    return date(start, 4, 1), date(start + 1, 3, 31)
-
-
 def parse_fys(spec: str) -> list[str]:
     if " to " in spec:
         return [part.strip() for part in spec.split(" to ")]
     return [spec.strip()]
-
-
-def _row_cmp_date(a: dict, b: dict) -> tuple[object, ...]:
-    return (a.get("sale") or "", unit_text(Decimal(str(a.get("units", 0)))))
 
 
 @dataclass
@@ -163,8 +153,6 @@ class Calculator:
     actions: list[dict] = field(default_factory=list)
     bonus_actions: dict[str, BonusAction] = field(default_factory=dict)
     pending_credits: dict[date, list[tuple[BonusAction, str, Decimal]]] = field(default_factory=lambda: defaultdict(list))
-    action_to_source: dict[str, str] = field(default_factory=dict)
-    source_to_action: dict[str, str] = field(default_factory=dict)
     speculative_seen: set[tuple[str, str]] = field(default_factory=set)
     today_rows: list[dict] = field(default_factory=list)
     # Units already marked in doubt, by (undated source lot, purchase lot) (issue #28 review B).
@@ -185,8 +173,6 @@ class Calculator:
                 "facts": {},
             }
         self.actions = list(self.inputs.get("corporate_actions", []))
-        for ca in self.actions:
-            self.action_to_source[str(ca["id"])] = str(ca["id"])
         self._match_transfers()
 
     # ----------------------------------------------------------------------------------------
@@ -251,7 +237,6 @@ class Calculator:
         ins = [t for t in txs if str(t["type"]).upper() == "TRANSFER_IN"]
         candidates: dict[str, list[str]] = defaultdict(list)
         reverse: dict[str, list[str]] = defaultdict(list)
-        by_id = {str(t["id"]): t for t in txs}
         for out in outs:
             for inn in ins:
                 if out.get("instrument") != inn.get("instrument") or out.get("account") == inn.get("account"):
@@ -279,7 +264,6 @@ class Calculator:
             in_id = cands[0]
             if len(reverse[in_id]) == 1 and reverse[in_id][0] == out_id:
                 self.transfer_pairs_out[out_id] = in_id
-        _ = by_id
 
     # ----------------------------------------------------------------------------------------
     # Lots

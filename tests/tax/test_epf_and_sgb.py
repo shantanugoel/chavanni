@@ -34,8 +34,7 @@ from chavanni.core.sgb import (
     sgb_accrued_interest,
 )
 from chavanni.mcp.server import create_mcp_server
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _client
 
 PAN = "QQQQQ1111Q"
 PAN2 = "WWWWW1234W"
@@ -64,13 +63,6 @@ def _setup(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
             (PAN2,),
         )
     return cfg, conn
-
-
-def _client(cfg: Config, conn: sqlite3.Connection) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def _pid(conn: sqlite3.Connection, pan: str = PAN) -> str:

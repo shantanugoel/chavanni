@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from chavanni.core.config import Config
 from chavanni.core.data_mode import write_active_mode
 from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds.mf_portfolios import last_mf_sync_finished, mf_portfolios_need_sync
 from chavanni.core.jobs import clear_interrupted_job_runs, run_job
 from chavanni.core.scheduler import (
@@ -24,13 +23,7 @@ from chavanni.core.scheduler import (
     update_job_schedule,
 )
 from chavanni.web.app import create_app
-
-
-def _cfg(tmp_path: Path) -> Config:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg
+from tests.support.app import fresh_config as _cfg
 
 
 def _held_fund(cfg: Config, isin: str = "INF000A99001") -> int:

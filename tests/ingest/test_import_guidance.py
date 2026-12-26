@@ -11,12 +11,8 @@ from unittest.mock import patch
 import openpyxl
 import pytest
 from casparser.exceptions import IncorrectPasswordError
-from fastapi.testclient import TestClient
 
 from chavanni.cli.main import main as cli_main
-from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.file_guidance import UnknownFileError
 from chavanni.core.ingest.models import (
     ParsedStatement,
@@ -24,8 +20,8 @@ from chavanni.core.ingest.models import (
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger_export import export_ledger_archive
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for
+from tests.support.app import fresh_db as setup
 
 PAN = "ABCDE1234F"
 OTHER_PAN = "QQQQQ1111Q"
@@ -45,20 +41,6 @@ GROWW_CSV = (
     b"Order Date,Order ID,Stock Name,Order Type,Quantity,Price,Exchange\n"
     b"2026-01-05,GRW-ONE,Made Up Motors Ltd,BUY,10,250.00,NSE\n"
 )
-
-
-def setup(tmp_path: Path) -> tuple[Config, object]:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
-
-
-def client_for(cfg: Config, conn) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def zerodha(*rows: tuple[str, str, str, str, str, str, str]) -> bytes:

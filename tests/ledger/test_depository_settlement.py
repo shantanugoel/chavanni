@@ -14,7 +14,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.cli.main import main as cli_main
 from chavanni.core.config import Config
@@ -29,10 +28,9 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.mutations import delete_events, edit_event
-from chavanni.core.ledger.settlement import find_possible_double_counts, is_depository_row
+from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.tax.gains import realized_gains
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _api_client
 
 PAN = "ABCDE1234F"
 OTHER_PAN = "ZZZZZ9999Z"
@@ -243,7 +241,7 @@ def test_preview_labels_settles_new_and_question(env) -> None:
         c.close()
 
 
-def test_scenario_a_both_orders_keep_broker_cost(env) -> None:
+def test_both_orders_keep_broker_cost(env) -> None:
     _, conn = env
     do_import(env, BUY10_10600, "tb.csv")
     do_import(env, CREDIT_10_10600, "c.csv")
@@ -252,7 +250,7 @@ def test_scenario_a_both_orders_keep_broker_cost(env) -> None:
     assert h.cost_known is True and h.cost_basis == Decimal("10600.00")
 
 
-def test_scenario_b_partial_match_both_directions(env) -> None:
+def test_partial_match_both_directions(env) -> None:
     _, conn = env
     do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "1000.00", "T1")), "tb.csv")
     raw6 = cdsl([("24-11-2026", REL, "CR", "6.000", "Market Purchase")], [(REL, "RELIANCE", "6.000")])
@@ -313,7 +311,7 @@ C_CDSL = cdsl(
 
 
 @pytest.mark.parametrize("cdsl_first", [False, True])
-def test_scenario_c_market_sale_debit_next_to_broker_sell(env, cdsl_first: bool) -> None:
+def test_market_sale_debit_next_to_broker_sell(env, cdsl_first: bool) -> None:
     _, conn = env
     order = [(C_CDSL, "cdsl.csv"), (C_BROKER, "tb.csv")]
     for raw, name in order if cdsl_first else reversed(order):
@@ -329,7 +327,7 @@ def test_scenario_c_market_sale_debit_next_to_broker_sell(env, cdsl_first: bool)
     assert_no_settlement_detail(conn)
 
 
-def test_scenario_d_market_sale_without_broker_trades_is_unknown_price_sale(env) -> None:
+def test_market_sale_without_broker_trades_is_unknown_price_sale(env) -> None:
     _, conn = env
     raw = cdsl(
         [
@@ -351,7 +349,7 @@ def test_scenario_d_market_sale_without_broker_trades_is_unknown_price_sale(env)
     assert "sale_price_unknown" in ir.reasons and "cost_unknown" in ir.reasons
 
 
-def test_scenario_e_off_market_credit_needs_answer_add_or_skip(env) -> None:
+def test_off_market_credit_needs_answer_add_or_skip(env) -> None:
     cfg, conn = env
     do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "1000.00", "T1")), "tb.csv")
     raw = cdsl(
@@ -380,7 +378,7 @@ def test_scenario_e_off_market_credit_needs_answer_add_or_skip(env) -> None:
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_scenario_f_cdsl_only_keeps_units_cost_unknown(env) -> None:
+def test_cdsl_only_keeps_units_cost_unknown(env) -> None:
     _, conn = env
     raw = cdsl([("24-11-2026", REL, "CR", "10.000", "Market Purchase")], [(REL, "RELIANCE", "10.000")])
     prev, _ = do_import(env, raw, "c.csv")
@@ -391,7 +389,7 @@ def test_scenario_f_cdsl_only_keeps_units_cost_unknown(env) -> None:
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_scenario_g_doubled_ledger_mismatch_reported_not_changed(env) -> None:
+def test_doubled_ledger_mismatch_reported_not_changed(env) -> None:
     _, conn = env
     do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "1000.00", "T1")), "tb.csv")
     # A duplicate second credit beyond the broker's capacity stays active: 20 units vs snapshot 10.
@@ -427,7 +425,7 @@ def test_scenario_g_doubled_ledger_mismatch_reported_not_changed(env) -> None:
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_scenario_h_undo_either_import_in_both_orders(env) -> None:
+def test_undo_either_import_in_both_orders(env) -> None:
     cfg, conn = env
     tb_id = do_import(env, BUY10_10600, "tb.csv")[1]
     c_id = do_import(env, CREDIT_10_10600, "c.csv")[1]
@@ -666,7 +664,7 @@ def test_later_broker_sell_replaces_stored_market_sale_for_tax(env) -> None:
 # --------------------------------------------------------------------------------------
 
 
-def test_round2_i_two_consecutive_edits_keep_credit_settled(env) -> None:
+def test_two_consecutive_buy_edits_keep_credit_settled(env) -> None:
     from chavanni.core.ledger.mutations import edit_event
 
     _, conn = env
@@ -703,7 +701,7 @@ def _commit_conflict_replace(env, raw: bytes, name: str) -> int:
     return res.import_file_id
 
 
-def test_round2_ii_two_replace_existing_then_undo_restores_original(env) -> None:
+def test_undoing_the_second_replacement_restores_the_original(env) -> None:
     _, conn = env
     do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "1000.00", "T1")), "tb1.csv")
     do_import(env, CREDIT_10_10600, "c.csv")
@@ -717,7 +715,7 @@ def test_round2_ii_two_replace_existing_then_undo_restores_original(env) -> None
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_round2_iv_delete_one_fill_of_settled_day(env) -> None:
+def test_deleting_one_fill_of_a_settled_day(env) -> None:
     from chavanni.core.ledger.mutations import delete_events
 
     _, conn = env
@@ -735,7 +733,7 @@ def test_round2_iv_delete_one_fill_of_settled_day(env) -> None:
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_round2_vi_closed_off_market_lot_then_debit(env) -> None:
+def test_debit_after_a_closed_off_market_lot(env) -> None:
     _, conn = env
     do_import(
         env,
@@ -768,7 +766,7 @@ def test_round2_vi_closed_off_market_lot_then_debit(env) -> None:
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_round2_a1_b1_undo_both_orders_after_rehome_gone(env) -> None:
+def test_undo_in_both_orders_after_rehomed_rows_are_gone(env) -> None:
     cfg, conn = env
     raw = cdsl(
         [
@@ -788,7 +786,7 @@ def test_round2_a1_b1_undo_both_orders_after_rehome_gone(env) -> None:
     assert holding(conn, REL) is None
 
 
-def test_round2_a2_shared_capacity_partial_remainder_undo_broker_file(env) -> None:
+def test_undoing_one_broker_file_leaves_its_share_of_the_credit_unknown(env) -> None:
     _, conn = env
     do_import(env, zerodha(("RELIANCE", REL, "2025-04-10", "buy", "4", "1000.00", "T1")), "tb1.csv")
     do_import(env, cdsl([("11-04-2025", REL, "CR", "10.000", "Market Purchase")], [(REL, "RELIANCE", "10.000")]), "c.csv", answers="add")
@@ -799,7 +797,7 @@ def test_round2_a2_shared_capacity_partial_remainder_undo_broker_file(env) -> No
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_round2_a2_shared_capacity_edit_buy_down(env) -> None:
+def test_editing_a_buy_down_with_shared_credit_capacity(env) -> None:
     from chavanni.core.ledger.mutations import edit_event
 
     _, conn = env
@@ -822,7 +820,7 @@ def test_round2_a2_shared_capacity_edit_buy_down(env) -> None:
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_round2_a3_b3_deleted_fill_replacement_preserves_units(env) -> None:
+def test_replacing_a_deleted_fill_preserves_units(env) -> None:
     from chavanni.core.ledger.mutations import delete_events
 
     _, conn = env
@@ -851,7 +849,7 @@ def test_round2_a3_b3_deleted_fill_replacement_preserves_units(env) -> None:
 
 
 @pytest.mark.parametrize("narration", ["Off-Market Transfer", "Market Sale"])
-def test_round2_a4_b2_covered_demat_debit_stays_on_demat(env, narration: str) -> None:
+def test_covered_demat_debit_stays_on_demat(env, narration: str) -> None:
     _, conn = env
     raw = cdsl(
         [
@@ -881,7 +879,7 @@ def test_round2_a4_b2_covered_demat_debit_stays_on_demat(env, narration: str) ->
 
 
 @pytest.mark.parametrize("action", ["edit", "delete"])
-def test_round2_b4_edit_or_delete_source_row_overlapping_import_not_dropped(env, action: str) -> None:
+def test_overlapping_import_is_kept_after_source_row_edit_or_delete(env, action: str) -> None:
     from chavanni.core.ledger.mutations import delete_events, edit_event
 
     cfg, conn = env
@@ -934,7 +932,7 @@ def test_round2_b4_edit_or_delete_source_row_overlapping_import_not_dropped(env,
 # --------------------------------------------------------------------------------------
 
 
-def test_round3_ix_cdsl_first_sale_then_broker_undo_reimport_cycle(env) -> None:
+def test_cdsl_first_sale_then_broker_undo_and_reimport(env) -> None:
     _, conn = env
     raw = cdsl(
         [
@@ -973,7 +971,7 @@ def test_round3_ix_cdsl_first_sale_then_broker_undo_reimport_cycle(env) -> None:
     assert rep.ltcg_112a_headroom == Decimal("125000.00")
 
 
-def test_round3_x_three_credits_edit_buy_down_and_back(env) -> None:
+def test_three_credits_with_buy_edited_down_and_back(env) -> None:
     from chavanni.core.ledger.mutations import edit_event
 
     _, conn = env
@@ -1007,7 +1005,7 @@ def test_round3_x_three_credits_edit_buy_down_and_back(env) -> None:
     assert h.cost_known is True and h.cost_basis == Decimal("10000.00")
 
 
-def test_round3_xi_delete_reimport_broker_fills_then_undo_reverse(env) -> None:
+def test_deleting_and_reimporting_broker_fills_then_undoing_in_reverse(env) -> None:
     from chavanni.core.ledger.mutations import delete_events
 
     _, conn = env
@@ -1039,7 +1037,7 @@ def test_round3_xi_delete_reimport_broker_fills_then_undo_reverse(env) -> None:
 
 
 @pytest.mark.parametrize("same_day", [True, False])
-def test_round3_xii_same_and_different_date_covered_debits(env, same_day: bool) -> None:
+def test_covered_debits_on_same_and_different_dates(env, same_day: bool) -> None:
     _, conn = env
     if same_day:
         txns = [
@@ -1072,7 +1070,7 @@ def test_round3_xii_same_and_different_date_covered_debits(env, same_day: bool) 
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_round3_xiii_edit_reverted_and_overlapping_files(env) -> None:
+def test_reverted_edit_with_overlapping_files(env) -> None:
     from chavanni.core.ledger.mutations import edit_event
 
     _, conn = env
@@ -1114,7 +1112,7 @@ def test_round3_xiii_edit_reverted_and_overlapping_files(env) -> None:
     assert h.units == Decimal("15") and h.cost_unknown_units == Decimal("5")
 
 
-def test_round3_xiv_a_two_pans_same_isin_are_independent(env) -> None:
+def test_two_pans_with_the_same_isin_are_independent(env) -> None:
     cfg, conn = env
     other = "FGHIJ5678K"
     raw1 = cdsl(
@@ -1150,7 +1148,7 @@ def test_round3_xiv_a_two_pans_same_isin_are_independent(env) -> None:
     assert all(r.status == "match" for r in reconcile(conn, pan=other))
 
 
-def test_round3_xiv_b_two_demat_accounts_one_pan_routing_and_undo(env) -> None:
+def test_two_demats_of_one_pan_route_and_undo_separately(env) -> None:
     _, conn = env
     d1 = "1208160011111111"
     d2 = "1208160022222222"
@@ -1196,7 +1194,7 @@ def test_round3_xiv_b_two_demat_accounts_one_pan_routing_and_undo(env) -> None:
     assert realized(conn).incomplete_rows == [] and realized(conn).totals_complete
 
 
-def test_round3_a1_same_date_covered_debit_stays_covered(env) -> None:
+def test_same_date_covered_debit_stays_covered(env) -> None:
     # Round-3 A#1 / round-2 A#4 same-date case: covered debits stay on demat, only DR 4 uses broker.
     _, conn = env
     raw = cdsl(
@@ -1225,7 +1223,7 @@ def test_round3_a1_same_date_covered_debit_stays_covered(env) -> None:
 
 
 @pytest.mark.parametrize("cdsl_first", [True, False])
-def test_round3_a2_undo_broker_buy_keeps_later_sell_settled(env, cdsl_first: bool) -> None:
+def test_undoing_broker_buy_keeps_later_sell_settled(env, cdsl_first: bool) -> None:
     _, conn = env
     raw = cdsl(
         [
@@ -1256,7 +1254,7 @@ def test_round3_a2_undo_broker_buy_keeps_later_sell_settled(env, cdsl_first: boo
     assert find_possible_double_counts(load_ledger(conn)) == []
 
 
-def test_round3_a3_undo_reimport_cdsl_then_undo_broker_no_duplicates(env) -> None:
+def test_reimporting_cdsl_then_undoing_broker_adds_no_duplicates(env) -> None:
     _, conn = env
     raw = cdsl(
         [
@@ -1280,7 +1278,7 @@ def test_round3_a3_undo_reimport_cdsl_then_undo_broker_no_duplicates(env) -> Non
     assert len(rows) == 1 and rows[0].units == Decimal("5") and rows[0].actual_cost == Decimal("5000.00")
 
 
-def test_round3_b2_earlier_credits_in_same_cdsl_file_route_correctly(env) -> None:
+def test_earlier_credits_in_the_same_cdsl_file_route_correctly(env) -> None:
     _, conn = env
     do_import(
         env,
@@ -1312,7 +1310,7 @@ def test_round3_b2_earlier_credits_in_same_cdsl_file_route_correctly(env) -> Non
     assert all(r.status == "match" for r in reconcile(conn))
 
 
-def test_round3_b3_cdsl_first_with_separate_broker_files_order_independent(env) -> None:
+def test_separate_broker_files_after_cdsl_are_order_independent(env) -> None:
     cfg, conn = env
     cdsl_raw = cdsl(
         [
@@ -1354,7 +1352,7 @@ def test_round3_b3_cdsl_first_with_separate_broker_files_order_independent(env) 
 
 
 @pytest.mark.parametrize("case", ["Bonus Issue", "IPO Allotment", "Off-Market Transfer", "mixed"])
-def test_round3_b4_bonus_and_off_market_shares_sold_through_broker(env, case: str) -> None:
+def test_bonus_and_off_market_shares_sold_through_broker(env, case: str) -> None:
     _, conn = env
     if case != "mixed":
         raw = cdsl(
@@ -1408,13 +1406,6 @@ def test_round3_b4_bonus_and_off_market_shares_sold_through_broker(env, case: st
 # --------------------------------------------------------------------------------------
 # API, storage, MCP, and doubled-debit reporting
 # --------------------------------------------------------------------------------------
-
-
-def _api_client(cfg: Config, conn) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def test_api_unmatched_credit_needs_answer_and_can_be_added_or_skipped(env) -> None:
@@ -1540,7 +1531,7 @@ def test_legacy_doubled_database_is_settled_at_read_time_without_writes(env) -> 
 
 
 @pytest.mark.parametrize("action", ["sell", "delete", "edit"])
-def test_round3_b1_undo_buy_preserves_live_sale_or_user_change(env, action: str) -> None:
+def test_undoing_buy_preserves_live_sale_or_user_change(env, action: str) -> None:
     _, conn = env
     statement = cdsl(
         [
@@ -1584,7 +1575,7 @@ def test_round3_b1_undo_buy_preserves_live_sale_or_user_change(env, action: str)
         assert report.incomplete_rows == []
 
 
-def test_round3_b3_newer_debit_before_broker_and_older_credit(env) -> None:
+def test_newer_debit_imported_before_broker_and_older_credit(env) -> None:
     _, conn = env
     do_import(
         env,
@@ -1960,20 +1951,6 @@ def test_second_pans_zerodha_file_previews_and_commits_on_that_pans_own_account(
         assert done.status_code == 200, done.text
     assert units(conn, REL, pan=PAN) == Decimal("10")
     assert units(conn, REL, pan=OTHER_PAN) == Decimal("12")
-
-
-def _effective_depository_units(conn) -> tuple[Decimal, dict[int, Decimal]]:
-    ledger = load_ledger(conn)
-    remainders = {
-        ev.id: abs(ev.quantity)
-        for ev in ledger.events
-        if is_depository_row(ev)
-    }
-    signed = sum(
-        (ev.quantity for ev in ledger.events if is_depository_row(ev)),
-        Decimal("0"),
-    )
-    return signed, remainders
 
 
 def _preview_depository_change(

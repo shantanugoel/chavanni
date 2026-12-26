@@ -43,8 +43,7 @@ from chavanni.core.ledger.moves import (
 )
 from chavanni.core.ledger.quality import UNMATCHED_DISPOSAL, event_facts_with_replay, event_quality
 from chavanni.core.nps import validate_nps_scheme_change_events
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_with_own_connection as _client
 
 PAN = "ABCDE1234F"
 PRAN = "110000000041"
@@ -69,17 +68,6 @@ def _cfg(tmp_path: Path, name: str = "a") -> Config:
     cfg.ensure_dirs()
     migrate(cfg.db_path)
     return cfg
-
-
-def _client(cfg: Config) -> TestClient:
-    conn = connect_rw(cfg.db_path)
-    try:
-        sess = create_session(conn, scope="full")
-    finally:
-        conn.close()
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def _contribute(

@@ -32,8 +32,7 @@ from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.log_redaction import PanRedactingFilter, redact_text
 from chavanni.core.settings import get_app_settings
 from chavanni.mcp.server import create_mcp_server
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_with_own_connection as _client
 
 PAN = "ABCDE1234F"
 OTHER_PAN = "FGHIJ5678K"
@@ -54,17 +53,6 @@ def _cfg(tmp_path: Path, name: str = "a") -> Config:
     cfg.ensure_dirs()
     migrate(cfg.db_path)
     return cfg
-
-
-def _client(cfg: Config) -> TestClient:
-    conn = connect_rw(cfg.db_path)
-    try:
-        sess = create_session(conn, scope="full")
-    finally:
-        conn.close()
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def _contribute(

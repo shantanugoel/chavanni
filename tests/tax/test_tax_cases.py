@@ -386,24 +386,6 @@ def _actual_totals(
     return result
 
 
-def _all_pan_keys(case: dict) -> list[str]:
-    out: set[str] = set()
-    by_pan = case.get("expected", {}).get("totals", {}).get("by_pan", {})
-    for entry in by_pan.values():
-        out.update(entry.keys())
-    for key in case.get("expected", {}).get("totals", {}):
-        if key not in ("by_pan", "by_financial_year"):
-            out.add(key)
-    return sorted(out)
-
-
-def _expected_by_fy_keys(case: dict) -> list[str]:
-    out: set[str] = set()
-    for entry in case.get("expected", {}).get("totals", {}).get("by_financial_year", {}).values():
-        out.update(entry.keys())
-    return sorted(out)
-
-
 def observe_app(case: dict, tmp_path: Path, totals_keys: list[str] | None = None) -> dict:
     loaded = load_case(case, tmp_path)
     try:

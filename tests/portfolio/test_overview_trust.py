@@ -5,7 +5,6 @@ All PANs, names, accounts and statements here are made up.
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import json
 import sqlite3
@@ -17,14 +16,12 @@ from typing import Any
 from urllib.parse import quote
 
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.core import clock
 from chavanni.core.analytics import risk_notes as risk_notes_mod
 from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
@@ -35,9 +32,9 @@ from chavanni.core.ledger.models import ZERO
 from chavanni.core.ledger.settlement import PossibleDoubleCount
 from chavanni.core.pans import pan_ids
 from chavanni.core.seed_demo import seed_demo_data
-from chavanni.mcp.server import create_mcp_server
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _client
+from tests.support.app import fresh_db as _setup
+from tests.support.app import mcp_call as _mcp
 
 PAN = "QQQQQ1111Q"  # allow-listed made-up sample PAN
 TODAY = datetime(2026, 12, 16, 6, 0, tzinfo=UTC)  # 11:30 IST
@@ -47,27 +44,6 @@ ORIGIN = {"Origin": "https://localhost"}
 @pytest.fixture(autouse=True)
 def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clock, "now_utc", lambda: TODAY)
-
-
-def _setup(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg, connect_rw(cfg.db_path)
-
-
-def _client(cfg: Config, conn: sqlite3.Connection) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
-
-
-def _mcp(cfg: Config, tool: str, args: dict[str, Any]) -> Any:
-    res = asyncio.run(create_mcp_server(cfg).call_tool(tool, args))
-    sc = getattr(res, "structured_content", None)
-    assert isinstance(sc, dict)
-    return sc.get("result", sc)
 
 
 def _pan(conn: sqlite3.Connection) -> str:

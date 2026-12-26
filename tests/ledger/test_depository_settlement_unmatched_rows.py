@@ -13,7 +13,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.cli.main import main as cli_main
 from chavanni.core.clock import today_ist
@@ -29,11 +28,9 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.tax.gains import realized_gains
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _api_client
 
 PAN = "ABCDE1234F"
-OTHER_PAN = "FGHIJ5678K"
 REL = "INE002A01018"
 INFY = "INE009A01021"
 TCS = "INE467B01029"
@@ -241,13 +238,6 @@ def _insert_event(
     )
     conn.commit()
     return int(cur.lastrowid)
-
-
-def _api_client(cfg: Config, conn) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def _visible_preview_text(prev: ImportPreview) -> str:

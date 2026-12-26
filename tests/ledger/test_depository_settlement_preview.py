@@ -13,7 +13,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
@@ -29,8 +28,7 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.quality import is_bonus_credit
 from chavanni.core.ledger.user_actions import added_origin, record_added_row
 from chavanni.core.tax.gains import realized_gains
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _api_client
 
 PAN = "ABCDE1234F"
 REL = "INE002A01018"
@@ -214,13 +212,6 @@ def add_demat_opening(conn, *, bo: str = BO, isin: str = INFY, qty: str = "10", 
         ),
     )
     return acc_id
-
-
-def _api_client(cfg: Config, conn) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 # --------------------------------------------------------------------------------------

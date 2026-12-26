@@ -650,10 +650,6 @@ def test_linked_account_without_pan_requires_a_pan(tmp_path: Path) -> None:
     conn.close()
 
 
-def acc_key_map(acc: dict, acc_id: int) -> dict[str, int]:
-    return {acc["account_key"]: int(acc_id)}
-
-
 def test_account_linked_only_at_commit_is_refused(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     raw = chavanni_file(

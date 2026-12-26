@@ -162,7 +162,7 @@ def test_hand_purchase_contradicts_chosen_folio(tmp_path: Path):
         w.conn.close()
 
 
-def _world_three_accounts(tmp_path: Path, reverse_events: bool = False):
+def _world_three_accounts(tmp_path: Path):
     w = World(tmp_path)
     broker1 = w.account(PAN_A, "Z001")
     broker2 = w.account(PAN_A, "Z002")
@@ -184,7 +184,7 @@ def _world_three_accounts(tmp_path: Path, reverse_events: bool = False):
 def test_chosen_folio_does_not_mix_with_unlinked_broker(tmp_path: Path):
     # (a) unlinked broker's sale cannot take the chosen folio's units.
     for rev in (False, True):
-        w, b1, b2, folio, inst = _world_three_accounts(tmp_path / f"a{rev}", rev)
+        w, b1, b2, folio, inst = _world_three_accounts(tmp_path / f"a{rev}")
         try:
             events = [
                 (folio, "BUY", "2025-01-01", "100", "1000"),
@@ -206,7 +206,7 @@ def test_chosen_folio_does_not_mix_with_unlinked_broker(tmp_path: Path):
 
     # (b) folio redemption cannot take the unlinked broker's units.
     for rev in (False, True):
-        w, b1, b2, folio, inst = _world_three_accounts(tmp_path / f"b{rev}", rev)
+        w, b1, b2, folio, inst = _world_three_accounts(tmp_path / f"b{rev}")
         try:
             events = [
                 (folio, "BUY", "2025-01-01", "10", "100"),
@@ -696,7 +696,7 @@ def test_chosen_summary_contradiction_keeps_units(tmp_path: Path):
 
 def test_no_choice_matches_main_figures_for_broker_folio_overlap(tmp_path: Path):
     for rev in (False, True):
-        w, b1, b2, folio, inst = _world_three_accounts(tmp_path / f"main3_{rev}", rev)
+        w, b1, b2, folio, inst = _world_three_accounts(tmp_path / f"main3_{rev}")
         try:
             events = [
                 (folio, "BUY", "2025-01-01", "100", "1000"),

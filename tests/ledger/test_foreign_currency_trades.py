@@ -8,7 +8,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.analytics.overview import compute_overview
@@ -36,8 +35,7 @@ from chavanni.core.ledger.quality import FOREIGN_INCOME_TAX_UNSUPPORTED
 from chavanni.core.tax.gains import realized_gains
 from chavanni.core.tax.pack import build_tax_pack
 from chavanni.mcp.server import TokenScope, create_ext_read_service
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_for as _client
 
 PAN_A = "ABCDE1234F"
 
@@ -65,13 +63,6 @@ def _add_fx(conn, as_of: str, rate: str) -> None:
         "VALUES ('USD', 'INR', ?, 'manual', ?)",
         (as_of, rate),
     )
-
-
-def _client(cfg: Config, conn) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def _commit_csv(conn, cfg: Config, raw: bytes, filename: str):

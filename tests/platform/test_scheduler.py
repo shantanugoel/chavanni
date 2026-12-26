@@ -36,6 +36,7 @@ from chavanni.core.scheduler import (
 )
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import fresh_config as _cfg
 
 
 def test_cron_validation_matching_and_next_run() -> None:
@@ -247,13 +248,6 @@ def test_batch_preview_then_sequential_commit_deduplicates_overlap(tmp_path: Pat
 
 
 REPO = Path(__file__).resolve().parents[2]
-
-
-def _cfg(tmp_path: Path) -> Config:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    return cfg
 
 
 def _ist(*args: int) -> datetime:

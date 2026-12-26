@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from tests.support.app import client_for as _client
 
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.returns import day_change_summary
@@ -42,8 +42,6 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.seed_demo import refresh_sample_us_data
 from chavanni.core.settings import set_app_settings
 from chavanni.mcp.server import TokenScope, create_ext_read_service
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
 
 PAN_A = "ABCDE1234F"
 ET = ZoneInfo("America/New_York")
@@ -141,13 +139,6 @@ def _yahoo_payload(
 
 def _mock_client(handler) -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(handler))
-
-
-def _client(cfg: Config, conn) -> TestClient:
-    sess = create_session(conn, scope="full")
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def test_yahoo_us_session_close_half_day_timezone_dedup_and_currency() -> None:

@@ -203,10 +203,6 @@ def realized(conn, fy: str = "2026-27", pan: str = PAN):
     return realized_gains(load_ledger(conn), fy, pan)
 
 
-def reconcile(conn, pan: str | None = PAN):
-    return compute_reconcile(load_ledger(conn), pan=pan)
-
-
 def _run_cli_import(monkeypatch, cfg, raw: bytes, name: str, *extra: str) -> None:
     path = Path(cfg.config_dir).parent / name
     path.write_bytes(raw)
@@ -321,7 +317,7 @@ def test_cross_pan_displacement_is_per_group(env, answer: str) -> None:
 
 
 @pytest.mark.parametrize("answers", [{"ACME": "add", "SGB": "add"}, {"ACME": "skip", "SGB": "skip"}])
-def test_seed189_two_row_per_group_preview_and_commit(env, answers: dict[str, str]) -> None:
+def test_two_credits_per_group_preview_and_commit(env, answers: dict[str, str]) -> None:
     cfg, conn = env
     do_import(
         env,
@@ -382,7 +378,7 @@ def test_seed189_two_row_per_group_preview_and_commit(env, answers: dict[str, st
     assert units(conn, SGB) == before[SGB] + expected[answers["SGB"]][SGB]
 
 
-def test_seed132_same_day_cdsl_rows_settle_without_conflict(env) -> None:
+def test_same_day_cdsl_rows_settle_without_conflict(env) -> None:
     cfg, conn = env
     do_import(
         env,

@@ -978,7 +978,7 @@ def test_whitespace_acquired_on_is_rejected_and_empty_clears(demo) -> None:
         (81, {"quantity": "1000000000000", "price": "0.00000000", "amount": "500000000000"}),
     ],
 )
-def test_round3_fixed_tolerance_rejects_repros(demo, event_id: int, body: dict[str, object]) -> None:
+def test_fixed_tolerance_rejects_repros(demo, event_id: int, body: dict[str, object]) -> None:
     _cfg, conn, client = demo
     before = _rows(conn)
     r = _patch(client, event_id, body)
@@ -986,7 +986,7 @@ def test_round3_fixed_tolerance_rejects_repros(demo, event_id: int, body: dict[s
     assert _rows(conn) == before
 
 
-def test_round3_switching_opening_lot_to_buy_rejects_mismatch(demo) -> None:
+def test_switching_opening_lot_to_buy_rejects_mismatch(demo) -> None:
     _cfg, conn, client = demo
     opening = _manual(
         client,
@@ -1002,7 +1002,7 @@ def test_round3_switching_opening_lot_to_buy_rejects_mismatch(demo) -> None:
     assert _rows(conn) == before
 
 
-def test_round3_zero_price_and_derived_zero_are_rejected(demo) -> None:
+def test_zero_price_and_derived_zero_are_rejected(demo) -> None:
     _cfg, conn, client = demo
     before = _rows(conn)
     # Quantity-only edit whose derived price rounds to zero (#85).
@@ -1031,7 +1031,7 @@ def test_round3_zero_price_and_derived_zero_are_rejected(demo) -> None:
     assert _rows(conn) == before2
 
 
-def test_round3_extreme_opening_lot_keeps_read_endpoints_200(demo) -> None:
+def test_extreme_opening_lot_keeps_read_endpoints_200(demo) -> None:
     _cfg, conn, client = demo
     r = _patch(
         client,
@@ -1058,7 +1058,7 @@ def test_round3_extreme_opening_lot_keeps_read_endpoints_200(demo) -> None:
         assert resp.status_code == 200, (path, resp.status_code, resp.text[:300])
 
 
-def test_round3_xirr_overflow_reports_unknown_not_raises() -> None:
+def test_xirr_overflow_reports_unknown_not_raises() -> None:
     from chavanni.core.analytics.returns import xirr
 
     res = xirr(
@@ -1071,14 +1071,14 @@ def test_round3_xirr_overflow_reports_unknown_not_raises() -> None:
     assert res.annualised is False
 
 
-def test_round3_twr_annualised_rate_non_finite_guard() -> None:
+def test_twr_annualised_rate_non_finite_guard() -> None:
     from chavanni.core.analytics import returns as returns_mod
 
     assert returns_mod._annualised_twr_pct(Decimal("1e400"), 365) is None
     assert returns_mod._annualised_twr_pct(Decimal("1.21"), 730) == Decimal("10.0")
 
 
-def test_round3_resending_long_stored_price_is_noop(demo) -> None:
+def test_resending_long_stored_price_is_noop(demo) -> None:
     from chavanni.core.db.connect import write_tx
 
     _cfg, conn, client = demo
@@ -1130,7 +1130,7 @@ def test_round3_resending_long_stored_price_is_noop(demo) -> None:
     assert _rows(conn) == before
 
 
-def test_round3_switching_to_buy_clears_unknown_purchase_date(demo) -> None:
+def test_switching_to_buy_clears_unknown_purchase_date(demo) -> None:
     from chavanni.core.db.connect import write_tx
 
     _cfg, conn, client = demo

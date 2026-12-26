@@ -22,7 +22,7 @@ from chavanni.core.jobs import run_job
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.app import client_with_own_connection as _client
 
 
 def _cfg(tmp_path: Path, name: str = "a") -> Config:
@@ -35,17 +35,6 @@ def _cfg(tmp_path: Path, name: str = "a") -> Config:
     finally:
         conn.close()
     return cfg
-
-
-def _client(cfg: Config) -> TestClient:
-    conn = connect_rw(cfg.db_path)
-    try:
-        sess = create_session(conn, scope="full")
-    finally:
-        conn.close()
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    return client
 
 
 def _health(cfg: Config) -> dict:
