@@ -73,6 +73,8 @@ FOREIGN_KIND_NOT_KNOWN = "foreign_kind_not_known"
 # Foreign gains or dividends of a tax year whose residency question is unanswered.
 RESIDENCY_NOT_KNOWN = "residency_not_known"
 FOREIGN_BY_HAND_RULE_ID = "foreign_share_by_hand"
+# E*TRADE's Benefit History lists earlier sales of this share that the ledger doesn't have.
+EARLIER_SALES_MISSING = "earlier_sales_missing"
 # A foreign gain or dividend that is worked out; none of them is settled by an official source.
 FOREIGN_TAX_UNVERIFIED = "foreign_tax_unverified"
 # A custom asset's latest price is from an earlier date than today.
@@ -750,6 +752,14 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/tax",
         "Answer on the Tax page",
     ),
+    EARLIER_SALES_MISSING: ReasonSpec(
+        EARLIER_SALES_MISSING,
+        "Earlier sales missing",
+        "E*TRADE's Benefit History lists earlier sales of this share that are not recorded, so it isn't known which shares were sold.",
+        UNKNOWN,
+        "/inbox?tab=upload",
+        "Import G&L_Expanded.xlsx",
+    ),
     FOREIGN_TAX_UNVERIFIED: ReasonSpec(
         FOREIGN_TAX_UNVERIFIED,
         "Not verified",
@@ -1015,6 +1025,7 @@ REASON_ORDER: tuple[str, ...] = (
     UNRECORDED_US_SPLIT,
     FX_RATE_MISSING,
     UNMATCHED_DISPOSAL,
+    EARLIER_SALES_MISSING,
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
     LISTING_NOT_KNOWN,
@@ -1110,6 +1121,7 @@ _REALIZED_CODES = frozenset(
         SALE_PRICE_UNKNOWN,
         FX_RATE_MISSING,
         UNMATCHED_DISPOSAL,
+        EARLIER_SALES_MISSING,
         COST_UNKNOWN,
         PURCHASE_DATE_UNKNOWN,
         BONUS_STRIPPING,
@@ -3298,10 +3310,20 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
             else make_reason(
                 code,
                 value=row.sale_consideration,
+                detail=row.employer_value_request,
+                link_path=f"/tax?fy={indian_fy(row.sell_date)}",
+                link_label="Enter employer value on the Tax page",
+            )
+            if code == COST_UNKNOWN and getattr(row, "needs_employer_value", False)
+            else make_reason(
+                code,
+                value=row.sale_consideration,
                 detail=(
                     row.unsupported_note
                     if FOREIGN_BY_HAND_RULE_ID in getattr(row, "rule_ids", ())
                     and code == CUSTOM_ASSET_TAX_UNSUPPORTED
+                    else row.note
+                    if code == EARLIER_SALES_MISSING
                     else first_detail if i == 0 else None
                 ),
             )

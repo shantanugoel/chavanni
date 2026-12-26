@@ -15,7 +15,7 @@ Tables whose content can change a cached ledger result (all read by `load_ledger
 `pans`, `accounts`, `account_links`, `instruments`, `ledger_events`, `corporate_actions`,
 `prices`, `scheme_classification`, `nav_2018_01_31`, `statement_snapshots`, `import_files`,
 `import_file_coverage`, `skipped_conflicts`, `mf_portfolio_holdings`, `statement_account_lists`,
-`instrument_links`.
+`instrument_links`, and `import_commits` for the sales E*TRADE's Benefit History lists.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from chavanni.core.ledger.models import (
     ReplayResult,
     normalize_currency,
 )
+from chavanni.core.ledger.reported_sales import ETRADE_BENEFIT_HISTORY_SQL
 from chavanni.core.ledger.scope import instruments_that_matter
 
 _MAX_ENTRIES = 8
@@ -102,6 +103,11 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
         (),
     )
     _hash_query(h, conn, "import_files", 'SELECT * FROM "import_files" ORDER BY rowid', ())
+    _hash_query(
+        h, conn, "import_commits",
+        f"SELECT ic.seq, ic.content_sha {ETRADE_BENEFIT_HISTORY_SQL} ORDER BY ic.seq",
+        (),
+    )
     _hash_with_currency(
         "instruments",
         f'SELECT * FROM "instruments" WHERE id IN {loaded_in} ORDER BY rowid',

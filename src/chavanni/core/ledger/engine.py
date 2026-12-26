@@ -119,6 +119,7 @@ from chavanni.core.ledger.quality import (
     validated_custom_value_order,
     validated_detail_number,
 )
+from chavanni.core.ledger.reported_sales import load_reported_sales
 from chavanni.core.ledger.sale_order import (
     Companies,
     InDoubt,
@@ -1633,6 +1634,7 @@ def load_ledger(
             if has_foreign_currency
             and employee_cost_basis(ev.event_type, ev.detail) is not None
         ),
+        reported_sales=load_reported_sales(conn),
         per_holding_lookups_enabled=lookups_enabled,
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.

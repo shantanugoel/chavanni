@@ -62,6 +62,9 @@ EMPLOYER_VALUE_NEEDED_NOTE = (
     "Not verified: the cost is the market value on the vest or purchase date at the month-end "
     "rate. Enter the rupee value per share your employer used for salary tax."
 )
+ETRADE_LOTS_ASSUMPTION = (
+    "E*TRADE's own report may name different lots for this sale, so its cost can differ."
+)
 TRADE_DAY_FIGURES_NOTE = (
     "These rupee figures use the exchange rate on each trade day. They aren't tax figures."
 )
@@ -224,6 +227,16 @@ def foreign_sale_by_hand(
         )
         return CUSTOM_ASSET_TAX_UNSUPPORTED, note, FOREIGN_BY_HAND_RULE_ID
     return None
+
+
+def employer_value_request(currency: str, rate_date: date | None) -> str:
+    """Asks for the employer's value; `rate_date` is the missing rate that would do instead."""
+    text = (
+        "Enter the full market value per share, in rupees, that your employer used for salary tax."
+    )
+    if rate_date is None:
+        return text
+    return f"{text} Or enter the {currency} exchange rate for {rate_date.isoformat()} in Settings."
 
 
 def cost_note(cost_basis: str) -> str:

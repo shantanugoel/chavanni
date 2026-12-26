@@ -239,6 +239,7 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         tax_residency={k: v for k, v in ledger.tax_residency.items() if k[0] in allowed_pans},
         accounts=accounts,
         events=[e for e in ledger.events if e.account_id in accounts],
+        reported_sales=tuple(r for r in ledger.reported_sales if r.account_id in accounts),
         moved_rows={i: e for i, e in ledger.moved_rows.items() if e.account_id in accounts},
         statement_action_records=tuple(
             record for record in ledger.statement_action_records if record[0] in accounts

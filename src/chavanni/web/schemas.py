@@ -1940,7 +1940,8 @@ class IncompleteGainRowDto(BaseModel):
     status: str = Field(
         description=(
             "needs_sale_price | needs_cost | needs_purchase_date | "
-            "needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | "
+            "needs_cost_and_purchase_date | needs_earlier_purchase | needs_earlier_sales | "
+            "needs_sgb_details | "
             "needs_sgb_details_and_cost | needs_fx_rate | nps_tax_unsupported | "
             "work_this_out_by_hand"
         )

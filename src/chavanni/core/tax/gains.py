@@ -33,6 +33,7 @@ from chavanni.core.ledger.fmv_2018 import (
 from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
 from chavanni.core.ledger.models import (
     EMPLOYEE_COST_EMPLOYER_VALUE,
+    EMPLOYEE_COST_MONTH_END,
     EMPLOYEE_COST_UNKNOWN,
     HUNDRED,
     ZERO,
@@ -45,6 +46,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
+    EARLIER_SALES_MISSING,
     FOREIGN_KIND_NOT_KNOWN,
     FX_RATE_MISSING,
     LISTING_NOT_KNOWN,
@@ -60,6 +62,7 @@ from chavanni.core.ledger.quality import (
     fmv_2018_value_for_instrument,
     is_bonus_credit,
 )
+from chavanni.core.ledger.reported_sales import holdings_in_doubt, missing_before
 from chavanni.core.log_redaction import mask_pans_in_text
 from chavanni.core.number_format import format_inr
 from chavanni.core.rounding import to_paisa, without_noise
@@ -72,6 +75,7 @@ from chavanni.core.tax.bonus_stripping import (
 )
 from chavanni.core.tax.foreign import (
     COST_AT_MARKET_RATE,
+    ETRADE_LOTS_ASSUMPTION,
     SAME_DAY_LOSS_NOTE,
     SAME_DAY_NOTE,
     TRADE_DAY_FIGURES_NOTE,
@@ -79,6 +83,7 @@ from chavanni.core.tax.foreign import (
     ForeignTaxStatus,
     OtherMethodTotals,
     cost_note,
+    employer_value_request,
     foreign_gain_detail,
     foreign_sale_by_hand,
     foreign_tax_status,
@@ -267,6 +272,8 @@ class SpeculativeGainRow:
     rule_evidence: str | None = "unverified"
 
 
+_LEFT_OUT_ASSUMPTION = "This sale is left out of every total until what is missing is entered."
+
 _BY_HAND_REASONS = (
     CUSTOM_ASSET_TAX_UNSUPPORTED,
     LISTING_NOT_KNOWN,
@@ -334,10 +341,16 @@ class IncompleteGainRow:
     fx_missing_currency: str | None = None
     # The purchase that opened the lot when it isn't `lot_id`, as after an own-account transfer.
     origin_event_id: int | None = None
-    # The cost needs the rupee value the employer used for salary tax.
-    needs_employer_value: bool = False
+    # Asks for the rupee value the employer used for salary tax, when the cost needs it.
+    employer_value_request: str | None = None
+    # What to import or enter while earlier sales of this share are known to be missing.
+    earlier_sales_request: str | None = None
     # The share is recorded in a foreign currency.
     foreign: bool = False
+
+    @property
+    def needs_employer_value(self) -> bool:
+        return self.employer_value_request is not None
 
     @property
     def left_by_hand(self) -> bool:
@@ -361,17 +374,21 @@ class IncompleteGainRow:
     @property
     def edit_event_id(self) -> int | None:
         """The event to edit to enter what is missing."""
+        if self.earlier_sales_request is not None:
+            return None
         if self.needs_employer_value:
             return self.origin_event_id
         return self.order_source_event_id or self.origin_event_id or self.lot_id
 
     @property
     def status(self) -> str:
-        """`needs_earlier_purchase`, `needs_sale_price`, `needs_cost`, `needs_purchase_date`,
+        """`needs_earlier_sales`, `needs_earlier_purchase`, `needs_sale_price`, `needs_cost`, `needs_purchase_date`,
         `needs_cost_and_purchase_date`, `needs_fx_rate`, `nps_tax_unsupported` or
         `work_this_out_by_hand`."""
         if NPS_TAX_UNSUPPORTED in self.reasons:
             return "nps_tax_unsupported"
+        if EARLIER_SALES_MISSING in self.reasons:
+            return "needs_earlier_sales"
         if FX_RATE_MISSING in self.reasons:
             return "needs_fx_rate"
         if self.left_by_hand:
@@ -1346,6 +1363,7 @@ def _foreign_share_rows(
     rep = tax_basis_replay(ledger, as_of)
     events_by_id = {ev.id: ev for ev in tax_ledger.events}
     order_sale_ids = {m.sell_event_id for m in rep.closed_matches if m.order_uncertain}
+    doubt = holdings_in_doubt(ledger, rep)
     rows: list[RealizedGainRow] = []
     incomplete: list[IncompleteGainRow] = []
     for m in rep.closed_matches:
@@ -1358,6 +1376,49 @@ def _foreign_share_rows(
             continue
         acc = ledger.accounts[m.account_id]
         cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
+        missing_sales = missing_before(m, doubt)
+        if missing_sales is not None:
+            request = missing_sales.request(m.sell_date)
+            ids = ("foreign_sale_rate",)
+            # The purchase FIFO gave this sale is probably not the one sold, so its date, cost and
+            # what it lacks are not shown.
+            incomplete.append(
+                IncompleteGainRow(
+                    sell_event_id=m.sell_event_id,
+                    lot_id=m.lot_id,
+                    account_id=acc.id,
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+                    instrument_id=inst.id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=cls.basis,
+                    basis_source=SOURCE_KIND,
+                    acq_date=None,
+                    sell_date=m.sell_date,
+                    holding_days=None,
+                    units=m.units,
+                    actual_cost=None,
+                    sale_consideration=to_paisa(m.sale_amount) if m.sale_price_known else None,
+                    transfer_expenses=to_paisa(m.allocated_sell_fees),
+                    stt=ZERO,
+                    term=None,
+                    section=None,
+                    possibly_112a=False,
+                    reasons=(EARLIER_SALES_MISSING,),
+                    note=(
+                        "It isn't known which shares were sold: E*TRADE's Benefit History lists "
+                        f"earlier sales that are not recorded. {request}"
+                    ),
+                    rule_ids=ids,
+                    cost_source="unknown",
+                    assumptions=_assumptions_for(ids, None, (_LEFT_OUT_ASSUMPTION,)),
+                    rule_evidence="unverified",
+                    earlier_sales_request=request,
+                    foreign=True,
+                )
+            )
+            continue
         origin = _origin_event(m, events_by_id)
         employee_cost = origin.employee_cost if origin is not None else None
         rule_ids = ["foreign_sale_rate"]
@@ -1384,16 +1445,24 @@ def _foreign_share_rows(
         if same_day:
             rule_ids.append("foreign_same_day")
         actual_cost = m.cost_amount + m.allocated_acq_fees
+        # The employer's rupee value needs no rate, so it is asked for before a purchase rate.
+        value_or_rate = employee_cost == EMPLOYEE_COST_MONTH_END and m.cost_fx_missing_date is not None
+        cost_fx_missing = None if value_or_rate else m.cost_fx_missing_date
         fx_missing = min(
-            (d for d in (m.cost_fx_missing_date, m.sale_fx_missing_date) if d is not None),
+            (d for d in (cost_fx_missing, m.sale_fx_missing_date) if d is not None),
             default=None,
+        )
+        value_request = (
+            employer_value_request(inst.currency, m.cost_fx_missing_date if value_or_rate else None)
+            if value_or_rate or employee_cost == EMPLOYEE_COST_UNKNOWN
+            else None
         )
         reasons = tuple(
             code
             for code, missing in (
                 (FX_RATE_MISSING, fx_missing is not None),
                 (SALE_PRICE_UNKNOWN, not m.sale_price_known and m.sale_fx_missing_date is None),
-                (COST_UNKNOWN, not m.cost_known and m.cost_fx_missing_date is None),
+                (COST_UNKNOWN, not m.cost_known and cost_fx_missing is None),
                 (PURCHASE_DATE_UNKNOWN, not m.acquired_known),
             )
             if missing
@@ -1424,23 +1493,19 @@ def _foreign_share_rows(
                     section=None,
                     possibly_112a=False,
                     reasons=reasons,
-                    note=_join_notes(m.quality_note, m.bonus_stripping_note),
+                    note=_join_notes(value_request, m.quality_note, m.bonus_stripping_note),
                     bonus_stripping_note=m.bonus_stripping_note,
                     split_date=m.split_date,
                     rule_ids=ids,
                     cost_source=cost_source if m.cost_known else "unknown",
-                    assumptions=_assumptions_for(
-                        ids,
-                        None,
-                        ("This sale is left out of every total until what is missing is entered.",),
-                    ),
+                    assumptions=_assumptions_for(ids, None, (_LEFT_OUT_ASSUMPTION,)),
                     rule_evidence="unverified",
                     order_uncertain=m.order_uncertain,
                     order_source_event_id=m.order_source_event_id,
                     fx_missing_date=fx_missing,
                     fx_missing_currency=inst.currency if fx_missing is not None else None,
                     origin_event_id=origin.id if origin is not None else None,
-                    needs_employer_value=employee_cost == EMPLOYEE_COST_UNKNOWN,
+                    employer_value_request=value_request,
                     foreign=True,
                 )
             )
@@ -1457,8 +1522,9 @@ def _foreign_share_rows(
             split_date=m.split_date,
         )
         same_day_loss = same_day and gain < ZERO
+        sale = events_by_id[m.sell_event_id]
         detail = foreign_gain_detail(
-            m, currency=inst.currency, origin=origin, sale=events_by_id[m.sell_event_id]
+            m, currency=inst.currency, origin=origin, sale=sale
         )
         ids = tuple(dict.fromkeys((*decision.rule_ids, *rule_ids)))
         rows.append(
@@ -1494,7 +1560,11 @@ def _foreign_share_rows(
                 rule_ids=ids,
                 section_label=section_label(decision.section, fy),
                 cost_source=cost_source,
-                assumptions=_assumptions_for(ids, cost_source),
+                assumptions=_assumptions_for(
+                    ids,
+                    cost_source,
+                    (ETRADE_LOTS_ASSUMPTION,) if sale.source_kind == "etrade_gl" else (),
+                ),
                 # Also for an employer's value, whose own rule is verified: the whole result is a
                 # best effort.
                 rule_evidence="unverified",
@@ -2650,6 +2720,7 @@ _GUESSED_STATUS = " - tax class guessed, not verified"
 
 _STATUS_LABELS = {
     "needs_earlier_purchase": "Needs earlier purchase",
+    "needs_earlier_sales": "Needs earlier sales",
     "needs_sale_price": "Needs sale price",
     "needs_cost": "Needs cost",
     "needs_purchase_date": "Needs purchase date",

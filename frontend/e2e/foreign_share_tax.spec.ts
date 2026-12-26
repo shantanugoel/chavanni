@@ -25,6 +25,41 @@ const CSV = [
   "",
 ].join("\n");
 
+// Shares vested in 2018, before the bundled rates start, and were sold in 2019 and 2025. Benefit
+// History lists both sales; only the 2025 Gains & Losses file is imported.
+const STOCK_PLAN = `
+import pathlib, sys
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw
+from chavanni.core.ingest.pipeline import commit_import, preview_import
+from chavanni.core.tax.residency import set_tax_residency
+from tests.ingest.test_etrade_stock_plan import make_benefit_history_xlsx, make_gl_expanded_xlsx
+
+grant = {"symbol": "ACME", "grant_number": "GR-1"}
+vest = {**grant, "vest_period": "1"}
+history = make_benefit_history_xlsx(rs_rows=[
+    {**grant, "record_type": "Grant", "granted_qty": 100},
+    {**grant, "record_type": "Event", "event_date": "05/15/2018", "event_type": "Shares released", "event_qty": 100},
+    {**grant, "record_type": "Event", "event_date": "06/20/2019", "event_type": "Shares sold", "event_qty": 40},
+    {**grant, "record_type": "Event", "event_date": "08/11/2025", "event_type": "Shares sold", "event_qty": 50},
+    {**vest, "record_type": "Vest Schedule", "vest_date": "05/15/2018", "released_qty": 100, "released_amount": 0, "total_taxes_paid": 0},
+    {**vest, "record_type": "Tax Withholding", "tax_description": "Fed", "taxable_gain": 5000, "effective_tax_rate": "0%", "withholding_amount": 0},
+])
+
+def gains(day, qty):
+    return make_gl_expanded_xlsx([{"symbol": "ACME", "plan_type": "RS", "qty": qty, "date_sold": day,
+        "proceeds_per_share": 120, "total_proceeds": qty * 120, "order_number": "ORD-" + day}])
+
+cfg = Config.load()
+conn = connect_rw(cfg.db_path)
+pans = {"broker:E*TRADE:STOCK-PLAN": "PQRST6789K"}
+for name, data in (("BenefitHistory.xlsx", history), ("GL_2025.xlsx", gains("08/11/2025", 50))):
+    commit_import(conn, cfg, preview_import(conn, data, name, pan_confirmations=pans), data, pan_confirmations=pans)
+set_tax_residency(conn, "PQRST6789K", "2025-26", True)
+conn.commit()
+pathlib.Path(sys.argv[1]).write_bytes(gains("06/20/2019", 40))
+`;
+
 let server: AppServer;
 
 test.beforeAll(async () => {
@@ -131,4 +166,52 @@ test("foreign sales are left out until residency and share kind are answered, th
   expect(names).toContain("foreign_dividends.csv");
   if (SHOTS) fs.copyFileSync(pack, path.join(SHOTS, "tax-pack.zip"));
   expect(issues).toEqual([]);
+});
+
+test("a sale waits for the earlier E*TRADE sales, then for the employer's value", async ({ page }) => {
+  test.setTimeout(180_000);
+  const plan = await startServer({ dataset: "empty" });
+  const issues: string[] = [];
+  try {
+    plan.runPython([
+      "-c",
+      "from chavanni.core.config import Config; from chavanni.core.db.connect import connect_rw; " +
+        "from chavanni.core.settings import set_app_settings; " +
+        "set_app_settings(connect_rw(Config.load().db_path), {'per_holding_lookups_enabled': 'false'})",
+    ]);
+    const missingFile = path.join(plan.temp.root, "GL_2019.xlsx");
+    plan.runPython(["-c", STOCK_PLAN, missingFile]);
+    await signInWithCreateSession(plan, page.context());
+
+    await page.goto(`${plan.url}/tax`);
+    await choose(page.getByLabel("Financial Year"), FY);
+    await expect(page.getByText(/enter the ACME sales of 2019 by hand/).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /employer value/i })).toHaveCount(0);
+    await checkLooks(page, "6-earlier-sales-missing", issues);
+    await page.getByRole("button", { name: "Import G&L_Expanded.xlsx" }).click();
+    await expect(page).toHaveURL(/inbox\?.*tab=upload/);
+
+    await page.locator('input[type="file"]').setInputFiles(missingFile);
+    await page.getByRole("button", { name: /^Preview/i }).click();
+    const commit = page.getByRole("button", { name: /Commit/i }).first();
+    await expect(commit).toBeEnabled({ timeout: 10_000 });
+    await commit.click();
+    await expect(page.getByText(/Committed 1 file|Imported/i).first()).toBeVisible({ timeout: 15_000 });
+
+    await page.goto(`${plan.url}/tax`);
+    await choose(page.getByLabel("Financial Year"), FY);
+    await expect(
+      page.getByText(/used for salary tax\. Or enter the USD exchange rate for 2018-04-30/).first()
+    ).toBeVisible();
+    await checkLooks(page, "7-employer-value-before-rate", issues);
+    await page.getByRole("button", { name: "Enter employer value" }).click();
+    await page.getByLabel(/Full market value per share/).fill("3,400");
+    await page.getByRole("button", { name: "Save value" }).click();
+    await expect(page.getByRole("button", { name: "Enter employer value" })).toHaveCount(0);
+    await expect(page.getByText("₹1,70,000.00").first()).toBeVisible();
+    expect(issues).toEqual([]);
+    plan.assertNoOutside("during E*TRADE missing sales browser checks");
+  } finally {
+    await disposeServer(plan);
+  }
 });

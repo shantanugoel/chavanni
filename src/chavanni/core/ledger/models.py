@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from chavanni.core.ledger.cash import FIXED_DEPOSIT_KIND
 from chavanni.core.ledger.quality import (
@@ -21,6 +21,9 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.sgb import tranche_for_isin
 from chavanni.core.tax.fund_class import is_fof_heading
+
+if TYPE_CHECKING:
+    from chavanni.core.ledger.reported_sales import ReportedSales
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -1058,6 +1061,8 @@ class Ledger:
     # Shares anyone in the ledger got from an employer (RSU or ESPP). A fact about the share, so a
     # copy limited to some PANs keeps it.
     employer_share_ids: frozenset[int] = frozenset()
+    # Sales listed in E*TRADE's Benefit History, which gives no proceeds to record them with.
+    reported_sales: tuple[ReportedSales, ...] = ()
     per_holding_lookups_enabled: bool = True
 
     @property

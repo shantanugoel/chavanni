@@ -164,6 +164,7 @@ _WHAT_TO_ENTER = {
 _STATUS_LABELS = {
     "needs_fmv_2018": "Needs 31-Jan-2018 value",
     "needs_earlier_purchase": "Needs earlier purchase",
+    "needs_earlier_sales": "Needs earlier sales",
     "needs_sale_price": "Needs sale price",
     "needs_cost": "Needs cost",
     "needs_purchase_date": "Needs purchase date",
@@ -218,11 +219,12 @@ def _what_to_enter_for_row(row: Any) -> str:
                 "sale out by hand."
             )
         return "Work this sale out by hand; the note says why."
-    if row.needs_employer_value:
-        return (
-            "Enter the full market value per share, in rupees, that your employer used for salary "
-            "tax."
-        )
+    if row.earlier_sales_request is not None:
+        return row.earlier_sales_request
+    if row.employer_value_request is not None:
+        if status == "needs_fx_rate":
+            return f"{row.employer_value_request} Also enter the missing exchange rate for the sale."
+        return row.employer_value_request
     if status == "needs_sale_price" and getattr(row, "sale_price_note", None) == MERGER_FRACTION_NOTE:
         return "Enter the cash received for the fraction (if any)."
     return _WHAT_TO_ENTER.get(status, "Enter the missing details for this sale.")

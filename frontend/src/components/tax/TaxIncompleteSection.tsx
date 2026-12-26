@@ -99,6 +99,14 @@ export const TaxIncompleteSection: React.FC<{
                       <span className="text-sm text-ink-muted max-w-[14rem]">
                         Import the earlier statement or add the purchase in Holdings
                       </span>
+                    ) : r.status === "needs_earlier_sales" ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => qualityUi.navigate?.("/inbox?tab=upload")}
+                      >
+                        Import G&amp;L_Expanded.xlsx
+                      </Button>
                     ) : r.status === "needs_sale_price" && !sgbProblem ? (
                       <span className="text-sm text-ink-muted max-w-[14rem]">
                         Import your broker&apos;s tradebook for the price
