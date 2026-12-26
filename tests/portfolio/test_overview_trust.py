@@ -1458,3 +1458,38 @@ def test_empty_portfolio_overview_net_worth_matches_between_web_and_mcp(tmp_path
     assert mcp_ov["net_worth"] == "0.00"
     assert mcp_ov["total_invested"] == "0.00"
     conn.close()
+
+
+def test_a_sold_gold_bond_saved_as_a_share_is_checked_with_the_other_gold_bonds(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn)
+    held = _instrument(conn, kind="sgb", isin="IN0020200088", name="SGB MAY 2028")
+    sold = _instrument(conn, kind="equity", isin="IN0020150085", name="SGB 2015-I")
+    _event(conn, acc, held, "BUY", "2025-01-01", "1", "7000", "7000.00")
+    _event(conn, acc, sold, "BUY", "2025-01-01", "5", "7000", "35000.00")
+    _event(conn, acc, sold, "SELL", "2026-02-01", "5", "9000", "45000.00")
+    _price(conn, held, "2026-12-16", "9000")
+    with write_tx(conn):
+        file_id = int(
+            conn.execute(
+                "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at) "
+                "VALUES ('made-up', 'statement.csv', '1', 'cas_cdsl', ?)",
+                (TODAY.isoformat(),),
+            ).lastrowid
+        )
+    _snapshot(
+        conn,
+        import_file_id=file_id,
+        account_id=acc,
+        instrument_id=sold,
+        as_of="2026-12-01",
+        reported_units="5",
+    )
+    with _client(cfg, conn) as client:
+        rows = client.get("/api/overview").json()["allocation_rows"]
+    conn.close()
+    gold = next(r for r in rows if r["label"] == "Gold & SGB")
+    assert "units_mismatch" in {r["code"] for r in gold["quality"]["reasons"]}

@@ -20,6 +20,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed
+- **Holdings & Summary:** government bonds, state loans and Treasury bills that a broker file lists as shares now count under **Fixed/Gold**, not **Stocks**.
 - **Inbox:** a file with no PAN now asks whose a new account is, even when only one person is saved, instead of giving it to them.
 - **Inbox:** two dividends that NSE lists in one row, such as an interim and a special dividend, no longer ask for corporate-action details.
 - **Prices:** government bonds, state loans and Treasury bills now get an NSE price, by [shikharvaish28](https://github.com/shikharvaish28) (#409).

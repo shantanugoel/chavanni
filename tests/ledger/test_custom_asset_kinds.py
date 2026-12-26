@@ -16,10 +16,13 @@ from casparser.enums import FileType
 from fastapi.testclient import TestClient
 
 from chavanni.core import clock
+from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.extensions.views import classify_holding_asset_class
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, load_ledger
+from chavanni.core.ledger.models import Ledger
 from chavanni.core.ledger_export import export_ledger_archive
 from chavanni.core.tax.gains import realized_gains
 from tests.ledger.test_settlement_cut_points import cas_spec as cas_spec_122d
@@ -701,6 +704,47 @@ def test_government_bonds_saved_as_gold_bonds_are_corrected_on_upgrade(tmp_path:
     assert _kind_of(conn2, GOVERNMENT_BOND) == "custom"
     assert {isin: _kind_of(conn2, isin) for isin in kept} == dict.fromkeys(kept, "sgb")
     conn2.close()
+
+
+def test_government_bonds_count_as_fixed_and_gold_whichever_file_they_came_from(
+    tmp_path: Path,
+) -> None:
+    bonds = {
+        "IN0020220029": "GOI 7.54% 2036",
+        "IN2220220106": "SDL MH 7.62% 2030",
+        "IN002026Y261": "91 DAY T-BILL",
+    }
+    share = "INE002A01018"
+    allocation = {}
+    for kind in ("equity", "custom"):
+        cfg, conn = setup(tmp_path / kind)
+        rows = [("equity", share, "Sample Share"), *((kind, isin, name) for isin, name in bonds.items())]
+        for i, (row_kind, isin, name) in enumerate(rows):
+            _import_csv(conn, cfg, _csv_row(row_kind, isin, name, "BUY", "2026-01-05", 10, 100), f"{i}.csv")
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+                "SELECT id, '2026-12-18', 'nse_bhavcopy', '100', 'INR' FROM instruments"
+            )
+        ledger = load_ledger(conn, as_of=date(2026, 12, 20))
+        conn.close()
+
+        def held(bucket: str, ledger: Ledger = ledger) -> set[str | None]:
+            return {h.isin for h in compute_holdings(ledger, bucket=bucket)}
+
+        assert held("fixed_gold") == set(bonds)
+        assert held("stocks") == held("equity") == {share}
+        holdings = compute_holdings(ledger)
+        assert {h.isin: h.bucket for h in holdings} == {share: "equity", **dict.fromkeys(bonds, "fixed_gold")}
+        # The saved kind, which prices, units and tax depend on, stays as it was.
+        assert {h.kind for h in holdings if h.isin in bonds} == {kind}
+        if kind == "equity":
+            classes = {h.isin: classify_holding_asset_class(ledger, h)[0] for h in holdings}
+            assert classes == {share: "equity", **dict.fromkeys(bonds, "debt")}
+        allocation[kind] = {
+            row.label: row.value for row in compute_look_through(ledger, holdings_list=holdings).asset_allocation
+        }
+    assert allocation["equity"] == allocation["custom"] == {"Direct Stocks": D("1000"), "Other Assets": D("3000")}
 
 
 def test_two_demats_same_day_different_prices_use_last_entered_for_both(tmp_path: Path) -> None:

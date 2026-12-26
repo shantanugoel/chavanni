@@ -1363,6 +1363,7 @@ def _compute_look_through(
         lbl = classify_asset_label(
             h.kind,
             h.scheme_basis,
+            isin=h.isin,
             name=h.name,
             category=h.category,
             sub_category=h.sub_category,
