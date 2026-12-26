@@ -84,6 +84,13 @@ _ROUTINE_CLAUSE_RE = re.compile(
     r")$",
     re.IGNORECASE,
 )
+# Two dividends in one row: "DIV/SPDV - RS 2 & 1", "INTDVSPDVRS 7.50 & 86.50". It must match the whole
+# purpose, so a ratio or another action after the amounts is still kept.
+_TWO_DIVIDENDS_RE = re.compile(
+    r"(?:INT|FIN)?\s*DI?V\s*/?\s*SPL?\s*DI?V[\s-]*(?:R[SE]\.?)?\s*\d+(?:\.\d+)?"
+    r"\s*[&/]\s*(?:R[SE]\.?)?\s*\d+(?:\.\d+)?(?:\s*PER\s+SH(?:ARE)?)?",
+    re.IGNORECASE,
+)
 _CLAUSE_SPLIT_RE = re.compile(r"\s*(?:/|;|,|&|\band\b|\+)\s*", re.IGNORECASE)
 
 
@@ -129,6 +136,8 @@ def _is_purely_routine_purpose(purpose: str) -> bool:
         or _CAP_RED_RE.search(text)
     ):
         return False
+    if _TWO_DIVIDENDS_RE.fullmatch(text):
+        return True
     # "RS 5/-" is an amount, not the end of a clause.
     clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(text.replace("/-", " ")) if c.strip()]
     if not clauses:
