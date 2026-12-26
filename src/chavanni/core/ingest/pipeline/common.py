@@ -876,7 +876,7 @@ def company_tokens_match_candidate(
     cand_ticker: str | None,
     cand_name: str | None,
 ) -> bool:
-    """True when `cand_ticker` matches exactly or the leading distinctive company name matches."""
+    """True when `cand_ticker` matches cleanly or all distinctive words of the shorter name match."""
     raw_company = str(company_name or "").strip().upper()
     if not raw_company:
         return False
@@ -884,9 +884,14 @@ def company_tokens_match_candidate(
     if not raw_tokens:
         return False
     ticker = str(cand_ticker or "").strip().upper()
-    # Exact ticker match handles single-letter symbols (e.g. V, F) as well as ACME in "ACME CORP".
-    if ticker and (raw_company == ticker or ticker in raw_tokens):
-        return True
+    # One-letter tickers (V, F, S, T) only match when they are the entire name, so apostrophe-S
+    # ("MCDONALD'S") or "T ROWE PRICE" never false-match ticker S or T.
+    if ticker:
+        if len(ticker) == 1:
+            if raw_company == ticker:
+                return True
+        elif raw_company == ticker or ticker in raw_tokens:
+            return True
 
     comp_words = [t for t in raw_tokens if t not in _COMPANY_STOP_WORDS]
     cand_words = [
@@ -894,11 +899,16 @@ def company_tokens_match_candidate(
     ]
     if not comp_words or not cand_words:
         return False
+    # Require every distinctive word of the shorter name to match in order (and for multi-word
+    # names sharing only a single prefix like "BANK OF ..." or "APPLIED ...", require at least two
+    # matching words when both names have >=2 distinctive words).
+    shorter = min(len(comp_words), len(cand_words))
+    if shorter >= 2:
+        return comp_words[:shorter] == cand_words[:shorter]
+    # Single distinctive word on one side: must match leading word and not be a broad prefix.
     if comp_words[0] != cand_words[0]:
         return False
-    if comp_words[0] in _BROAD_LEADING_WORDS:
-        return len(comp_words) >= 2 and len(cand_words) >= 2 and comp_words[1] == cand_words[1]
-    return True
+    return comp_words[0] not in _BROAD_LEADING_WORDS
 
 
 def find_prior_usd_ticker_isin_pin(

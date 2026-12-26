@@ -244,9 +244,10 @@ def _peek_sheet_rows(raw_bytes: bytes, sheet_path: str, limit: int = 5) -> list[
                 bytes_read += len(chunk)
                 try:
                     parser.feed(chunk)
+                    events_batch = list(parser.read_events())
                 except ET.ParseError:
                     return []
-                for _, elem in parser.read_events():
+                for _, elem in events_batch:
                     if _local(elem.tag) != "row":
                         continue
                     row_events_seen += 1
@@ -313,9 +314,10 @@ def _peek_sheet_rows(raw_bytes: bytes, sheet_path: str, limit: int = 5) -> list[
                     ss_bytes += len(chunk)
                     try:
                         ss_parser.feed(chunk)
+                        ss_events = list(ss_parser.read_events())
                     except ET.ParseError:
                         break
-                    for _, elem in ss_parser.read_events():
+                    for _, elem in ss_events:
                         if _local(elem.tag) != "si":
                             continue
                         if index in needed_shared:

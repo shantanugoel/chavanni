@@ -1036,9 +1036,13 @@ def test_same_day_vests_cover_link_company_matcher_empty_rows_and_stocks_bucket(
 
     from chavanni.core.ingest.pipeline.common import company_tokens_match_candidate
 
-    # 1. Company matcher: stop words, broad leading words, and single-letter tickers
+    # 1. Company matcher: stop words, broad leading words, multi-word prefix, and single-letter tickers
     assert company_tokens_match_candidate("MICROSOFT CORPORATION", cand_ticker="ORCL", cand_name="ORACLE CORPORATION") is False
     assert company_tokens_match_candidate("AMERICAN EXPRESS", cand_ticker="AAL", cand_name="AMERICAN AIRLINES") is False
+    assert company_tokens_match_candidate("BANK OF AMERICA", cand_ticker="BK", cand_name="BANK OF NEW YORK MELLON") is False
+    assert company_tokens_match_candidate("APPLIED MATERIALS", cand_ticker="APLD", cand_name="APPLIED DIGITAL") is False
+    assert company_tokens_match_candidate("MCDONALD'S CORP", cand_ticker="S", cand_name="SentinelOne") is False
+    assert company_tokens_match_candidate("T ROWE PRICE GROUP", cand_ticker="T", cand_name="AT&T Inc") is False
     assert company_tokens_match_candidate("V", cand_ticker="V", cand_name="Visa Inc") is True
     assert company_tokens_match_candidate("F", cand_ticker="F", cand_name="Ford Motor Co") is True
     assert company_tokens_match_candidate("ACME HOLDINGS", cand_ticker="OTHR", cand_name="OTHER HOLDINGS") is False
@@ -1132,5 +1136,91 @@ def test_same_day_vests_cover_link_company_matcher_empty_rows_and_stocks_bucket(
             preview_import(conn, tax_pdf, "1042S.pdf")
         assert "90-day statement" not in ufe_tax.value.detail()["guidance_note"]
         assert "BenefitHistory.xlsx" in ufe_tax.value.detail()["guidance_note"]
+    finally:
+        conn.close()
+
+
+def test_multi_owner_usd_isin_link_memory_and_shared_employer(tmp_path: Path) -> None:
+    """Two owners sharing an employer ticker must never cross-file sales onto the wrong instrument."""
+    cfg, conn = _fresh_db(tmp_path)
+    try:
+        # 1. Owner A holds ACME with a US ISIN (10 shares)
+        conn.execute(
+            "INSERT OR IGNORE INTO pans (pan, label, created_at) "
+            "VALUES (?, 'Owner A', '2025-01-10T10:00:00+05:30')",
+            (PAN_A,),
+        )
+        cur_a = conn.execute(
+            "INSERT INTO accounts (owner_pan, kind, institution, external_id, status, created_at) "
+            "VALUES (?, 'broker', 'E*TRADE', 'STOCK-PLAN', 'active', '2025-01-10T10:00:00+05:30')",
+            (PAN_A,),
+        )
+        acc_a = int(cur_a.lastrowid)
+        cur_i = conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, name, currency, metadata) "
+            "VALUES ('equity', 'US0000001234', 'ACME', 'Acme Corp', 'USD', '{\"indian_listed\": false}')"
+        )
+        isin_inst_id = int(cur_i.lastrowid)
+        insert_manual_event(
+            conn,
+            account_id=acc_a,
+            instrument_id=isin_inst_id,
+            event_type="BUY",
+            trade_date=date(2025, 1, 10),
+            quantity=Decimal("10"),
+            price=Decimal("100"),
+            amount=Decimal("1000"),
+            fees=Decimal("0"),
+            now="2025-01-10T10:00:00+05:30",
+            currency="USD",
+        )
+        conn.commit()
+
+        gl_a1 = make_gl_expanded_xlsx(
+            [{"symbol": "ACME", "plan_type": "RS", "qty": 2, "date_sold": "05/10/2025", "proceeds_per_share": 110, "total_proceeds": 220, "order_number": "ORD-A1"}]
+        )
+        gl_a2 = make_gl_expanded_xlsx(
+            [{"symbol": "ACME", "plan_type": "RS", "qty": 2, "date_sold": "06/10/2025", "proceeds_per_share": 115, "total_proceeds": 230, "order_number": "ORD-A2"}]
+        )
+        bh_b = make_benefit_history_xlsx(
+            rs_rows=[
+                {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-B1", "granted_qty": 10},
+                {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-B1", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 10},
+                {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-B1", "vest_period": "1", "vest_date": "05/15/2025", "released_qty": 10, "released_amount": 0, "total_taxes_paid": 0},
+                {"record_type": "Tax Withholding", "symbol": "ACME", "grant_number": "GR-B1", "vest_period": "1", "tax_description": "Fed", "taxable_gain": 1000, "effective_tax_rate": "0%", "withholding_amount": 0},
+            ]
+        )
+
+        # A imports first G&L -> prompted ("your existing holding") -> links to ISIN share
+        p_a1 = preview_import(conn, gl_a1, "GL_A1.xlsx", pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A})
+        assert len(p_a1.instrument_questions) == 1
+        assert "your existing holding" in p_a1.instrument_questions[0].prompt
+        ans_a = {"EQUITY:ACME": f"use_existing:{isin_inst_id}"}
+        p_a1 = preview_import(conn, gl_a1, "GL_A1.xlsx", pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A}, instrument_answers=ans_a)
+        res_a1 = commit_import(conn, cfg, p_a1, gl_a1, pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A}, instrument_answers=ans_a)
+
+        # B imports BenefitHistory -> ALSO prompted ("a share already in this ledger") -> chooses different_share
+        p_b = preview_import(conn, bh_b, "BH_B.xlsx", pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_B})
+        assert len(p_b.instrument_questions) == 1
+        assert "a share already in this ledger" in p_b.instrument_questions[0].prompt
+        ans_b = {"EQUITY:ACME": "different_share"}
+        p_b = preview_import(conn, bh_b, "BH_B.xlsx", pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_B}, instrument_answers=ans_b)
+        commit_import(conn, cfg, p_b, bh_b, pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_B}, instrument_answers=ans_b)
+
+        # A imports second G&L -> remembers A's ISIN pin (NOT hijacked by B's ISIN-less ACME!)
+        p_a2 = preview_import(conn, gl_a2, "GL_A2.xlsx", pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A})
+        assert p_a2.instrument_questions == []
+        assert p_a2.instrument_pins.get("EQUITY:ACME") == isin_inst_id
+        commit_import(conn, cfg, p_a2, gl_a2, pan_confirmations={"broker:E*TRADE:STOCK-PLAN": PAN_A})
+
+        native = load_ledger(conn, basis="native")
+        rep = replay_lots(native)
+        assert rep.unmatched_disposals == []
+        a_holdings = compute_holdings(native, rep, pan=PAN_A)
+        assert len(a_holdings) == 1
+        assert a_holdings[0].units == Decimal("6")
+
+        # Undoing A's first G&L leaves A's second G&L holding the pin; undoing both clears memory
+        reverse_import(conn, res_a1.import_file_id)
     finally:
         conn.close()

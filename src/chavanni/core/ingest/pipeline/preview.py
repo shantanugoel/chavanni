@@ -900,8 +900,8 @@ def preview_statement(
                 or inst.kind not in ("equity", "etf")
             ):
                 continue
-            if _find_existing_instrument(conn, inst) is not None:
-                continue
+            # Check this owner's remembered ISIN link BEFORE falling back to any ISIN-less row
+            # (which could belong to another household member with the same employer ticker).
             prior_id = find_prior_usd_ticker_isin_pin(
                 conn, ticker=inst.ticker, currency=inst.currency, owner_pan=non_inr_pan
             )
@@ -1930,58 +1930,47 @@ def preview_statement(
 
                     want_t = _normalize_ticker(inst.ticker)
                     inst_owner = owner_pan_by_inst.get(ikey)
-                    if inst_owner:
-                        isin_query_rows = conn.execute(
-                            """
-                            SELECT DISTINCT i.id, i.name, i.ticker, i.isin, i.exchange, i.currency
-                            FROM instruments i
-                            WHERE i.kind IN ('equity', 'etf')
-                              AND upper(trim(coalesce(i.currency, 'INR'))) = ?
-                              AND trim(coalesce(i.isin, '')) != ''
-                              AND trim(coalesce(i.ticker, '')) != ''
-                              AND (
-                                  EXISTS (
-                                      SELECT 1 FROM ledger_events le
-                                      JOIN accounts a ON a.id = le.account_id
-                                      WHERE le.instrument_id = i.id
-                                        AND a.status = 'active'
-                                        AND upper(trim(coalesce(a.owner_pan, ''))) = ?
-                                        AND le.event_type != 'REVERSAL'
-                                        AND NOT EXISTS (
-                                            SELECT 1 FROM ledger_events rev
-                                            WHERE rev.event_type = 'REVERSAL'
-                                              AND rev.related_event_id = le.id
-                                        )
-                                  )
-                                  OR EXISTS (
-                                      SELECT 1 FROM statement_snapshots ss
-                                      JOIN accounts a ON a.id = ss.account_id
-                                      WHERE ss.instrument_id = i.id
-                                        AND a.status = 'active'
-                                        AND upper(trim(coalesce(a.owner_pan, ''))) = ?
-                                  )
-                              )
-                            ORDER BY i.id
-                            """,
-                            (inst_ccy, inst_owner, inst_owner),
-                        ).fetchall()
-                    else:
-                        isin_query_rows = conn.execute(
-                            """
-                            SELECT DISTINCT i.id, i.name, i.ticker, i.isin, i.exchange, i.currency
-                            FROM instruments i
-                            WHERE i.kind IN ('equity', 'etf')
-                              AND upper(trim(coalesce(i.currency, 'INR'))) = ?
-                              AND trim(coalesce(i.isin, '')) != ''
-                              AND trim(coalesce(i.ticker, '')) != ''
-                            ORDER BY i.id
-                            """,
-                            (inst_ccy,),
-                        ).fetchall()
+                    # Instruments are shared across owners in the ledger: ask whoever owns the
+                    # ISIN-bearing share so another owner doesn't silently create a duplicate
+                    # ISIN-less row that later hijacks the first owner's sales.
+                    isin_query_rows = conn.execute(
+                        """
+                        SELECT DISTINCT i.id, i.name, i.ticker, i.isin, i.exchange, i.currency
+                        FROM instruments i
+                        WHERE i.kind IN ('equity', 'etf')
+                          AND upper(trim(coalesce(i.currency, 'INR'))) = ?
+                          AND trim(coalesce(i.isin, '')) != ''
+                          AND trim(coalesce(i.ticker, '')) != ''
+                        ORDER BY i.id
+                        """,
+                        (inst_ccy,),
+                    ).fetchall()
                     isin_rows = [
                         r for r in isin_query_rows if _normalize_ticker(r["ticker"]) == want_t
                     ]
                     if isin_rows:
+                        owner_holds_first = False
+                        if inst_owner:
+                            owner_holds_first = (
+                                conn.execute(
+                                    """
+                                    SELECT 1 FROM ledger_events le
+                                    JOIN accounts a ON a.id = le.account_id
+                                    WHERE le.instrument_id = ?
+                                      AND a.status = 'active'
+                                      AND upper(trim(coalesce(a.owner_pan, ''))) = ?
+                                      AND le.event_type != 'REVERSAL'
+                                      AND NOT EXISTS (
+                                          SELECT 1 FROM ledger_events rev
+                                          WHERE rev.event_type = 'REVERSAL'
+                                            AND rev.related_event_id = le.id
+                                      )
+                                    LIMIT 1
+                                    """,
+                                    (int(isin_rows[0]["id"]), inst_owner),
+                                ).fetchone()
+                                is not None
+                            )
                         isin_cands = tuple(
                             InstrumentMatchCandidate(
                                 instrument_id=int(r["id"]),
@@ -1994,6 +1983,11 @@ def preview_statement(
                             for r in isin_rows
                         )
                         first_ic = isin_cands[0]
+                        where_phrase = (
+                            "your existing holding"
+                            if owner_holds_first
+                            else "a share already in this ledger"
+                        )
                         instrument_questions.append(
                             InstrumentMatchQuestion(
                                 instrument_key=ikey,
@@ -2004,7 +1998,7 @@ def preview_statement(
                                 question_kind="company_name_matches_foreign_share",
                                 prompt=(
                                     f"Ticker {inst.ticker} ({inst_ccy}) has no ISIN and matches "
-                                    f"your existing holding {first_ic.name} ({first_ic.isin}). "
+                                    f"{where_phrase} {first_ic.name} ({first_ic.isin}). "
                                     "Are they the same share?"
                                 ),
                                 candidate_instrument_id=first_ic.instrument_id,
