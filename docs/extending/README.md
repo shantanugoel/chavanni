@@ -9,6 +9,7 @@ Chavanni stays small and safe by giving each extension job the simplest tool tha
 | Import a broker CSV/Excel format Chavanni doesn't recognise | **Broker recipe** | No — feeds the normal import preview/commit | [Broker recipes](recipes.md) |
 | Show a custom card, raise an Inbox alert, or propose a change from portfolio data | **WASM plugin** | No — proposals wait in Inbox | [WASM plugins](wasm-plugins.md) |
 | Connect my own script, app, AI agent, or email fetcher | **Connected app** | Only by submitting/proposing into Inbox | [Connected apps](connected-apps.md) |
+| Price gold, silver or another custom asset | **Connected app** | Only through Inbox | [Price your own assets](connected-apps.md#example-price-your-own-assets) |
 | Turn a shipped parser/proposer on or off, or replace the proposer with my own agent | **Built-in extension** | No — reviewed like everything else | [Built-in extensions](built-ins.md) |
 | Get notified when a rule trips | **Alert rules & webhooks** | No — reads portfolio data and sends notifications | [Alerts & webhooks](alerts-and-webhooks.md) |
 | Run jobs, manage tokens, back up, or use MCP from a terminal | **CLI** | Yes, through explicit ledger commands | [CLI & MCP](../cli-and-mcp.md) |

@@ -63,6 +63,43 @@ curl -s -X POST "$CHAVANNI_URL/api/ext/submit/file" \
 
 The full endpoint list, permission details, and auto-apply checks are in [CLI & MCP → Connected apps REST API](../cli-and-mcp.md#connected-apps-rest-api-apiext).
 
+## Example: price your own assets
+
+Chavanni has no price feed for things like physical gold or silver ([#421](https://github.com/shantanugoel/chavanni/issues/421) tracks that), but your own script can send a price for any custom asset.
+
+1. In Holdings, add a purchase with asset kind **Custom Asset**, such as `Gold 916`, with account name `HOME-1` and the quantity in grams. Use a separate asset for each purity, because each has its own price.
+2. Create a `submit-only` token.
+3. Have your script send the price of **one unit** as a `VALUATION`. Chavanni multiplies it by the units held, so the script never needs to know your quantity:
+
+```bash
+curl -s -X POST "$CHAVANNI_URL/api/ext/submit/statement" \
+  -H "Authorization: Bearer $CHAVANNI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "retry_key": "gold-916-2026-12-26",
+    "statement": {
+      "format": "statement-v1",
+      "events": [{
+        "account": "HOME-1",
+        "institution": "Manual",
+        "kind": "custom",
+        "name": "Gold 916",
+        "event_type": "VALUATION",
+        "trade_date": "2026-12-26",
+        "quantity": "1",
+        "amount": "12800.00"
+      }]
+    }
+  }'
+```
+
+4. Approve it in **Inbox → To review**. The holding's value and XIRR then use the new price.
+
+- **Match the holding:** `name`, `account` and `institution` must be the same as on the holding, or a separate one can be created. Accounts you name by hand have the institution `Manual`.
+- **Choose how often:** each price is approved by you and kept as a transaction, so weekly or monthly is easier than daily. One request can price several assets.
+- **Correct a price:** a different price for the same day shows as a conflict. Choose **Replace existing** in Inbox, or the old price stays.
+- **Tax:** Chavanni doesn't work out tax on custom asset sales. See [Custom assets and bonds](../tax-rules.md#custom-assets-and-bonds).
+
 ## MCP and AI agents
 
 - **Remote/local HTTP agent:** point an MCP client at `${CHAVANNI_URL}/mcp` using the same Bearer token as a Streamable HTTP header. Tokens enforce PAN scope and permissions; paused tokens return `403`.
