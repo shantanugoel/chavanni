@@ -182,7 +182,7 @@ def _producer_for(scope: TokenScope) -> str:
     return f"mcp_token:{scope.token_id}"
 
 
-# --- 14 Read Endpoints (1:1 parity with MCP read tools) -----------------------------------------
+# --- Read Endpoints (1:1 parity with MCP read tools) -----------------------------------------
 
 
 @router.get("/pans")
@@ -396,6 +396,25 @@ def ext_get_income(
 ) -> dict[str, Any]:
     """Dividends and interest for one financial year."""
     return _call_read(_reads(request, scope).get_income_summary, pan=pan_id, fy=fy)
+
+
+@router.get("/foreign-tax-worksheets")
+def ext_get_foreign_tax_worksheets(
+    request: Request,
+    scope: ExtScopeDep,
+    pan_id: str | None = Query(default=None),
+    fy: str | None = Query(default=None),
+    limit: int = Query(default=100),
+    offset: int = Query(default=0),
+) -> dict[str, Any]:
+    """Schedule FA by calendar year and foreign tax by country, for one person."""
+    return _call_read(
+        _reads(request, scope).get_foreign_tax_worksheets,
+        pan=pan_id,
+        fy=fy,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/corporate-action-feed")

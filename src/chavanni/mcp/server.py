@@ -70,7 +70,12 @@ from chavanni.core.ledger.engine import (
 )
 from chavanni.core.ledger.fixed_deposits import deposit_terms, masked_reference
 from chavanni.core.ledger.isin_history import clean_isin, valid_isin_format
-from chavanni.core.ledger.models import ZERO, Ledger
+from chavanni.core.ledger.models import (
+    LEDGER_BASIS_BOOK,
+    LEDGER_BASIS_NATIVE,
+    ZERO,
+    Ledger,
+)
 from chavanni.core.ledger.mutations import (
     ACQUIRED_ON_EVENT_TYPES,
     ALLOWED_EDIT_EVENT_TYPES,
@@ -130,6 +135,11 @@ from chavanni.core.tax.foreign import (
     foreign_dividend_payload,
     foreign_gain_payload,
     other_method_payload,
+)
+from chavanni.core.tax.foreign_assets import (
+    foreign_assets_worksheet,
+    foreign_tax_worksheet,
+    foreign_worksheets_payload,
 )
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_GUESS
 from chavanni.core.tax.gains import (
@@ -1094,6 +1104,7 @@ class ExtReadService:
     get_tax_harvesting: Callable[..., dict[str, Any]]
     get_look_through: Callable[..., dict[str, Any]]
     get_income_summary: Callable[..., dict[str, Any]]
+    get_foreign_tax_worksheets: Callable[..., dict[str, Any]]
 
 
 def create_ext_read_service(
@@ -1122,9 +1133,9 @@ def create_ext_read_service(
             return _resolve_pan_id_only(ledger, pan)
         return _resolve_pan_any(ledger, pan)
 
-    def _ledger(conn, as_of: date | None = None) -> Ledger:
+    def _ledger(conn, as_of: date | None = None, *, basis: str = LEDGER_BASIS_BOOK) -> Ledger:
         """Load the ledger strictly via the read-only connection, limited to allowed PANs."""
-        ledger = load_ledger(conn, as_of=as_of) if as_of is not None else load_ledger(conn)
+        ledger = load_ledger(conn, as_of=as_of, basis=basis)
         scope = _require_read_scope()
         if scope.allowed_pan_ids is None:
             return ledger
@@ -2641,6 +2652,48 @@ def create_ext_read_service(
         ]
         return payload
 
+    def get_foreign_tax_worksheets(
+        pan: str | None = None, fy: str | None = None, limit: int = 100, offset: int = 0
+    ) -> dict[str, Any]:
+        """Schedule FA table A3 rows by calendar year, and foreign tax by country, for one person.
+
+        `assets` covers 1 January to 31 December of the year the FY starts in; `tax` covers the FY.
+        Best effort, not verified. A null amount is not known: read its `state` and `missing`, and
+        never replace it with zero. Totals cover all rows, also when `truncated` is true.
+        """
+        target_fy = _resolve_fy(fy)
+        safe_limit = _clamp_limit(limit)
+        safe_offset = _clamp_offset(offset)
+        conn = _open_ro()
+        try:
+            ledger = _ledger(conn)
+            native = (
+                _ledger(conn, ledger.as_of, basis=LEDGER_BASIS_NATIVE)
+                if ledger.has_foreign_currency
+                else None
+            )
+        finally:
+            conn.close()
+        eff_pan = _resolve_pan(ledger, pan)
+        if eff_pan is None:
+            pans = _ordered_pans(ledger)
+            if len(pans) != 1:
+                raise ValueError("Give one person's pan. These worksheets are for one person at a time.")
+            [eff_pan] = pans
+        replay = replay_lots(ledger)
+        payload = foreign_worksheets_payload(
+            target_fy,
+            foreign_assets_worksheet(ledger, native, target_fy, eff_pan, replay),
+            foreign_tax_worksheet(compute_income(ledger, target_fy, pan=eff_pan, replay=replay)),
+        )
+        assets = payload["assets"]
+        if isinstance(assets, dict):
+            rows = assets["rows"]
+            assets.update(
+                _page(rows[safe_offset : safe_offset + safe_limit], total=len(rows), offset=safe_offset)
+            )
+        return {"scope": mask_pan(eff_pan), **payload}
+
     def get_income_summary(pan: str | None = None, fy: str | None = None) -> dict[str, Any]:
         """Return dividend, SGB coupon, and EPF/PPF interest summary for an Indian FY."""
         target_fy = _resolve_fy(fy)
@@ -2803,6 +2856,7 @@ def create_ext_read_service(
         get_tax_harvesting=get_tax_harvesting,
         get_look_through=get_look_through,
         get_income_summary=get_income_summary,
+        get_foreign_tax_worksheets=get_foreign_tax_worksheets,
     )
 
 
@@ -2926,6 +2980,7 @@ def create_mcp_server(
         reads.get_tax_harvesting,
         reads.get_look_through,
         reads.get_income_summary,
+        reads.get_foreign_tax_worksheets,
     ):
         _tool(read_fn)
 

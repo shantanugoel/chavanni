@@ -179,6 +179,7 @@ def test_mcp_readonly_tools(tmp_path: Path) -> None:
         "get_tax_harvesting",
         "get_look_through",
         "get_income_summary",
+        "get_foreign_tax_worksheets",
     }.issubset(tools_by_name.keys())
 
     for tname in ("get_overview", "get_holdings", "get_lots", "get_reconcile_status"):

@@ -385,12 +385,20 @@ def other_method_totals(
 
 
 def foreign_tax_status(
-    ledger: Ledger, fy: str, pan: str, replay: ReplayResult
+    ledger: Ledger,
+    fy: str,
+    pan: str,
+    replay: ReplayResult,
+    *,
+    period: tuple[date, date] | None = None,
 ) -> ForeignTaxStatus | None:
-    """The residency answer for a person who sold, held or was paid by a foreign asset in the year."""
+    """The residency answer for a person who sold, held or was paid by a foreign asset in the year.
+
+    `period` looks for that in other dates, for a schedule that isn't by tax year.
+    """
     if not ledger.has_foreign_currency:
         return None
-    start, end = fy_bounds(fy)
+    start, end = period or fy_bounds(fy)
 
     def foreign(instrument_id: int) -> bool:
         return is_foreign_currency(ledger.instruments.get(instrument_id))

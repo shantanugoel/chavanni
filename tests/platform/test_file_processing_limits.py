@@ -229,6 +229,7 @@ def test_limited_mcp_token_cannot_tell_hidden_from_missing(tmp_path: Path) -> No
             "get_tax_harvesting",
             "get_look_through",
             "get_income_summary",
+            "get_foreign_tax_worksheets",
         ]
         for tool in pan_tools:
             hidden = [

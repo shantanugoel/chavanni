@@ -1757,6 +1757,145 @@ class ForeignTaxDto(BaseModel):
     disclaimer: str
 
 
+class AssetFigureDto(BaseModel):
+    """One Schedule FA figure. `amount` is null unless `state` is known; it is never a guess."""
+
+    state: Literal["known", "missing", "not_due"] = Field(
+        description="not_due: it needs 31 December's price or rate, and the year isn't over."
+    )
+    amount: str | None = Field(description="Rupees.")
+    native: str | None = Field(description="The same in the foreign currency, when known.")
+    on: str | None = Field(description="The day the value and its exchange rate are for.")
+    price_date: str | None = Field(description="The day of the closing price used.")
+    rate: str | None
+    rate_date: str | None = Field(description="The day SBI published the rate used.")
+
+
+class AssetPaymentDto(BaseModel):
+    """One dividend's or sale's part for a lot, at that day's own rate, to compare."""
+
+    event_id: int
+    date: str
+    native: str
+    own_day_amount: str | None
+    own_day_rate: str | None
+    own_day_rate_date: str | None
+
+
+class ForeignAssetRowDto(BaseModel):
+    row_id: str
+    instrument_id: int
+    instrument_name: str
+    ticker: str | None
+    isin: str | None
+    isin_country: str | None = Field(
+        description="First two letters of the ISIN. Not always the company's country."
+    )
+    kind: Literal["company_share", "fund", "unknown"]
+    currency: str
+    acquired: str | None
+    acquired_as: str
+    units_first: str = Field(description="Units on 1 January, or on the first day held in the year.")
+    units_end: str | None = Field(description="Units on 31 December, or today if that is sooner.")
+    first: AssetFigureDto
+    highest: AssetFigureDto
+    closing: AssetFigureDto
+    dividends: AssetFigureDto
+    proceeds: AssetFigureDto
+    dividend_payments: list[AssetPaymentDto]
+    sale_payments: list[AssetPaymentDto]
+    notes: list[str]
+
+
+class UntiedAmountDto(BaseModel):
+    """Dividends or proceeds of a share that belong to none of its lots. In the totals."""
+
+    instrument_id: int
+    instrument_name: str
+    column: Literal["dividends", "proceeds"]
+    figure: AssetFigureDto
+    payments: list[AssetPaymentDto]
+    reason: str
+
+
+class MissingAssetFactDto(BaseModel):
+    kind: str
+    instrument_id: int
+    instrument_name: str
+    columns: list[str]
+    dates: list[str]
+    what_to_do: str
+
+
+class ForeignAssetsDto(BaseModel):
+    """Schedule FA table A3 by calendar year. No rows unless residency is yes."""
+
+    start: str
+    end: str
+    residency: Literal["yes", "no", "unknown"]
+    year_over: bool
+    year_confirmed: bool = Field(
+        description="False when no return form read names this calendar year for this tax year."
+    )
+    rows: list[ForeignAssetRowDto]
+    untied: list[UntiedAmountDto]
+    closing_total: AssetFigureDto
+    dividends_total: AssetFigureDto
+    proceeds_total: AssetFigureDto
+    missing: list[MissingAssetFactDto]
+    can_fetch_prices: bool
+    disclaimer: str
+    notes: list[str]
+
+
+class ForeignTaxRowDto(BaseModel):
+    country: str | None = Field(description="Null when no country was recorded.")
+    income_type: str
+    currency: str
+    tax_status: Literal["taxed", "none", "not_recorded"]
+    dividends: int
+    native_income: str
+    income: str | None
+    native_tax: str | None
+    tax: str | None
+
+
+class ForeignTaxWorksheetDto(BaseModel):
+    """Foreign dividends and their foreign tax by country, for one tax year."""
+
+    form: str
+    rows: list[ForeignTaxRowDto]
+    tax_total: str | None
+    accountant: Literal["needed", "not_reached", "unknown"] | None = Field(
+        description="Form 44 needs an accountant from ₹1 lakh of foreign tax. Null for Form 67."
+    )
+    accountant_note: str | None = Field(description="What `accountant` means, in words.")
+    left_out: list[str]
+    disclaimer: str
+    notes: list[str]
+
+
+class ForeignWorksheetsResponse(BaseModel):
+    fy: str
+    assets: ForeignAssetsDto | None = Field(
+        description="Null when the person had nothing foreign in the calendar year."
+    )
+    tax: ForeignTaxWorksheetDto | None = Field(
+        description="Null with no foreign holding or income in the tax year, or residency not yes."
+    )
+
+
+class MissingPricesRequest(BaseModel):
+    pan_id: str
+    fy: str
+
+
+class MissingPricesResponse(BaseModel):
+    asked: int = Field(description="Shares Yahoo Finance was asked about.")
+    prices_saved: int
+    message: str | None = Field(description="Why some or all prices could not be fetched.")
+
+
 class OtherMethodDto(BaseModel):
     """Foreign share gains by the other common method. Not in the totals or the estimated tax."""
 
@@ -2120,6 +2259,10 @@ class GainsResponse(BaseModel):
     tax_pack_missing_count: int = Field(
         default=0,
         description="Number of things missing from the year-end tax pack (incomplete sales and unknown EPF splits).",
+    )
+    foreign_worksheets: bool = Field(
+        default=False,
+        description="True when there is something for the foreign assets and foreign tax worksheets.",
     )
     unknown_figures: list[str] = Field(
         default_factory=list,

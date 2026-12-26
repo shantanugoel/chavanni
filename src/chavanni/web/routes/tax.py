@@ -15,6 +15,8 @@ from fastapi.responses import PlainTextResponse, Response
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.clock import current_fy_label
+from chavanni.core.feeds.lookups import per_holding_lookups_enabled
+from chavanni.core.jobs import run_us_price_history_job
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
@@ -63,6 +65,12 @@ from chavanni.core.tax.foreign import (
     foreign_gain_payload,
     other_method_payload,
 )
+from chavanni.core.tax.foreign_assets import (
+    ForeignAssetsWorksheet,
+    foreign_assets_worksheet,
+    foreign_tax_worksheet,
+    foreign_worksheets_payload,
+)
 from chavanni.core.tax.fund_class import BASES
 from chavanni.core.tax.gains import (
     LOSS_SET_OFF_RULE_REF,
@@ -103,6 +111,7 @@ from chavanni.web.routes.common import (
     DbDep,
     get_config,
     get_ledger_cache,
+    track_job,
 )
 from chavanni.web.schemas import (
     ChangedSaleDto,
@@ -116,6 +125,7 @@ from chavanni.web.schemas import (
     ForeignDividendDto,
     ForeignGainDto,
     ForeignTaxDto,
+    ForeignWorksheetsResponse,
     GainSectionTotalDto,
     GainsResponse,
     HarvestLeftOutDto,
@@ -131,6 +141,8 @@ from chavanni.web.schemas import (
     InstrumentListingBatchRequest,
     InstrumentListingRequest,
     InstrumentListingResponse,
+    MissingPricesRequest,
+    MissingPricesResponse,
     MonthlyIncomePointDto,
     OtherMethodDto,
     RealizedGainRowDto,
@@ -521,6 +533,83 @@ def _foreign_tax_dto(status: ForeignTaxStatus | None) -> ForeignTaxDto | None:
     return ForeignTaxDto(residency=status.residency, disclaimer=status.disclaimer)
 
 
+def _foreign_assets(cache: LedgerCache, fy: str, pan: str) -> ForeignAssetsWorksheet | None:
+    book, native = cache.get_with_native()
+    if native is None:
+        return None
+    return cache.derived(
+        book,
+        ("foreign_assets", fy, pan),
+        lambda: foreign_assets_worksheet(book, native, fy, pan, cache.replay(book)),
+    )
+
+
+@router.get(
+    "/api/tax/foreign-worksheets", response_model=ForeignWorksheetsResponse, tags=["tax"]
+)
+def get_foreign_worksheets(
+    request: Request,
+    response: Response,
+    conn: DbDep,
+    fy: str = Query(default_factory=current_fy_label),
+    pan_id: str | None = Query(default=None),
+) -> ForeignWorksheetsResponse:
+    """Schedule FA table A3 by calendar year, and foreign tax by country, for one person."""
+    ledger_cache = get_ledger_cache(request)
+    require_full_session(request, conn, get_config(request))
+    pan = _scope_pan(conn, pan_id, required=True)
+    clean_fy = _validate_fy_param(fy)
+    ledger = ledger_cache.get()
+    income = compute_income(ledger, clean_fy, pan=pan, replay=ledger_cache.replay(ledger))
+    response.headers["Cache-Control"] = "no-store"
+    return ForeignWorksheetsResponse.model_validate(
+        foreign_worksheets_payload(
+            clean_fy, _foreign_assets(ledger_cache, clean_fy, pan), foreign_tax_worksheet(income)
+        )
+    )
+
+
+@router.post(
+    "/api/tax/foreign-worksheets/prices", response_model=MissingPricesResponse, tags=["tax"]
+)
+def fetch_missing_foreign_prices(
+    body: MissingPricesRequest, request: Request, conn: DbDep
+) -> MissingPricesResponse:
+    """Ask Yahoo Finance again for the price history of the shares with missing days."""
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    pan = _scope_pan(conn, body.pan_id, required=True)
+    fy = _validate_fy_param(body.fy)
+    sheet = _foreign_assets(get_ledger_cache(request), fy, pan)
+    if sheet is None or not sheet.price_instrument_ids:
+        return MissingPricesResponse(asked=0, prices_saved=0, message=None)
+    if not per_holding_lookups_enabled(conn):
+        return MissingPricesResponse(
+            asked=0,
+            prices_saved=0,
+            message=(
+                "Per-holding price lookups are off, so Yahoo Finance wasn't asked. Turn them on in "
+                "Settings, or enter the prices by hand."
+            ),
+        )
+    try:
+        with track_job(request):
+            summary = run_us_price_history_job(cfg, sheet.price_instrument_ids).summary
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    failed = [str(t) for t in summary.get("failed_tickers") or ()]
+    message = None
+    if summary.get("skipped"):
+        message = str(summary["reason"])
+    elif failed:
+        message = f"Yahoo Finance gave no prices for {', '.join(failed)}."
+    return MissingPricesResponse(
+        asked=0 if summary.get("skipped") else len(sheet.price_instrument_ids),
+        prices_saved=int(str(summary.get("prices_upserted") or 0)),
+        message=message,
+    )
+
+
 @router.get("/api/tax-labels", response_model=TaxLabelsResponse, tags=["tax"])
 def get_tax_labels(
     request: Request,
@@ -579,8 +668,14 @@ def get_gains(
         unknown_figures = gains_unknown_figures(
             full_rep, gains_quality_state=gains_q.state, tax_quality_state=tax_q.state
         )
+        foreign_assets = _foreign_assets(ledger_cache, clean_fy, pan)
         pack_missing = missing_items(
-            ledger, full_rep, pack_income, tax_quality=tax_q, gains_quality=gains_q
+            ledger,
+            full_rep,
+            pack_income,
+            tax_quality=tax_q,
+            gains_quality=gains_q,
+            foreign_assets=foreign_assets,
         )
         section_totals = gain_section_totals_display(full_rep, unknown_figures)
         employee_lot_ids = {
@@ -789,6 +884,7 @@ def get_gains(
             estimated_total_tax=_s(rep.estimated_total_tax) or "0.00",
             tax_pack_complete=not pack_missing,
             tax_pack_missing_count=len(pack_missing),
+            foreign_worksheets=foreign_assets is not None or rep.foreign_tax is not None,
             unknown_figures=list(unknown_figures),
             section_totals=[
                 GainSectionTotalDto(
@@ -864,7 +960,12 @@ def get_tax_pack(
     replay = ledger_cache.replay(ledger)
     gains = realized_gains(ledger, clean_fy, pan, replay=replay)
     income = compute_income(ledger, clean_fy, pan=pan, replay=replay)
-    result = build_tax_pack(ledger=ledger, gains=gains, income=income)
+    result = build_tax_pack(
+        ledger=ledger,
+        gains=gains,
+        income=income,
+        foreign_assets=_foreign_assets(ledger_cache, clean_fy, pan),
+    )
     return Response(
         content=result.zip_bytes,
         media_type="application/zip",

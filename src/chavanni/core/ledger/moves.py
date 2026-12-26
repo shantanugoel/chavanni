@@ -532,6 +532,11 @@ def lot_sell_order_key(lot: OpenLot, selling_account_id: int) -> tuple[object, .
 _GIFT_WORDS_RE = re.compile(r"\b(?:gift|transmission)\b", re.IGNORECASE)
 
 
+def says_gift(ev: LedgerEvent) -> bool:
+    """Whether the row itself says it is a gift or an inheritance (`transfer_reason` or its words)."""
+    return _GIFT_WORDS_RE.search(row_words(ev)) is not None
+
+
 def unmatched_own_transfer_candidate(ledger: Ledger, ev: LedgerEvent) -> bool:
     """Whether an unmatched incoming transfer has a same-person outgoing row that could be its
     own-account move (for example a tie, a date outside the matching window or units that differ).
@@ -592,13 +597,10 @@ def acquisition_transfer_rules(
     own-account move. Matched own transfers add their rule in `carried_incoming_lots`, and an
     unmatched row with an own-account counterpart on record cites the own-account rule.
     """
+    if says_gift(ev):
+        return ("gift_or_inheritance",)
     detail = ev.detail if isinstance(ev.detail, dict) else {}
-    reason = detail.get("transfer_reason")
-    if reason in ("gift", "transmission"):
-        return ("gift_or_inheritance",)
     text = row_words(ev)
-    if _GIFT_WORDS_RE.search(text):
-        return ("gift_or_inheritance",)
     if ev.event_type == "SWITCH_IN_MERGER" or (
         ev.event_type == "TRANSFER_IN"
         and (detail.get("merger") or _MERGER_TEXT_RE.search(text))

@@ -304,6 +304,19 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "verified",
             "on the last day of the month before it was paid or deducted",
         ),
+        "schedule_fa_rates": ("verified", "the rates of the first, highest and closing value"),
+        "schedule_fa_income_rate": (
+            "unverified",
+            "the 31 December rate for dividends and sale proceeds",
+        ),
+        "schedule_fa_highest_value": (
+            "unverified",
+            "finding the highest value in the foreign currency and then converting it",
+        ),
+        "foreign_tax_accountant": (
+            "verified",
+            'an accountant for Form 44 when foreign tax "equals or exceeds ₹ 100000"',
+        ),
     }
     assert set(expected) == set(TAX_RULES), (
         sorted(set(TAX_RULES) - set(expected)),

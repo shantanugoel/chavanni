@@ -879,7 +879,12 @@ def test_pack_adds_both_methods_and_the_disclaimer(book: Book) -> None:
     book.resident()
     pack = book.pack()
     assert pack.complete is True
-    assert set(pack.files) == {*PACK_FILES, "foreign_sales.csv", "foreign_dividends.csv"}
+    assert set(pack.files) == {
+        *PACK_FILES,
+        "foreign_sales.csv",
+        "foreign_dividends.csv",
+        "foreign_tax.csv",
+    }
     rows = _csv_rows(pack, "foreign_sales.csv")
     sale = rows[0]
     assert (sale["Gain"], sale["Other Method Gain"]) == ("83422.00", "66052.00")

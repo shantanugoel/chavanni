@@ -354,6 +354,30 @@ _RULES: tuple[TaxRule, ...] = (
         ("Foreign tax is shown but no Foreign Tax Credit is worked out.",),
     ),
     TaxRule(
+        "schedule_fa_rates", None, None, None, None, "SBI TT buying rate on each figure's own day",
+        "verified", "schedule-fa-and-foreign-tax-worksheets",
+        "In Schedule FA, the first value uses the SBI TT buying rate of the purchase date, the highest value that of the day it was highest, and the closing value that of 31 December.",
+        ("When SBI published no rate on that day, the last rate in the seven days before it is used.",),
+    ),
+    TaxRule(
+        "schedule_fa_income_rate", None, None, None, None, "SBI TT buying rate on 31 December",
+        "unverified", "schedule-fa-and-foreign-tax-worksheets",
+        "Dividends and sale proceeds in Schedule FA use the rate of 31 December, which the department's notes don't say outright.",
+        ("Other guides use the rate of each payment's own day, so that rupee figure is given too.",),
+    ),
+    TaxRule(
+        "schedule_fa_highest_value", None, None, None, None, "highest in dollars, then converted",
+        "unverified", "schedule-fa-and-foreign-tax-worksheets",
+        "The highest value in Schedule FA is found in dollars from daily closing prices and then converted.",
+        ("The highest rupee value can fall on another day.",),
+    ),
+    TaxRule(
+        "foreign_tax_accountant", None, "Rule 76(16)", date(2026, 4, 1), None, "foreign tax of ₹1,00,000 or more",
+        "verified", "schedule-fa-and-foreign-tax-worksheets",
+        "An accountant must verify Form 44 when the foreign tax paid for a tax year is ₹1,00,000 or more.",
+        (),
+    ),
+    TaxRule(
         "gift_or_inheritance", "47(iii), 49(1)", "70(1)(b), 73 Table Sl. 1", date(2017, 4, 1), None,
         "previous owner's cost and holding period",
         "verified", "corporate-actions-and-transfers",

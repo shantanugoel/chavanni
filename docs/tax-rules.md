@@ -405,7 +405,7 @@ Applies to holdings recorded in a foreign currency. **Every foreign row is shown
 - **Which shares are sold:** first-in, first-out in each account. E\*TRADE's own report may name different lots for a sale, so its cost can differ.
 - **Same-day trades:** a foreign share bought and sold on the same day is a capital gain, not speculation, and a loss on it is not set off. A sale on the vest day or the ESPP purchase day is an ordinary gain or loss.
 - **Splits:** the same dates as Indian shares ([split dates](#corporate-actions-and-transfers)).
-- **Dividends:** the amount before foreign tax, at the rate on the last day of the month before payment, taxable at slab rates. Foreign tax is converted at the rate on the last day of the month before it was paid or deducted. Neither rate stands in for the other. No Foreign Tax Credit is worked out (#335).
+- **Dividends:** the amount before foreign tax, at the rate on the last day of the month before payment, taxable at slab rates. Foreign tax is converted at the rate on the last day of the month before it was paid or deducted. Neither rate stands in for the other. No Foreign Tax Credit is worked out; [the foreign tax worksheet](#schedule-fa-and-foreign-tax-worksheets) lists what a claim needs.
 - **Work this out by hand:** foreign ETFs and funds, foreign shares sold before 23 July 2024, holdings not known to be a company share, and anyone not resident and ordinarily resident that year. Any rupee figures listed for these use trade-day rates and aren't tax figures. An RSU or ESPP purchase by anyone in the ledger shows that a holding is a company share. A sale before 23 July 2024 doesn't ask for a rate or the employer's value, as neither would help.
 
 **Sections:** 1961 s.2(42A), s.112, s.49(2AA), s.43(5), Rules 115 and 128; 2025 s.2(101), s.197(1)(b), s.73(1) Table Sl. 4, s.66(31), Rules 206 and 76. **Checked:** 2026-12-26.
@@ -422,6 +422,45 @@ Applies to holdings recorded in a foreign currency. **Every foreign row is shown
 - **Not checked:** Rule 26 (1962) for the employer's own salary conversion, foreign splits, and foreign depositary receipts (ADR or GDR), which are treated as company shares.
 
 App: rates come from `core/fx.py`, which goes back at most seven days when SBI published none; a missing rate leaves the sale or dividend out and names the date. `core/tax/foreign.py` decides what is worked out and works out the other method; it reads the ledger at month-end rates, while holdings and returns keep trade-date rates. The tax pack adds `foreign_sales.csv` and `foreign_dividends.csv` when the year has any. An employer value well below the price paid is questioned, because the discount alone is not the cost.
+
+<a id="schedule-fa-and-foreign-tax-worksheets"></a>
+## Schedule FA and foreign tax worksheets
+
+Two worksheets to copy from, for one person who answered that they were resident and ordinarily resident that tax year. **Every figure is shown as "Not verified".** Without a "yes" there are no figures.
+
+**Schedule FA, table A3** has a row for each purchase held on any day of the calendar year: 1 January to 31 December 2025 goes in the return for FY 2025-26.
+
+| Column | Figure in the foreign currency | SBI TT buying rate of |
+| --- | --- | --- |
+| First value | What was paid, without fees, for the units held on 1 January or first held later. The market value for RSU and ESPP shares | the purchase date |
+| Highest value | The highest units × closing price on any day held, or the row's own trade price that day if higher | that day |
+| Closing value | Units × closing price on 31 December. ₹0.00 when none are left | 31 December |
+| Dividends | Before foreign tax, split by the units each purchase had in that account the day before payment | 31 December |
+| Sale proceeds | Before fees, first-in, first-out | 31 December |
+
+- **Dividends and sale proceeds at each day's own rate** are in the CSV and in a row's details, because sources differ on the rate.
+- **A missing price or rate is never filled in.** Every day the US market was open needs a closing price, or the highest value is `—` and the days are listed. An earlier price is used only when the market was closed, and an earlier rate only within seven days and once a later rate shows that SBI published none.
+- **Before the year is over**, figures that need 31 December's price or rate say "not due yet".
+- **Transfers between a person's own accounts** keep the row, also while the shares are on the way. A transfer out with no match has no closing value, and none for the highest, until the transfer in is corrected.
+- **Sales that aren't recorded** hide every figure they could change, as [above](#foreign-shares-and-dividends).
+- **Fill in by hand:** country code, address, ZIP code and nature of the entity; the first value of bonus shares and of shares from a merger or demerger; bonds, custom assets, and currencies other than the US dollar.
+- **Not covered:** bank and brokerage accounts (tables A1 and A2), other tables, unvested RSUs, and foreign holdings recorded in rupees.
+
+**Foreign tax** is by financial year, for Form 67, or Form 44 from FY 2026-27: dividends and the tax taken from them by country, at the month-end rates [above](#foreign-shares-and-dividends). It won't match Schedule FA, which has other months and another rate. Tax counts in the dividend's year even when it was taken in another. Tax that isn't recorded is never shown as zero. Tax on sales isn't recorded in the ledger, and the credit itself isn't worked out.
+
+**Sections:** 1961 Rule 128; 2025 Rule 76. **Checked:** 2026-12-26.
+
+**Evidence.**
+- **Verified:** the calendar year and the columns of table A3, for FY 2025-26. Form ITR-2 for AY 2026-27 ([Notification 46/2026](https://www.incometax.gov.in/iec/foportal/sites/default/files/2026-04/Notification%20No.46_2026.pdf)): "at any time during the calendar year ending as on 31st December, 2025". The department's [guide on foreign assets](https://www.incometax.gov.in/iec/foportal/sites/default/files/2024-11/Enhancing%20Tax%20Transparency%20on%20Foreign%20Assets%20and%20Income.pdf) says the same of 2024 for FY 2024-25. Other years follow the pattern and are unverified.
+- **Verified:** the rates of the first, highest and closing value. The department's guide: "the date of peak balance in the account, the date of investment, or the closing date of the calendar year". [ITR-2 instructions for AY 2019-20](https://www.incometax.gov.in/iec/foportal/sites/default/files/2020-02/Instructions_ITR_2_AY_2019-20.pdf) name the same three dates and the telegraphic transfer buying rate. **ITR-2 instructions for later years could not be read**, so a later change would be missed.
+- **Unverified:** the 31 December rate for dividends and sale proceeds. Both texts list "foreign sourced income" and "closing date" last, but neither ties them together or names sale proceeds.
+- **Unverified:** finding the highest value in the foreign currency and then converting it. The highest rupee value can fall on another day. Closing prices are used, not the day's high.
+- **Unverified:** a row per purchase, first-in, first-out order, how a dividend is split, the units a part-sold purchase starts with, and leaving fees out.
+- **Unverified:** ETFs and funds in table A3. They're listed with a warning, as leaving one out is the costlier mistake.
+- **Verified:** an accountant for Form 44 when foreign tax "equals or exceeds ₹ 100000" (ITR26 Rule 76(16)(b)). R128 has no such test.
+- **Verified:** the credit is for the year the income is offered to tax (R128(1); ITR26 Rule 76(1)).
+
+App: `core/tax/foreign_assets.py` works out both from the ledger in its own currencies, replayed on each day the units change. `core/us_market_days.py` has the US market's holidays; a closure it doesn't know asks for a price, and the previous close is the one to enter. The tax pack adds `schedule_fa.csv` and `foreign_tax.csv`, and is incomplete while Schedule FA misses something.
 
 <a id="depository-short-codes"></a>
 ## Depository narration short codes

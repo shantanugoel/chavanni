@@ -820,6 +820,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tax/foreign-worksheets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Foreign Worksheets
+         * @description Schedule FA table A3 by calendar year, and foreign tax by country, for one person.
+         */
+        get: operations["get_foreign_worksheets_api_tax_foreign_worksheets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tax/foreign-worksheets/prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch Missing Foreign Prices
+         * @description Ask Yahoo Finance again for the price history of the shares with missing days.
+         */
+        post: operations["fetch_missing_foreign_prices_api_tax_foreign_worksheets_prices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tax-labels": {
         parameters: {
             query?: never;
@@ -2562,6 +2602,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ext/foreign-tax-worksheets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ext Get Foreign Tax Worksheets
+         * @description Schedule FA by calendar year and foreign tax by country, for one person.
+         */
+        get: operations["ext_get_foreign_tax_worksheets_api_ext_foreign_tax_worksheets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ext/corporate-action-feed": {
         parameters: {
             query?: never;
@@ -3229,6 +3289,63 @@ export interface components {
              * @description bundled | user
              */
             source: string;
+        };
+        /**
+         * AssetFigureDto
+         * @description One Schedule FA figure. `amount` is null unless `state` is known; it is never a guess.
+         */
+        AssetFigureDto: {
+            /**
+             * State
+             * @description not_due: it needs 31 December's price or rate, and the year isn't over.
+             * @enum {string}
+             */
+            state: "known" | "missing" | "not_due";
+            /**
+             * Amount
+             * @description Rupees.
+             */
+            amount: string | null;
+            /**
+             * Native
+             * @description The same in the foreign currency, when known.
+             */
+            native: string | null;
+            /**
+             * On
+             * @description The day the value and its exchange rate are for.
+             */
+            on: string | null;
+            /**
+             * Price Date
+             * @description The day of the closing price used.
+             */
+            price_date: string | null;
+            /** Rate */
+            rate: string | null;
+            /**
+             * Rate Date
+             * @description The day SBI published the rate used.
+             */
+            rate_date: string | null;
+        };
+        /**
+         * AssetPaymentDto
+         * @description One dividend's or sale's part for a lot, at that day's own rate, to compare.
+         */
+        AssetPaymentDto: {
+            /** Event Id */
+            event_id: number;
+            /** Date */
+            date: string;
+            /** Native */
+            native: string;
+            /** Own Day Amount */
+            own_day_amount: string | null;
+            /** Own Day Rate */
+            own_day_rate: string | null;
+            /** Own Day Rate Date */
+            own_day_rate_date: string | null;
         };
         /** AuthStatusResponse */
         AuthStatusResponse: {
@@ -5525,6 +5642,93 @@ export interface components {
             /** Entered By User */
             entered_by_user: boolean;
         };
+        /** ForeignAssetRowDto */
+        ForeignAssetRowDto: {
+            /** Row Id */
+            row_id: string;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Ticker */
+            ticker: string | null;
+            /** Isin */
+            isin: string | null;
+            /**
+             * Isin Country
+             * @description First two letters of the ISIN. Not always the company's country.
+             */
+            isin_country: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "company_share" | "fund" | "unknown";
+            /** Currency */
+            currency: string;
+            /** Acquired */
+            acquired: string | null;
+            /** Acquired As */
+            acquired_as: string;
+            /**
+             * Units First
+             * @description Units on 1 January, or on the first day held in the year.
+             */
+            units_first: string;
+            /**
+             * Units End
+             * @description Units on 31 December, or today if that is sooner.
+             */
+            units_end: string | null;
+            first: components["schemas"]["AssetFigureDto"];
+            highest: components["schemas"]["AssetFigureDto"];
+            closing: components["schemas"]["AssetFigureDto"];
+            dividends: components["schemas"]["AssetFigureDto"];
+            proceeds: components["schemas"]["AssetFigureDto"];
+            /** Dividend Payments */
+            dividend_payments: components["schemas"]["AssetPaymentDto"][];
+            /** Sale Payments */
+            sale_payments: components["schemas"]["AssetPaymentDto"][];
+            /** Notes */
+            notes: string[];
+        };
+        /**
+         * ForeignAssetsDto
+         * @description Schedule FA table A3 by calendar year. No rows unless residency is yes.
+         */
+        ForeignAssetsDto: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /**
+             * Residency
+             * @enum {string}
+             */
+            residency: "yes" | "no" | "unknown";
+            /** Year Over */
+            year_over: boolean;
+            /**
+             * Year Confirmed
+             * @description False when no return form read names this calendar year for this tax year.
+             */
+            year_confirmed: boolean;
+            /** Rows */
+            rows: components["schemas"]["ForeignAssetRowDto"][];
+            /** Untied */
+            untied: components["schemas"]["UntiedAmountDto"][];
+            closing_total: components["schemas"]["AssetFigureDto"];
+            dividends_total: components["schemas"]["AssetFigureDto"];
+            proceeds_total: components["schemas"]["AssetFigureDto"];
+            /** Missing */
+            missing: components["schemas"]["MissingAssetFactDto"][];
+            /** Can Fetch Prices */
+            can_fetch_prices: boolean;
+            /** Disclaimer */
+            disclaimer: string;
+            /** Notes */
+            notes: string[];
+        };
         /** ForeignDividendDto */
         ForeignDividendDto: {
             gross_rate: components["schemas"]["ExchangeRateUsedDto"] | null;
@@ -5594,6 +5798,70 @@ export interface components {
             residency: string;
             /** Disclaimer */
             disclaimer: string;
+        };
+        /** ForeignTaxRowDto */
+        ForeignTaxRowDto: {
+            /**
+             * Country
+             * @description Null when no country was recorded.
+             */
+            country: string | null;
+            /** Income Type */
+            income_type: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Tax Status
+             * @enum {string}
+             */
+            tax_status: "taxed" | "none" | "not_recorded";
+            /** Dividends */
+            dividends: number;
+            /** Native Income */
+            native_income: string;
+            /** Income */
+            income: string | null;
+            /** Native Tax */
+            native_tax: string | null;
+            /** Tax */
+            tax: string | null;
+        };
+        /**
+         * ForeignTaxWorksheetDto
+         * @description Foreign dividends and their foreign tax by country, for one tax year.
+         */
+        ForeignTaxWorksheetDto: {
+            /** Form */
+            form: string;
+            /** Rows */
+            rows: components["schemas"]["ForeignTaxRowDto"][];
+            /** Tax Total */
+            tax_total: string | null;
+            /**
+             * Accountant
+             * @description Form 44 needs an accountant from ₹1 lakh of foreign tax. Null for Form 67.
+             */
+            accountant: ("needed" | "not_reached" | "unknown") | null;
+            /**
+             * Accountant Note
+             * @description What `accountant` means, in words.
+             */
+            accountant_note: string | null;
+            /** Left Out */
+            left_out: string[];
+            /** Disclaimer */
+            disclaimer: string;
+            /** Notes */
+            notes: string[];
+        };
+        /** ForeignWorksheetsResponse */
+        ForeignWorksheetsResponse: {
+            /** Fy */
+            fy: string;
+            /** @description Null when the person had nothing foreign in the calendar year. */
+            assets: components["schemas"]["ForeignAssetsDto"] | null;
+            /** @description Null with no foreign holding or income in the tax year, or residency not yes. */
+            tax: components["schemas"]["ForeignTaxWorksheetDto"] | null;
         };
         /** FreshnessChipDto */
         FreshnessChipDto: {
@@ -5887,6 +6155,12 @@ export interface components {
              * @default 0
              */
             tax_pack_missing_count: number;
+            /**
+             * Foreign Worksheets
+             * @description True when there is something for the foreign assets and foreign tax worksheets.
+             * @default false
+             */
+            foreign_worksheets: boolean;
             /**
              * Unknown Figures
              * @description Figures the Tax page shows as — and the tax pack writes as unknown.
@@ -7751,6 +8025,43 @@ export interface components {
              * @default
              */
             plugins_version: string;
+        };
+        /** MissingAssetFactDto */
+        MissingAssetFactDto: {
+            /** Kind */
+            kind: string;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Columns */
+            columns: string[];
+            /** Dates */
+            dates: string[];
+            /** What To Do */
+            what_to_do: string;
+        };
+        /** MissingPricesRequest */
+        MissingPricesRequest: {
+            /** Pan Id */
+            pan_id: string;
+            /** Fy */
+            fy: string;
+        };
+        /** MissingPricesResponse */
+        MissingPricesResponse: {
+            /**
+             * Asked
+             * @description Shares Yahoo Finance was asked about.
+             */
+            asked: number;
+            /** Prices Saved */
+            prices_saved: number;
+            /**
+             * Message
+             * @description Why some or all prices could not be fetched.
+             */
+            message: string | null;
         };
         /** MonthlyCashflowDto */
         MonthlyCashflowDto: {
@@ -11104,6 +11415,26 @@ export interface components {
              */
             still_held: boolean;
         };
+        /**
+         * UntiedAmountDto
+         * @description Dividends or proceeds of a share that belong to none of its lots. In the totals.
+         */
+        UntiedAmountDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /**
+             * Column
+             * @enum {string}
+             */
+            column: "dividends" | "proceeds";
+            figure: components["schemas"]["AssetFigureDto"];
+            /** Payments */
+            payments: components["schemas"]["AssetPaymentDto"][];
+            /** Reason */
+            reason: string;
+        };
         /** UpdateDto */
         UpdateDto: {
             /** Version */
@@ -12985,6 +13316,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaxResidencyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_foreign_worksheets_api_tax_foreign_worksheets_get: {
+        parameters: {
+            query?: {
+                fy?: string;
+                pan_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForeignWorksheetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fetch_missing_foreign_prices_api_tax_foreign_worksheets_prices_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MissingPricesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingPricesResponse"];
                 };
             };
             /** @description Validation Error */
@@ -16610,6 +17006,69 @@ export interface operations {
             query?: {
                 pan_id?: string | null;
                 fy?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description A value or name in the request is wrong. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtError"];
+                };
+            };
+            /** @description No token, or it is unknown, revoked or expired. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtError"];
+                };
+            };
+            /** @description The token is paused or lacks the permission. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtError"];
+                };
+            };
+            /** @description 409: the retry key was used for other content. 413: the request is too large. 503: access for connected apps is turned off in Settings, or the database is busy: try again in a moment. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtError"];
+                };
+            };
+        };
+    };
+    ext_get_foreign_tax_worksheets_api_ext_foreign_tax_worksheets_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                fy?: string | null;
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;

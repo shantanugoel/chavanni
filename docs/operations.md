@@ -67,6 +67,7 @@ Your ledger, statements, and PANs stay on your machine unless you connect someth
 | **mfapi.in** | `sync-historical-nav` (also `sync-all` and post-import refresh) | **AMFI scheme code of each held fund/ETF** | **Yes**, unless per-holding lookups are off |
 | **Yahoo Finance** | `sync-historical-equity` (also `sync-all` and post-import refresh) | **Ticker of each held Indian stock/ETF/SGB** | **Yes**, unless per-holding lookups are off |
 | **Yahoo Finance** | `sync-us-prices` (daily at 05:00 IST Tue–Sat, `sync-all`, and post-import refresh) | **Ticker of each open US share/ETF** (sold-out shares are never asked on daily syncs and only backfill history on import) | **Yes** (can name an employer if your only foreign share is an RSU), unless per-holding lookups are off |
+| **Yahoo Finance** | **Get missing prices** in **Tax → Foreign assets** | **Ticker of each US share/ETF with missing prices that year, including ones since sold** | **Yes**, only when you press it, unless per-holding lookups are off |
 
 Every service also sees your IP address and request time. None of these requests carries a PAN, name, amount, or quantity. Sample mode makes no network requests.
 

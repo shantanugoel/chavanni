@@ -38,7 +38,7 @@ Data commands default to real data and print `Data source: real data (...)`; pas
 
 ### Read tools (strictly read-only, require `read` permission)
 
-Chavanni exposes 14 strictly read-only tools backed by `connect_ro` (`?mode=ro` + `PRAGMA query_only=ON`):
+Chavanni exposes 15 strictly read-only tools backed by `connect_ro` (`?mode=ro` + `PRAGMA query_only=ON`):
 
 | Tool | Returns |
 | --- | --- |
@@ -55,9 +55,10 @@ Chavanni exposes 14 strictly read-only tools backed by `connect_ro` (`?mode=ro` 
 | `get_tax_harvesting` | Harvesting candidates and headroom |
 | `get_look_through` | Look-through company exposure and coverage |
 | `get_income_summary` | Dividends and interest for a PAN and financial year |
+| `get_foreign_tax_worksheets` | Schedule FA rows by calendar year and foreign tax by country, for one person and financial year. Asks for a `pan` when the token can see more than one. `null` means not known; `missing` says what to add |
 | `get_corporate_action_feed` | Stored NSE PR and conditional BSE bhavcopy corporate-action observations, coverage summary, and feed status (PAN-scoped) |
 
-`get_holdings`, `get_lots` and `list_events` return `rows`, `total_count` and `truncated`. When `truncated` is true, ask again with a higher `offset`. `limit` is at most 500; it is 500 for holdings and 50 for lots and events unless you set it. Take totals from `get_overview` instead of adding up rows.
+`get_holdings`, `get_lots`, `list_events` and the `assets` part of `get_foreign_tax_worksheets` return `rows`, `total_count` and `truncated`. When `truncated` is true, ask again with a higher `offset`. `limit` is at most 500; it is 500 for holdings, 50 for lots and events, and 100 for foreign assets unless you set it. Take totals from `get_overview` instead of adding up rows.
 
 ### Schema & proposal tools (wait in Inbox → To review)
 
@@ -158,9 +159,10 @@ Every MCP read tool has a 1:1 REST mirror:
 - `GET /api/ext/tax-harvesting` (`pan_id`, `fy`, `bucket`, `limit`)
 - `GET /api/ext/look-through` (`pan_id`, `bucket`, `as_of`, `top_n`, `min_overlap_pct`)
 - `GET /api/ext/income` (`pan_id`, `fy`)
+- `GET /api/ext/foreign-tax-worksheets` (`pan_id`, `fy`, `limit`, `offset`)
 - `GET /api/ext/corporate-action-feed` (`isin`, `symbol`, `exchange`, `category`, `from_date`, `to_date`, `held_only`, `limit`)
 
-`holdings`, `lots` and `events` come in pages, as [in MCP](#read-tools-strictly-read-only-require-read-permission).
+`holdings`, `lots`, `events` and `foreign-tax-worksheets` come in pages, as [in MCP](#read-tools-strictly-read-only-require-read-permission).
 
 ### Errors
 

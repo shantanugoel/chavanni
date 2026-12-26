@@ -27,7 +27,7 @@ PAN_B = "FGHIJ5678K"  # Meera (Spouse)
 HDRS = {"Origin": "https://localhost"}
 ACCEPT = {"Accept": "application/json, text/event-stream"}
 
-# The 13 tools and the arguments that exercise them (without a PAN).
+# The read tools and the arguments that exercise them (without a PAN).
 TOOL_ARGS: dict[str, dict] = {
     "list_pans": {},
     "get_overview": {},
@@ -42,6 +42,7 @@ TOOL_ARGS: dict[str, dict] = {
     "get_tax_harvesting": {},
     "get_look_through": {},
     "get_income_summary": {},
+    "get_foreign_tax_worksheets": {},
     "get_corporate_action_feed": {},
 }
 PAN_TOOLS = [t for t in TOOL_ARGS if t not in ("list_pans", "get_job_status", "get_corporate_action_feed")]

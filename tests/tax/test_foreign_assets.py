@@ -1,0 +1,930 @@
+"""Schedule FA and foreign tax worksheets.
+
+Prices and rates are made up, so each expected figure can be checked by hand from the test itself.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from itertools import count
+from pathlib import Path
+from random import Random
+
+import pytest
+
+from chavanni.core import clock
+from chavanni.core.analytics.income import compute_income
+from chavanni.core.db.connect import write_tx
+from chavanni.core.feeds import historical_equity
+from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.reported_sales import BenefitHistory, ListedSale
+from chavanni.core.settings import create_mcp_token, set_app_settings
+from chavanni.core.tax.foreign_assets import (
+    ForeignAssetRow,
+    ForeignAssetsWorksheet,
+    ForeignTaxWorksheet,
+    foreign_assets_worksheet,
+    foreign_tax_worksheet,
+    foreign_worksheets_payload,
+    split_paise,
+)
+from chavanni.core.tax.gains import realized_gains
+from chavanni.core.tax.pack import PACK_FILES, RULES_CSV, TaxPackResult, build_tax_pack
+from chavanni.core.us_market_days import is_us_trading_day, last_us_trading_day
+from tests.tax.test_foreign_share_tax import PAN_A, PAN_B, Book, _csv_rows, _summary
+
+FY = "2025-26"
+AFTER = date(2026, 1, 5)
+D = Decimal
+
+
+class AssetBook(Book):
+    """Made-up daily closes and rates on top of the foreign share ledger."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        super().__init__(tmp_path)
+        self._keys = count(1)
+        self.second = self.account(PAN_A)
+        self.resident(fy=FY)
+
+    def account(self, pan: str) -> int:
+        with write_tx(self.conn):
+            return int(
+                self.conn.execute(
+                    "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                    " VALUES ('broker', 'Other Broker', ?, ?, '2020-01-01')",
+                    (f"OTHER-{next(self._keys)}", pan),
+                ).lastrowid
+            )
+
+    def prices(
+        self,
+        inst: int,
+        price: str,
+        start: str = "2024-12-31",
+        end: str = "2025-12-31",
+        **days: str | None,
+    ) -> None:
+        """A flat close on every trading day, except `d0203="300"` or None for no close."""
+        day, last = date.fromisoformat(start), date.fromisoformat(end)
+        with write_tx(self.conn):
+            while day <= last:
+                close = days.get(f"d{day:%m%d}", price) if day.year == last.year else price
+                if is_us_trading_day(day) and close is not None:
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO prices (instrument_id, as_of, source, price, currency)"
+                        " VALUES (?, ?, 'yahoo_us', ?, 'USD')",
+                        (inst, day.isoformat(), close),
+                    )
+                day += timedelta(days=1)
+
+    def rate(self, day: str, value: str) -> None:
+        with write_tx(self.conn):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate)"
+                " VALUES ('USD', 'INR', ?, 'manual', ?)",
+                (day, value),
+            )
+
+    def split(self, inst: int, day: str, new: str = "2", old: str = "1", kind: str = "SPLIT") -> None:
+        with write_tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO corporate_actions (instrument_id, ex_date, action_kind, ratio_num, "
+                "ratio_den, source, created_at) VALUES (?, ?, ?, ?, ?, 'manual', ?)",
+                (inst, day, kind, new, old, day),
+            )
+
+    def move(self, inst: int, out: str, into: str, qty: str, **detail: str) -> None:
+        self.add(inst, "TRANSFER_OUT", out, qty, "0", detail=dict(detail))
+        first = self.accounts[PAN_A]
+        self.accounts[PAN_A] = self.second
+        try:
+            self.add(inst, "TRANSFER_IN", into, qty, "0", detail=dict(detail))
+        finally:
+            self.accounts[PAN_A] = first
+
+    def assets(
+        self, fy: str = FY, as_of: date = AFTER, pan: str = PAN_A
+    ) -> ForeignAssetsWorksheet:
+        found = self.maybe_assets(fy, as_of, pan)
+        assert found is not None
+        return found
+
+    def maybe_assets(
+        self, fy: str = FY, as_of: date = AFTER, pan: str = PAN_A
+    ) -> ForeignAssetsWorksheet | None:
+        ledger = self.ledger(as_of)
+        native = load_ledger(self.conn, as_of=as_of, basis="native")
+        return foreign_assets_worksheet(ledger, native, fy, pan, replay_lots(ledger))
+
+    def assets_pack(self, fy: str = FY, as_of: date = AFTER) -> TaxPackResult:
+        ledger = self.ledger(as_of)
+        return build_tax_pack(
+            ledger=ledger,
+            gains=realized_gains(ledger, fy, PAN_A),
+            income=compute_income(ledger, fy, pan=PAN_A),
+            foreign_assets=self.maybe_assets(fy, as_of),
+        )
+
+    def tax(self, fy: str) -> ForeignTaxWorksheet | None:
+        return foreign_tax_worksheet(compute_income(self.ledger(), fy, pan=PAN_A))
+
+
+@pytest.fixture
+def book(tmp_path: Path):
+    b = AssetBook(tmp_path)
+    yield b
+    b.conn.close()
+
+
+def _only(sheet: ForeignAssetsWorksheet) -> ForeignAssetRow:
+    [row] = sheet.rows
+    return row
+
+
+def _amounts(row: ForeignAssetRow) -> tuple[Decimal | None, ...]:
+    return tuple(
+        f.amount for f in (row.first, row.highest, row.closing, row.dividends, row.proceeds)
+    )
+
+
+def _missing(sheet: ForeignAssetsWorksheet) -> dict[str, tuple[str, ...]]:
+    return {m.kind: m.columns for m in sheet.missing}
+
+
+# --- US market days ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("year", "closed"),
+    [
+        (2021, "0101 0118 0215 0402 0531 0705 0906 1125 1224"),
+        (2022, "0117 0221 0415 0530 0620 0704 0905 1124 1226"),
+        (2023, "0102 0116 0220 0407 0529 0619 0704 0904 1123 1225"),
+        (2025, "0101 0109 0120 0217 0418 0526 0619 0704 0901 1127 1225"),
+        (2026, "0101 0119 0216 0403 0525 0619 0703 0907 1126 1225"),
+        (2027, "0101 0118 0215 0326 0531 0618 0705 0906 1125 1224"),
+    ],
+)
+def test_weekdays_the_us_market_was_closed(year: int, closed: str) -> None:
+    days = (date(year, 1, 1) + timedelta(days=n) for n in range(365))
+    found = [f"{d:%m%d}" for d in days if d.weekday() < 5 and not is_us_trading_day(d)]
+    assert " ".join(found) == closed
+
+
+def test_a_saturday_new_year_leaves_the_friday_open() -> None:
+    assert is_us_trading_day(date(2021, 12, 31))
+    assert is_us_trading_day(date(2027, 12, 31))
+    assert is_us_trading_day(date(2021, 6, 18))
+    assert last_us_trading_day(date(2022, 1, 2)) == date(2021, 12, 31)
+
+
+# --- The worked example --------------------------------------------------------------------------
+
+
+def _worked_example(book: AssetBook) -> int:
+    inst = book.share("Example Inc")
+    # Closes: $290, $300 on 3 February; after the split $150, $170 on 3 November, $168 on
+    # 1 December and $160 on 31 December.
+    book.prices(inst, "290", end="2025-06-09", d0203="300")
+    book.prices(inst, "150", start="2025-06-10", d1103="170", d1201="168", d1231="160")
+    book.split(inst, "2025-06-10")
+    for day, rate in {
+        "2022-03-15": "76",
+        "2023-03-15": "80",
+        "2025-02-12": "86.50",
+        "2025-08-20": "87",
+        "2025-08-22": "87.50",
+        "2025-09-15": "88",
+        "2025-11-03": "88",
+        "2025-12-01": "90.10",
+        "2025-12-31": "90",
+    }.items():
+        book.rate(day, rate)
+    book.add(inst, "BUY", "2022-03-15", "4", "90")
+    book.add(inst, "BUY", "2023-03-15", "10", "100")
+    book.add(inst, "SELL", "2025-02-12", "4", "310")
+    book.add(inst, "RSU_VEST", "2025-08-20", "5", "155", detail={"rsu_vest_key": "V1"})
+    book.add(inst, "SELL", "2025-08-22", "2", "157", detail={"linked_vest_key": "V1"})
+    book.add(inst, "DIVIDEND", "2025-09-15", "0", "0", amount="8.50")
+    return inst
+
+
+def test_each_lot_has_its_own_first_highest_closing_dividend_and_proceeds(book: AssetBook) -> None:
+    _worked_example(book)
+    sheet = book.assets()
+    assert sheet.missing == ()
+    sold, held, vest = sheet.rows
+    # 4 x 90 x 76; 1,240 x 86.50 on the day it was sold; nothing left; 1,240 x 90.
+    assert _amounts(sold) == (D("27360.00"), D("107260.00"), D(0), D(0), D("111600.00"))
+    # 1,000 x 80; 20 x 170 x 88, not the higher rupee day 20 x 168 x 90.10; 20 x 160 x 90.
+    assert _amounts(held) == (D("80000.00"), D("299200.00"), D("288000.00"), D("665.22"), D(0))
+    assert held.highest.on == date(2025, 11, 3)
+    # 775 x 87; 785 x 87.50; 3 x 160 x 90; 314 x 90.
+    assert _amounts(vest) == (
+        D("67425.00"), D("68687.50"), D("43200.00"), D("99.78"), D("28260.00"),
+    )
+    assert (vest.units_first, vest.units_end) == (D(5), D(3))
+    assert sheet.dividends_total.amount == D("765.00")
+    assert sheet.proceeds_total.amount == D("139860.00")
+    assert sheet.closing_total.amount == D("331200.00")
+    # The dividend at its own day's rate: 8.50 x 88 = 748.
+    own_day = [p.own_day_amount for r in sheet.rows for p in r.dividend_payments]
+    assert sum(a for a in own_day if a is not None) == D("748.00")
+    assert (sheet.year_over, sheet.year_confirmed) == (True, True)
+
+
+def test_units_before_a_split_are_not_valued_as_units_after_it(book: AssetBook) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2023-03-15", "10", "100")
+    book.split(inst, "2025-06-10")
+    book.prices(inst, "100", end="2025-06-09", d0203="300")
+    book.prices(inst, "50", start="2025-06-10")
+    row = _only(book.assets())
+    assert (row.highest.on, row.highest.native) == (date(2025, 2, 3), D("3000.00"))
+
+
+# --- Which lots are listed -----------------------------------------------------------------------
+
+
+def test_lots_bought_or_sold_inside_the_year_are_listed(book: AssetBook) -> None:
+    for name, buy, sell in (
+        ("A early", "2024-05-15", "2025-01-02"),
+        ("B inside", "2025-03-03", "2025-05-05"),
+        ("C one day", "2025-03-03", "2025-03-03"),
+        ("D before", "2024-05-15", "2024-12-31"),
+        ("E after", "2026-01-02", None),
+    ):
+        inst = book.share(name)
+        book.prices(inst, "100")
+        book.add(inst, "BUY", buy, "2", "100")
+        if sell:
+            book.add(inst, "SELL", sell, "2", "120")
+    sheet = book.assets()
+    assert [r.instrument_name for r in sheet.rows] == ["A early", "B inside", "C one day"]
+    assert all(r.highest.native == D("240.00") for r in sheet.rows)
+    assert all((r.units_end, r.closing.amount) == (D(0), D(0)) for r in sheet.rows)
+
+
+def test_a_lot_sold_in_parts_keeps_the_units_it_had_on_1_january(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.add(inst, "SELL", "2024-11-15", "4", "90")
+    row = _only(book.assets())
+    assert (row.units_first, row.first.native) == (D(6), D("480.00"))
+
+
+def test_a_same_day_move_between_own_accounts_does_not_count_the_shares_twice(
+    book: AssetBook,
+) -> None:
+    inst = book.share()
+    book.prices(inst, "100", d0801="150")
+    book.add(inst, "BUY", "2024-05-15", "12", "80")
+    book.move(inst, "2025-08-01", "2025-08-01", "12")
+    row = _only(book.assets())
+    assert row.highest.native == D("1800.00")
+    assert row.closing.native == D("1200.00")
+    assert (row.units_first, row.units_end) == (D(12), D(12))
+    assert row.proceeds.amount == D(0)
+
+
+def test_shares_in_transit_on_31_december_are_still_held(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100", d1231="150")
+    book.add(inst, "BUY", "2024-05-15", "12", "80")
+    book.move(inst, "2025-12-30", "2026-01-02", "12")
+    sheet = book.assets()
+    row = _only(sheet)
+    assert (row.closing.native, row.highest.native) == (D("1800.00"), D("1800.00"))
+    assert sheet.missing == ()
+    # Next year they are one holding too, from 1 January.
+    book.resident(fy="2026-27")
+    book.prices(inst, "150", start="2026-01-01", end="2026-12-31")
+    following = _only(book.assets("2026-27", date(2027, 1, 5)))
+    assert (following.units_first, following.first.native) == (D(12), D("960.00"))
+
+
+@pytest.mark.parametrize("arrives", ["2025-12-31", "2026-01-01"])
+def test_a_move_on_the_last_day_leaves_the_closing_value(book: AssetBook, arrives: str) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "12", "80")
+    book.move(inst, "2025-12-31", arrives, "12")
+    assert _only(book.assets()).closing.native == D("1200.00")
+
+
+def test_a_transfer_out_with_no_match_has_no_closing_or_highest_value(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "12", "80")
+    book.move(inst, "2025-12-29", "2026-01-03", "12")
+    sheet = book.assets()
+    row = _only(sheet)
+    assert (row.closing.state, row.highest.state, row.units_end) == ("missing", "missing", None)
+    assert row.first.native == D("960.00")
+    [missing] = sheet.missing
+    assert (missing.kind, missing.dates) == ("transfer", (date(2025, 12, 29),))
+    assert sheet.closing_total.amount is None
+
+
+def test_shares_given_away_have_a_nil_closing_value(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "12", "80")
+    book.add(
+        inst, "TRANSFER_OUT", "2025-06-10", "12", "0", detail={"transfer_reason": "gift"}
+    )
+    sheet = book.assets()
+    row = _only(sheet)
+    assert (row.closing.amount, row.highest.native) == (D(0), D("1200.00"))
+    assert row.proceeds.amount == D(0)
+    assert "2025-06-10" in " ".join(row.notes)
+    assert sheet.missing == ()
+
+
+def test_a_reinvested_dividend_is_income_and_a_lot_of_its_own(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.add(inst, "DIVIDEND_REINVEST", "2025-06-12", "0.2", "100")
+    old, new = book.assets().rows
+    assert (old.dividends.native, new.dividends.native) == (D("20.00"), D(0))
+    assert (new.acquired, new.first.native) == (date(2025, 6, 12), D("20.00"))
+
+
+def test_bonus_shares_ask_for_a_first_value(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.split(inst, "2025-06-10", new="1", old="2", kind="BONUS")
+    bought, bonus = book.assets().rows
+    assert (bought.first.native, bought.closing.native) == (D("800.00"), D("1000.00"))
+    assert (bonus.first.state, bonus.closing.native) == ("missing", D("500.00"))
+
+
+def test_an_espp_purchase_starts_at_its_market_value(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    detail = {"plan_type": "ESPP", "purchase_date_fmv": "100", "purchase_price": "85"}
+    book.add(inst, "BUY", "2024-05-15", "10", "85", detail=detail)
+    row = _only(book.assets())
+    assert (row.first.native, row.acquired_as) == (D("1000.00"), "ESPP purchase")
+
+
+def test_an_unknown_purchase_date_or_cost_is_never_a_zero(book: AssetBook) -> None:
+    dated, undated = book.share("Dated"), book.share("Undated")
+    for inst in (dated, undated):
+        book.prices(inst, "100")
+    book.add(dated, "OPENING_LOT", "2024-05-15", "10", "0", detail={"cost_known": False})
+    book.add(
+        undated, "OPENING_LOT", "2025-06-10", "10", "0",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    known, unknown = book.assets().rows
+    assert (known.first.state, known.closing.native) == ("missing", D("1000.00"))
+    assert (unknown.acquired, unknown.first.state, unknown.highest.state) == (
+        None, "missing", "missing",
+    )
+
+
+def test_etfs_are_listed_with_a_warning_about_the_table(book: AssetBook) -> None:
+    inst = book.share("Example ETF", kind="etf")
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    row = _only(book.assets())
+    assert row.kind == "fund" and row.closing.native == D("1000.00")
+    assert any("A3" in note for note in row.notes)
+
+
+def test_a_currency_without_rates_is_listed_with_no_figures(book: AssetBook) -> None:
+    inst = book.share("Euro SA", currency="EUR")
+    book.add(inst, "BUY", "2024-05-15", "10", "80", currency="EUR")
+    sheet = book.assets()
+    assert _amounts(_only(sheet)) == (None,) * 5
+    assert "by_hand" in _missing(sheet)
+
+
+# --- Prices, rates and dates ---------------------------------------------------------------------
+
+
+def test_one_missing_day_hides_the_highest_value_and_is_named(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100", d0514=None)
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    sheet = book.assets()
+    row = _only(sheet)
+    assert (row.highest.state, row.highest.amount) == ("missing", None)
+    assert row.closing.native == D("1000.00")
+    [missing] = sheet.missing
+    assert (missing.kind, missing.columns, missing.dates) == (
+        "price", ("highest",), (date(2025, 5, 14),),
+    )
+
+
+def test_only_days_the_lot_was_held_need_a_price(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100", end="2025-02-12")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.add(inst, "SELL", "2025-02-12", "10", "90")
+    sheet = book.assets()
+    assert _only(sheet).highest.native == D("1000.00")
+    assert sheet.missing == ()
+
+
+def test_closing_value_is_never_an_earlier_days_price(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100", end="2025-12-30")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    row = _only(book.assets(as_of=date(2026, 1, 1)))
+    assert (row.closing.state, row.closing.amount) == ("missing", None)
+
+
+@pytest.mark.parametrize(
+    ("year", "traded"), [(2022, date(2022, 12, 30)), (2023, date(2023, 12, 29))]
+)
+def test_a_weekend_31_december_uses_the_last_close_and_says_so(
+    book: AssetBook, year: int, traded: date
+) -> None:
+    fy = f"{year}-{(year + 1) % 100}"
+    book.resident(fy=fy)
+    inst = book.share()
+    book.prices(inst, "100", start=f"{year - 1}-12-28", end=f"{year}-12-31")
+    book.add(inst, "BUY", "2021-05-14", "10", "80")
+    sheet = book.assets(fy)
+    row = _only(sheet)
+    assert (row.closing.native, row.closing.price_date) == (D("1000.00"), traded)
+    assert row.closing.on == date(year, 12, 31)
+    assert sheet.year_confirmed is False
+
+
+def test_a_missing_rate_is_listed_and_its_figure_left_unknown(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2019-05-15", "10", "80")
+    sheet = book.assets()
+    row = _only(sheet)
+    assert (row.first.state, row.first.native, row.first.amount) == ("missing", D("800.00"), None)
+    [missing] = sheet.missing
+    assert (missing.kind, missing.dates) == ("rate", (date(2019, 5, 15),))
+
+
+def test_an_older_rate_waits_for_a_later_one_before_it_stands_in(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100", start="2027-12-28", end="2027-12-31")
+    book.add(inst, "BUY", "2027-12-28", "10", "80")
+    book.resident(fy="2027-28")
+    book.rate("2027-12-28", "95")
+    book.rate("2027-12-29", "96")
+    waiting = _only(book.assets("2027-28", date(2028, 1, 1)))
+    assert (waiting.closing.state, waiting.closing.amount) == ("missing", None)
+    book.rate("2028-01-03", "97")
+    settled = _only(book.assets("2027-28", date(2028, 1, 4)))
+    assert (settled.closing.rate, settled.closing.rate_date) == (D("96"), date(2027, 12, 29))
+
+
+@pytest.mark.parametrize(
+    ("as_of", "state"),
+    [(date(2025, 12, 30), "not_due"), (date(2025, 12, 31), "not_due"), (date(2026, 1, 1), "known")],
+)
+def test_nothing_that_needs_31_december_shows_before_it_is_over(
+    book: AssetBook, as_of: date, state: str
+) -> None:
+    held, gone = book.share("Held"), book.share("Sold")
+    for inst in (held, gone):
+        book.prices(inst, "100")
+        book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.add(held, "DIVIDEND", "2025-06-12", "0", "0", amount="5")
+    book.add(gone, "SELL", "2025-02-12", "10", "90")
+    sheet = book.assets(as_of=as_of)
+    first, second = sheet.rows
+    assert {first.closing.state, first.highest.state, first.dividends.state} == {state}
+    assert first.dividends.native == D("5.00")
+    assert first.first.state == "known"
+    # A lot that is already gone has had its highest day.
+    assert (second.highest.native, second.closing.amount) == (D("1000.00"), D(0))
+    assert second.proceeds.state == state
+    assert sheet.missing == ()
+
+
+# --- Splitting payments --------------------------------------------------------------------------
+
+
+def test_split_parts_always_add_up() -> None:
+    rng = Random(335)
+    for _ in range(500):
+        total = D(rng.randint(1, 10**9)) / 100
+        weights = [D(rng.randint(1, 10**9)) / 10000 for _ in range(rng.randint(1, 30))]
+        parts = split_paise(total, weights)
+        assert sum(parts) == total
+        whole = sum(weights)
+        assert all(abs(p - total * w / whole) < D("0.01") for p, w in zip(parts, weights, strict=True))
+
+
+def test_a_dividend_goes_to_the_lots_held_the_day_before_in_that_account(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.add(inst, "RSU_VEST", "2025-06-12", "10", "100")
+    book.add(inst, "DIVIDEND", "2025-06-12", "0", "0", amount="7")
+    old, vest = book.assets().rows
+    assert (old.dividends.native, vest.dividends.native) == (D("7.00"), D(0))
+
+
+def test_a_dividend_paid_after_the_last_sale_is_kept_apart_and_counted(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.rate("2025-12-31", "90")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.add(inst, "SELL", "2025-02-12", "10", "90")
+    book.add(inst, "DIVIDEND", "2025-03-10", "0", "0", amount="7")
+    sheet = book.assets()
+    assert _only(sheet).dividends.amount == D(0)
+    [loose] = sheet.untied
+    assert (loose.column, loose.figure.amount) == ("dividends", D("630.00"))
+    assert sheet.dividends_total.amount == D("630.00")
+
+
+def test_payments_across_many_lots_add_up_to_the_ledger(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.rate("2025-12-31", "90.37")
+    for month in range(1, 8):
+        book.add(inst, "BUY", f"2024-0{month}-15", f"{month}.3331", "80")
+    book.add(inst, "DIVIDEND", "2025-02-10", "0", "0", amount="13.37")
+    book.add(inst, "SELL", "2025-03-10", "17.7717", "0", amount="1777.77")
+    book.add(inst, "DIVIDEND", "2025-06-12", "0", "0", amount="0.05")
+    sheet = book.assets()
+    assert sum(r.dividends.native or 0 for r in sheet.rows) == D("13.42")
+    assert sum(r.proceeds.native or 0 for r in sheet.rows) == D("1777.77")
+    # 13.37 x 90.37 = 1,208.25; 0.05 x 90.37 = 4.52; 1,777.77 x 90.37 = 160,657.07
+    assert sum(r.dividends.amount or 0 for r in sheet.rows) == D("1212.77")
+    assert sum(r.proceeds.amount or 0 for r in sheet.rows) == D("160657.07")
+    assert sheet.proceeds_total.amount == D("160657.07")
+
+
+def test_a_sale_with_no_purchase_is_kept_apart_and_asked_about(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.rate("2025-12-31", "90")
+    book.add(inst, "BUY", "2024-05-15", "6", "80")
+    book.add(inst, "SELL", "2025-02-12", "10", "100")
+    sheet = book.assets()
+    row = _only(sheet)
+    assert (row.proceeds.native, row.highest.native) == (D("600.00"), D("600.00"))
+    [loose] = sheet.untied
+    assert (loose.column, loose.figure.native) == ("proceeds", D("400.00"))
+    assert sheet.proceeds_total.amount == D("90000.00")
+    assert "purchase" in _missing(sheet)
+
+
+# --- Sales that may be missing -------------------------------------------------------------------
+
+
+def _with_missing_sale(book: AssetBook, inst: int, day: date) -> ForeignAssetsWorksheet:
+    """The worksheet when E*TRADE lists a sale of 3 shares the ledger doesn't have."""
+    ledger = book.ledger(AFTER)
+    native = load_ledger(book.conn, as_of=AFTER, basis="native")
+    native.benefit_histories = (
+        BenefitHistory(
+            import_file_id=1,
+            account_id=book.accounts[PAN_A],
+            read_on=AFTER,
+            instrument_ids=(("EXMP", inst),),
+            sales=(ListedSale("EXMP", "RS", None, day, D(3)),),
+            balances=(),
+        ),
+    )
+    sheet = foreign_assets_worksheet(ledger, native, FY, PAN_A, replay_lots(ledger))
+    assert sheet is not None
+    return sheet
+
+
+@pytest.mark.parametrize(
+    ("day", "states"),
+    [
+        (date(2024, 9, 10), ["missing"] * 5),
+        (date(2025, 9, 10), ["known"] + ["missing"] * 4),
+        (date(2026, 1, 2), ["known"] * 5),
+    ],
+)
+def test_a_missing_sale_never_leaves_a_confident_closing_value(
+    book: AssetBook, day: date, states: list[str]
+) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "RSU_VEST", "2024-05-15", "10", "80")
+    book.add(inst, "DIVIDEND", "2025-10-10", "0", "0", amount="7")
+    sheet = _with_missing_sale(book, inst, day)
+    row = _only(sheet)
+    found = [f.state for f in (row.first, row.highest, row.closing, row.dividends, row.proceeds)]
+    assert found == states
+    # The person was still paid this much, whichever lots it was for.
+    assert sheet.dividends_total.native is None and sheet.dividends_total.state == "known"
+
+
+def test_a_lot_gone_before_the_missing_sale_keeps_its_figures(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "RSU_VEST", "2024-05-15", "10", "80")
+    book.add(inst, "RSU_VEST", "2024-08-15", "10", "80")
+    book.add(inst, "SELL", "2025-02-12", "10", "90")
+    gone, held = _with_missing_sale(book, inst, date(2025, 9, 10)).rows
+    assert gone.highest.state == "known" and gone.proceeds.native == D("900.00")
+    assert held.closing.state == "missing"
+
+
+def test_a_short_sale_leaves_later_purchases_alone(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "6", "80")
+    book.add(inst, "SELL", "2025-02-12", "10", "100")
+    book.add(inst, "BUY", "2025-06-10", "5", "100")
+    old, new = book.assets().rows
+    assert old.proceeds.native == D("600.00")
+    assert new.closing.native == D("500.00")
+
+
+# --- Residency, people and years -----------------------------------------------------------------
+
+
+def test_figures_need_a_yes_for_the_same_tax_year(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "100")
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    for answer, residency in ((None, "unknown"), (False, "no")):
+        book.resident(answer, fy=FY)
+        book.resident(True, fy="2026-27")
+        sheet = book.assets()
+        assert (sheet.residency, sheet.rows, sheet.missing) == (residency, (), ())
+
+
+def test_someone_who_sold_out_before_april_is_still_asked(book: AssetBook) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.add(inst, "SELL", "2025-02-12", "10", "90")
+    book.resident(None, fy=FY)
+    assert book.gains(FY).foreign_tax is None
+    assert book.assets().residency == "unknown"
+
+
+def test_only_this_persons_lots_are_listed(book: AssetBook) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2024-05-15", "10", "80", pan=PAN_B)
+    assert book.maybe_assets() is None
+    book.resident(fy=FY, pan=PAN_B)
+    assert len(book.assets(pan=PAN_B).rows) == 1
+
+
+def test_a_rupee_only_ledger_has_no_worksheet(book: AssetBook) -> None:
+    inst = book.share("Indian Ltd", currency="INR", isin="INE002A01018")
+    book.add(inst, "BUY", "2024-05-15", "10", "80", currency="INR")
+    assert book.maybe_assets() is None
+
+
+# --- Foreign tax ---------------------------------------------------------------------------------
+
+
+def _paid(book: AssetBook, inst: int, day: str, amount: str, **detail: object) -> None:
+    book.add(inst, "DIVIDEND", day, "0", "0", amount=amount, detail=detail)
+
+
+def test_foreign_tax_is_grouped_by_country_and_by_whether_it_is_known(book: AssetBook) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.rate("2025-05-31", "85")
+    # Taken in April 2026, but it counts in the dividend's own year.
+    book.rate("2026-03-31", "90")
+    _paid(book, inst, "2025-06-12", "100", foreign_tax_withheld="25", dividend_tax_country="US")
+    _paid(
+        book, inst, "2025-06-13", "40", foreign_tax_withheld="10",
+        dividend_tax_country="United States", dividend_tax_date="2026-04-02",
+    )
+    _paid(book, inst, "2025-06-14", "10", foreign_tax_withheld="0", dividend_tax_country="US")
+    _paid(book, inst, "2025-06-15", "20")
+    sheet = book.tax(FY)
+    assert sheet is not None
+    found = [(r.country, r.tax_status, r.dividends, r.income, r.tax) for r in sheet.rows]
+    assert found == [
+        ("US", "none", 1, D("850.00"), D("0.00")),
+        ("US", "taxed", 2, D("11900.00"), D("3025.00")),
+        (None, "not_recorded", 1, D("1700.00"), None),
+    ]
+    assert (sheet.form, sheet.tax_total, sheet.accountant) == ("Form 67", None, None)
+    following = book.tax("2026-27")
+    assert following is None or following.rows == ()
+
+
+@pytest.mark.parametrize(
+    ("withheld", "extra", "accountant"),
+    [
+        ("999.99", False, "not_reached"),
+        ("1000.00", False, "needed"),
+        ("999.99", True, "unknown"),
+        ("1000.00", True, "needed"),
+    ],
+)
+def test_form_44_needs_an_accountant_from_one_lakh_of_foreign_tax(
+    book: AssetBook, withheld: str, extra: bool, accountant: str
+) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    book.rate("2026-05-31", "100")
+    _paid(
+        book, inst, "2026-06-12", "5000", foreign_tax_withheld=withheld, dividend_tax_country="US"
+    )
+    if extra:
+        _paid(book, inst, "2026-06-15", "20")
+    book.resident()
+    sheet = book.tax("2026-27")
+    assert sheet is not None
+    assert (sheet.form, sheet.accountant) == ("Form 44", accountant)
+
+
+def test_no_foreign_tax_figures_without_a_yes_on_residency(book: AssetBook) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2024-05-15", "10", "80")
+    _paid(book, inst, "2026-06-12", "50", foreign_tax_withheld="5")
+    assert book.tax("2026-27") is None
+
+
+# --- The tax pack, the Web API and MCP -----------------------------------------------------------
+
+
+def test_pack_has_both_worksheets_with_the_rates_used(book: AssetBook) -> None:
+    _worked_example(book)
+    pack = book.assets_pack()
+    assert {"schedule_fa.csv", "foreign_tax.csv"} <= set(pack.files)
+    sheet = book.assets()
+    rows = _csv_rows(pack, "schedule_fa.csv")
+    assert [(r["First Value"], r["Closing Value"]) for r in rows] == [
+        (f"{r.first.amount:.2f}", f"{r.closing.amount:.2f}") for r in sheet.rows
+    ]
+    assert sum(D(r["Dividends"]) for r in rows) == D("8.50") * 90
+    assert {r["Dividends Rate Date"] for r in rows if D(r["Dividends"])} == {"2025-12-31"}
+    assert sum(D(r["Dividends At Each Payment Day's Rate"]) for r in rows) == D("8.50") * 88
+    assert {r["Evidence"] for r in rows} == {"Not verified"}
+    assert rows[0]["Country Code (fill in)"] == ""
+    rules = {r["Rule ID"] for r in _csv_rows(pack, RULES_CSV)}
+    assert {"schedule_fa_rates", "schedule_fa_income_rate", "schedule_fa_highest_value"} <= rules
+    assert "2025-01-01 to 2025-12-31" in _summary(pack)
+
+
+def test_pack_leaves_a_missing_figure_unknown_and_is_incomplete(book: AssetBook) -> None:
+    inst = book.share()
+    book.prices(inst, "150", d0603=None)
+    book.rate("2025-01-02", "85")
+    book.rate("2025-12-31", "90")
+    book.add(inst, "BUY", "2025-01-02", "10", "100")
+    pack = book.assets_pack()
+    [row] = _csv_rows(pack, "schedule_fa.csv")
+    assert (row["Highest Value"], row["Closing Value"]) == ("unknown", "135000.00")
+    assert not pack.complete
+    [item] = [m for m in pack.missing if m.kind == "foreign_assets"]
+    assert "2025-06-03" in item.detail
+
+
+def test_pack_before_31_december_says_not_due_and_asks_for_nothing(book: AssetBook) -> None:
+    inst = book.share()
+    book.rate("2025-01-02", "85")
+    book.add(inst, "BUY", "2025-01-02", "10", "100")
+    pack = book.assets_pack(as_of=date(2025, 7, 1))
+    [row] = _csv_rows(pack, "schedule_fa.csv")
+    assert row["First Value"] == "85000.00"
+    assert (row["Highest Value"], row["Closing Value"]) == ("not due yet", "not due yet")
+    assert not [m for m in pack.missing if m.kind == "foreign_assets"]
+
+
+def test_pack_asks_the_residency_question_and_adds_no_worksheet_without_a_yes(
+    book: AssetBook,
+) -> None:
+    inst = book.share()
+    book.add(inst, "BUY", "2025-01-02", "10", "100")
+    book.resident(None, fy=FY)
+    unanswered = book.assets_pack()
+    assert "schedule_fa.csv" not in unanswered.files
+    assert [m.status for m in unanswered.missing if m.kind == "foreign_assets"] == [
+        "needs_residency"
+    ]
+    book.resident(False, fy=FY)
+    no = book.assets_pack()
+    assert "schedule_fa.csv" not in no.files
+    assert not [m for m in no.missing if m.kind == "foreign_assets"]
+
+
+def test_pack_without_foreign_shares_has_no_new_files_or_rules(book: AssetBook) -> None:
+    inst = book.share("Indian Ltd", currency="INR")
+    book.add(inst, "BUY", "2025-01-02", "10", "100", currency="INR")
+    pack = book.assets_pack()
+    assert set(pack.files) == set(PACK_FILES)
+    assert "Schedule FA" not in _summary(pack)
+
+
+def test_worksheet_text_cannot_break_the_csv_or_show_a_pan(book: AssetBook) -> None:
+    inst = book.share(f'=HYPERLINK("x")\n{PAN_B}, Inc')
+    book.prices(inst, "150")
+    book.rate("2025-01-02", "85")
+    book.rate("2025-12-31", "90")
+    book.add(inst, "BUY", "2025-01-02", "10", "100")
+    book.add(
+        inst, "DIVIDEND", "2025-06-02", "0", "0", amount="10",
+        detail={"foreign_tax_withheld": "1", "dividend_tax_country": f"=1+1 {PAN_B}"},
+    )
+    pack = book.assets_pack()
+    for name, column in (("schedule_fa.csv", "Instrument"), ("foreign_tax.csv", "Country")):
+        [row] = _csv_rows(pack, name)
+        assert not row[column].startswith("=")
+        assert not any(PAN_B in cell for cell in row.values())
+
+
+def _pan_id(book: AssetBook, pan: str = PAN_A) -> str:
+    return str(book.conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (pan,)).fetchone()[0])
+
+
+@pytest.fixture
+def january(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The app's clock, a few days after the calendar year closed."""
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 1, 5, 6, tzinfo=UTC))
+
+
+HDRS = {"Origin": "https://localhost"}
+
+
+def test_the_tab_api_apps_and_mcp_give_the_same_figures(book: AssetBook, january: None) -> None:
+    _worked_example(book)
+    params = {"fy": FY, "pan_id": _pan_id(book)}
+    with book.client() as client:
+        resp = client.get("/api/tax/foreign-worksheets", params=params)
+        assert resp.status_code == 200, resp.text
+        assert resp.headers["cache-control"] == "no-store"
+        tab = resp.json()
+        assert client.get("/api/gains", params=params).json()["foreign_worksheets"] is True
+        set_app_settings(book.conn, {"mcp_http_enabled": "true"})
+        _, _, token = create_mcp_token(book.conn, "Only one", allowed_pan_ids=[params["pan_id"]])
+        ext = client.get(
+            "/api/ext/foreign-tax-worksheets",
+            params={"fy": FY},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert ext.status_code == 200, ext.text
+    ledger = book.ledger(AFTER)
+    core = foreign_worksheets_payload(
+        FY, book.assets(), foreign_tax_worksheet(compute_income(ledger, FY, pan=PAN_A))
+    )
+    assert tab == core
+    app = ext.json()
+    assert app.pop("scope") == "******234F"
+    assert app["assets"].pop("total_count") == len(tab["assets"]["rows"])
+    assert app["assets"].pop("truncated") is False
+    assert app == tab
+
+
+def test_a_family_token_has_to_name_one_person(book: AssetBook) -> None:
+    _worked_example(book)
+    set_app_settings(book.conn, {"mcp_http_enabled": "true"})
+    _, _, token = create_mcp_token(book.conn, "Family")
+    with book.client() as client:
+        resp = client.get(
+            "/api/ext/foreign-tax-worksheets", headers={"Authorization": f"Bearer {token}"}
+        )
+    assert resp.status_code == 400
+    assert "one person" in resp.json()["detail"]
+
+
+def test_get_missing_prices_asks_only_for_shares_with_missing_days(
+    book: AssetBook, january: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[dict[str, object]] = []
+
+    def fake(conn, **kwargs):  # noqa: ANN001, ANN202
+        asked.append(kwargs)
+        return {"prices_upserted": 1, "failed_tickers": []}
+
+    monkeypatch.setattr(historical_equity, "sync_us_equity_prices", fake)
+    holed, whole = book.share("Example Inc"), book.share("Sample Corp")
+    with write_tx(book.conn):
+        book.conn.execute("UPDATE instruments SET ticker = 'EXMP', exchange = 'NASDAQ'")
+    book.prices(holed, "150", d0603=None)
+    book.prices(whole, "150")
+    for inst in (holed, whole):
+        book.add(inst, "BUY", "2025-01-02", "10", "100")
+    body = {"fy": FY, "pan_id": _pan_id(book)}
+    with book.client() as client:
+        got = client.post("/api/tax/foreign-worksheets/prices", json=body, headers=HDRS)
+        assert got.status_code == 200, got.text
+        assert got.json() == {"asked": 1, "prices_saved": 1, "message": None}
+        assert asked == [{"instrument_ids": {holed}, "refetch_history": True}]
+        book.prices(holed, "150")
+        again = client.post("/api/tax/foreign-worksheets/prices", json=body, headers=HDRS)
+        assert again.json()["asked"] == 0
+        with write_tx(book.conn):
+            book.conn.execute("DELETE FROM prices WHERE as_of = '2025-06-03'")
+        set_app_settings(book.conn, {"per_holding_lookups_enabled": "false"})
+        off = client.post("/api/tax/foreign-worksheets/prices", json=body, headers=HDRS).json()
+        assert off["asked"] == 0
+        assert "lookups are off" in off["message"]
+    assert len(asked) == 1
+    # The daily job isn't held back by this one.
+    names = [r[0] for r in book.conn.execute("SELECT job_name FROM job_runs")]
+    assert names == ["us-price-history"]
