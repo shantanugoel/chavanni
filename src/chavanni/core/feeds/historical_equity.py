@@ -479,6 +479,55 @@ def _has_history_gap(first_trade: date, price_days: Collection[date]) -> bool:
     return not price_days
 
 
+def _too_low_before(
+    yahoo: Mapping[date, Decimal],
+    closes: Mapping[date, Decimal],
+    recorded_splits: Mapping[date, float],
+    today: date,
+) -> date | None:
+    """The last recorded split or bonus that shows a share's saved Yahoo closes before it too low.
+
+    Yahoo can adjust for an action that it doesn't list: one of a split and a bonus on the same day,
+    or a very recent one. Closes saved before the action was recorded then don't fall enough on its
+    day. `closes` also has the closes from the exchanges' price files.
+    """
+    found: list[date] = []
+    for ex, factor in recorded_splits.items():
+        before = max((d for d in yahoo if d < ex), default=None)
+        if before is None or ex > today or factor <= 1:  # a consolidation makes them too high
+            continue
+        after = min((d for d in closes if d > before), default=None)
+        if after is None:
+            found.append(ex)  # The history was cut at a split that wasn't recorded yet.
+        elif (after - before).days <= HISTORY_GAP_DAYS:
+            fall = Decimal(str(factor)) if after >= ex else 1
+            # A day's price rarely rises by more than a fifth.
+            if yahoo[before] * Decimal("1.2") < closes[after] * fall:
+                found.append(ex)
+    return max(found, default=None)
+
+
+def _misses_a_consolidation(
+    parsed: Collection[tuple[date, Decimal]],
+    splits: Collection[date],
+    closes: Mapping[date, Decimal],
+    recorded_splits: Mapping[date, float],
+    since: date,
+    today: date,
+) -> bool:
+    """Whether Yahoo's answer seems to miss a consolidation after `since` that it adjusts for.
+
+    Its prices are then too high: a recorded consolidation isn't in its list, or its prices from
+    `since` on are well above the saved ones.
+    """
+    return any(
+        since < ex <= today and factor < 1 and ex not in splits
+        for ex, factor in recorded_splits.items()
+    ) or any(
+        day >= since and day in closes and px > closes[day] * Decimal("1.2") for day, px in parsed
+    )
+
+
 def sync_historical_equity_prices(
     conn: sqlite3.Connection,
     http: httpx.Client | None = None,
@@ -491,7 +540,9 @@ def sync_historical_equity_prices(
 
     Yahoo Finance is asked about one ticker at a time, so it learns what is held. Nothing is sent
     when the `per_holding_lookups_enabled` setting is off. `only_gaps` skips a share whose stored
-    prices already cover the time since its first trade.
+    prices already cover the time since its first trade, unless a recorded split or bonus shows that
+    they are too low. Then only prices from before it change, and they only go up. They stay as they
+    are while Yahoo's answer misses a later consolidation.
 
     Raises `HistoryUnavailableError` when every request failed, so the job isn't shown as done.
     """
@@ -589,13 +640,25 @@ def sync_historical_equity_prices(
             ticker = str(r["ticker"]).strip().upper()
             group = instrument_group_ids(conn, inst_id)
             price_days: set[date] = set()
+            closes: dict[date, Decimal] = {}
+            yahoo: dict[date, Decimal] = {}  # this share's, for days without an exchange's close
             isin_current_on: date | None = None if r["isin"] else date.max
             for p in conn.execute(
-                f"SELECT as_of, source FROM prices WHERE instrument_id IN ({','.join('?' for _ in group)})",
+                "SELECT instrument_id, as_of, source, price FROM prices "
+                f"WHERE instrument_id IN ({','.join('?' for _ in group)})",
                 group,
             ):
                 day = date.fromisoformat(str(p["as_of"])[:10])
                 price_days.add(day)
+                if p["source"] in ("yahoo_historical", *_BHAVCOPY_SOURCES):
+                    close = Decimal(p["price"])
+                    closes[day] = max(closes.get(day, close), close)
+                    if (
+                        p["source"] == "yahoo_historical"
+                        and p["instrument_id"] == inst_id
+                        and (inst_id, day.isoformat()) not in existing_bhav_dates
+                    ):
+                        yahoo[day] = close
                 if p["source"] in _BHAVCOPY_SOURCES and (
                     isin_current_on is None or day > isin_current_on
                 ):
@@ -606,15 +669,18 @@ def sync_historical_equity_prices(
                 start_d = first_trade - timedelta(days=7)
             except ValueError:
                 first_trade = start_d = today - timedelta(days=365 * 5)
+            recorded_splits = _recorded_splits(conn, group)
+            too_low_before: date | None = None
             if only_gaps and not _has_history_gap(first_trade, price_days):
-                continue
+                too_low_before = _too_low_before(yahoo, closes, recorded_splits, today)
+                if too_low_before is None:
+                    continue
             asked += 1
             period1 = int(datetime.combine(start_d, datetime.min.time(), tzinfo=UTC).timestamp())
 
             exch = str(r["exchange"] or "NSE").strip().upper()
             suffixes = (".BO", ".NS") if exch == "BSE" else (".NS", ".BO")
 
-            recorded_splits = _recorded_splits(conn, group)
             parsed: list[tuple[date, Decimal]] = []
             splits: list[date] = []
             had_network_error = False
@@ -640,6 +706,11 @@ def sync_historical_equity_prices(
                     errored_instruments.append(inst_id)
                 continue
 
+            if too_low_before is not None and _misses_a_consolidation(
+                parsed, splits, closes, recorded_splits, too_low_before, today
+            ):
+                continue  # The next sync asks again.
+
             believable = _believable_prices(
                 parsed,
                 splits,
@@ -647,13 +718,25 @@ def sync_historical_equity_prices(
                 _own_prices(conn, group),
                 isin_current_on=isin_current_on,
             )
+            if too_low_before is not None:
+                # A smaller difference is the other exchange's close, not a missed split or bonus.
+                believable = [
+                    (d, px)
+                    for d, px in believable
+                    if d not in price_days
+                    or (d < too_low_before and d in yahoo and px > yahoo[d] * Decimal("1.05"))
+                ]
             batch = [
                 (inst_id, d.isoformat(), str(px))
                 for d, px in believable
                 if (inst_id, d.isoformat()) not in existing_bhav_dates
             ]
             kept = {d for d, _px in believable}
-            left_out = [(inst_id, d.isoformat()) for d, _px in parsed if d not in kept]
+            left_out = [
+                (inst_id, d.isoformat())
+                for d, _px in parsed
+                if d not in kept and too_low_before is None
+            ]
             if batch or left_out:
                 with write_tx(conn):
                     # A price stored before the split was known is wrong too.
