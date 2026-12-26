@@ -993,6 +993,23 @@ def test_a_missing_rate_names_the_month_end(book: Book) -> None:
     ]
 
 
+def test_a_vest_sale_asks_for_the_employers_value_and_then_the_sales_own_rate(book: Book) -> None:
+    inst = book.share()
+    book.resident()
+    book.add(inst, "RSU_VEST", "2027-01-04", "2", "150")
+    book.add(inst, "SELL", "2027-02-03", "2", "160")
+    ledger = book.ledger(date(2027, 2, 15))
+    pack = build_tax_pack(
+        ledger=ledger,
+        gains=realized_gains(ledger, FY, PAN_A),
+        income=compute_income(ledger, FY, pan=PAN_A),
+    )
+    [item] = pack.missing
+    assert item.what_to_enter.endswith(
+        "This sale also needs a rate. Enter the USD exchange rate for 2027-01-31 in Settings."
+    )
+
+
 def test_foreign_shares_are_left_out_of_harvesting(book: Book) -> None:
     inst = book.share()
     book.add(inst, "BUY", "2024-01-15", "10", "150")

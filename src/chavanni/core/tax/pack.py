@@ -239,7 +239,7 @@ def _what_to_enter_for_row(row: Any) -> str:
     if row.employer_value_request is not None:
         if status == "needs_fx_rate":
             asked = rate_request(row.fx_missing_currency, row.fx_missing_date)
-            return f"{row.employer_value_request} {asked}"
+            return f"{row.employer_value_request} This sale also needs a rate. {asked}"
         return row.employer_value_request
     if status == "needs_sale_price" and getattr(row, "sale_price_note", None) == MERGER_FRACTION_NOTE:
         return "Enter the cash received for the fraction (if any)."
