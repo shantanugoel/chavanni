@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date
+import time
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+
+import pytest
 
 from chavanni.core.analytics.lookthrough import effective_stocks, overlap
 from chavanni.core.analytics.returns import xirr
@@ -367,8 +370,6 @@ def test_xirr_analytical_boundaries_close_roots_and_multi_root_warning() -> None
     )
 
     # High-order (5th-order) repeated root at 10.0%: must resolve cleanly without float64 sign-flip noise.
-    from datetime import timedelta
-
     res_fifth = xirr([
         (date(2021, 1, 1) + timedelta(days=365 * i), Decimal(str(v)))
         for i, v in enumerate([100000, -550000, 1210000, -1331000, 732050, -161051])
@@ -397,6 +398,23 @@ def test_xirr_analytical_boundaries_close_roots_and_multi_root_warning() -> None
     assert (res_zero_root.rate_pct, res_zero_root.annualised, res_zero_root.multi_root_warning) == (
         Decimal("0.0"), True, True
     )
+
+    # Money owed at every step is not enough for one root: -87.5%, -75% and -50% all solve this.
+    res_all_owed = xirr([
+        (date(2021, 1, 1) + timedelta(days=365 * i), Decimal(v)) for i, v in enumerate([-64, 56, -14, 1])
+    ])
+    assert (res_all_owed.rate_pct, res_all_owed.annualised, res_all_owed.multi_root_warning) == (
+        Decimal("-50.0"), True, True
+    )
+
+    # Money added and taken back that nets to nothing is exactly 0.0%, never -0.0%.
+    res_round_trip = xirr([
+        (date(2021, 1, 1), Decimal("-100")),
+        (date(2021, 7, 1), Decimal("50")),
+        (date(2022, 1, 1), Decimal("-50")),
+        (date(2023, 1, 1), Decimal("100")),
+    ])
+    assert (str(res_round_trip.rate_pct), res_round_trip.multi_root_warning) == ("0.0", False)
 
     # Inclusive search boundaries: exact +10,000% and -99.9999%.
     res_upper = xirr([(date(2021, 1, 1), Decimal("-100")), (date(2022, 1, 1), Decimal("10100"))])
@@ -429,3 +447,23 @@ def test_xirr_analytical_boundaries_close_roots_and_multi_root_warning() -> None
         (date(2022, 1, 1), Decimal("1")),
     ])
     assert (res_above_cap.rate_pct, res_above_cap.annualised, res_above_cap.multi_root_warning) == (None, True, False)
+
+
+@pytest.mark.speed
+def test_xirr_of_a_sip_with_a_part_redemption_is_fast() -> None:
+    """Sixty monthly ₹5,000 purchases with ₹20,000 taken out half way, ending in gain or loss."""
+    start = date(2016, 1, 5)
+    bought = [(start + timedelta(days=30 * m), Decimal("-5000")) for m in range(60)]
+    bought.append((start + timedelta(days=30 * 30 + 7), Decimal("20000")))
+    end = start + timedelta(days=30 * 60 + 10)
+
+    started = time.process_time()
+    for _ in range(50):
+        gain = xirr([*bought, (end, Decimal("420000"))])
+        loss = xirr([*bought, (end, Decimal("250000"))])
+    elapsed = time.process_time() - started
+
+    assert (gain.rate_pct, gain.multi_root_warning) == (Decimal("16.2"), False)
+    assert (loss.rate_pct, loss.multi_root_warning) == (Decimal("-4.5"), False)
+    # A page works this out for every holding.
+    assert elapsed < 0.5, elapsed

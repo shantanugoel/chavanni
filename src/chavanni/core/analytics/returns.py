@@ -9,6 +9,8 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
+from fractions import Fraction
+from itertools import accumulate
 
 from chavanni.core.analytics.family_gifts import FamilyGiftMatch, match_family_gifts
 from chavanni.core.benchmark import benchmark_label
@@ -523,6 +525,27 @@ def _find_xnpv_zeros(
     return sorted(roots)
 
 
+def _total_if_at_most_one_root(amounts: list[Decimal]) -> Fraction | None:
+    """The exact total of date-netted nonzero flows whose running totals allow only one XIRR root.
+
+    None means unproven. The first flow must be money out, the last money in, and no earlier
+    running total above zero. Value the flows at the last date at daily growth g and sum by parts.
+    With a total of zero or more, the value is positive for g < 1; from g = 1 up every balance
+    along the way stays owed, so the value falls strictly. A total below zero keeps it negative
+    from g = 1 up. For g < 1 value them at the first money in instead, with q = 1/g: what came
+    before rises strictly with q, and what came after cannot fall if each later suffix is >= 0.
+    """
+    flows = [Fraction(amount) for amount in amounts]
+    totals = list(accumulate(flows))
+    if flows[0] > 0 or flows[-1] < 0 or any(total > 0 for total in totals[:-1]):
+        return None
+    first_in = next(i for i, flow in enumerate(flows) if flow > 0)
+    # Each suffix after the first money in is >= 0 when no running total from there tops the last.
+    if totals[-1] >= 0 or all(total <= totals[-1] for total in totals[first_in:-1]):
+        return totals[-1]
+    return None
+
+
 def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     """Compute money-weighted XIRR in pure Python.
 
@@ -593,8 +616,14 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     u_max = math.log(101.0)
     raw_roots: list[float] = []
 
-    if sign_changes == 1:
-        # By Laguerre/Descartes' rule, at most one simple real root exists in (-1, +inf).
+    # One sign change means at most one root (Descartes/Laguerre). The running totals can prove it
+    # for more changes, unless a flow too small for float64 was dropped from `pts`.
+    proven_total = (
+        _total_if_at_most_one_root([amt for _, amt in filtered])
+        if sign_changes > 1 and len(pts) == len(norm_dec)
+        else None
+    )
+    if sign_changes == 1 or proven_total is not None:
         with localcontext() as ctx:
             ctx.prec = 60
             u_min_dec = Decimal("1e-6").ln()
@@ -646,6 +675,10 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     # Prefer the root closest to 12%
     best = min(roots, key=lambda r: abs(r - 0.12))
     pct = Decimal(str(round(best * 100.0, 1)))
+    if proven_total is not None and pct.is_zero():
+        # Float bisection can end on either side of zero. The exact total says which side the
+        # root is on, so a gain or a round trip never shows as -0.0%.
+        pct = pct.copy_sign(Decimal(-1 if proven_total < 0 else 1))
     return XirrResult(
         rate_pct=pct,
         annualised=True,
