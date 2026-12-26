@@ -586,8 +586,8 @@ def test_sample_mode_includes_us_share_and_reopen_tops_up_rates(tmp_path: Path) 
             if (inst := ledger.instruments.get(h.instrument_id)) is not None
             and inst.currency == "USD"
         ]
-        assert len(usd_hs) == 2
-        assert {h.ticker for h in usd_hs} == {"AAPL", "MSFT"}
+        assert len(usd_hs) == 3
+        assert {h.ticker for h in usd_hs} == {"AAPL", "MSFT", "CSCO"}
         for h in usd_hs:
             assert h.market_value is not None and h.market_value > Decimal("0")
             assert h.day_change is not None

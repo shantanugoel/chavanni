@@ -8,8 +8,9 @@ import logging
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 
-from chavanni.core.alert_rules import evaluate_alert_rules
+from chavanni.core import sample_examples as more
 from chavanni.core.benchmark import TRI_SOURCE
 from chavanni.core.clock import indian_fy, today_ist
 from chavanni.core.config import Config
@@ -29,6 +30,7 @@ from chavanni.core.ledger.fixed_deposits import (
 from chavanni.core.ledger.mutations import insert_manual_event
 from chavanni.core.ledger.user_actions import added_origin, record_added_row
 from chavanni.core.review_queue import enqueue_statement
+from chavanni.core.sample_examples import weekday
 from chavanni.core.tax.residency import set_tax_residency
 
 log = logging.getLogger(__name__)
@@ -481,10 +483,12 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             (imp_cas, acc_ids["33445566/07"], inst_ids["AXIS_SMALL"], snap_date.isoformat(), f"{axis_computed:.3f}"),
         )
         # CDSL DPC9 snapshots for stocks
+        # The sales above are never dated before the financial year starts, so nor is this.
+        statement_day = max(fy_start, today - timedelta(days=10))
         for tk, qty_s in (("HDFCBANK", "1200"), ("INFY", "800"), ("RELIANCE", "1400"), ("BHARTIARTL", "700")):
             conn.execute(
                 "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, source_kind) VALUES (?, ?, ?, ?, ?, 'cdsl_dpc9')",
-                (imp_cdsl, acc_ids["ZRD-AARAV-01"], inst_ids[tk], (today - timedelta(days=10)).isoformat(), qty_s),
+                (imp_cdsl, acc_ids["ZRD-AARAV-01"], inst_ids[tk], statement_day.isoformat(), qty_s),
             )
 
         # Import file coverage (dates each statement covers, per account) for Data Health.
@@ -505,7 +509,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             )
         conn.execute(
             "INSERT OR REPLACE INTO import_file_coverage (import_file_id, account_id, coverage_start, coverage_end) VALUES (?, ?, ?, ?)",
-            (imp_cdsl, acc_ids["ZRD-AARAV-01"], (today - timedelta(days=90)).isoformat(), (today - timedelta(days=10)).isoformat()),
+            (imp_cdsl, acc_ids["ZRD-AARAV-01"], (today - timedelta(days=90)).isoformat(), statement_day.isoformat()),
         )
 
         # MF underlying portfolio disclosures (for Look-through & SEBI Feb-2026 Overlap Matrix)
@@ -629,11 +633,6 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
     return {"already_seeded": 0, "events": events_added}
 
 
-def _weekday(day: date) -> date:
-    """That day, or the Friday before it: exchanges are closed at weekends."""
-    return day - timedelta(days=max(0, day.weekday() - 4))
-
-
 def _add_fixed_deposit(conn: sqlite3.Connection, _config: Config) -> None:
     today = today_ist()
     opened = today - timedelta(days=200)
@@ -665,7 +664,7 @@ def _add_waiting_statement(conn: sqlite3.Connection, _config: Config) -> None:
     An undo is refused when it touches a share from the demo's imports, which have no saved copy.
     """
     today = today_ist()
-    traded = _weekday(today - timedelta(days=2))
+    traded = weekday(today - timedelta(days=2))
     shares = (
         ("INE062A01020", "SBIN", "State Bank of India", "Public Banks", "Financial Services",
          "60", "842.00", "50520.00", "61.00", "848.50"),
@@ -709,7 +708,7 @@ def _add_waiting_statement(conn: sqlite3.Connection, _config: Config) -> None:
 def _add_bonus_proposal(conn: sqlite3.Connection, _config: Config) -> None:
     """A 1:10 bonus, small because the made-up prices don't fall on the ex-date."""
     today = today_ist()
-    ex_date = _weekday(today - timedelta(days=5)).isoformat()
+    ex_date = weekday(today - timedelta(days=5)).isoformat()
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
         conn.execute(
@@ -817,6 +816,16 @@ _SAMPLE_US_PRICE_SERIES: dict[str, list[Decimal]] = {
         Decimal("444.20"),
         Decimal("448.00"),
     ],
+    "US17275R1023": [
+        Decimal("70.10"),
+        Decimal("70.40"),
+        Decimal("70.90"),
+        Decimal("71.30"),
+        Decimal("71.10"),
+        Decimal("71.60"),
+        Decimal("72.00"),
+        Decimal("72.50"),
+    ],
 }
 
 
@@ -906,6 +915,45 @@ def _add_us_rsu_example(conn: sqlite3.Connection, config: Config) -> None:
     refresh_sample_us_data(conn, today=today)
 
 
+def _sample_usd_rate(day: date, today: date) -> str:
+    days_ago = max(0, (today - day).days)
+    return f"{Decimal('86.20') - Decimal(min(days_ago, 400)) * Decimal('0.008'):.4f}"
+
+
+def _daily_us_closes(
+    conn: sqlite3.Connection, instrument_id: int, recent: list[tuple[date, Decimal]]
+) -> list[tuple[date, Decimal]]:
+    """Weekday closes from the first trade, or the newest saved price, through the `recent` ones.
+
+    Schedule FA needs a close for every trading day of its calendar year, also after a reopening.
+    """
+    points = {
+        date.fromisoformat(str(row["d"])[:10]): Decimal(str(row["price"]))
+        for row in conn.execute(
+            """
+            SELECT trade_date AS d, price FROM ledger_events
+            WHERE instrument_id = ? AND event_type IN ('BUY', 'SELL', 'RSU_VEST')
+            UNION ALL
+            SELECT * FROM (
+                SELECT as_of AS d, price FROM prices
+                WHERE instrument_id = ? AND source = 'yahoo_us' ORDER BY as_of DESC LIMIT 1
+            )
+            """,
+            (instrument_id, instrument_id),
+        )
+    }
+    path = [*sorted((d, px) for d, px in points.items() if d < recent[0][0]), *recent]
+    closes: list[tuple[date, Decimal]] = []
+    for (start, first), (end, final) in pairwise(path):
+        days = (end - start).days
+        closes += [
+            (day, first + (final - first) * step / days)
+            for step in range(days)
+            if (day := start + timedelta(days=step)).weekday() < 5
+        ]
+    return closes
+
+
 def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = None) -> None:
     """Keep Sample Data's US share prices and FX rates current so reopening never goes stale."""
     cur_day = today or today_ist()
@@ -953,11 +1001,16 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
             bd = date.fromisoformat(str(r["trade_date"])[:10])
             # Holdings use the trade day's rate and tax the month-end before it.
             for rate_d in (bd, previous_month_end(bd)):
-                days_ago = max(0, (cur_day - rate_d).days)
-                rate = Decimal("86.20") - Decimal(min(days_ago, 400)) * Decimal("0.008")
-                trade_fx_points.append((rate_d, f"{rate:.4f}"))
+                trade_fx_points.append((rate_d, _sample_usd_rate(rate_d, cur_day)))
         except ValueError:
             continue
+    # Every day, or a real rate from the bundled copy would sit between the made-up ones.
+    first_rate_day = min((d for d, _rate in trade_fx_points), default=cur_day)
+    trade_fx_points += [
+        (day, _sample_usd_rate(day, cur_day))
+        for step in range(max(0, (cur_day - first_rate_day).days - 10))
+        if (day := first_rate_day + timedelta(days=step))
+    ]
 
     recent_days = [cur_day - timedelta(days=offset) for offset in (10, 7, 5, 4, 3, 2, 1, 0)]
     fx_recent = [
@@ -976,6 +1029,13 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
         for r in inst_rows:
             inst_id = int(r["id"])
             series = _SAMPLE_US_PRICE_SERIES[str(r["isin"])]
+            closes = _daily_us_closes(conn, inst_id, list(zip(recent_days, series, strict=True)))
+            conn.executemany(
+                "INSERT OR IGNORE INTO prices (instrument_id, as_of, source, price, currency) "
+                "VALUES (?, ?, 'yahoo_us', ?, 'USD')",
+                [(inst_id, d.isoformat(), f"{px:.2f}") for d, px in closes],
+            )
+            prices_upserted += len(closes)
             prev_px: Decimal | None = None
             for d, px in zip(recent_days, series, strict=True):
                 conn.execute(
@@ -1041,8 +1101,8 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
         )
 
 
-def _add_alerts(conn: sqlite3.Connection, config: Config) -> None:
-    evaluate_alert_rules(conn, config)
+def _add_us_prices(conn: sqlite3.Connection, _config: Config) -> None:
+    refresh_sample_us_data(conn)
 
 
 def add_sample_examples(conn: sqlite3.Connection, config: Config) -> None:
@@ -1056,12 +1116,26 @@ def add_sample_examples(conn: sqlite3.Connection, config: Config) -> None:
         raise ValueError("Examples are only for sample data.")
     for add in (
         _add_fixed_deposit,
-        _add_waiting_statement,
-        _add_bonus_proposal,
-        _add_plugin_card,
+        more.add_household_assets,
+        more.add_bonds,
+        more.add_fund_transactions,
+        more.add_broker_orders,
+        more.add_mapped_file,
+        more.add_corporate_actions,
+        more.add_nps_charge,
         _add_us_share_example,
         _add_us_rsu_example,
-        _add_alerts,
+        more.add_us_employee_shares,
+        _add_us_prices,
+        more.add_inbox_examples,
+        _add_waiting_statement,
+        _add_bonus_proposal,
+        more.add_corporate_action_notice,
+        more.add_job_runs,
+        # These read the finished ledger.
+        _add_plugin_card,
+        more.add_goal_projection,
+        more.add_alert_choices,
     ):
         try:
             add(conn, config)

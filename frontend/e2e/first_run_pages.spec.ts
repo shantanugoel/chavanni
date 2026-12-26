@@ -273,14 +273,16 @@ test("sample mode is separate, labelled on every page, opens in two tabs and lea
     await expectNoTechnicalTerms(page);
   }
 
-  // The examples waiting in the Inbox can be approved, and the last one can still be undone.
+  // The examples waiting in the Inbox can be approved, and the last one can still be undone. The
+  // demerger needs details its notice doesn't have, so it stays.
   await goTab(page, "Inbox");
-  for (const left of [1, 0]) {
+  const examples = ["Trades sent by a connected app", /Bonus/, "Two dividends that don't match the bank statement"];
+  for (const [index, name] of examples.entries()) {
+    await page.getByRole("button", { name }).first().click();
     await page.getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(page.getByRole("tab", { name: left ? `To review (${left})` : "To review", exact: true })).toBeVisible();
-    if (left) await page.getByRole("button", { name: "Trades sent by a connected app" }).click();
+    await expect(page.getByRole("tab", { name: `To review (${3 - index})`, exact: true })).toBeVisible();
   }
-  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await page.getByRole("button", { name: "Undo", exact: true }).first().click();
   await expect(page.getByRole("button", { name: /undone/ })).toBeVisible();
   await goTab(page, "Summary");
 

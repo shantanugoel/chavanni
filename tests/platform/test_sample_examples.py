@@ -3,62 +3,193 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from chavanni.core import clock, seed_demo
+from chavanni.core.analytics.income import compute_income
+from chavanni.core.analytics.overview import compute_overview
+from chavanni.core.analytics.returns import family_gift_match
 from chavanni.core.data_mode import ensure_sample_database
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.extensions import plugins
 from chavanni.core.extensions.wasm_runner import WasmSandboxError
+from chavanni.core.ingest.pipeline import reread_import_preview, reverse_import
+from chavanni.core.ledger.engine import (
+    compute_holdings,
+    compute_reconcile,
+    load_ledger,
+    replay_lots,
+)
 from chavanni.core.review_queue import (
     approve_review_item,
     list_review_items,
     preview_review_item,
     undo_review_item,
 )
+from chavanni.core.sample_examples import AARAV, ALPHA_ISIN, FOODS_ISIN, HOTELS_ISIN, MEERA
+from chavanni.core.tax.foreign_assets import foreign_assets_worksheet, foreign_tax_worksheet
+from chavanni.core.tax.gains import realized_gains
 from tests.support.app import fresh_config as _real
+
+
+def _recent_years(day: date) -> tuple[str, ...]:
+    start = day.year if day.month >= 4 else day.year - 1
+    return tuple(f"{year}-{(year + 1) % 100:02d}" for year in range(start - 2, start + 1))
 
 
 def _count(conn, table: str, where: str = "1") -> int:
     return int(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}").fetchone()[0])
 
 
-# A weekday, and a Sunday at the start of a financial year.
-@pytest.mark.parametrize("day", [date(2026, 12, 24), date(2027, 4, 4)])
-def test_the_examples_can_be_tried_and_undone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: date
-) -> None:
+def _set_today(monkeypatch: pytest.MonkeyPatch, day: date) -> None:
     monkeypatch.setattr(clock, "now_utc", lambda: datetime(day.year, day.month, day.day, 6, tzinfo=UTC))
+
+
+# A weekday, New Year's Day, a Sunday at the start of a financial year, and a leap day.
+@pytest.fixture(params=[date(2026, 12, 24), date(2027, 1, 1), date(2027, 4, 4), date(2028, 2, 29)])
+def sample(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog):
+    _set_today(monkeypatch, request.param)
     cfg = ensure_sample_database(_real(tmp_path), fresh=True)
+    failed = [r.getMessage() for r in caplog.records if r.name == seed_demo.__name__]
+    assert failed == []
+    conn = connect_rw(cfg.db_path)
+    yield cfg, conn, request.param
+    conn.close()
+
+
+def test_the_examples_can_be_tried_and_undone(sample) -> None:
+    cfg, conn, _day = sample
+    waiting = [item for item in list_review_items(conn)["items"] if item["state"] == "pending"]
+    assert [item["kind"] for item in waiting if item["needs_details"]] == ["change_set"]
+    items = [item for item in waiting if not item["needs_details"]]
+    assert sorted(item["kind"] for item in items) == ["change_set", "change_set", "statement"]
+    events = _count(conn, "ledger_events")
+    for item in items:
+        preview = preview_review_item(conn, cfg, item["id"])
+        if item["kind"] == "change_set":
+            change = preview["change_set_preview"]
+            assert change["can_apply"] and not change["warnings"], change
+        else:
+            statement = preview["statement_preview"]
+            assert [row.status for row in statement.diff_events] == ["new", "new"]
+            assert not statement.blocking_warnings
+        approve_review_item(conn, cfg, item["id"], preview_revision=preview["preview_revision"])
+    assert _count(conn, "ledger_events") > events
+    for item in reversed(items):
+        undo_review_item(conn, item["id"])
+    assert _count(conn, "review_items", "state = 'undone'") == 3
+    # The one in the history from the start can be undone too.
+    approved = conn.execute("SELECT id FROM review_items WHERE state = 'applied'").fetchone()
+    undo_review_item(conn, approved["id"])
+    assert _count(conn, "review_items", "state = 'rejected'") == 1
+
+    assert _count(conn, "plugin_cards") == 2
+    assert _count(conn, "plugin_state", "enabled = 1 AND last_run_status != 'ok'") == 0
+    assert _count(conn, "alerts", "state = 'active'") >= 1
+    assert _count(conn, "alerts", "state = 'dismissed'") == 1
+    assert _count(conn, "alert_deliveries") == 0
+
+
+def test_every_sample_file_that_was_kept_can_be_read_again_and_reversed(sample) -> None:
+    cfg, conn, _day = sample
+    kept = conn.execute(
+        "SELECT id, filename FROM import_files WHERE sha256 NOT LIKE 'demo_%' ORDER BY id DESC"
+    ).fetchall()
+    assert len(kept) == 6
+    for row in kept:
+        preview, _raw, _context = reread_import_preview(conn, cfg, row["id"])
+        assert not any(event.status == "conflict" for event in preview.diff_events), row["filename"]
+        assert reverse_import(conn, row["id"]).reversed_events > 0, row["filename"]
+
+
+def test_nothing_in_the_sample_is_dated_ahead_or_left_without_a_value(sample) -> None:
+    cfg, conn, day = sample
+    assert _count(conn, "ledger_events", f"trade_date > '{day.isoformat()}'") == 0
+    ledger = load_ledger(conn)
+    holdings = compute_holdings(ledger)
+    assert [h.name for h in holdings if h.units <= 0 or h.market_value is None] == []
+    # Two that show how to enter a missing cost, and a deposit known only from its balance.
+    no_cost = {"Wipro Ltd", "Larsen & Toubro Ltd", "Example Bank Fixed Deposit"}
+    assert {h.name for h in holdings if not h.cost_known} == no_cost
+    kinds = {ledger.instruments[h.instrument_id].kind for h in holdings}
+    assert kinds == {"equity", "mutual_fund", "etf", "sgb", "epf", "ppf", "nps", "fixed_deposit", "custom"}
+    overview = compute_overview(ledger, conn, cfg, pan=None, bucket="all", period="all", today=day)
+    assert overview.twr_pct and overview.xirr_pct and overview.benchmark_twr_pct
+    assert [r.status for r in compute_reconcile(ledger) if r.status != "match"] == ["mismatch"]
+
+
+def test_the_sample_shows_each_kind_of_realized_gain(sample) -> None:
+    _cfg, conn, day = sample
+    ledger = load_ledger(conn)
+    sections: set[str] = set()
+    intraday = 0
+    for fy in _recent_years(day):
+        for pan in (AARAV, MEERA):
+            report = realized_gains(ledger, fy, pan)
+            sections |= {row.section for row in report.rows}
+            intraday += len(report.speculative_rows)
+    assert sections >= {"111A", "112A", "112", "50AA", "SLAB", "EXEMPT"}
+    assert intraday == 1
+
+
+def test_a_finished_calendar_year_of_us_shares_has_every_figure(sample) -> None:
+    _cfg, conn, day = sample
+    book, native = load_ledger(conn), load_ledger(conn, basis="native")
+    fy = f"{day.year - 1}-{day.year % 100:02d}"  # the one that starts in the last finished year
+    sheet = foreign_assets_worksheet(book, native, fy, MEERA, replay_lots(book))
+    assert sheet is not None and sheet.year_over and sheet.missing == ()
+    assert {row.acquired_as for row in sheet.rows} == {"Buy", "ESPP purchase", "RSU vest"}
+    for row in sheet.rows:
+        for figure in (row.first, row.highest, row.closing, row.dividends, row.proceeds):
+            assert figure.state == "known", row
+    assert sheet.dividends_total.amount > 0 and sheet.proceeds_total.amount > 0
+    tax = foreign_tax_worksheet(compute_income(book, fy, pan=MEERA))
+    assert [row.country for row in tax.rows] == ["US"] and tax.tax_total > 0
+
+
+def test_reopening_the_sample_later_fills_the_us_prices_in_between(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_today(monkeypatch, date(2026, 12, 1))
+    real = _real(tmp_path)
+    cfg = ensure_sample_database(real, fresh=True)
+    _set_today(monkeypatch, date(2027, 2, 15))
+    ensure_sample_database(real)
     conn = connect_rw(cfg.db_path)
     try:
-        items = list_review_items(conn)["items"]
-        assert sorted(item["kind"] for item in items) == ["change_set", "statement"]
-        events = _count(conn, "ledger_events")
-        for item in items:
-            preview = preview_review_item(conn, cfg, item["id"])
-            if item["kind"] == "change_set":
-                change = preview["change_set_preview"]
-                assert change["can_apply"] and not change["warnings"], change
-            else:
-                statement = preview["statement_preview"]
-                assert [row.status for row in statement.diff_events] == ["new", "new"]
-                assert not statement.blocking_warnings
-            approve_review_item(conn, cfg, item["id"], preview_revision=preview["preview_revision"])
-        assert _count(conn, "ledger_events") > events
-        for item in reversed(items):
-            undo_review_item(conn, item["id"])
-        assert _count(conn, "review_items", "state = 'undone'") == 2
-
-        assert _count(conn, "plugin_cards") == 1
-        assert _count(conn, "plugin_state", "enabled = 1 AND last_run_status != 'ok'") == 0
-        assert _count(conn, "alerts") >= 1
-        assert _count(conn, "alert_deliveries") == 0
-        assert _count(conn, "instruments", "kind = 'fixed_deposit'") == 1
+        book, native = load_ledger(conn), load_ledger(conn, basis="native")
+        sheet = foreign_assets_worksheet(book, native, "2026-27", MEERA, replay_lots(book))
+        assert sheet.year_over and sheet.missing == ()
+        assert sheet.closing_total.state == "known"
     finally:
         conn.close()
+
+
+def test_moved_and_gifted_shares_keep_their_cost_and_are_not_cashflows(sample) -> None:
+    _cfg, conn, _day = sample
+    ledger = load_ledger(conn)
+    isins = {inst.id: inst.isin for inst in ledger.instruments.values()}
+    lots = [lot for lot in replay_lots(ledger).open_lots if lot.remaining_units > 0]
+
+    def total(isin: str, pan: str) -> tuple[Decimal, Decimal]:
+        mine = [
+            lot for lot in lots
+            if isins[lot.instrument_id] == isin and ledger.accounts[lot.account_id].owner_pan == pan
+        ]
+        return sum(lot.remaining_units for lot in mine), sum(lot.remaining_cost for lot in mine)
+
+    # 100 at ₹2,400, split 1:5, half of them sold. Charges are kept beside the cost.
+    assert total(ALPHA_ISIN, AARAV) == (Decimal(250), Decimal("120000"))
+    assert len({lot.account_id for lot in lots if isins[lot.instrument_id] == ALPHA_ISIN}) == 2
+    # 300 at ₹600: 80% of the cost stayed after the demerger. A third was given, with its charges.
+    assert total(FOODS_ISIN, AARAV) == (Decimal(200), Decimal("96000"))
+    assert total(FOODS_ISIN, MEERA) == (Decimal(100), Decimal("48024"))
+    assert total(HOTELS_ISIN, AARAV) == (Decimal(150), Decimal("36000"))
+    gifts = family_gift_match(ledger, ledger.as_of)
+    assert len(gifts.inside_units) >= 2 and not gifts.unclear_event_ids
 
 
 def test_a_real_ledger_never_gets_the_examples(tmp_path: Path) -> None:
@@ -89,7 +220,7 @@ def test_sample_data_opens_without_a_plugin_that_cannot_run(
     conn = connect_rw(cfg.db_path)
     try:
         assert _count(conn, "plugin_state", "enabled = 1") == 0
-        assert len(list_review_items(conn)["items"]) == 2
+        assert _count(conn, "review_items", "state = 'pending'") == 4
         assert _count(conn, "alerts") >= 1
     finally:
         conn.close()

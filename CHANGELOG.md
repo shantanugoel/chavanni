@@ -17,6 +17,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **NPS:** Import a scheme change from several schemes into one, even when the credit arrives up to 30 days later, by [Himanshu Garg](https://github.com/himanshugarg574) (#370).
 
 ### Changed
+- **Sample data:** now also shows government and matured gold bonds, a fund switch, an intraday trade, a split, a demerger, a gift, US shares with ESPP, dividends and a full Schedule FA year, a goal projection, a balance that doesn't match, and more to approve in **Inbox**. Leave and reopen it to see the new examples.
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed
