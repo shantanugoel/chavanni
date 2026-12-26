@@ -1874,9 +1874,11 @@ def _twr_and_series_impl(
     # aggregating them by date lets a same-day pair cancel exactly and links different days.
     inflows: dict[date, Decimal] = defaultdict(Decimal)
     outflows: dict[date, Decimal] = defaultdict(Decimal)
+    net_by_holding: dict[date, dict[object, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
     nps_group_day_flow: dict[tuple[int, date], Decimal] = defaultdict(Decimal)
 
-    def add_flow(day: date, amount: Decimal) -> None:
+    def add_flow(day: date, amount: Decimal, holding: object) -> None:
+        net_by_holding[day][holding] += amount
         if amount < ZERO:
             outflows[day] -= amount
         else:
@@ -1916,7 +1918,11 @@ def _twr_and_series_impl(
                 if group_idx is None:
                     value = _matched_move_market_value(ledger, ev, pan=pan)
                     if value != ZERO:
-                        add_flow(ev.trade_date, value if ev.event_type == "TRANSFER_IN" else -value)
+                        add_flow(
+                            ev.trade_date,
+                            value if ev.event_type == "TRANSFER_IN" else -value,
+                            (ev.account_id, ev.instrument_id),
+                        )
                 elif ev.id in nps_gap_ids:
                     value = _matched_move_market_value(ledger, ev, pan=pan)
                     signed = value if ev.event_type == "TRANSFER_IN" else -value
@@ -1937,9 +1943,9 @@ def _twr_and_series_impl(
             if move.out_date != move.in_date:
                 value = _matched_move_market_value(ledger, ev, pan=pan)
                 if ev.id == move.out_event_id:
-                    add_flow(ev.trade_date, -value)
+                    add_flow(ev.trade_date, -value, holding)
                 else:
-                    add_flow(ev.trade_date, value)
+                    add_flow(ev.trade_date, value, holding)
             continue
         if _merger_out_event(ev) and inst.effective_kind == "mutual_fund":
             # An outgoing merger row is internal only when its credit is internal too (handled
@@ -1948,7 +1954,7 @@ def _twr_and_series_impl(
                 ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
             )
             value = abs(ev.quantity) * pt.price if pt is not None else max(ZERO, ev.amount - ev.fees)
-            add_flow(ev.trade_date, -value)
+            add_flow(ev.trade_date, -value, holding)
             continue
         inside = gift_inside.get(ev.id, ZERO)
         if ev.event_type in INFLOW_TYPES:
@@ -1961,7 +1967,7 @@ def _twr_and_series_impl(
                 key_day = (ev.trade_date, ev.instrument_id)
                 inside_net_units[key_day] += inside
                 inside_fallback[key_day] += inside_part
-            add_flow(ev.trade_date, outside)
+            add_flow(ev.trade_date, outside, holding)
         elif ev.event_type in OUTFLOW_TYPES:
             base_value = dividend_cash_received(ev)
             outside = (
@@ -1972,23 +1978,36 @@ def _twr_and_series_impl(
                 key_day = (ev.trade_date, ev.instrument_id)
                 inside_net_units[key_day] -= inside
                 inside_fallback[key_day] -= inside_part
-            add_flow(ev.trade_date, -outside)
+            add_flow(ev.trade_date, -outside, holding)
         elif ev.event_type == "INTEREST":
             if inst.kind in CASH_LEDGER_KINDS:
                 balance_interest.append(ev)
             elif ev.amount > ZERO:
-                add_flow(ev.trade_date, -max(ZERO, ev.amount - ev.fees))
-    for (_group_idx, flow_day), net_flow in nps_group_day_flow.items():
+                add_flow(ev.trade_date, -max(ZERO, ev.amount - ev.fees), holding)
+    for (group_idx, flow_day), net_flow in nps_group_day_flow.items():
         if net_flow != ZERO:
-            add_flow(flow_day, net_flow)
+            add_flow(flow_day, net_flow, ("nps_change", group_idx))
     for (flow_day, flow_inst_id), net_units in inside_net_units.items():
         if net_units == ZERO:
             continue
         pt = price_on(ledger, flow_inst_id, flow_day, pan=pan)
         if pt is not None:
-            add_flow(flow_day, net_units * pt.price)
+            add_flow(flow_day, net_units * pt.price, ("gift", flow_inst_id))
         else:
-            add_flow(flow_day, inside_fallback[(flow_day, flow_inst_id)])
+            add_flow(
+                flow_day, inside_fallback[(flow_day, flow_inst_id)], ("gift", flow_inst_id)
+            )
+    # Money one holding paid out and another took in the same day only moved: it is neither new money
+    # nor money out. A buy and sell of the same holding is a day trade and keeps both amounts, since
+    # the money it used was really at work that day.
+    for flow_day, nets in net_by_holding.items():
+        moved = min(
+            sum((net for net in nets.values() if net > ZERO), ZERO),
+            sum((-net for net in nets.values() if net < ZERO), ZERO),
+        )
+        if moved > ZERO:
+            inflows[flow_day] -= moved
+            outflows[flow_day] -= moved
     # Interest on a holding's first day was not earned by anything counted before that day.
     credited: dict[date, Decimal] = defaultdict(Decimal)
     for ev in balance_interest:
