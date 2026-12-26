@@ -73,7 +73,7 @@ describe("InboxPreviewItem commit locking", () => {
 
 describe("InboxPreviewItem privacy", () => {
   const reason =
-    "Existing row has amount ₹1000.00 (₹0.01 per unit); compare with ₹39.78.";
+    "Existing row has amount ₹1000.00 (₹0.01 per unit); compare with ₹39.78 and $240.00.";
 
   it("masks every amount in a conflict reason when privacy mode is on", () => {
     const { container } = render(
@@ -91,6 +91,8 @@ describe("InboxPreviewItem privacy", () => {
     expect(text).not.toContain("1000.00");
     expect(text).not.toContain("0.01");
     expect(text).not.toContain("39.78");
+    expect(text).toContain("$••••");
+    expect(text).not.toContain("240.00");
   });
 
   it("shows the full conflict reason when privacy mode is off", () => {

@@ -747,6 +747,7 @@ def test_conflict_detection_and_per_row_resolution_via_api(tmp_path: Path) -> No
     assert body["conflict_count"] == 2
     assert body["diff_events"][0]["row_index"] == 0
     assert body["diff_events"][0]["conflicting_event_id"] is not None
+    assert body["diff_events"][0]["reason"].endswith("10 units, ₹16,000.00)")
 
     # Resolve row 0 with replace_existing and row 1 with skip
     r_commit = client.post(

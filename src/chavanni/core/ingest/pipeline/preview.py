@@ -9,7 +9,14 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
-from decimal import Decimal, DecimalException, InvalidOperation, Underflow, localcontext
+from decimal import (
+    ROUND_HALF_UP,
+    Decimal,
+    DecimalException,
+    InvalidOperation,
+    Underflow,
+    localcontext,
+)
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
@@ -525,6 +532,14 @@ _KIND_LABELS = {
     "nps": "NPS",
     "benchmark": "a benchmark",
 }
+
+
+def _saved_amount(row: sqlite3.Row) -> str:
+    """A saved row's amount in its own currency, with paise or cents."""
+    amount = Decimal(str(row["amount"]))
+    if row["currency"] == "INR":
+        return format_inr(amount, 2)
+    return f"${amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):,}"
 
 
 def _kind_label(kind: str) -> str:
@@ -1599,13 +1614,13 @@ def preview_statement(
             elif from_own_account:
                 reason = (
                     f"Same-day {ev.event_type} exists (#{named['id']}: "
-                    f"{format_units(Decimal(str(named['quantity'])))} units, {format_inr(Decimal(str(named['amount'])), 2)})"
+                    f"{format_units(Decimal(str(named['quantity'])))} units, {_saved_amount(named)})"
                 )
             else:
                 other_lbl = redact_text(f"{named['institution']} · {named['external_id']}")
                 reason = (
                     f"Cross-source match in {other_lbl} (#{named['id']} on {named['trade_date']}: "
-                    f"{format_units(Decimal(str(named['quantity'])))} units, {format_inr(Decimal(str(named['amount'])), 2)})"
+                    f"{format_units(Decimal(str(named['quantity'])))} units, {_saved_amount(named)})"
                 )
 
         if status == "conflict" and clashing:
