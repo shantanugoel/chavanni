@@ -796,6 +796,38 @@ def test_oversized_cell_refused_in_etrade_child(tmp_path: Path) -> None:
         parse(detect(big_cash, "Cash_Transactions_big.xlsx", None), big_cash, "Cash_Transactions_big.xlsx")
 
 
+@pytest.mark.parametrize(
+    ("released", "taxes", "message"),
+    [
+        ("1e400", "1400", "shares for ACME .* is too large"),
+        ("40", "1e999999", "salary tax withheld for ACME .* is too large"),
+    ],
+)
+def test_vest_figures_out_of_range_are_refused(
+    tmp_path: Path, released: str, taxes: str, message: str
+) -> None:
+    # The grant number is long on purpose: it is a name, not an amount.
+    grant = {"symbol": "ACME", "grant_number": "12081600123456789012"}
+
+    def history(released_qty: str, total_taxes: str) -> bytes:
+        return make_benefit_history_xlsx(
+            rs_rows=[
+                {"record_type": "Grant", **grant, "granted_qty": 40},
+                {"record_type": "Event", **grant, "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 26},
+                {"record_type": "Vest Schedule", **grant, "vest_period": "1", "vest_date": "05/15/2025", "released_qty": released_qty, "released_amount": 0, "total_taxes_paid": total_taxes},
+                {"record_type": "Tax Withholding", **grant, "vest_period": "1", "tax_description": "Fed", "taxable_gain": 4000, "effective_tax_rate": "35%", "withholding_amount": 1400},
+            ]
+        )
+
+    _cfg, conn = _fresh_db(tmp_path)
+    try:
+        assert preview_import(conn, history("40", "1400"), "BenefitHistory.xlsx").new_count == 1
+        with pytest.raises(IngestionError, match=message):
+            preview_import(conn, history(released, taxes), "BenefitHistory.xlsx")
+    finally:
+        conn.close()
+
+
 def test_skipped_cover_sale_survives_undo_and_reread(tmp_path: Path) -> None:
     """A G&L cover sale skipped as `problem` must not break undo or re-read of any file."""
     bh = make_benefit_history_xlsx(

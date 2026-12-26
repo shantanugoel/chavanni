@@ -272,7 +272,9 @@ def _dpc9(units: str) -> bytes:
         ("d.txt", _dpc9("1e400"), "quantity for INFOSYS LTD"),
         ("d.txt", _dpc9("1e999999"), "quantity for INFOSYS LTD"),
         ("d.txt", _dpc9("1e-999999"), "quantity for INFOSYS LTD"),
+        ("d.txt", _dpc9("1e-61"), "quantity for INFOSYS LTD.*too many decimal places"),
         # These fail in the parser's own arithmetic.
+        ("t.csv", _tradebook("1e-1000080"), "can't be read or is out of range"),
         ("t.csv", _tradebook("1e30"), "can't be read or is out of range"),
         ("d.txt", _dpc9("1e1000000"), "can't be read or is out of range"),
     ],

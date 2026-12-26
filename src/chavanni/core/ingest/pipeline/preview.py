@@ -9,7 +9,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, datetime
-from decimal import Decimal, DecimalException
+from decimal import Decimal, DecimalException, Underflow, localcontext
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
@@ -198,30 +198,45 @@ def _refuse_long_names(stmt: ParsedStatement) -> None:
 _MAX_FRACTION_DIGITS = 60
 
 
-def _number_in_range(value: Decimal) -> bool:
+# Amounts and share counts that parsers keep in an event's detail. Named one by one, because other
+# details, such as an order or grant number, can rightly be a long run of digits.
+_DETAIL_NUMBERS = {
+    "stt": "STT",
+    "vested_shares": "vested shares",
+    "withheld_shares": "withheld shares",
+    "salary_tax_withheld": "salary tax withheld",
+    "tax_collection_shares": "tax collection shares",
+    "purchase_price": "purchase price",
+    "purchase_date_fmv": "purchase date value",
+    "grant_date_fmv": "grant date value",
+    "foreign_tax_withheld": "foreign tax withheld",
+}
+
+
+def _range_problem(value: Decimal) -> str | None:
     if not value.is_finite():
-        return False
+        return "is not a number"
     if value == ZERO_DEC:
-        return True
+        return None
+    if value.adjusted() >= MAX_INTEGER_DIGITS:
+        return f"is too large (at most {MAX_INTEGER_DIGITS} digits before the decimal point)"
     exponent = value.as_tuple().exponent
-    return (
-        value.adjusted() < MAX_INTEGER_DIGITS
-        and isinstance(exponent, int)
-        and exponent >= -_MAX_FRACTION_DIGITS
-    )
+    if isinstance(exponent, int) and exponent < -_MAX_FRACTION_DIGITS:
+        return "has too many decimal places"
+    return None
 
 
 def _refuse_out_of_range_numbers(stmt: ParsedStatement) -> None:
     """Refuse a number the ledger export can't read back; once saved, undo can't remove its row."""
 
     def check(label: str, value: Decimal, instrument_key: str, on: date) -> None:
-        if _number_in_range(value):
+        problem = _range_problem(value)
+        if problem is None:
             return
         inst = stmt.instruments.get(instrument_key)
         raise IngestionError(
-            f"The {label} for {inst.name if inst else instrument_key} on {on.isoformat()} is out "
-            f"of range. A number can have at most {MAX_INTEGER_DIGITS} digits before the decimal "
-            "point. Check that row in the file and try again. Nothing was saved."
+            f"The {label} for {inst.name if inst else instrument_key} on {on.isoformat()} "
+            f"{problem}. Check that row in the file and try again. Nothing was saved."
         )
 
     for ev in (*stmt.events, *stmt.cancelled):
@@ -231,8 +246,11 @@ def _refuse_out_of_range_numbers(stmt: ParsedStatement) -> None:
             ("amount", ev.amount),
             ("fees", ev.fees),
         ]
-        if ev.detail.get("stt"):
-            numbers.append(("STT", Decimal(str(ev.detail["stt"]))))
+        numbers += [
+            (label, Decimal(str(ev.detail[key])))
+            for key, label in _DETAIL_NUMBERS.items()
+            if ev.detail.get(key) not in (None, "")
+        ]
         for label, value in numbers:
             check(label, value, ev.instrument_key, ev.trade_date)
     for snap in stmt.snapshots:
@@ -254,16 +272,19 @@ def detect_and_parse(
 ) -> ParsedStatement:
     """Detect statement format from explicit override or extension/content and parse."""
     try:
-        stmt = _detect_and_parse(
-            raw_bytes,
-            filename,
-            password=password,
-            source_kind=source_kind,
-            mapping=mapping,
-            recipe_id=recipe_id,
-            conn=conn,
-            from_saved_mapping=from_saved_mapping,
-        )
+        with localcontext() as ctx:
+            # Otherwise a tiny number quietly becomes zero in a parser's arithmetic.
+            ctx.traps[Underflow] = True
+            stmt = _detect_and_parse(
+                raw_bytes,
+                filename,
+                password=password,
+                source_kind=source_kind,
+                mapping=mapping,
+                recipe_id=recipe_id,
+                conn=conn,
+                from_saved_mapping=from_saved_mapping,
+            )
     except DecimalException as exc:
         raise IngestionError(
             "A number in this file can't be read or is out of range. Check its quantities, prices "
