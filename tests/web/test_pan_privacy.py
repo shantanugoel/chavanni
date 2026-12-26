@@ -243,6 +243,7 @@ def test_cli_web_passes_the_redacting_log_config(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("CHAVANNI_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setattr(cli_main.uvicorn, "run", fake_run)
+    monkeypatch.setattr("chavanni.cli.start.port_answers", lambda *_a: False)
     cli_main.main(["web", "--port", "8799"])
     filters = seen["log_config"]["filters"]
     assert any("PanRedactingFilter" in str(f.get("()")) for f in filters.values())

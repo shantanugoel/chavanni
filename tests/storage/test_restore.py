@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from chavanni.cli.main import main as cli_main
+from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
@@ -20,7 +21,8 @@ from chavanni.core.db.restore import (
     remove_stopped_restore_folders,
     restore_database,
 )
-from chavanni.core.jobs import backup_database
+from chavanni.core.jobs import backup_database, run_job
+from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.seed_demo import seed_demo_data
 from tests.conftest import schema_after
 
@@ -113,6 +115,41 @@ def test_backup_change_restore_returns_exact_earlier_state(tmp_path: Path) -> No
     # Undo the restore by restoring the saved copy.
     restore_database(cfg, result.saved_current)
     assert _snapshot(cfg.db_path) == changed
+
+
+def test_restoring_a_backup_job_copy_does_not_report_that_backup_as_failed(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    try:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO job_runs (job_name, status, started_at) "
+                "VALUES ('sync-nav', 'running', '2026-01-01T00:00:00+00:00')"
+            )
+    finally:
+        conn.close()
+    kept = tmp_path / "kept-backup.db"
+    shutil.copy(str(run_job(cfg, "backup").summary["backup_path"]), kept)
+
+    restore_database(cfg, kept)
+
+    conn = connect_rw(cfg.db_path)
+    try:
+        health = build_data_health(load_ledger(conn), conn, cfg)
+        runs = conn.execute(
+            "SELECT job_name, status, error, started_at, finished_at FROM job_runs "
+            "ORDER BY id DESC LIMIT 2"
+        ).fetchall()
+    finally:
+        conn.close()
+    assert health["backup"]["last_run_status"] == "ok"
+    assert "backup_failed" not in {item["code"] for item in health["items"]}
+    backup, sync = runs
+    assert (backup["job_name"], backup["status"], backup["error"]) == ("backup", "ok", None)
+    assert backup["finished_at"] == backup["started_at"]
+    # The sync really was cut off, so it still says so.
+    assert (sync["job_name"], sync["status"]) == ("sync-nav", "failed")
+    assert sync["error"] == "Interrupted by restore"
 
 
 def test_restore_replaces_uncheckpointed_wal_content(tmp_path: Path) -> None:
