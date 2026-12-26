@@ -201,6 +201,11 @@ describe("E*TRADE Stock Plan Inbox UX (#333)", () => {
       await result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent);
     });
     expect(result.current.batchItems).toHaveLength(2);
+    await act(async () =>
+      result.current.repreviewWithPanMap(
+        result.current.choosePan("broker:E*TRADE:STOCK-PLAN", "ABCDE1234F")
+      )
+    );
     // Mixed batch is NOT blocked by Cash's non-blocking company_name_needs_holding
     expect(result.current.missingPoints).toEqual([]);
 
