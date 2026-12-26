@@ -422,14 +422,11 @@ export function useInboxImport({
             for (const acc of res.unconfirmed_accounts) {
               const key = cardKey(acc);
               if (key in workingPanMap) continue;
-              // Another person's account: the owner must be picked, never filled in (#150).
+              // Another person's account, or a file with no PAN: the owner must be picked, never filled in.
               const candidate =
                 acc.owner_conflict || acc.owner_choice_required
                   ? ""
-                  : acc.existing_pan ||
-                    acc.detected_pan ||
-                    acc.confirmed_pan ||
-                    (latestRef.current.pans.length === 1 ? latestRef.current.pans[0].pan : "");
+                  : acc.existing_pan || acc.detected_pan || acc.confirmed_pan || "";
               workingPanMap[key] = candidate;
               const knownPan = latestRef.current.pans.some((p) => p.pan === candidate);
               if (
@@ -958,12 +955,11 @@ export function useInboxImport({
     const filled = { panMap: {} as Record<string, string>, customPan: {} as Record<string, boolean> };
     for (const acc of res.unconfirmed_accounts) {
       const key = cardKey(acc);
-      // Another person's account: the owner must be picked, never filled in (#150).
+      // Another person's account, or a file with no PAN: the owner must be picked, never filled in.
       const pan =
         acc.owner_conflict || acc.owner_choice_required
           ? ""
-          : panMap[key] ??
-            (acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : ""));
+          : panMap[key] ?? (acc.existing_pan || acc.detected_pan || "");
       filled.panMap[key] = pan;
       if (pan && pans.length > 0 && !(key in panMap) && !pans.some((p) => p.pan === pan)) {
         filled.customPan[key] = true;
@@ -1121,9 +1117,7 @@ export function useInboxImport({
           const candidate =
             acc.owner_conflict || acc.owner_choice_required
               ? ""
-              : acc.existing_pan ||
-                acc.detected_pan ||
-                (pans.length === 1 ? pans[0].pan : "");
+              : acc.existing_pan || acc.detected_pan || "";
           nextPan[cardKey(acc)] = candidate;
           if (candidate && pans.length > 0 && !pans.some((p) => p.pan === candidate)) {
             nextCustom[cardKey(acc)] = true;
@@ -1399,13 +1393,11 @@ export function useInboxImport({
 
           for (const acc of res.unconfirmed_accounts) {
             if (!(cardKey(acc) in nextPanMap)) {
-              // Another person's account: the owner must be picked, never filled in (#150).
+              // Another person's account, or a file with no PAN: the owner must be picked, never filled in.
               const candidate =
                 acc.owner_conflict || acc.owner_choice_required
                   ? ""
-                  : acc.existing_pan ||
-                    acc.detected_pan ||
-                    (previewPans.length === 1 ? previewPans[0].pan : "");
+                  : acc.existing_pan || acc.detected_pan || "";
               nextPanMap[cardKey(acc)] = candidate;
               if (candidate && previewPans.length > 0 && !previewPans.some((p) => p.pan === candidate)) {
                 nextCustomPan[cardKey(acc)] = true;

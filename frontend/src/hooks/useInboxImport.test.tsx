@@ -1404,7 +1404,48 @@ describe("whose file a broker tradebook is", () => {
     expect(onCommit).not.toHaveBeenCalled();
   });
 
-  it("still fills in the only person on the file", async () => {
+  it("asks whose a new account is when the file has no PAN, even with one person", async () => {
+    const onPreview = vi.fn(async (_form: FormData) =>
+      previewWithAccount({ existing_pan: null, owner_choice_required: false })
+    );
+    const onCommit = vi.fn(async (..._args: unknown[]) => ({
+      inserted_events: 1,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans: [pans[1]],
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() => hook.result.current.addFiles([new File(["a"], "a_zerodha.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(hook.result.current.panMap[KEY]).toBe("");
+    expect(hook.result.current.missingPoints).toHaveLength(1);
+    await act(async () => hook.result.current.handleCommit());
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // Previewing again, as any other answer does, still fills in nobody.
+    await act(async () => void (await hook.result.current.refreshPreview()));
+    expect(hook.result.current.panMap[KEY]).toBe("");
+
+    await act(async () =>
+      hook.result.current.repreviewWithPanMap(hook.result.current.choosePan(KEY, ASHA))
+    );
+    expect(hook.result.current.missingPoints).toEqual([]);
+    const sent = onPreview.mock.calls[onPreview.mock.calls.length - 1][0];
+    expect(JSON.parse(String(sent.get("pan_confirmations")))).toEqual({ [KEY]: ASHA });
+    await act(async () => hook.result.current.handleCommit());
+    expect(onCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("fills in the owner an existing account already has", async () => {
     const onPreview = vi.fn(async () =>
       previewWithAccount({ owner_choice_required: false })
     );
