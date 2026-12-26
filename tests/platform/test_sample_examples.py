@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -155,7 +155,9 @@ def test_a_finished_calendar_year_of_us_shares_has_every_figure(sample) -> None:
     ("opened", "reopened"),
     [
         (date(2026, 12, 1), [date(2027, 2, 15)]),
-        (date(2026, 12, 30), [date(2027, 1, 1), date(2027, 1, 4)]),
+        # Aarav's first Microsoft purchase would fall on a Saturday.
+        (date(2026, 12, 28), [date(2027, 1, 2)]),
+        (date(2026, 12, 30), [date(2027, 1, day) for day in (1, 2, 3, 4)]),
         (date(2027, 1, 1), [date(2027, 1, 4), date(2027, 1, 7)]),
     ],
 )
@@ -165,7 +167,7 @@ def test_reopening_the_sample_completes_the_us_year_that_ended_and_then_keeps_it
     real = _real(tmp_path)
     _set_today(monkeypatch, opened)
     cfg = ensure_sample_database(real, fresh=True)
-    seen = []
+    seen: dict[str, list[object]] = {AARAV: [], MEERA: []}
     for day in [opened, *reopened]:
         _set_today(monkeypatch, day)
         ensure_sample_database(real)
@@ -174,31 +176,61 @@ def test_reopening_the_sample_completes_the_us_year_that_ended_and_then_keeps_it
         conn = connect_rw(cfg.db_path)
         try:
             book, native = load_ledger(conn), load_ledger(conn, basis="native")
-            sheet = foreign_assets_worksheet(book, native, "2026-27", MEERA, replay_lots(book))
         finally:
             conn.close()
-        assert sheet.year_over and sheet.missing == ()
-        assert sheet.closing_total.state == "known"
-        seen.append((sheet.rows, sheet.closing_total, sheet.dividends_total, sheet.proceeds_total))
-    assert all(figures == seen[0] for figures in seen)
+        for pan, figures in seen.items():
+            sheet = foreign_assets_worksheet(book, native, "2026-27", pan, replay_lots(book))
+            assert sheet.year_over and sheet.missing == (), (day, pan)
+            assert sheet.closing_total.state == "known"
+            figures.append(
+                (sheet.rows, sheet.closing_total, sheet.dividends_total, sheet.proceeds_total)
+            )
+    for figures in seen.values():
+        assert all(later == figures[0] for later in figures)
+
+
+@pytest.mark.parametrize("opened", [date(2026, 5, 12), date(2026, 12, 29)])
+def test_reopening_the_sample_daily_uses_its_own_rates_and_last_saved_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened: date
+) -> None:
+    real = _real(tmp_path)
+    _set_today(monkeypatch, opened)
+    cfg = ensure_sample_database(real, fresh=True)
+    for step in range(5):
+        day = opened + timedelta(days=step)
+        _set_today(monkeypatch, day)
+        ensure_sample_database(real)
+        conn = connect_rw(cfg.db_path)
+        try:
+            ledger = load_ledger(conn)
+            rows = conn.execute(
+                "SELECT price, prev_close FROM prices p JOIN instruments i ON i.id = p.instrument_id "
+                "WHERE i.ticker = 'CSCO' AND source = 'yahoo_us' ORDER BY as_of DESC LIMIT 2"
+            ).fetchall()
+        finally:
+            conn.close()
+        cisco = next(h for h in compute_holdings(ledger) if h.ticker == "CSCO")
+        # The sample's own rate of the day; the bundled real ones were above 90 by then.
+        assert cisco.market_value == cisco.units * Decimal("72.50") * Decimal("86.20"), day
+        assert rows[0]["prev_close"] == rows[1]["price"], day
 
 
 @pytest.mark.parametrize("day", [date(2027, 1, 1), date(2028, 1, 2), date(2028, 1, 4), date(2028, 3, 12)])
-def test_us_shares_are_sold_only_on_days_the_market_was_open(
+def test_us_shares_trade_only_on_days_the_market_was_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: date
 ) -> None:
     _set_today(monkeypatch, day)
     cfg = ensure_sample_database(_real(tmp_path), fresh=True)
     conn = connect_rw(cfg.db_path)
     try:
-        sold = conn.execute(
+        traded = conn.execute(
             "SELECT e.trade_date FROM ledger_events e JOIN instruments i ON i.id = e.instrument_id "
-            "WHERE i.ticker = 'CSCO' AND e.event_type = 'SELL'"
+            "WHERE i.currency = 'USD' AND e.event_type IN ('BUY', 'SELL', 'RSU_VEST')"
         ).fetchall()
     finally:
         conn.close()
-    days = [date.fromisoformat(row["trade_date"]) for row in sold]
-    assert days and all(is_us_trading_day(sale) and sale <= day for sale in days)
+    days = [date.fromisoformat(row["trade_date"]) for row in traded]
+    assert days and all(is_us_trading_day(traded_on) and traded_on <= day for traded_on in days)
 
 
 def test_moved_and_gifted_shares_keep_their_cost_and_are_not_cashflows(sample) -> None:

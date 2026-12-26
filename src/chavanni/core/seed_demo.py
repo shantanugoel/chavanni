@@ -32,6 +32,7 @@ from chavanni.core.ledger.user_actions import added_origin, record_added_row
 from chavanni.core.review_queue import enqueue_statement
 from chavanni.core.sample_examples import weekday
 from chavanni.core.tax.residency import set_tax_residency
+from chavanni.core.us_market_days import last_us_trading_day
 
 log = logging.getLogger(__name__)
 
@@ -752,8 +753,8 @@ def _add_us_share_example(conn: sqlite3.Connection, config: Config) -> None:
         return
     today = today_ist()
     now = datetime.now(UTC).isoformat()
-    buy1_d = today - timedelta(days=365)
-    buy2_d = today - timedelta(days=120)
+    buy1_d = last_us_trading_day(today - timedelta(days=365))
+    buy2_d = last_us_trading_day(today - timedelta(days=120))
     with write_tx(conn):
         acc_id = int(
             conn.execute(
@@ -834,9 +835,9 @@ def _add_us_rsu_example(conn: sqlite3.Connection, config: Config) -> None:
         return
     today = today_ist()
     now = datetime.now(UTC).isoformat()
-    old_buy_d = today - timedelta(days=240)
-    vest_d = today - timedelta(days=60)
-    cover_d = today - timedelta(days=59)
+    old_buy_d = last_us_trading_day(today - timedelta(days=240))
+    vest_d = last_us_trading_day(today - timedelta(days=60))
+    cover_d = last_us_trading_day(today - timedelta(days=59))
     vest_key = "demo:rsu:MSFT-2026:1"
     with write_tx(conn):
         acc_id = int(
@@ -963,31 +964,19 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
     ).fetchall()
     if not inst_rows:
         return
-    latest_fx = conn.execute(
-        "SELECT MAX(as_of) AS d FROM fx_rates WHERE base = 'USD' AND quote = 'INR' AND source = 'sbi_tt_buy'"
+    # Every day up to today must be saved: Schedule FA needs each close, and a missing rate would
+    # be read from the bundled real ones.
+    behind = conn.execute(
+        f"""
+        SELECT 1 FROM instruments i WHERE i.id IN ({",".join("?" for _ in inst_rows)}) AND (
+            NOT EXISTS (SELECT 1 FROM prices WHERE instrument_id = i.id AND source = 'yahoo_us' AND as_of >= ?)
+            OR NOT EXISTS (SELECT 1 FROM fx_rates WHERE base = 'USD' AND quote = 'INR'
+                           AND source = 'sbi_tt_buy' AND as_of >= ?)
+        )
+        """,
+        (*(int(r["id"]) for r in inst_rows), cur_day.isoformat(), cur_day.isoformat()),
     ).fetchone()
-    fx_d = date.fromisoformat(str(latest_fx["d"])[:10]) if latest_fx and latest_fx["d"] else None
-
-    def fresh(saved: date | None) -> bool:
-        # A year that ended since needs its last closes: Schedule FA values shares on 31 December.
-        return saved is not None and saved.year == cur_day.year and (cur_day - saved).days <= 2
-
-    all_fresh = fresh(fx_d)
-    if all_fresh:
-        for r in inst_rows:
-            latest_px = conn.execute(
-                "SELECT MAX(as_of) AS d FROM prices WHERE instrument_id = ? AND source = 'yahoo_us'",
-                (int(r["id"]),),
-            ).fetchone()
-            px_d = (
-                date.fromisoformat(str(latest_px["d"])[:10])
-                if latest_px and latest_px["d"]
-                else None
-            )
-            if not fresh(px_d):
-                all_fresh = False
-                break
-    if all_fresh:
+    if behind is None:
         return
 
     now = datetime.now(UTC).isoformat()
@@ -1042,29 +1031,25 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
                     if d not in recent_days or d.year < cur_day.year
                 ],
             ).rowcount
-            prev_px: Decimal | None = None
             for d, px in zip(recent_days, series, strict=True):
                 if d.year < cur_day.year:
                     # Saved above, only if missing: a finished year's Schedule FA must not change.
-                    prev_px = px
                     continue
                 conn.execute(
                     """
                     INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
-                    VALUES (?, ?, 'yahoo_us', ?, ?, 'USD')
+                    VALUES (?, ?, 'yahoo_us', ?, (
+                        SELECT price FROM prices
+                        WHERE instrument_id = ? AND source = 'yahoo_us' AND as_of < ?
+                        ORDER BY as_of DESC LIMIT 1
+                    ), 'USD')
                     ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
                         price = excluded.price,
                         prev_close = excluded.prev_close,
                         currency = excluded.currency
                     """,
-                    (
-                        inst_id,
-                        d.isoformat(),
-                        f"{px:.2f}",
-                        f"{prev_px:.2f}" if prev_px is not None else None,
-                    ),
+                    (inst_id, d.isoformat(), f"{px:.2f}", inst_id, d.isoformat()),
                 )
-                prev_px = px
                 prices_upserted += 1
         # Never overwrite a saved rate on reopening, so costs and tax figures stay the same.
         for d, rate_str in recent_fx_points + trade_fx_points:

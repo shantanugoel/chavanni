@@ -469,18 +469,18 @@ def add_us_employee_shares(conn: sqlite3.Connection, _config: Config) -> None:
         def add(event_type: str, day: date, quantity: str, price: str, **kwargs: Any) -> None:
             _add_event(conn, account, cisco, event_type, day, quantity, price, currency="USD", **kwargs)
 
-        add("BUY", weekday(date(year - 1, 11, 14)), "60", "54.00", fees="4.95")
+        add("BUY", last_us_trading_day(date(year - 1, 11, 14)), "60", "54.00", fees="4.95")
         for day, market, paid, employer in (
             (date(year, 6, 30), "61.00", "51.85", "5111.80"),
             (date(year, 12, 31), "66.00", "56.10", "5544.00"),
         ):
             # As the E*TRADE import saves it: valued at the market price, with the price paid kept.
-            add("BUY", weekday(day), "30", market, detail={
+            add("BUY", last_us_trading_day(day), "30", market, detail={
                 "plan_type": "ESPP", "purchased_qty": "30", "purchase_price": paid,
                 "purchase_date_fmv": market, "discount_pct": "15",
                 "employer_tax_inr_per_share": employer,
             })
-        first_sale = weekday(date(year, 9, 17))
+        first_sale = last_us_trading_day(date(year, 9, 17))
         second_sale = max(last_us_trading_day(today - timedelta(days=20)), date(year + 1, 1, 1))
         while not is_us_trading_day(second_sale):
             second_sale += timedelta(days=1)
@@ -488,7 +488,7 @@ def add_us_employee_shares(conn: sqlite3.Connection, _config: Config) -> None:
         if second_sale <= today:
             add("SELL", second_sale, "15", "70.50", fees="4.95")
         # The company kept 14 of 40 vested shares for salary tax; those shares were never received.
-        vested = weekday(date(year, 11, 17))
+        vested = last_us_trading_day(date(year, 11, 17))
         add("RSU_VEST", vested, "26", "67.00", detail={
             "rsu_vest_key": f"demo:rsu:CSCO-{year}:1", "vested_shares": "40", "withheld_shares": "14",
             "salary_tax_withheld": "938.00", "grant_number": "G-DEMO-2",
@@ -502,9 +502,9 @@ def add_us_employee_shares(conn: sqlite3.Connection, _config: Config) -> None:
                     continue
                 shares = sum(units for on, units in trades if on < paid_on)
                 gross = Decimal(shares) * Decimal("0.42")
-                add("DIVIDEND", weekday(paid_on), str(shares), "0.42", detail={
+                add("DIVIDEND", last_us_trading_day(paid_on), str(shares), "0.42", detail={
                     "foreign_tax_withheld": str((gross / 4).quantize(Decimal("0.01"))),
-                    "dividend_tax_date": weekday(paid_on).isoformat(), "dividend_tax_country": "US",
+                    "dividend_tax_date": last_us_trading_day(paid_on).isoformat(), "dividend_tax_country": "US",
                 })
     this_fy, last_fy = indian_fy(today), indian_fy(_previous_fy_start(today))
     for fy in (this_fy, last_fy):
