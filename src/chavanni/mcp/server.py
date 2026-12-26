@@ -239,7 +239,7 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         tax_residency={k: v for k, v in ledger.tax_residency.items() if k[0] in allowed_pans},
         accounts=accounts,
         events=[e for e in ledger.events if e.account_id in accounts],
-        reported_sales=tuple(r for r in ledger.reported_sales if r.account_id in accounts),
+        benefit_histories=tuple(b for b in ledger.benefit_histories if b.account_id in accounts),
         moved_rows={i: e for i, e in ledger.moved_rows.items() if e.account_id in accounts},
         statement_action_records=tuple(
             record for record in ledger.statement_action_records if record[0] in accounts
@@ -891,9 +891,13 @@ def _format_incomplete_row(
         "scheme_basis_source": r.basis_source,
         "acq_date": r.acq_date.isoformat() if r.acq_date else None,
         "sell_date": r.sell_date.isoformat(),
-        "units": f"{r.units:.4f}",
-        "cost_of_acquisition": f"{to_paisa(r.actual_cost):.2f}" if r.actual_cost is not None else None,
-        "sale_consideration": f"{to_paisa(r.sale_consideration):.2f}" if r.sale_consideration is not None else None,
+        "units": f"{r.units:.4f}" if r.units is not None else None,
+        "cost_of_acquisition": f"{to_paisa(r.actual_cost):.2f}"
+        if r.actual_cost is not None
+        else None,
+        "sale_consideration": f"{to_paisa(r.sale_consideration):.2f}"
+        if r.sale_consideration is not None
+        else None,
         "gain": f"{to_paisa(r.gain):.2f}" if getattr(r, "gain", None) is not None else None,
         "term": r.term,
         "section": r.section,

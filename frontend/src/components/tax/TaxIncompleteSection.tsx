@@ -58,7 +58,7 @@ export const TaxIncompleteSection: React.FC<{
 
                     </div>
                     <div className="text-base tabular-nums text-right">
-                      <div>{formatUnits(r.units, 3)} units</div>
+                      <div>{r.units == null ? "—" : formatUnits(r.units, 3)} units</div>
                       <div className="text-ink-muted">
                         Proceeds{" "}
                         {r.sale_consideration == null ? (
@@ -99,7 +99,7 @@ export const TaxIncompleteSection: React.FC<{
                       <span className="text-sm text-ink-muted max-w-[14rem]">
                         Import the earlier statement or add the purchase in Holdings
                       </span>
-                    ) : r.status === "needs_earlier_sales" ? (
+                    ) : r.status === "needs_earlier_sales" || r.status === "sale_not_recorded" ? (
                       <Button
                         variant="secondary"
                         size="sm"

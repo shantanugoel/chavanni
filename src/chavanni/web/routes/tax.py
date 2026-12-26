@@ -687,7 +687,7 @@ def get_gains(
                     acq_date=r.acq_date.isoformat() if r.acq_date else None,
                     sell_date=r.sell_date.isoformat(),
                     holding_days=r.holding_days,
-                    units=f"{r.units:.4f}",
+                    units=f"{r.units:.4f}" if r.units is not None else None,
                     actual_cost=_s(r.actual_cost),
                     sale_consideration=_s(r.sale_consideration),
                     gain=_s(getattr(r, "gain", None)),

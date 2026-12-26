@@ -1896,7 +1896,9 @@ class RealizedGainRowDto(BaseModel):
 class IncompleteGainRowDto(BaseModel):
     """A sale left out of every total because its cost, date, price or earlier purchase is unknown."""
 
-    sell_event_id: int
+    sell_event_id: int = Field(
+        description="Negative for a sale that a broker report shows but the ledger doesn't have."
+    )
     lot_id: int | None = Field(
         default=None, description="None for a sale with no matching purchase on record."
     )
@@ -1914,7 +1916,7 @@ class IncompleteGainRowDto(BaseModel):
     acq_date: str | None
     sell_date: str
     holding_days: int | None
-    units: str
+    units: str | None
     actual_cost: str | None
     sale_consideration: str | None = Field(
         description="None when a depository statement shows a market sale but no price."
@@ -1941,7 +1943,7 @@ class IncompleteGainRowDto(BaseModel):
         description=(
             "needs_sale_price | needs_cost | needs_purchase_date | "
             "needs_cost_and_purchase_date | needs_earlier_purchase | needs_earlier_sales | "
-            "needs_sgb_details | "
+            "sale_not_recorded | needs_sgb_details | "
             "needs_sgb_details_and_cost | needs_fx_rate | nps_tax_unsupported | "
             "work_this_out_by_hand"
         )

@@ -75,6 +75,8 @@ RESIDENCY_NOT_KNOWN = "residency_not_known"
 FOREIGN_BY_HAND_RULE_ID = "foreign_share_by_hand"
 # E*TRADE's Benefit History lists earlier sales of this share that the ledger doesn't have.
 EARLIER_SALES_MISSING = "earlier_sales_missing"
+# A sale E*TRADE's Benefit History shows in this year that the ledger doesn't have.
+SALE_NOT_RECORDED = "sale_not_recorded"
 # A foreign gain or dividend that is worked out; none of them is settled by an official source.
 FOREIGN_TAX_UNVERIFIED = "foreign_tax_unverified"
 # A custom asset's latest price is from an earlier date than today.
@@ -755,7 +757,15 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     EARLIER_SALES_MISSING: ReasonSpec(
         EARLIER_SALES_MISSING,
         "Earlier sales missing",
-        "E*TRADE's Benefit History lists earlier sales of this share that are not recorded, so it isn't known which shares were sold.",
+        "E*TRADE's Benefit History shows earlier sales of this share that are not recorded, so it isn't known which shares were sold.",
+        UNKNOWN,
+        "/inbox?tab=upload",
+        "Import G&L_Expanded.xlsx",
+    ),
+    SALE_NOT_RECORDED: ReasonSpec(
+        SALE_NOT_RECORDED,
+        "Sale not recorded",
+        "E*TRADE's Benefit History shows shares sold in this year that are not recorded.",
         UNKNOWN,
         "/inbox?tab=upload",
         "Import G&L_Expanded.xlsx",
@@ -1025,6 +1035,7 @@ REASON_ORDER: tuple[str, ...] = (
     UNRECORDED_US_SPLIT,
     FX_RATE_MISSING,
     UNMATCHED_DISPOSAL,
+    SALE_NOT_RECORDED,
     EARLIER_SALES_MISSING,
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
@@ -1121,6 +1132,7 @@ _REALIZED_CODES = frozenset(
         SALE_PRICE_UNKNOWN,
         FX_RATE_MISSING,
         UNMATCHED_DISPOSAL,
+        SALE_NOT_RECORDED,
         EARLIER_SALES_MISSING,
         COST_UNKNOWN,
         PURCHASE_DATE_UNKNOWN,
@@ -3323,8 +3335,10 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
                     if FOREIGN_BY_HAND_RULE_ID in getattr(row, "rule_ids", ())
                     and code == CUSTOM_ASSET_TAX_UNSUPPORTED
                     else row.note
-                    if code == EARLIER_SALES_MISSING
-                    else first_detail if i == 0 else None
+                    if code in (EARLIER_SALES_MISSING, SALE_NOT_RECORDED)
+                    else first_detail
+                    if i == 0
+                    else None
                 ),
             )
         )

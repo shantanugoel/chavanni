@@ -74,6 +74,7 @@ from chavanni.core.ledger.quality import (
     PARTIAL_DISCLOSURE,
     PURCHASE_DATE_UNKNOWN,
     REASON_ORDER,
+    SALE_NOT_RECORDED,
     SALE_PRICE_UNKNOWN,
     UNKNOWN_CLASS,
     UNMATCHED_DISPOSAL,
@@ -1585,6 +1586,12 @@ def _etrade_companion_file_items(
             continue
         sym = missing.symbol
         year_list = ", ".join(str(y) for y in missing.years)
+        explanation = " ".join(missing.requests())
+        if missing.listed:
+            explanation = (
+                f"BenefitHistory mentions {sym} share sales without sale proceeds, so capital gains "
+                f"and remaining shares aren't accurate until they are recorded. {explanation}"
+            )
         person_key = _pan_id_for(ledger, missing.owner_pan) or _people_key(
             ledger, [missing.owner_pan]
         )
@@ -1599,13 +1606,13 @@ def _etrade_companion_file_items(
                 subject=sym,
                 subject_kind="instrument" if inst_id is not None else "source",
                 instrument_id=inst_id,
-                count=len(missing.years),
-                explanation=(
-                    f"BenefitHistory mentions {sym} share sales in {year_list}, without sale "
-                    "proceeds. Import E*TRADE G&L_Expanded.xlsx for those year(s) (or enter "
-                    "the sales manually) so capital gains and remaining shares are accurate."
+                count=max(1, len(missing.years)),
+                explanation=explanation,
+                detail=(
+                    f"Missing G&L_Expanded.xlsx for {year_list}"
+                    if year_list
+                    else "Read BenefitHistory.xlsx again"
                 ),
-                detail=f"Missing G&L_Expanded.xlsx for {year_list}",
                 link_path=_link("/inbox", pan_id=pan_id, tab="upload"),
                 link_label="Import G&L_Expanded.xlsx",
             )
@@ -1891,7 +1898,7 @@ def build_data_health(
                     )
                     person_key = holding_person_by_inst.get(row.instrument_id, tax_person)
                     for reason in qrow.reasons:
-                        if reason.code == EARLIER_SALES_MISSING:
+                        if reason.code in (EARLIER_SALES_MISSING, SALE_NOT_RECORDED):
                             # `etrade_missing_gl` already asks for these sales.
                             continue
                         add_reason(

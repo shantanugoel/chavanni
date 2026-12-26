@@ -44,6 +44,7 @@ from chavanni.core.ledger.listing import set_indian_listed
 from chavanni.core.ledger.mutations import delete_events, insert_manual_event
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    CUSTOM_ASSET_TAX_UNSUPPORTED,
     FX_RATE_MISSING,
     PRICE_MISSING,
     PURCHASE_DATE_UNKNOWN,
@@ -742,7 +743,8 @@ def test_missing_fx_on_purchase_sale_valuation_and_dividend(tmp_path: Path) -> N
     assert PURCHASE_DATE_UNKNOWN in nodate_codes
     assert FX_RATE_MISSING not in nodate_codes
 
-    # Missing sale rate in FY 2020-21: SELL is in incomplete_rows with FX_RATE_MISSING,
+    # Missing sale rate in FY 2020-21: SELL is in incomplete_rows and, as no rate would let the app
+    # work out a sale this old, doesn't ask for one,
     # while TRANSFER_OUT on 2020-05-31 is NOT in gains!
     gains = realized_gains(ledger, "2020-21", PAN_A, replay=rep)
     assert len(gains.incomplete_rows) == 1
@@ -750,9 +752,9 @@ def test_missing_fx_on_purchase_sale_valuation_and_dividend(tmp_path: Path) -> N
     assert inc_row.instrument_id == inst_sell
     assert inc_row.sale_consideration is None
     assert inc_row.gain is None
-    assert FX_RATE_MISSING in inc_row.reasons
-    assert inc_row.status == "needs_fx_rate"
-    assert inc_row.fx_missing_date == date(2020, 5, 31)
+    assert inc_row.reasons == (CUSTOM_ASSET_TAX_UNSUPPORTED,)
+    assert inc_row.status == "work_this_out_by_hand"
+    assert rep.closed_matches[0].sale_fx_missing_date == date(2020, 5, 31)
 
     # Missing dividend rate in FY 2020-21: not silently dropped; row is kept with unknown amount.
     inc = compute_income(ledger, "2020-21", pan=PAN_A, replay=rep)
@@ -1451,8 +1453,8 @@ def test_merger_and_demerger_inherit_currency_refuse_mismatch_and_keep_missing_f
     gains = realized_gains(ledger, "2024-25", PAN_A, replay=rep)
     assert any(
         r.instrument_id == int(target_row["id"])
-        and FX_RATE_MISSING in r.reasons
-        and r.fx_missing_date == date(2019, 6, 15)
+        and r.reasons == (CUSTOM_ASSET_TAX_UNSUPPORTED,)
+        and r.actual_cost is None
         for r in gains.incomplete_rows
     )
     # Keep inr_existing referenced for lint clarity

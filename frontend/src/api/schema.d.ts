@@ -6790,7 +6790,10 @@ export interface components {
          * @description A sale left out of every total because its cost, date, price or earlier purchase is unknown.
          */
         IncompleteGainRowDto: {
-            /** Sell Event Id */
+            /**
+             * Sell Event Id
+             * @description Negative for a sale that a broker report shows but the ledger doesn't have.
+             */
             sell_event_id: number;
             /**
              * Lot Id
@@ -6827,7 +6830,7 @@ export interface components {
             /** Holding Days */
             holding_days: number | null;
             /** Units */
-            units: string;
+            units: string | null;
             /** Actual Cost */
             actual_cost: string | null;
             /**
@@ -6860,7 +6863,7 @@ export interface components {
             tax_rate_pct?: string | null;
             /**
              * Status
-             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_earlier_sales | needs_sgb_details | needs_sgb_details_and_cost | needs_fx_rate | nps_tax_unsupported | work_this_out_by_hand
+             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_earlier_sales | sale_not_recorded | needs_sgb_details | needs_sgb_details_and_cost | needs_fx_rate | nps_tax_unsupported | work_this_out_by_hand
              */
             status: string;
             /**

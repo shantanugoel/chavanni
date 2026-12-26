@@ -23,7 +23,7 @@ from chavanni.core.sgb import tranche_for_isin
 from chavanni.core.tax.fund_class import is_fof_heading
 
 if TYPE_CHECKING:
-    from chavanni.core.ledger.reported_sales import ReportedSales
+    from chavanni.core.ledger.reported_sales import BenefitHistory
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -1061,8 +1061,8 @@ class Ledger:
     # Shares anyone in the ledger got from an employer (RSU or ESPP). A fact about the share, so a
     # copy limited to some PANs keeps it.
     employer_share_ids: frozenset[int] = frozenset()
-    # Sales listed in E*TRADE's Benefit History, which gives no proceeds to record them with.
-    reported_sales: tuple[ReportedSales, ...] = ()
+    # What E*TRADE's Benefit History says about sales it gives no proceeds to record with.
+    benefit_histories: tuple[BenefitHistory, ...] = ()
     per_holding_lookups_enabled: bool = True
 
     @property

@@ -259,7 +259,7 @@ def compute_risk_notes(
             # Key: PAN opaque id, FY, count and digest of each left-out sale's event/instrument
             # ids, date, units and reasons. A new or changed left-out sale reappears.
             unknown_parts = [
-                f"{r.sell_event_id}:{r.instrument_id}:{r.sell_date.isoformat()}:{r.units:.4f}:"
+                f"{r.sell_event_id}:{r.instrument_id}:{r.sell_date.isoformat()}:{r.units or 0:.4f}:"
                 f"{'+'.join(r.reasons)}"
                 for r in sorted(
                     g.incomplete_rows,
@@ -299,10 +299,13 @@ def compute_risk_notes(
                     f"or work {'it' if n == 1 else 'them'} out by hand. {ltcg_section} room stays "
                     "unknown."
                 )
-            elif all("earlier_sales_missing" in r.reasons for r in g.incomplete_rows):
+            elif all(
+                {"earlier_sales_missing", "sale_not_recorded"} & set(r.reasons)
+                for r in g.incomplete_rows
+            ):
                 body = (
                     f"{n} foreign sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
-                    f"wait{'s' if n == 1 else ''} for earlier E*TRADE sales that are not recorded. "
+                    f"wait{'s' if n == 1 else ''} for E*TRADE sales that are not recorded. "
                     f"{ltcg_section} room stays unknown."
                 )
             elif work_by_hand and len(work_by_hand) == len(g.incomplete_rows):

@@ -12,6 +12,7 @@ import {
 import { addAxeFailures, addOverflowFailures, choose } from "./uiChecks";
 
 const FY = "2025-26";
+const MISSING_SALE_FY = "2019-20";
 const SHOTS = process.env.CHAVANNI_E2E_SHOTS;
 
 // Rates are the bundled SBI TT buying rates; every rupee figure below is worked out from them.
@@ -188,6 +189,10 @@ test("a sale waits for the earlier E*TRADE sales, then for the employer's value"
     await expect(page.getByText(/enter the ACME sales of 2019 by hand/).first()).toBeVisible();
     await expect(page.getByRole("button", { name: /employer value/i })).toHaveCount(0);
     await checkLooks(page, "6-earlier-sales-missing", issues);
+    // The missing sale's own tax year lists it too.
+    await choose(page.getByLabel("Financial Year"), MISSING_SALE_FY);
+    await expect(page.getByText(/40 on 2019-06-20/).first()).toBeVisible();
+    await checkLooks(page, "6b-sale-not-recorded", issues);
     await page.getByRole("button", { name: "Import G&L_Expanded.xlsx" }).click();
     await expect(page).toHaveURL(/inbox\?.*tab=upload/);
 
