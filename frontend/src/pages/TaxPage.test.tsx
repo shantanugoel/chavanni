@@ -56,7 +56,8 @@ function renderPage(
   shown: boolean,
   pack?: { complete: boolean; count: number },
   changed: Partial<GainsResponse> = {},
-  privacy = false
+  privacy = false,
+  onSaveResidency = vi.fn().mockResolvedValue(undefined)
 ) {
   const gains = { ...gainsWithExemptionOrder(shown), ...changed };
   if (pack) {
@@ -81,6 +82,7 @@ function renderPage(
       themeKey="light"
       onEditEvent={vi.fn().mockResolvedValue(undefined)}
       onOpenTaxClass={vi.fn()}
+      onSaveResidency={onSaveResidency}
     />
   );
 }
@@ -147,6 +149,39 @@ describe("TaxPage banner", () => {
     unmount();
     renderPage(false, undefined, doubtful, true);
     expect(screen.getByText(/counted/).textContent).toMatch(/^4 sales · ₹•••• /);
+  });
+});
+
+describe("TaxPage foreign shares and dividends", () => {
+  const foreign_tax = { residency: "unknown", disclaimer: "Best effort, not verified." };
+
+  it("asks nothing when the year has no foreign shares or dividends", () => {
+    renderPage(false);
+    expect(screen.queryByRole("region", { name: "Foreign shares and dividends" })).toBeNull();
+  });
+
+  it("saves the residency answer and keeps a refused answer's reason on screen", async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error("Could not reach Chavanni."));
+    save.mockResolvedValue(undefined);
+    renderPage(false, undefined, { foreign_tax }, false, save);
+    expect(screen.getByText("Best effort, not verified.")).toBeTruthy();
+    const yes = screen.getByRole("button", { name: "Yes" });
+    expect(yes.getAttribute("aria-pressed")).toBe("false");
+    await userEvent.click(yes);
+    expect(await screen.findByText("Could not reach Chavanni.")).toBeTruthy();
+    await userEvent.click(yes);
+    expect(save).toHaveBeenLastCalledWith("p1", FY, true);
+    await waitFor(() => expect(screen.queryByText("Could not reach Chavanni.")).toBeNull());
+  });
+
+  it("shows an unknown other-method total as unknown, with how many sales are missing", () => {
+    renderPage(false, undefined, {
+      foreign_tax: { ...foreign_tax, residency: "yes" },
+      other_method: { short_gain: "0.00", long_gain: null, employee_sales: 0, missing_sales: 1 },
+    });
+    const totals = screen.getByTestId("other-method-totals");
+    expect(totals.textContent).toMatch(/Long term: —/);
+    expect(totals.textContent).toContain("Not known: 1 sale can't be worked out this way.");
   });
 });
 

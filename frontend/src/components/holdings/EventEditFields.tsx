@@ -3,6 +3,7 @@ import { beforeEpfTaxableStart, type EventFormValues } from "../../lib/eventEdit
 import { eventTypeLabel } from "../../lib/labels";
 import { editEventTypesForKind } from "../../lib/manualAccounts";
 import { currencySymbol, manualFieldPlan } from "../../lib/manualEntry";
+import { EMPLOYER_VALUE_HELP, EMPLOYER_VALUE_LABEL } from "../../lib/tax";
 import { Field, Input, Select } from "../ui";
 
 /** Shared transaction-edit form fields used by both the holding detail panel and the events table. */
@@ -144,6 +145,20 @@ export const EventEditFields: React.FC<{
             </Field>
           </>
         )}
+      {draft.event_type === "BUY" && cleanCurrency !== "INR" && (
+        <Field label={EMPLOYER_VALUE_LABEL} description={EMPLOYER_VALUE_HELP}>
+          <Input
+            size="sm"
+            type="text"
+            inputMode="decimal"
+            placeholder="Employee purchase (ESPP) only"
+            value={draft.employer_tax_inr_per_share ?? ""}
+            onChange={(e) =>
+              setDraft({ ...draft, employer_tax_inr_per_share: e.target.value })
+            }
+          />
+        </Field>
+      )}
       {draft.event_type === "RSU_VEST" && (
         <>
           <Field label="Employer rupee value / share (₹)">

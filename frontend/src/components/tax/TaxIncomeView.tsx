@@ -6,6 +6,7 @@ import { InfoTip } from "../common/InfoTip";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { Badge, Callout, Card } from "../ui";
+import { ForeignDividendDetails } from "./ForeignTax";
 import { EvidenceBadge, RuleDetails } from "./RuleDetails";
 import { qualityBrief } from "../../lib/quality";
 import {
@@ -494,6 +495,17 @@ export const TaxIncomeView: React.FC<{
                                           {e.dividend_tax_country
                                             ? ` (${e.dividend_tax_country})`
                                             : ""}
+                                          {e.foreign && (
+                                            <>
+                                              {" "}
+                                              ={" "}
+                                              <Money
+                                                value={e.foreign.foreign_tax}
+                                                privacy={privacy}
+                                                decimals={2}
+                                              />
+                                            </>
+                                          )}
                                         </>
                                       )}
                                     </span>
@@ -538,6 +550,13 @@ export const TaxIncomeView: React.FC<{
                             <tr className="cv-expanded-row">
                               <td colSpan={7}>
                                 <div id={`income-details-${e.event_id}`} className="cv-expanded-cell">
+                                  {e.foreign && (
+                                    <ForeignDividendDetails
+                                      foreign={e.foreign}
+                                      currency={e.currency}
+                                      privacy={privacy}
+                                    />
+                                  )}
                                   <RuleDetails
                                     rules={e.rules}
                                     assumptions={e.assumptions}

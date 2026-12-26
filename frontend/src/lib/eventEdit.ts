@@ -39,7 +39,7 @@ export interface EventEditPayload {
   vested_shares?: string;
   /** Shares withheld for tax on an RSU_VEST; "" clears it. */
   withheld_shares?: string;
-  /** Rupee value per share taxed by employer on an RSU_VEST (for tax only); "" clears it. */
+  /** Rupee value per share taxed by employer on an RSU_VEST or foreign BUY (for tax only); "" clears it. */
   employer_tax_inr_per_share?: string;
   /** Stable rsu_vest_key linking a SELL to its RSU vest lot; "" unlinks it. */
   linked_vest_key?: string;
@@ -290,6 +290,8 @@ export function editEventChanges(
   if (evType !== "RSU_VEST") {
     delete out.vested_shares;
     delete out.withheld_shares;
+  }
+  if (evType !== "RSU_VEST" && evType !== "BUY") {
     delete out.employer_tax_inr_per_share;
   }
   if (evType !== "SELL") {

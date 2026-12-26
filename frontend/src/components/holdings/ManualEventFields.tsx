@@ -15,6 +15,7 @@ import {
   showsInstrumentIdentifiers,
 } from "../../lib/manualEntry";
 import { panOptionLabel } from "../../lib/pan";
+import { EMPLOYER_VALUE_HELP, EMPLOYER_VALUE_LABEL } from "../../lib/tax";
 import { monthOf } from "../../lib/monthly";
 import { formatDayMonth, todayIst } from "../../lib/istDate";
 import { X } from "../ui/icons";
@@ -142,7 +143,7 @@ export const ManualEventFields: React.FC<{
       rsu_tax_mode: nextEvent === "RSU_VEST" ? prev.rsu_tax_mode : "none",
       withheld_shares: nextEvent === "RSU_VEST" ? prev.withheld_shares : "",
       employer_tax_inr_per_share:
-        nextEvent === "RSU_VEST" ? prev.employer_tax_inr_per_share : "",
+        nextEvent === "RSU_VEST" || nextEvent === "BUY" ? prev.employer_tax_inr_per_share : "",
       cover_sale_date: nextEvent === "RSU_VEST" ? prev.cover_sale_date : "",
       cover_sale_shares: nextEvent === "RSU_VEST" ? prev.cover_sale_shares : "",
       cover_sale_price: nextEvent === "RSU_VEST" ? prev.cover_sale_price : "",
@@ -401,6 +402,16 @@ export const ManualEventFields: React.FC<{
               </Field>
             </div>
           </>
+        )}
+
+        {plan.mode === "units" && mForm.event_type === "BUY" && !isInr && (
+          <Field label={EMPLOYER_VALUE_LABEL} optional description={`Only for shares bought through your employer (ESPP). ${EMPLOYER_VALUE_HELP}`}>
+            <Input
+              inputMode="decimal"
+              value={mForm.employer_tax_inr_per_share}
+              onChange={(e) => setMForm({ ...mForm, employer_tax_inr_per_share: e.target.value })}
+            />
+          </Field>
         )}
 
         {isRsuVest && (

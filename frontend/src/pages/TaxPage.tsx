@@ -7,6 +7,7 @@ import { InfoTip } from "../components/common/InfoTip";
 import { PanText } from "../components/common/PanText";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { Money, formatIndianNumber } from "../components/money/Money";
+import { ForeignTaxPanel } from "../components/tax/ForeignTax";
 import { SaleExpandContext } from "../components/tax/RuleDetails";
 import { TaxHarvestTab } from "../components/tax/TaxHarvestTab";
 import { TaxIncomeView } from "../components/tax/TaxIncomeView";
@@ -62,6 +63,8 @@ export interface TaxPageProps {
   themeKey: string;
   /** Saves a cost and purchase date for the event that opened a lot (PATCH /api/events/{id}). */
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
+  /** Saves whether a person was resident and ordinarily resident in a year; null clears it. */
+  onSaveResidency: (panId: string, fy: string, answer: boolean | null) => Promise<void>;
   /** Opens the holding panel (with the tax-class chooser) for a fund on a sale row. */
   onOpenTaxClass: (instrumentId: number) => void;
   /** Shows an error in the app's normal banner; falls back to an inline alert. */
@@ -83,6 +86,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   sampleMode = false,
   themeKey,
   onEditEvent,
+  onSaveResidency,
   onOpenTaxClass,
   onError,
 }) => {
@@ -283,6 +287,18 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           { value: "income", label: `Dividends & Interest (${income?.events.length || 0})` },
         ]}
       />
+
+      {selectedPan && tab !== "harvest" && gains?.foreign_tax && (
+        <ForeignTaxPanel
+          key={`${selectedPan}-${gains.fy}`}
+          status={gains.foreign_tax}
+          otherMethod={tab === "realized" ? gains.other_method ?? null : null}
+          fy={gains.fy}
+          name={scopeName}
+          privacy={privacy}
+          onAnswer={(answer) => onSaveResidency(selectedPan, gains.fy, answer)}
+        />
+      )}
 
       {selectedPan && tab !== "income" && gains && gains.tax_quality.state !== "exact" && (
         <div role="status">

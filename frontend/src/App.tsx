@@ -855,6 +855,18 @@ const AppRoot: React.FC = () => {
     [refreshData]
   );
 
+  const handleSaveResidency = useCallback(
+    async (panId: string, fy: string, answer: boolean | null) => {
+      await apiJson("/api/tax/residency", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pan_id: panId, fy, resident_ordinarily: answer }),
+      });
+      await refreshData();
+    },
+    [refreshData]
+  );
+
   const handleDeleteEvent = useCallback(
     async (eventId: number, confirmShortfall = false) => {
       await apiJson(`/api/events/${eventId}`, {
@@ -918,6 +930,8 @@ const AppRoot: React.FC = () => {
     const params = new URLSearchParams(queryPart || hashPart);
     const pid = params.get("pan_id");
     if (pid && hasPan(pid)) setSelectedPan(pid);
+    const fyParam = target === "tax" ? params.get("fy") : null;
+    if (fyParam) setSelectedFy(fyParam);
     const tabParam = params.get("tab");
     if (target === "inbox") {
       const jobParam = params.get("job");
@@ -1650,6 +1664,7 @@ const AppRoot: React.FC = () => {
               sampleMode={dataMode === "sample"}
               themeKey={themeKey}
               onEditEvent={handleEditEvent}
+              onSaveResidency={handleSaveResidency}
               onOpenTaxClass={(instrumentId) =>
                 leavePanel(() => {
                   setManualPanelOpen(false);

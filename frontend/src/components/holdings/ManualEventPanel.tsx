@@ -324,10 +324,13 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           amount: amt,
           fees: mForm.fees,
         };
+    if (
+      (isRsuVest || (mForm.event_type === "BUY" && cleanCurrency !== "INR")) &&
+      mForm.employer_tax_inr_per_share.trim()
+    ) {
+      payload.employer_tax_inr_per_share = mForm.employer_tax_inr_per_share.trim();
+    }
     if (isRsuVest) {
-      if (mForm.employer_tax_inr_per_share.trim()) {
-        payload.employer_tax_inr_per_share = mForm.employer_tax_inr_per_share.trim();
-      }
       if (mForm.rsu_tax_mode === "withheld" && mForm.withheld_shares.trim()) {
         payload.withheld_shares = mForm.withheld_shares.trim();
       }

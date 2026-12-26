@@ -32,6 +32,8 @@ export function plainBucket(bucket: string): string {
       return "Exempt";
     case "manual_foreign_income":
       return "Work out by hand (foreign currency)";
+    case "foreign_dividend_needs_rate":
+      return "Needs an exchange rate";
     case "unknown":
       return "Unknown";
     default:
@@ -56,6 +58,10 @@ export function evidenceLabel(evidence: string | null | undefined, unsupported?:
   return EVIDENCE_TEXT[evidence] ?? "Not verified";
 }
 
+export const EMPLOYER_VALUE_LABEL = "Full market value per share used for salary tax (₹)";
+export const EMPLOYER_VALUE_HELP =
+  "The price you paid plus the taxed discount. Not the discount alone.";
+
 export function costSourceLabel(source: string | null | undefined): string {
   switch (source) {
     case "actual":
@@ -68,6 +74,10 @@ export function costSourceLabel(source: string | null | undefined): string {
       return "Unknown";
     case "nil":
       return "Nil (bonus shares or units)";
+    case "employer's value":
+      return "Employer's rupee value";
+    case "market value":
+      return "Market value on the vest or purchase date";
     default:
       return source || "Not recorded";
   }

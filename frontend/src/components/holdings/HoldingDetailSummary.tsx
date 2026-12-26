@@ -92,6 +92,57 @@ const IndianListingControl: React.FC<{
   );
 };
 
+const CompanyShareControl: React.FC<{
+  instrumentId: number;
+  status: string;
+  onChanged: () => Promise<void>;
+}> = ({ instrumentId, status, onChanged }) => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const save = async (companyShare: boolean) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await apiJson("/api/instruments/company-share/batch", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          answers: [{ instrument_id: instrumentId, company_share: companyShare }],
+        }),
+      });
+      await onChanged();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not save the answer.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="p-3 rounded-box border border-rule bg-surface-sunken/50 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-medium text-ink">Company share, or ETF or fund?</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {([["company_share", true, "Company share"], ["fund", false, "ETF or fund"]] as const).map(
+            ([value, answer, label]) => (
+              <Button
+                key={value}
+                size="sm"
+                variant={status === value ? "primary" : "secondary"}
+                aria-pressed={status === value}
+                disabled={busy || status === value}
+                onClick={() => void save(answer)}
+              >
+                {label}
+              </Button>
+            )
+          )}
+        </div>
+      </div>
+      {err && <Callout tone="error">{err}</Callout>}
+    </div>
+  );
+};
+
 const MANUAL_PRICE_KINDS = new Set(["equity", "etf", "mutual_fund", "sgb"]);
 const MIN_PRICE_DATE = [1900, "01", "01"].join("-");
 
@@ -704,6 +755,14 @@ export const HoldingDetailSummary: React.FC<{
               isin={detail.holding.isin ?? null}
               listingStatus={detail.listing_status}
               indianListed={detail.indian_listed ?? null}
+              onChanged={onTaxClassChanged}
+            />
+          )}
+
+          {detail.foreign_company_share && (
+            <CompanyShareControl
+              instrumentId={detail.holding.instrument_id}
+              status={detail.foreign_company_share}
               onChanged={onTaxClassChanged}
             />
           )}

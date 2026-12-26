@@ -56,6 +56,17 @@ describe("changedEventFields, eventEditHint, and editEventChanges", () => {
     );
   });
 
+  it("keeps the employer's rupee value on a purchase but not on a sale", () => {
+    const edited = { ...lt, employer_tax_inr_per_share: "8620" };
+    expect(editEventChanges(lt, edited).employer_tax_inr_per_share).toBe("8620");
+    expect(
+      editEventChanges(
+        { ...lt, event_type: "SELL" },
+        { ...edited, event_type: "SELL" }
+      ).employer_tax_inr_per_share
+    ).toBeUndefined();
+  });
+
   it("matches API decimal, tolerance, bound, and error ordering rules", () => {
     expect(eventEditHint(lt, { ...lt, amount: "1,20,000" })).toBe(
       "Write the amount without commas, e.g. 120000.50."

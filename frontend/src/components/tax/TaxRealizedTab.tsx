@@ -1,12 +1,13 @@
-import React, { useMemo } from "react";
+import React, { useContext, useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../../api/schema";
 import { InfoTip } from "../common/InfoTip";
 import { LedgerTable } from "../common/LedgerTable";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
-import { Badge, Button, Card } from "../ui";
-import { EvidenceBadge, SaleExpandButton } from "./RuleDetails";
+import { Badge, Button, Callout, Card } from "../ui";
+import { EmployerValueForm, ForeignGainDetails } from "./ForeignTax";
+import { EvidenceBadge, SaleExpandButton, SaleExpandContext } from "./RuleDetails";
 import { RuleDetails } from "./RuleDetails";
 import { TaxSpeculativeSection } from "./TaxSpeculativeSection";
 import { TaxIncompleteSection } from "./TaxIncompleteSection";
@@ -33,6 +34,28 @@ export function realizedEmptyMessage(options: {
   }
   return `No realized disposals for ${scopeName} in FY ${selectedFy}. Import a statement or add a sale to see gains and tax here.`;
 }
+
+/** Opens the sale's details with the employer value form. */
+const EmployerValueButton: React.FC<{
+  rowKey: string;
+  subject: string;
+  onOpen: (rowKey: string) => void;
+}> = ({ rowKey, subject, onOpen }) => {
+  const { expandedKey, toggle } = useContext(SaleExpandContext);
+  return (
+    <Button
+      variant="link"
+      size="sm"
+      aria-label={`Enter employer value for ${subject}`}
+      onClick={() => {
+        onOpen(rowKey);
+        if (expandedKey !== rowKey) toggle(rowKey);
+      }}
+    >
+      Enter employer value
+    </Button>
+  );
+};
 
 export const TaxRealizedTab: React.FC<{
   gains: GainsResponse;
@@ -151,6 +174,14 @@ export const TaxRealizedTab: React.FC<{
                     <InfoTip term="GRANDFATHERING" />
                   </Badge>
                 )}
+                {r.foreign?.needs_employer_value && r.foreign.lot_event && (
+                  <EmployerValueButton
+                    rowKey={`${r.sell_event_id}-${r.lot_id}`}
+                    subject={`${r.instrument_name} sold ${r.sell_date}`}
+                    onOpen={setCostEntryKey}
+                  />
+                )}
+                {r.foreign?.warning && <Badge tone="warning">Check employer value</Badge>}
                 {(r.fmv_2018_source === "user" ||
                   (r.rule_note ?? "").toLowerCase().includes("entered by you")) && (
                   <Badge tone="highlight">2018 value entered by you</Badge>
@@ -211,11 +242,22 @@ export const TaxRealizedTab: React.FC<{
                 Unsupported{row.original.upper_limit ? " · upper limit" : ""}
               </span>
             )}
+            {row.original.foreign?.other_gain != null && (
+              <span className="text-2xs text-ink-muted whitespace-nowrap">
+                Other method{" "}
+                <Money
+                  value={row.original.foreign.other_gain}
+                  privacy={privacy}
+                  decimals={2}
+                  signed
+                />
+              </span>
+            )}
           </div>
         ),
       },
     ],
-    [privacy, onOpenTaxClass]
+    [privacy, onOpenTaxClass, setCostEntryKey]
   );
 
   const incompleteRows = gains?.incomplete_rows ?? [];
@@ -239,6 +281,29 @@ export const TaxRealizedTab: React.FC<{
             const rowKey = `${r.sell_event_id}-${r.lot_id}`;
             return (
               <div id={`sale-details-${rowKey}`}>
+                {r.foreign && <ForeignGainDetails foreign={r.foreign} privacy={privacy} />}
+                {r.foreign?.warning && (
+                  <Callout tone="warning" className="mb-3">
+                    {r.foreign.warning}
+                  </Callout>
+                )}
+                {r.foreign?.lot_event && (
+                  <div className="mb-3">
+                    {costEntryKey === rowKey ? (
+                      <EmployerValueForm
+                        event={r.foreign.lot_event}
+                        onSubmit={onEditEvent}
+                        onCancel={() => setCostEntryKey(null)}
+                      />
+                    ) : (
+                      <Button size="sm" onClick={() => setCostEntryKey(rowKey)}>
+                        {r.foreign.needs_employer_value
+                          ? "Enter employer value"
+                          : "Change employer value"}
+                      </Button>
+                    )}
+                  </div>
+                )}
                 <RuleDetails
                   rules={r.rules}
                   assumptions={r.assumptions}
