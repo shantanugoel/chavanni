@@ -424,6 +424,7 @@ def _believable_prices(
     own_prices: list[tuple[date, Decimal]],
     *,
     isin_current_on: date | None,
+    cut_after_last_trade: bool = True,
 ) -> list[tuple[date, Decimal]]:
     """Leave out the days when a split makes Yahoo's prices wrong for this share's units.
 
@@ -431,6 +432,7 @@ def _believable_prices(
       is then far above the close.
     - From the first split after the last trade, unless it is recorded or a price file had this ISIN
       since (`isin_current_on`): a split gives a share a new ISIN, and the ticker follows that one.
+      `cut_after_last_trade=False` leaves this to the caller, which checks the units held instead.
     """
     splits = sorted({*yahoo_splits, *recorded_splits})
     if not splits:
@@ -454,7 +456,7 @@ def _believable_prices(
         default=date.min,
     )
     end = date.max
-    if own_prices:
+    if own_prices and cut_after_last_trade:
         last_trade = own_prices[-1][0]
         end = next(
             (
@@ -1307,6 +1309,8 @@ def sync_us_equity_prices(
                 explained_dates,
                 own_px,
                 isin_current_on=None,
+                # A US split keeps the ISIN, and shares can arrive later without a trade.
+                cut_after_last_trade=False,
             )
             pre_split_cutoff, blocking_splits = _unrecorded_pre_split_cutoff(
                 native_ledger,
@@ -1382,6 +1386,9 @@ def sync_us_equity_prices(
                         batch,
                     )
                 if withheld_split_dates:
+                    split_factors = json.dumps(
+                        {d: yahoo_splits_map[date.fromisoformat(d)] for d in withheld_split_dates}
+                    )
                     conn.executemany(
                         """
                         UPDATE instruments
@@ -1389,13 +1396,18 @@ def sync_us_equity_prices(
                             json_set(
                                 CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
                                 '$.yahoo_us_unrecorded_split_dates',
+                                json(?),
+                                '$.yahoo_us_unrecorded_split_factors',
                                 json(?)
                             ),
                             '$.yahoo_us_exchange_mismatch'
                         )
                         WHERE id = ?
                         """,
-                        [(json.dumps(withheld_split_dates), gid) for gid in group],
+                        [
+                            (json.dumps(withheld_split_dates), split_factors, gid)
+                            for gid in group
+                        ],
                     )
                 else:
                     conn.executemany(
@@ -1404,6 +1416,7 @@ def sync_us_equity_prices(
                         SET metadata = json_remove(
                             CASE WHEN json_valid(coalesce(metadata, '')) THEN metadata ELSE '{}' END,
                             '$.yahoo_us_unrecorded_split_dates',
+                            '$.yahoo_us_unrecorded_split_factors',
                             '$.yahoo_us_exchange_mismatch'
                         )
                         WHERE id = ?

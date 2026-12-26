@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -12,7 +12,8 @@ import pytest
 from tests.support.app import client_for as _client
 
 from chavanni.core.analytics.data_health import build_data_health
-from chavanni.core.analytics.returns import day_change_summary
+from chavanni.core.analytics.overview import compute_overview
+from chavanni.core.analytics.returns import day_change_summary, twr_and_series
 from chavanni.core.config import Config
 from chavanni.core.data_mode import ensure_sample_database
 from chavanni.core.db.connect import connect_rw, write_tx
@@ -27,11 +28,18 @@ from chavanni.core.feeds.historical_equity import (
 )
 from chavanni.core.feeds.immediate import refresh_missing_prices
 from chavanni.core.jobs import AllSyncsFailed, _sync_all
-from chavanni.core.ledger.corporate_actions import create_action, parse_draft
+from chavanni.core.ledger.corporate_actions import (
+    create_action,
+    delete_action,
+    edit_action,
+    parse_draft,
+)
 from chavanni.core.ledger.engine import (
     compute_holdings,
     foreign_holding_breakdowns,
     load_ledger,
+    price_on_status,
+    replay_lots,
 )
 from chavanni.core.ledger.quality import (
     PRICE_MISSING,
@@ -41,6 +49,8 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.seed_demo import refresh_sample_us_data
 from chavanni.core.settings import set_app_settings
+from chavanni.core.tax.foreign_assets import foreign_assets_worksheet
+from chavanni.core.tax.residency import set_tax_residency
 from chavanni.mcp.server import TokenScope, create_ext_read_service
 
 PAN_A = "ABCDE1234F"
@@ -1467,4 +1477,295 @@ def test_asking_again_fills_one_missing_day_of_a_sold_out_share(tmp_path: Path) 
     set_app_settings(conn, {"per_holding_lookups_enabled": "false"})
     assert run(refetch_history=True)["skipped"] is True
     assert len(asked) == 1
+    conn.close()
+
+
+
+# A 10:1 split on 2024-06-10. Yahoo's closes are adjusted for it: 120.90 was traded at 1209.
+_SPLIT_DAY = date(2024, 6, 10)
+_SPLIT_END = date(2024, 12, 20)
+_VALUE_AFTER_SPLIT = Decimal("1144950")  # 100 shares x $134.70 x 85
+_BUY_BEFORE_SPLIT = ("BUY", "2024-01-16", "10", "500.00", "5000.00")
+
+
+def _split_payload() -> dict:
+    def at(day: str) -> datetime:
+        return datetime.combine(date.fromisoformat(day), datetime.min.time(), ET).replace(hour=16)
+
+    split_ts = int(at(_SPLIT_DAY.isoformat()).timestamp())
+    return _yahoo_payload(
+        [
+            (at("2024-01-16"), 50.0),
+            (at("2024-03-01"), 80.0),
+            (at("2024-06-06"), 121.0),
+            (at("2024-06-07"), 120.9),
+            (at("2024-06-10"), 121.8),
+            (at("2024-09-16"), 120.0),
+            (at("2024-12-20"), 134.7),
+        ],
+        splits={"s": {"date": split_ts, "numerator": 10, "denominator": 1}},
+    )
+
+
+def _split_env(tmp_path: Path, trades: list[tuple[str, str, str, str, str]] = (_BUY_BEFORE_SPLIT,)):
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        day = date(2023, 12, 25)
+        while day <= _SPLIT_END:
+            _add_fx(conn, day.isoformat(), "82.55" if day < date(2024, 2, 1) else "85.00")
+            day += timedelta(days=1)
+        _, inst_id = _add_us_holding(
+            conn, ticker="NVDA", isin="US67066G1040", name="NVIDIA Corp", trades=trades
+        )
+    return cfg, conn, inst_id
+
+
+def _sync_split(conn, inst_id: int | None = None) -> None:
+    payload = _split_payload()
+    with _mock_client(lambda req: httpx.Response(200, json=payload)) as http:
+        sync_us_equity_prices(
+            conn,
+            http=http,
+            as_of=_SPLIT_END,
+            now_utc=datetime(2024, 12, 21, 2, 0, tzinfo=UTC),
+            instrument_ids=None if inst_id is None else [inst_id],
+        )
+
+
+def _record_split(conn, inst_id: int, day: str, new: str = "10", old: str = "1") -> int:
+    return create_action(
+        conn,
+        parse_draft(
+            instrument_id=inst_id, action_kind="SPLIT", ex_date=day, ratio_num=new, ratio_den=old
+        ),
+    )
+
+
+def _holding_at(conn, inst_id: int, as_of: date = _SPLIT_END, basis: str = "book"):
+    ledger = load_ledger(conn, as_of=as_of, basis=basis)
+    holding = next(h for h in compute_holdings(ledger) if h.instrument_id == inst_id)
+    return ledger, holding
+
+
+def _reasons(conn, inst_id: int) -> dict:
+    ledger, holding = _holding_at(conn, inst_id)
+    return {r.code: r for r in holding_quality(ledger, holding).reasons}
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["daily-sync", "requested-history"])
+@pytest.mark.parametrize("arrival", ["RSU_VEST", "TRANSFER_IN"])
+def test_shares_received_after_selling_out_before_a_split_use_the_later_price(
+    tmp_path: Path, arrival: str, by_id: bool
+) -> None:
+    _cfg, conn, inst_id = _split_env(
+        tmp_path,
+        [
+            _BUY_BEFORE_SPLIT,
+            ("SELL", "2024-03-01", "10", "800.00", "8000.00"),
+            (arrival, "2024-09-16", "5", "120.00", "600.00"),
+        ],
+    )
+    _sync_split(conn, inst_id if by_id else None)
+
+    _ledger, holding = _holding_at(conn, inst_id)
+    assert holding.price_date == _SPLIT_END
+    assert holding.market_value == Decimal("57247.50")  # 5 x $134.70 x 85
+    assert UNRECORDED_US_SPLIT not in _reasons(conn, inst_id)
+    conn.close()
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["daily-sync", "requested-history"])
+def test_split_without_a_later_trade_blocks_only_shares_held_at_the_old_count(
+    tmp_path: Path, by_id: bool
+) -> None:
+    # Already in post-split shares: 100 at $50, which is what the adjusted close shows.
+    _cfg, conn, adjusted_id = _split_env(
+        tmp_path / "adjusted", [("BUY", "2024-01-16", "100", "50.00", "5000.00")]
+    )
+    _sync_split(conn, adjusted_id if by_id else None)
+    assert _holding_at(conn, adjusted_id)[1].market_value == _VALUE_AFTER_SPLIT
+    conn.close()
+
+    _cfg, conn, held_id = _split_env(tmp_path / "held")
+    _sync_split(conn, held_id if by_id else None)
+    held = _holding_at(conn, held_id)[1]
+    assert (held.price_date, held.market_value) == (date(2024, 6, 7), Decimal("1027650"))
+    assert UNRECORDED_US_SPLIT in _reasons(conn, held_id)
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("recorded", "first_unsafe", "last_safe_close"),
+    [("2024-06-07", date(2024, 6, 7), "1210.00"), ("2024-06-11", _SPLIT_DAY, "1209.00")],
+    ids=["recorded-early", "recorded-late"],
+)
+def test_split_recorded_on_another_day_leaves_the_value_unknown(
+    tmp_path: Path, recorded: str, first_unsafe: date, last_safe_close: str
+) -> None:
+    cfg, conn, inst_id = _split_env(tmp_path)
+    with write_tx(conn):
+        _, other_id = _add_us_holding(
+            conn, trades=[("BUY", "2024-01-16", "1", "180.00", "180.00")]
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES "
+            "(?, '2024-01-16', 'manual', '180', 'USD'), (?, '2024-12-20', 'manual', '270', 'USD')",
+            (other_id, other_id),
+        )
+    _record_split(conn, inst_id, recorded)
+    _sync_split(conn, inst_id)
+    set_tax_residency(conn, PAN_A, "2024-25", True)
+
+    for basis in ("book", "native"):
+        ledger, holding = _holding_at(conn, inst_id, basis=basis)
+        assert holding.units == 100
+        assert (holding.latest_price, holding.market_value, holding.fx_missing_date) == (
+            None,
+            None,
+            None,
+        )
+    ledger = load_ledger(conn, as_of=_SPLIT_END)
+    assert price_on_status(ledger, inst_id, first_unsafe) == (None, None)
+    before = first_unsafe - timedelta(days=1)
+    earlier, _fx = price_on_status(ledger, inst_id, before)
+    if before.weekday() < 5:
+        assert earlier.native_price == Decimal(last_safe_close)
+
+    overview = compute_overview(
+        ledger, conn, cfg, pan=None, bucket="all", period="ALL", today=_SPLIT_END
+    )
+    assert overview.unpriced_count == 1
+    assert Decimal(overview.net_worth) == Decimal("270") * 85
+
+    series = twr_and_series(ledger, date(2024, 1, 1), _SPLIT_END)
+    assert series.points
+    assert max(p.as_of for p in series.points) < first_unsafe
+    assert series.twr_pct == Decimal("54.5")  # the other share alone: 180 x 82.55 to 270 x 85
+
+    reasons = _reasons(conn, inst_id)
+    split = reasons[UNRECORDED_US_SPLIT]
+    assert recorded in split.detail and _SPLIT_DAY.isoformat() in split.detail
+    missing = reasons[PRICE_MISSING]
+    assert missing.link_path == split.link_path == f"/holdings?instrument={inst_id}"
+    assert missing.link_label == split.link_label != "Record split"
+    assert "price sync" not in missing.detail
+
+    # Schedule FA covers the whole calendar year, so it is read after the year ends.
+    year_over = date(2025, 1, 5)
+    full = load_ledger(conn, as_of=year_over)
+    sheet = foreign_assets_worksheet(
+        full,
+        load_ledger(conn, as_of=year_over, basis="native"),
+        "2024-25",
+        PAN_A,
+        replay_lots(full),
+    )
+    unpriced = {day for m in sheet.missing if m.instrument_id == inst_id for day in m.dates}
+    assert first_unsafe in unpriced
+    assert date(2024, 6, 6) not in unpriced
+    conn.close()
+
+
+def test_split_date_conflict_clears_on_correction_or_a_newer_price(tmp_path: Path) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    action_id = _record_split(conn, inst_id, "2024-06-07")
+    _sync_split(conn, inst_id)
+    assert _holding_at(conn, inst_id)[1].market_value is None
+
+    # A price entered after both days is per share as they are now.
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+            "VALUES (?, '2024-12-20', 'manual', '134.70', 'USD')",
+            (inst_id,),
+        )
+    assert _holding_at(conn, inst_id)[1].market_value == _VALUE_AFTER_SPLIT
+    assert "2024-06-07" in _reasons(conn, inst_id)[UNRECORDED_US_SPLIT].detail
+    with write_tx(conn):
+        conn.execute("DELETE FROM prices WHERE source = 'manual'")
+
+    # Another ratio is another action, not this split on the wrong day.
+    other_id = edit_action(
+        conn,
+        action_id,
+        parse_draft(
+            instrument_id=inst_id,
+            action_kind="SPLIT",
+            ex_date="2024-06-07",
+            ratio_num="2",
+            ratio_den="1",
+        ),
+    )
+    assert _holding_at(conn, inst_id)[1].price_date == date(2024, 6, 7)
+    delete_action(conn, other_id)
+    assert _holding_at(conn, inst_id)[1].market_value == Decimal("1027650")
+
+    early_id = _record_split(conn, inst_id, "2024-06-07")
+    edit_action(
+        conn,
+        early_id,
+        parse_draft(
+            instrument_id=inst_id,
+            action_kind="SPLIT",
+            ex_date="2024-06-10",
+            ratio_num="10",
+            ratio_den="1",
+        ),
+    )
+    # The stored close of 7 June is usable again before any sync.
+    assert _holding_at(conn, inst_id)[1].market_value == Decimal("1027650")
+    assert UNRECORDED_US_SPLIT not in _reasons(conn, inst_id)
+    _sync_split(conn, inst_id)
+    assert _holding_at(conn, inst_id)[1].market_value == _VALUE_AFTER_SPLIT
+    conn.close()
+
+
+def test_split_dates_saved_without_ratios_are_not_claimed_to_match(tmp_path: Path) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    _record_split(conn, inst_id, "2024-06-07", "2", "1")
+    _sync_split(conn, inst_id)
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE instruments SET metadata = ? WHERE id = ?",
+            ('{"yahoo_us_unrecorded_split_dates": ["2024-06-10"]}', inst_id),
+        )
+
+    assert _holding_at(conn, inst_id)[1].market_value is None
+    detail = _reasons(conn, inst_id)[UNRECORDED_US_SPLIT].detail
+    assert "2024-06-07" in detail and "same ratio" not in detail
+
+    # The next sync saves the ratio, which differs from the recorded one.
+    _sync_split(conn, inst_id)
+    assert _holding_at(conn, inst_id)[1].price_date == date(2024, 6, 7)
+    conn.close()
+
+
+def test_twr_is_unknown_when_a_cash_flow_falls_where_a_price_is_unsafe(tmp_path: Path) -> None:
+    _cfg, conn, inst_id = _split_env(tmp_path)
+    _record_split(conn, inst_id, "2024-06-07")
+    _sync_split(conn, inst_id)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+            "VALUES (?, '2024-12-20', 'manual', '134.70', 'USD')",
+            (inst_id,),
+        )
+    start = date(2024, 1, 1)
+    ledger = load_ledger(conn, as_of=_SPLIT_END)
+    # Nothing was bought or sold in the unsafe days, so the two ends can be linked.
+    assert twr_and_series(ledger, start, _SPLIT_END).twr_pct == (
+        (Decimal(100 * 134.70 * 85) / Decimal(5000 * 82.55) - 1) * 100
+    ).quantize(Decimal("0.1"))
+
+    with write_tx(conn):
+        _, other_id = _add_us_holding(
+            conn, trades=[("BUY", "2024-07-15", "1", "200.00", "200.00")]
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES "
+            "(?, '2024-07-15', 'manual', '200', 'USD'), (?, '2024-12-20', 'manual', '200', 'USD')",
+            (other_id, other_id),
+        )
+    ledger = load_ledger(conn, as_of=_SPLIT_END)
+    assert twr_and_series(ledger, start, _SPLIT_END).twr_pct is None
     conn.close()

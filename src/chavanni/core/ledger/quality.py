@@ -684,10 +684,10 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     UNRECORDED_US_SPLIT: ReasonSpec(
         UNRECORDED_US_SPLIT,
         "Split not recorded",
-        "Yahoo Finance shows a split whose corporate action is not recorded yet. Record the split so prices can update.",
+        "Yahoo Finance shows a split that no recorded action matches by date. Check the split so prices can update.",
         UNKNOWN,
         "/holdings",
-        "Record split",
+        "Check split",
     ),
     FX_RATE_MISSING: ReasonSpec(
         FX_RATE_MISSING,
@@ -2387,7 +2387,9 @@ def lot_quality(
         if fx_val_missing is not None:
             reasons.append(fx_missing_reason(inst_ccy, fx_val_missing))
         else:
-            reasons.append(make_reason(PRICE_MISSING))
+            reasons.append(
+                _split_date_price_reason(ledger, lot.instrument_id) or make_reason(PRICE_MISSING)
+            )
     else:
         if kind == "custom" and price_date is not None and price_date < ledger.as_of:
             reasons.append(make_reason(CUSTOM_PRICE_OLD, value=value))
@@ -3005,16 +3007,32 @@ def holding_quality(
             str(d) for d in unrecorded_splits if str(d) not in recorded_action_dates
         ]
         if still_unrecorded:
-            split_list = ", ".join(still_unrecorded)
+            from chavanni.core.ledger.engine import split_date_conflicts
+
+            conflicts = split_date_conflicts(ledger, h.instrument_id)
+            notes = [
+                f"You recorded a split on {c.recorded_on.isoformat()}; Yahoo Finance shows "
+                f"{'the same ratio' if c.ratio_known else 'a split'} on {c.listed_on.isoformat()}."
+                for c in conflicts
+            ]
+            if conflicts:
+                notes.append(
+                    "If they are one split, correct the date of the recorded one (don't add "
+                    "another), then run the US price sync."
+                )
+            conflicting = {c.listed_on.isoformat() for c in conflicts}
+            plain = [d for d in still_unrecorded if d not in conflicting]
+            if plain:
+                notes.append(
+                    f"Yahoo shows a split on {', '.join(plain)}; record it so prices can update."
+                )
             reasons.append(
                 make_reason(
                     UNRECORDED_US_SPLIT,
                     value=market_value,
-                    detail=(
-                        f"Yahoo shows a split on {split_list}; record it so prices can update."
-                    ),
+                    detail=" ".join(notes),
                     link_path=f"/holdings?instrument={h.instrument_id}",
-                    link_label="Record split",
+                    link_label="Check split date" if conflicts else "Record split",
                 )
             )
 
@@ -3024,6 +3042,8 @@ def holding_quality(
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         if h_fx_missing is not None:
             reasons.append(fx_missing_reason(inst_ccy, h_fx_missing))
+        elif split_reason := _split_date_price_reason(ledger, h.instrument_id):
+            reasons.append(split_reason)
         elif can_enter_price and (inst_ccy != "INR" or not lookups_on):
             from chavanni.core.feeds.historical_equity import is_us_exchange
 
@@ -3165,6 +3185,20 @@ def holding_quality(
     return build_quality(
         reasons,
         instrument_id=h.instrument_id,
+    )
+
+
+def _split_date_price_reason(ledger, instrument_id: int) -> QualityReason | None:
+    """A missing price that entering one or syncing again isn't the first answer to."""
+    from chavanni.core.ledger.engine import split_date_conflicts
+
+    if not split_date_conflicts(ledger, instrument_id):
+        return None
+    return make_reason(
+        PRICE_MISSING,
+        detail="No price can be used until the split date is checked.",
+        link_path=f"/holdings?instrument={instrument_id}",
+        link_label="Check split date",
     )
 
 

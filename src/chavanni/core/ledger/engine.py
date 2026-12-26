@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from bisect import bisect_left, bisect_right
@@ -9602,6 +9603,8 @@ def _convert_price_point(
 ) -> tuple[PricePoint | None, date | None]:
     """Adjust `pt` for splits/bonuses to `valuation_date` and convert foreign prices on that day.
 
+    A Yahoo close that a split-date conflict makes unsafe is `(None, None)`: the price is missing.
+
     Returns `(converted_price_point, missing_fx_date)`:
     - On a native ledger or INR price, returns `(adjusted_pt, None)`.
     - On a book/tax ledger with a foreign price, adjusts for splits/bonuses FIRST and then looks
@@ -9609,6 +9612,11 @@ def _convert_price_point(
       If the FX rate is missing, returns `(None, fx_target)` so callers distinguish a missing rate
       from a missing price.
     """
+    if pt.source == "yahoo_us" and any(
+        c.covers(pt.as_of, valuation_date)
+        for c in split_date_conflicts(ledger, pt.instrument_id)
+    ):
+        return None, None
     adj = _per_unit_on(ledger, pt, valuation_date) if adjust_per_unit else pt
     pt_ccy = normalize_currency(adj.currency)
     if ledger.basis == LEDGER_BASIS_NATIVE or pt_ccy == "INR":
@@ -9734,6 +9742,67 @@ def latest_price(
         account_id=account_id,
     )
     return pt
+
+
+# How far a recorded split may be from the day Yahoo lists and still be taken for the same one.
+_SPLIT_DATE_SLACK_DAYS = 7
+
+
+@dataclass(frozen=True, slots=True)
+class SplitDateConflict:
+    """A split Yahoo lists that is recorded on another day, so prices around it can't be trusted."""
+
+    listed_on: date
+    recorded_on: date
+    ratio_known: bool  # False when Yahoo's ratio wasn't saved, so it can't be compared
+
+    def started(self, on: date) -> bool:
+        return on >= min(self.listed_on, self.recorded_on)
+
+    def covers(self, price_date: date, on: date) -> bool:
+        """Whether a Yahoo close of `price_date` can't give the value on `on`."""
+        return self.started(on) and price_date < max(self.listed_on, self.recorded_on)
+
+
+def split_date_conflicts(ledger: Ledger, instrument_id: int) -> list[SplitDateConflict]:
+    """The splits the US price sync left unexplained that look recorded on a nearby day.
+
+    An action on Yahoo's own day explains its split. No split is applied or moved here.
+    """
+    inst = ledger.instruments.get(instrument_id)
+    meta = inst.metadata if inst is not None and isinstance(inst.metadata, dict) else {}
+    listed = meta.get("yahoo_us_unrecorded_split_dates")
+    if not isinstance(listed, list):
+        return []
+    factors = meta.get("yahoo_us_unrecorded_split_factors")
+    factors = factors if isinstance(factors, dict) else {}
+    actions = ledger.corporate_actions.get(instrument_id, [])
+    explained = {
+        ca.ex_date for ca in actions if ca.action_kind in ("SPLIT", "BONUS", "DEMERGER")
+    }
+    out: list[SplitDateConflict] = []
+    for text in listed:
+        try:
+            day = date.fromisoformat(str(text))
+        except ValueError:
+            continue
+        if day in explained:
+            continue
+        factor = factors.get(str(text))
+        for ca in actions:
+            if (
+                ca.action_kind != "SPLIT"
+                or ca.ratio_num <= ZERO
+                or ca.ratio_den <= ZERO
+                or abs((ca.ex_date - day).days) > _SPLIT_DATE_SLACK_DAYS
+                or (
+                    factor is not None
+                    and not math.isclose(float(ca.ratio_num / ca.ratio_den), factor, rel_tol=1e-6)
+                )
+            ):
+                continue
+            out.append(SplitDateConflict(day, ca.ex_date, ratio_known=factor is not None))
+    return out
 
 
 def per_unit_factor(ledger: Ledger, instrument_id: int, start: date, target: date) -> Decimal:

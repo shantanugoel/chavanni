@@ -28,6 +28,7 @@ from chavanni.core.ledger.engine import (
     price_on_status,
     replay_checkpoints,
     replay_lots,
+    split_date_conflicts,
     statement_balance_adds_nothing,
 )
 from chavanni.core.ledger.models import (
@@ -1575,6 +1576,7 @@ def _portfolio_values_on_dates(
     old_price_ids: set[int] | None = None,
     next_day_price_on: Collection[date] = (),
     fx_missing_by_date: dict[int, set[int]] | None = None,
+    split_unsafe: set[int] | None = None,
 ) -> list[tuple[Decimal, Decimal]]:
     """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
 
@@ -1583,7 +1585,8 @@ def _portfolio_values_on_dates(
     `old_price_ids` collects the instruments that had no price near a date in `price_needed_on`.
     On a date in `next_day_price_on`, an instrument with only an old price takes the next day's.
     When an instrument's FX rate is missing on a date, `fx_missing_by_date[i]` records that
-    instrument and never falls back to a later price or to cost.
+    instrument and never falls back to a later price or to cost. Nor does it when a split-date
+    conflict withholds the price: `split_unsafe` records those `i`, whose totals are incomplete.
     """
     require_rupee_ledger(ledger, "_portfolio_values_on_dates")
     if not dates:
@@ -1621,6 +1624,14 @@ def _portfolio_values_on_dates(
                 pt, fx_missing = price_on_status(
                     ledger, inst_id, d, pan=pan, account_id=acc_id
                 )
+                if (
+                    pt is None
+                    and fx_missing is None
+                    and any(c.started(d) for c in split_date_conflicts(ledger, inst_id))
+                ):
+                    if split_unsafe is not None:
+                        split_unsafe.add(i)
+                    continue
                 if fx_missing is not None:
                     # Never fall back to a later price or to cost when the FX rate is missing.
                     px_cache[cache_key] = (None, True)
@@ -2075,8 +2086,14 @@ def _twr_and_series_impl(
     # Nifty figure beside nothing would read as a made-up gap.
     if eff_start >= end:
         end_fx_missing: dict[int, set[int]] = {}
+        end_split_unsafe: set[int] = set()
         val, inv = _portfolio_values_on_dates(
-            ledger, [end], pan=pan, bucket=bucket, fx_missing_by_date=end_fx_missing
+            ledger,
+            [end],
+            pan=pan,
+            bucket=bucket,
+            fx_missing_by_date=end_fx_missing,
+            split_unsafe=end_split_unsafe,
         )[0]
         if end_fx_missing.get(0):
             for iid in end_fx_missing[0]:
@@ -2087,6 +2104,15 @@ def _twr_and_series_impl(
                 benchmark_twr_pct=None,
                 points=[],
                 fx_excluded_ids=frozenset(fx_excl_map),
+                fx_missing_dates=fx_excl_map,
+            )
+        if end_split_unsafe:
+            return TwrSeries(
+                twr_pct=None,
+                annualised=False,
+                benchmark_twr_pct=None,
+                points=[],
+                fx_excluded_ids=fx_excl_ids,
                 fx_missing_dates=fx_excl_map,
             )
         try:
@@ -2162,6 +2188,7 @@ def _twr_and_series_impl(
                 {eff_start, end} | inflows.keys() | outflows.keys() | before_inflows
             )
             chart_fx_missing: dict[int, set[int]] = {}
+            chart_split_unsafe: set[int] = set()
             values = _portfolio_values_on_dates(
                 ledger,
                 dates,
@@ -2176,9 +2203,11 @@ def _twr_and_series_impl(
                 old_price_ids=old_price_ids,
                 next_day_price_on=before_inflows,
                 fx_missing_by_date=chart_fx_missing,
+                split_unsafe=chart_split_unsafe,
             )
             if twr_left_out:
                 chain_fx_missing: dict[int, set[int]] = {}
+                chain_split_unsafe: set[int] = set()
                 chain_values = _portfolio_values_on_dates(
                     ledger,
                     dates,
@@ -2187,9 +2216,11 @@ def _twr_and_series_impl(
                     exclude_instruments=twr_left_out,
                     next_day_price_on=before_inflows,
                     fx_missing_by_date=chain_fx_missing,
+                    split_unsafe=chain_split_unsafe,
                 )
             else:
                 chain_fx_missing = chart_fx_missing
+                chain_split_unsafe = chart_split_unsafe
                 chain_values = values
 
             # Exclude any instrument that lacks an FX rate on a required date (start, end, a flow
@@ -2225,7 +2256,10 @@ def _twr_and_series_impl(
             for i, d in enumerate(dates):
                 val, inv = values[i]
                 chain_val = chain_values[i][0]
-                if i not in chain_fx_missing:
+                if i in chain_split_unsafe:
+                    # A step can pass over this day, but not where money moved.
+                    invalid_twr = invalid_twr or d in required_dates
+                elif i not in chain_fx_missing:
                     if chain_seen_first:
                         if prev_val > ZERO:
                             linked = True
@@ -2257,8 +2291,8 @@ def _twr_and_series_impl(
                     prev_val = chain_val
                     chain_seen_first = True
 
-                if i in chart_fx_missing:
-                    # Omit chart points that cannot be valued in rupees rather than plotting cost.
+                if i in chart_fx_missing or i in chart_split_unsafe:
+                    # Omit chart points that cannot be valued rather than plotting cost.
                     continue
 
                 bench_pct: Decimal | None = None
