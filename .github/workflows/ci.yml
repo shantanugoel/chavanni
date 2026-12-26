@@ -74,6 +74,21 @@ jobs:
       - uses: ./.github/actions/setup
       - run: ./scripts/check.sh docs
 
+  dependencies:
+    name: Dependency review
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          # Development packages run on contributors' machines and in CI too.
+          fail-on-scopes: runtime, development, unknown
+          license-check: false
+
   static:
     name: Lint, types, components and direct install
     needs: changes
@@ -300,7 +315,7 @@ jobs:
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, docs, static, python, browser, fresh-install-docker]
+    needs: [changes, docs, dependencies, static, python, browser, fresh-install-docker]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -309,7 +324,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq 'map_values(.result)' <<<"$NEEDS"
-          jq -e '
+          jq -e --arg event "$GITHUB_EVENT_NAME" '
             .changes.outputs.full as $full
             | .changes.outputs.docker as $docker
             | .changes.result == "success"
@@ -322,6 +337,7 @@ jobs:
                   and ."fresh-install-docker".result == "skipped"
                 else
                   .static.result == "success"
+                  and .dependencies.result == (if $event == "pull_request" then "success" else "skipped" end)
                   and .python.result == "success"
                   and .browser.result == "success"
                   and (if $docker == "true" then ."fresh-install-docker".result == "success" else ."fresh-install-docker".result == "skipped" end)

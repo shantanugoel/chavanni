@@ -107,6 +107,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the parts of `scripts/check.sh`
 
 A pull request that changes only `docs/`, top-level `.md` files (except `README.md` and `THIRD_PARTY_NOTICES.md`, which are build inputs), or the issue and PR templates runs just the `docs` part. Test-only pull requests whose changed files are all ignored by `.dockerignore` skip the redundant Docker image rebuild. `main` requires a single check, **CI passed**, which fails unless every job that should have run passed.
 
+Pull requests also get GitHub's dependency review, which fails when one adds a package version with a known high or critical vulnerability.
+
 Pin every action to a full commit SHA with its version in a comment (`uses: owner/action@<sha> # v1.2.3`), because a tag can be moved to different code.
 
 `scripts/pytest.sh` runs the suite in parallel and then tests marked `speed` alone, because alongside other tests they measure machine load rather than the code.
