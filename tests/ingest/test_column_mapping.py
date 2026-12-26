@@ -1845,6 +1845,23 @@ def test_negative_charge_is_an_error_unless_marked_as_credit(tmp_path: Path) -> 
     conn.close()
 
 
+def test_charges_that_add_up_out_of_range_are_refused(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    raw = (
+        b"Date,Ticker,Type,Qty,Price,Amount,Brokerage,GST\n"
+        b"2026-04-10,MADEUP,Buy,10,100,1000,600000000000000,600000000000000\n"
+    )
+    plan = plan_file(conn, raw, "charges.csv")
+    mapping = unique_mapping(
+        plan, kind="shares_etf", account_name="Made Up Broker", amount_basis="before_charges"
+    )
+    assert mapping["fields"][-2:] == ["fees", "fees"]
+    with pytest.raises(IngestionError, match="fees for Made Up Ltd on 2026-04-10"):
+        preview_mapped(conn, raw, "charges.csv", mapping)
+    conn.close()
+
+
 def test_xlsx_unpacked_size_and_row_limits_are_refused_before_reading(tmp_path: Path) -> None:
     import zipfile
 

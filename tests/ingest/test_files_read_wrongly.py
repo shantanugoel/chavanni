@@ -16,6 +16,7 @@ from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.mapped import analyze_mapping
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ingest.recipes.store import set_recipe_enabled
+from chavanni.core.ledger_export import export_ledger_archive
 from chavanni.core.review_queue import submit_external_file
 from chavanni.core.settings import create_mcp_token
 from chavanni.web.app import create_app
@@ -25,7 +26,14 @@ from tests.support.mfcentral_pdf_builder import (
     SyntheticTxn,
     build_mfcentral_detailed_pdf,
 )
-from tests.support.statement_import_helpers import CHAV_HEADER, PAN, REL, setup
+from tests.support.statement_import_helpers import (
+    CHAV_HEADER,
+    INFY,
+    PAN,
+    REL,
+    ZERODHA_HEADER,
+    setup,
+)
 
 ORIGIN = {"Origin": "https://localhost"}
 BS_FILE = (
@@ -233,3 +241,73 @@ def test_an_unknown_file_in_to_review_can_be_fetched_matched_and_undone(db) -> N
     assert client.get("/api/review-items/1/file").status_code == 404
     undone = client.post("/api/review-items/1/undo", headers=ORIGIN)
     assert undone.json()["applied_result"]["undo"]["reversed_events"] == 2
+
+
+# 7. Numbers out of range -------------------------------------------------------------------------
+
+
+def _tradebook(quantity: str, price: str = "10") -> bytes:
+    row = f"INFY,{INFY},2026-01-05,NSE,EQ,buy,{quantity},{price},T1\n"
+    return (ZERODHA_HEADER + row).encode()
+
+
+def _dpc9(units: str) -> bytes:
+    return (
+        f"01~12081600~1208160012345678~{PAN}~01012026~31032026\n"
+        f"02~{INFY}~INFOSYS LTD~S1~0~EQ\n"
+        "03~01012026~Opening Balance~~~10.000\n"
+        f"04~05022026~MOVE Txn:1~C~{units}~15.000~~~~\n"
+        "05~31032026~Closing Balance~~~15.000\n"
+    ).encode()
+
+
+@pytest.mark.parametrize(
+    ("filename", "raw", "message"),
+    [
+        # An account number in the units column.
+        ("t.csv", _tradebook("1208160012345678"), "quantity for INFY on 2026-01-05"),
+        ("d.txt", _dpc9("1208160012345678"), "quantity for INFOSYS LTD on 2026-02-05"),
+        # Each number fits, but quantity times price doesn't.
+        ("t.csv", _tradebook("100000000000000"), "amount for INFY on 2026-01-05"),
+        ("d.txt", _dpc9("1e400"), "quantity for INFOSYS LTD"),
+        ("d.txt", _dpc9("1e999999"), "quantity for INFOSYS LTD"),
+        ("d.txt", _dpc9("1e-999999"), "quantity for INFOSYS LTD"),
+        # These fail in the parser's own arithmetic.
+        ("t.csv", _tradebook("1e30"), "can't be read or is out of range"),
+        ("d.txt", _dpc9("1e1000000"), "can't be read or is out of range"),
+    ],
+)
+def test_a_number_out_of_range_is_refused_with_a_message(
+    db, filename: str, raw: bytes, message: str
+) -> None:
+    with pytest.raises(IngestionError, match=message):
+        preview_import(db[1], raw, filename)
+
+
+def test_a_tax_charge_out_of_range_is_refused(db) -> None:
+    sale = SyntheticTxn(
+        date="10-Feb-2024",
+        description="Redemption",
+        amount="(1,000.00)",
+        units="(10.000)",
+        nav="100.0000",
+        balance="90.000",
+    )
+    stt = SyntheticTxn(date="10-Feb-2024", description="STT Paid", amount="1208160012345678.00")
+    with pytest.raises(IngestionError, match="STT for Parag Parikh"):
+        preview_import(db[1], _mfcentral(sale, stt, closing="90.000"), "mf.pdf")
+
+
+@pytest.mark.parametrize(
+    ("filename", "raw"),
+    [("t.csv", _tradebook("99999999999999", "9.99")), ("d.txt", _dpc9("999999999999999.999"))],
+)
+def test_the_largest_accepted_numbers_can_be_exported_and_read_back(
+    db, filename: str, raw: bytes
+) -> None:
+    cfg, conn = db
+    preview = preview_import(conn, raw, filename)
+    pans = {u.account_key: PAN for u in preview.unconfirmed_accounts}
+    assert commit_import(conn, cfg, preview, raw, pan_confirmations=pans).inserted_events == 1
+    # The export reads its own file back and raises if it can't.
+    assert export_ledger_archive(conn)
