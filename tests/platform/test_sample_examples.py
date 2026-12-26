@@ -32,6 +32,7 @@ from chavanni.core.review_queue import (
 from chavanni.core.sample_examples import AARAV, ALPHA_ISIN, FOODS_ISIN, HOTELS_ISIN, MEERA
 from chavanni.core.tax.foreign_assets import foreign_assets_worksheet, foreign_tax_worksheet
 from chavanni.core.tax.gains import realized_gains
+from chavanni.core.us_market_days import is_us_trading_day
 from tests.support.app import fresh_config as _real
 
 
@@ -150,22 +151,54 @@ def test_a_finished_calendar_year_of_us_shares_has_every_figure(sample) -> None:
     assert [row.country for row in tax.rows] == ["US"] and tax.tax_total > 0
 
 
-def test_reopening_the_sample_later_fills_the_us_prices_in_between(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("opened", "reopened"),
+    [
+        (date(2026, 12, 1), [date(2027, 2, 15)]),
+        (date(2026, 12, 30), [date(2027, 1, 1), date(2027, 1, 4)]),
+        (date(2027, 1, 1), [date(2027, 1, 4), date(2027, 1, 7)]),
+    ],
+)
+def test_reopening_the_sample_completes_the_us_year_that_ended_and_then_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened: date, reopened: list[date]
 ) -> None:
-    _set_today(monkeypatch, date(2026, 12, 1))
     real = _real(tmp_path)
+    _set_today(monkeypatch, opened)
     cfg = ensure_sample_database(real, fresh=True)
-    _set_today(monkeypatch, date(2027, 2, 15))
-    ensure_sample_database(real)
-    conn = connect_rw(cfg.db_path)
-    try:
-        book, native = load_ledger(conn), load_ledger(conn, basis="native")
-        sheet = foreign_assets_worksheet(book, native, "2026-27", MEERA, replay_lots(book))
+    seen = []
+    for day in [opened, *reopened]:
+        _set_today(monkeypatch, day)
+        ensure_sample_database(real)
+        if day.year == 2026:
+            continue
+        conn = connect_rw(cfg.db_path)
+        try:
+            book, native = load_ledger(conn), load_ledger(conn, basis="native")
+            sheet = foreign_assets_worksheet(book, native, "2026-27", MEERA, replay_lots(book))
+        finally:
+            conn.close()
         assert sheet.year_over and sheet.missing == ()
         assert sheet.closing_total.state == "known"
+        seen.append((sheet.rows, sheet.closing_total, sheet.dividends_total, sheet.proceeds_total))
+    assert all(figures == seen[0] for figures in seen)
+
+
+@pytest.mark.parametrize("day", [date(2027, 1, 1), date(2028, 1, 2), date(2028, 1, 4), date(2028, 3, 12)])
+def test_us_shares_are_sold_only_on_days_the_market_was_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, day: date
+) -> None:
+    _set_today(monkeypatch, day)
+    cfg = ensure_sample_database(_real(tmp_path), fresh=True)
+    conn = connect_rw(cfg.db_path)
+    try:
+        sold = conn.execute(
+            "SELECT e.trade_date FROM ledger_events e JOIN instruments i ON i.id = e.instrument_id "
+            "WHERE i.ticker = 'CSCO' AND e.event_type = 'SELL'"
+        ).fetchall()
     finally:
         conn.close()
+    days = [date.fromisoformat(row["trade_date"]) for row in sold]
+    assert days and all(is_us_trading_day(sale) and sale <= day for sale in days)
 
 
 def test_moved_and_gifted_shares_keep_their_cost_and_are_not_cashflows(sample) -> None:
@@ -181,13 +214,27 @@ def test_moved_and_gifted_shares_keep_their_cost_and_are_not_cashflows(sample) -
         ]
         return sum(lot.remaining_units for lot in mine), sum(lot.remaining_cost for lot in mine)
 
-    # 100 at ₹2,400, split 1:5, half of them sold. Charges are kept beside the cost.
+    # 100 at ₹2,400, split 5:1, half of them sold. Charges are kept beside the cost.
     assert total(ALPHA_ISIN, AARAV) == (Decimal(250), Decimal("120000"))
     assert len({lot.account_id for lot in lots if isins[lot.instrument_id] == ALPHA_ISIN}) == 2
     # 300 at ₹600: 80% of the cost stayed after the demerger. A third was given, with its charges.
     assert total(FOODS_ISIN, AARAV) == (Decimal(200), Decimal("96000"))
     assert total(FOODS_ISIN, MEERA) == (Decimal(100), Decimal("48024"))
     assert total(HOTELS_ISIN, AARAV) == (Decimal(150), Decimal("36000"))
+    # Tax counts from the first purchase, not from the move or the gift.
+    bought = {
+        (isins[lot.instrument_id], ledger.accounts[lot.account_id].external_id): lot.acq_date
+        for lot in lots
+    }
+    alpha_days = {day for (isin, _account), day in bought.items() if isin == ALPHA_ISIN}
+    foods_days = {day for (isin, _account), day in bought.items() if isin == FOODS_ISIN}
+    assert len(alpha_days) == len(foods_days) == 1
+    moved = {
+        isins[ev.instrument_id]: ev.trade_date
+        for ev in ledger.events
+        if ev.event_type == "TRANSFER_IN" and isins[ev.instrument_id] in (ALPHA_ISIN, FOODS_ISIN)
+    }
+    assert alpha_days.pop() < moved[ALPHA_ISIN] and foods_days.pop() < moved[FOODS_ISIN]
     gifts = family_gift_match(ledger, ledger.as_of)
     assert len(gifts.inside_units) >= 2 and not gifts.unclear_event_ids
 

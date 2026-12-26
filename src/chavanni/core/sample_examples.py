@@ -36,6 +36,7 @@ from chavanni.core.review_queue import (
     reject_review_item,
 )
 from chavanni.core.tax.residency import set_tax_residency
+from chavanni.core.us_market_days import is_us_trading_day, last_us_trading_day
 
 AARAV = "ABCDE1234F"
 MEERA = "FGHIJ5678K"
@@ -480,9 +481,12 @@ def add_us_employee_shares(conn: sqlite3.Connection, _config: Config) -> None:
                 "employer_tax_inr_per_share": employer,
             })
         first_sale = weekday(date(year, 9, 17))
-        second_sale = max(weekday(today - timedelta(days=20)), date(year + 1, 1, 1))
+        second_sale = max(last_us_trading_day(today - timedelta(days=20)), date(year + 1, 1, 1))
+        while not is_us_trading_day(second_sale):
+            second_sale += timedelta(days=1)
         add("SELL", first_sale, "20", "64.00", fees="4.95")
-        add("SELL", second_sale, "15", "70.50", fees="4.95")
+        if second_sale <= today:
+            add("SELL", second_sale, "15", "70.50", fees="4.95")
         # The company kept 14 of 40 vested shares for salary tax; those shares were never received.
         vested = weekday(date(year, 11, 17))
         add("RSU_VEST", vested, "26", "67.00", detail={

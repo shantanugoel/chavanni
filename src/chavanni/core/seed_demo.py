@@ -792,7 +792,6 @@ def _add_us_share_example(conn: sqlite3.Connection, config: Config) -> None:
                 """,
                 (acc_id, inst_id, d.isoformat(), d.isoformat(), qty, px, amt, f"demo-us-aapl-{idx}", now),
             )
-    refresh_sample_us_data(conn, today=today)
 
 
 _SAMPLE_US_PRICE_SERIES: dict[str, list[Decimal]] = {
@@ -912,7 +911,6 @@ def _add_us_rsu_example(conn: sqlite3.Connection, config: Config) -> None:
             (acc_id, inst_id, cover_d.isoformat(), cover_d.isoformat(), cover_detail, now),
         )
     set_tax_residency(conn, "ABCDE1234F", indian_fy(cover_d), True)
-    refresh_sample_us_data(conn, today=today)
 
 
 def _sample_usd_rate(day: date, today: date) -> str:
@@ -969,7 +967,12 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
         "SELECT MAX(as_of) AS d FROM fx_rates WHERE base = 'USD' AND quote = 'INR' AND source = 'sbi_tt_buy'"
     ).fetchone()
     fx_d = date.fromisoformat(str(latest_fx["d"])[:10]) if latest_fx and latest_fx["d"] else None
-    all_fresh = fx_d is not None and (cur_day - fx_d).days <= 2
+
+    def fresh(saved: date | None) -> bool:
+        # A year that ended since needs its last closes: Schedule FA values shares on 31 December.
+        return saved is not None and saved.year == cur_day.year and (cur_day - saved).days <= 2
+
+    all_fresh = fresh(fx_d)
     if all_fresh:
         for r in inst_rows:
             latest_px = conn.execute(
@@ -981,7 +984,7 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
                 if latest_px and latest_px["d"]
                 else None
             )
-            if px_d is None or (cur_day - px_d).days > 2:
+            if not fresh(px_d):
                 all_fresh = False
                 break
     if all_fresh:
@@ -1008,7 +1011,7 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
     first_rate_day = min((d for d, _rate in trade_fx_points), default=cur_day)
     trade_fx_points += [
         (day, _sample_usd_rate(day, cur_day))
-        for step in range(max(0, (cur_day - first_rate_day).days - 10))
+        for step in range((cur_day - first_rate_day).days)
         if (day := first_rate_day + timedelta(days=step))
     ]
 
@@ -1024,20 +1027,27 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
         Decimal("86.20"),
     ]
     recent_fx_points = [(d, f"{fx_r:.4f}") for d, fx_r in zip(recent_days, fx_recent, strict=True)]
-    prices_upserted = 0
+    prices_upserted = rates_saved = 0
     with write_tx(conn):
         for r in inst_rows:
             inst_id = int(r["id"])
             series = _SAMPLE_US_PRICE_SERIES[str(r["isin"])]
             closes = _daily_us_closes(conn, inst_id, list(zip(recent_days, series, strict=True)))
-            conn.executemany(
+            prices_upserted += conn.executemany(
                 "INSERT OR IGNORE INTO prices (instrument_id, as_of, source, price, currency) "
                 "VALUES (?, ?, 'yahoo_us', ?, 'USD')",
-                [(inst_id, d.isoformat(), f"{px:.2f}") for d, px in closes],
-            )
-            prices_upserted += len(closes)
+                [
+                    (inst_id, d.isoformat(), f"{px:.2f}")
+                    for d, px in closes
+                    if d not in recent_days or d.year < cur_day.year
+                ],
+            ).rowcount
             prev_px: Decimal | None = None
             for d, px in zip(recent_days, series, strict=True):
+                if d.year < cur_day.year:
+                    # Saved above, only if missing: a finished year's Schedule FA must not change.
+                    prev_px = px
+                    continue
                 conn.execute(
                     """
                     INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
@@ -1056,24 +1066,15 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
                 )
                 prev_px = px
                 prices_upserted += 1
-        # Never overwrite historical trade-date FX rates on reopen so sample cost basis stays fixed.
-        for d, rate_str in trade_fx_points:
-            conn.execute(
+        # Never overwrite a saved rate on reopening, so costs and tax figures stay the same.
+        for d, rate_str in recent_fx_points + trade_fx_points:
+            rates_saved += conn.execute(
                 """
                 INSERT OR IGNORE INTO fx_rates (base, quote, as_of, source, rate)
                 VALUES ('USD', 'INR', ?, 'sbi_tt_buy', ?)
                 """,
                 (d.isoformat(), rate_str),
-            )
-        for d, rate_str in recent_fx_points:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO fx_rates (base, quote, as_of, source, rate)
-                VALUES ('USD', 'INR', ?, 'sbi_tt_buy', ?)
-                """,
-                (d.isoformat(), rate_str),
-            )
-        fx_points = trade_fx_points + recent_fx_points
+            ).rowcount
         conn.execute(
             "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
             "VALUES ('sync-us-prices', 'ok', ?, ?, ?)",
@@ -1096,7 +1097,7 @@ def refresh_sample_us_data(conn: sqlite3.Connection, *, today: date | None = Non
             (
                 now,
                 now,
-                json.dumps({"data_date": cur_day.isoformat(), "days_saved": len(fx_points)}),
+                json.dumps({"data_date": cur_day.isoformat(), "days_saved": rates_saved}),
             ),
         )
 
