@@ -14,6 +14,7 @@ from fastapi import (
 )
 
 from chavanni.core.account_labels import account_label as format_account_label
+from chavanni.core.analytics.overview import _owner_pan_id, _s
 from chavanni.core.config import Config
 from chavanni.core.labels import join_notes as _join_notes
 from chavanni.core.ledger import corporate_actions as corp_actions
@@ -54,7 +55,6 @@ from chavanni.core.nps import nps_details_payload
 from chavanni.core.number_format import plain_decimal
 from chavanni.core.pans import pan_for_id, pan_ids
 from chavanni.core.pans import pan_id_for as _pan_id_for
-from chavanni.core.rounding import to_paisa
 from chavanni.core.settings import (
     effective_staleness_days,
 )
@@ -339,24 +339,6 @@ def _pan_file_part(conn: sqlite3.Connection, pan: str | None) -> str:
     if label == "export" or PAN_SHAPED_RE.search(label):
         return _safe_filename_part(str(row["pan_id"]))
     return label
-
-
-def _s(v: Decimal | None, places: int = 2) -> str | None:
-    if v is None:
-        return None
-    if places == 4:
-        return f"{v:.4f}"
-    if places == 1:
-        return f"{v:.1f}"
-    # Money on every screen uses the same paisa rounding as tax and holdings.
-    return f"{to_paisa(v):.2f}"
-
-
-def _owner_pan_id(ledger: Ledger, owner_pans) -> str | None:
-    pans = [p for p in (owner_pans or ()) if p]
-    if len(pans) != 1:
-        return None
-    return _pan_id_for(ledger, pans[0])
 
 
 def _quality_dto(q, *, pan_id: str | None = None, instrument_id: int | None = None) -> QualityDto:

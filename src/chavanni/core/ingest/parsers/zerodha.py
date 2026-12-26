@@ -8,7 +8,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 import openpyxl
@@ -28,6 +28,7 @@ from chavanni.core.ingest.models import (
 from chavanni.core.ingest.parsers.csv_guard import (
     CSV_FIX_HELP,
     CsvRecord,
+    cell_decimal,
     decode_head_text,
     decode_statement_text,
     heading_column_is_strict,
@@ -106,17 +107,6 @@ def _parse_date(val: object) -> date:
     if parsed < date(1900, 1, 1):
         raise ValueError("Trade date is before 1900")
     return parsed
-
-
-def _clean_decimal(val: object) -> Decimal | None:
-    s = str(val if val is not None else "").replace(",", "").strip()
-    if not s:
-        return None
-    try:
-        dec = Decimal(s)
-    except InvalidOperation:
-        return None
-    return dec if dec.is_finite() else None
 
 
 def _normalize_symbol(symbol: str) -> str:
@@ -493,8 +483,8 @@ def _is_trade_candidate(row: dict[str, Any]) -> bool:
     trade_type = str(row.get("trade_type") or row.get("type") or "").strip().lower()
     if trade_type not in ("buy", "b", "sell", "s"):
         return False
-    qty = _clean_decimal(row.get("quantity"))
-    price = _clean_decimal(row.get("price"))
+    qty = cell_decimal(row.get("quantity"))
+    price = cell_decimal(row.get("price"))
     if qty is None or price is None or qty <= Decimal("0") or price < Decimal("0"):
         return False
     try:
@@ -735,8 +725,8 @@ def parse_zerodha_tradebook(
             )
             continue
 
-        qty_dec = _clean_decimal(row.get("quantity"))
-        price_dec = _clean_decimal(row.get("price"))
+        qty_dec = cell_decimal(row.get("quantity"))
+        price_dec = cell_decimal(row.get("price"))
         if qty_dec is None or price_dec is None or qty_dec <= Decimal("0") or price_dec < Decimal("0"):
             malformed_rows += 1
             warnings.append(

@@ -127,7 +127,7 @@ function appText(
   return privacy ? maskInrText(safe) : safe;
 }
 
-export const InboxReviewTab: React.FC<{
+const InboxReviewTab: React.FC<{
   pans: PanDto[];
   privacy: boolean;
   reviewQueueVersion?: string;

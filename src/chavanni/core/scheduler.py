@@ -207,17 +207,6 @@ def _day_matches(dt: datetime, doms: set[int], dom_wild: bool, dows: set[int], d
     return dom_ok and dow_ok
 
 
-def cron_matches(expr: str, dt: datetime) -> bool:
-    """Return True if a 5-field cron expression matches `dt`."""
-    mins, hours, doms, dom_wild, months, dows, dow_wild = _compile_cron(expr)
-    return (
-        dt.minute in mins
-        and dt.hour in hours
-        and dt.month in months
-        and _day_matches(dt, doms, dom_wild, dows, dow_wild)
-    )
-
-
 def next_run_ist(expr: str, after: datetime | None = None) -> datetime | None:
     """Compute the next IST run datetime strictly after `after` (within eight years)."""
     mins, hours, doms, dom_wild, months, dows, dow_wild = _compile_cron(expr)

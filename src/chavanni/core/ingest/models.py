@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any
 
 from chavanni.core.log_redaction import redact_text_keep_example
+from chavanni.core.number_format import normalized_decimal
 
 # The longest name, symbol, number or code an import accepts. Previews, warnings and entries repeat
 # these texts for every row, so one long cell would otherwise use up the server's memory (#168).
@@ -86,15 +87,6 @@ class CommitBlockedError(IngestionError):
         ValueError.__init__(self, message)
 
 
-def _norm_dec(val: Decimal) -> str:
-    # Normalize decimal representation so trailing zeros never alter dedup keys
-    q = val.normalize()
-    s = format(q, "f")
-    if "." in s:
-        s = s.rstrip("0").rstrip(".")
-    return s or "0"
-
-
 def compute_dedup_key(
     *,
     event_type: str,
@@ -114,8 +106,8 @@ def compute_dedup_key(
         event_type.upper(),
         instrument_key.strip().upper(),
         trade_date.isoformat(),
-        _norm_dec(abs(quantity)),
-        _norm_dec(abs(amount)),
+        normalized_decimal(abs(quantity)),
+        normalized_decimal(abs(amount)),
     ]
     if external_ref and external_ref.strip():
         parts.append(external_ref.strip().upper())

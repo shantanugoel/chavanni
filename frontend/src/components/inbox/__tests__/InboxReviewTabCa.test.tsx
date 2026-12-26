@@ -3,7 +3,7 @@ import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HoldingDetailSummary } from "../../holdings/HoldingDetailSummary";
 import { ReconcilePage } from "../../../pages/ReconcilePage";
-import { InboxReviewTab } from "../InboxReviewTab";
+import InboxReviewTab from "../InboxReviewTab";
 
 const ISO_DAY = [2026, 12, 23].join("-");
 const ISO_TS = `${ISO_DAY}T10:00:00+00:00`;

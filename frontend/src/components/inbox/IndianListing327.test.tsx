@@ -3,7 +3,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-li
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useInboxImport } from "../../hooks/useInboxImport";
 import type { ImportPreviewResponse } from "../../lib/inbox";
-import { InboxReviewTab } from "./InboxReviewTab";
+import InboxReviewTab from "./InboxReviewTab";
 import { ManualEventPanel } from "../holdings/ManualEventPanel";
 
 const mockApiJson = vi.fn();

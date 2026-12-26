@@ -27,7 +27,6 @@ from chavanni.core.scheduler import (
     IST,
     SCHEDULED_JOBS,
     SchedulerLoop,
-    cron_matches,
     get_job_schedules,
     next_run_ist,
     prev_run_ist,
@@ -40,26 +39,29 @@ from tests.support.app import fresh_config as _cfg
 
 
 def test_cron_validation_matching_and_next_run() -> None:
+    def runs_at(expr: str, when: datetime) -> bool:
+        return next_run_ist(expr, after=when - timedelta(minutes=1)) == when
+
     assert validate_cron("  */15   19  *  *   1-5 ") == "*/15 19 * * 1-5"
 
     # Sunday matches both 0 and 7
     sun = datetime(2026, 12, 13, 4, 0, tzinfo=IST)
-    assert cron_matches("0 4 * * 0", sun) is True
-    assert cron_matches("0 4 * * 7", sun) is True
-    assert cron_matches("0 4 * * 1-5", sun) is False
+    assert runs_at("0 4 * * 0", sun)
+    assert runs_at("0 4 * * 7", sun)
+    assert not runs_at("0 4 * * 1-5", sun)
 
     # Weekdays 19:00 IST
     mon = datetime(2026, 12, 14, 19, 0, tzinfo=IST)
-    assert cron_matches("0 19 * * 1-5", mon) is True
-    assert cron_matches("*/15 19 * * 1-5", datetime(2026, 12, 14, 19, 30, tzinfo=IST)) is True
+    assert runs_at("0 19 * * 1-5", mon)
+    assert runs_at("*/15 19 * * 1-5", datetime(2026, 12, 14, 19, 30, tzinfo=IST))
 
     # Standard cron DOM + DOW OR semantics when both are restricted
     fri_15 = datetime(2026, 5, 15, 6, 0, tzinfo=IST)
     wed_15 = datetime(2026, 4, 15, 6, 0, tzinfo=IST)
     mon_04 = datetime(2026, 4, 13, 6, 0, tzinfo=IST)
-    assert cron_matches("0 6 15 * 1", fri_15) is True  # DOM matches
-    assert cron_matches("0 6 15 * 1", mon_04) is True  # DOW matches
-    assert cron_matches("0 6 15 * 1", wed_15) is True  # DOM matches
+    assert runs_at("0 6 15 * 1", fri_15)  # DOM matches
+    assert runs_at("0 6 15 * 1", mon_04)  # DOW matches
+    assert runs_at("0 6 15 * 1", wed_15)  # DOM matches
 
     nxt = next_run_ist("30 23 * * *", after=datetime(2026, 12, 16, 23, 30, tzinfo=IST))
     assert nxt == datetime(2026, 12, 17, 23, 30, tzinfo=IST)

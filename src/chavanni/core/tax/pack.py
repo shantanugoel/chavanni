@@ -120,7 +120,7 @@ SCHEDULE_FA_CSV = "schedule_fa.csv"
 FOREIGN_TAX_CSV = "foreign_tax.csv"
 
 # In every pack. The four foreign files are added only when the year has something to put in them.
-PACK_FILES = (
+PACK_FILES = (  # noqa: V107 -- tests hold every pack to this list
     SUMMARY_HTML,
     CAPITAL_GAINS_CSV,
     CAPITAL_GAINS_TOTALS_CSV,

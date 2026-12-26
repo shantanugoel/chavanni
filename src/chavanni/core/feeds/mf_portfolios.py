@@ -268,25 +268,6 @@ def _newest_entry(candidates: list[str], latest_month: Mapping[str, str]) -> str
     return max(candidates, key=lambda sid: latest_month.get(sid, ""))
 
 
-def _match_held_to_scheme_id(
-    held_rows: list[sqlite3.Row],
-    ext_schemes: list[sqlite3.Row],
-    *,
-    isin_map: dict[str, str],
-    amfi_map: dict[str, str],
-    latest_month: Mapping[str, str] | None = None,
-) -> dict[int, str]:
-    """Match held DB MF instruments to external `portfolio.db` scheme_id values.
-
-    `latest_month` is the newest readable disclosure month of each external entry. Without it
-    the first entry listed for a fund is taken, which may be one that stopped years ago.
-    """
-    candidates = _candidate_scheme_ids(held_rows, ext_schemes, isin_map=isin_map, amfi_map=amfi_map)
-    return {
-        inst_id: _newest_entry(sids, latest_month or {}) for inst_id, sids in candidates.items()
-    }
-
-
 def _row_section(section: str | None, subsection: str | None) -> str:
     return " ".join(part.strip() for part in (section, subsection) if part and part.strip())
 

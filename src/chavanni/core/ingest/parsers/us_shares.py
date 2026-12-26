@@ -2,21 +2,11 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
-
 from chavanni.core.ingest.models import ParsedInstrument
 
 
 def norm_heading(val: object) -> str:
     return " ".join(str(val or "").strip().casefold().split())
-
-
-def decimal_text(val: Decimal) -> str:
-    q = val.normalize()
-    s = format(q, "f")
-    if "." in s:
-        s = s.rstrip("0").rstrip(".")
-    return s or "0"
 
 
 def us_share(symbol: str) -> ParsedInstrument:

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../lib/api";
-import { InboxReviewTab } from "./InboxReviewTab";
+import InboxReviewTab from "./InboxReviewTab";
 
 const mockApiJson = vi.fn();
 const mockApiBlob = vi.fn();

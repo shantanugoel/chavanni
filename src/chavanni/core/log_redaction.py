@@ -654,7 +654,7 @@ class PanRedactingFilter(logging.Filter):
 _FILTER_NAME = "chavanni_pan_redact"
 
 
-class _LocalhostStartupFilter(logging.Filter):
+class _LocalhostStartupFilter(logging.Filter):  # noqa: V102 -- named in the logging config
     """Show the address people open, not the loopback or wildcard bind, in uvicorn's startup URL."""
 
     def __init__(self, host: str = "localhost", url: str | None = None) -> None:

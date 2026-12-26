@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from chavanni.core.change_sets import CORPORATE_ACTION_OP_KINDS, validate_change_set_payload
 from chavanni.core.extensions.manifest import PluginManifest
 from chavanni.core.log_redaction import redact_text
-
-CONTRACT_SCHEMA_PATH = Path(__file__).with_name("plugin-contract-v1.json")
 
 ALLOWED_LINK_PATHS: frozenset[str] = frozenset(
     {

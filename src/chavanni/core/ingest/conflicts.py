@@ -9,7 +9,8 @@ from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 
-from chavanni.core.ingest.models import ParsedEvent, _norm_dec
+from chavanni.core.ingest.models import ParsedEvent
+from chavanni.core.number_format import normalized_decimal
 
 # Made up anew each time a file is read (the id that pairs the two rows of an NPS scheme change),
 # so it says nothing about whether two rows are the same.
@@ -32,7 +33,7 @@ def _detail_text(detail: Any) -> str:
 
 def _fmt(value: object) -> str:
     try:
-        return _norm_dec(Decimal(str(value)))
+        return normalized_decimal(Decimal(str(value)))
     except Exception:  # noqa: BLE001 - malformed stored text stays comparable as text
         return str(value)
 

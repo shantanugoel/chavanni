@@ -18,6 +18,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.instrument_names import fuller_name
 from chavanni.core.ledger.isin_history import clean_isin, instrument_group_ids, isin_map
+from chavanni.core.ledger.listing import _normalize_ticker
 from chavanni.core.ledger.models import effective_instrument_kind, is_etf_instrument
 from chavanni.core.ledger.scope import instruments_that_matter
 from chavanni.core.tax.fund_class import (
@@ -426,14 +427,6 @@ def sync_nse_bhavcopy(
         "future_dated_rows_skipped": stats["future_dated_rows_skipped"],
         **gaps,
     }
-
-
-def _normalize_ticker(value: str | None) -> str:
-    text = (value or "").strip().upper()
-    for suffix in ("-EQ", "-BE", ".NS", ".BO"):
-        if text.endswith(suffix):
-            text = text[: -len(suffix)]
-    return text
 
 
 def _company_name(inst_row: sqlite3.Row, r: BhavcopyRow) -> str | None:

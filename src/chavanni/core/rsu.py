@@ -18,6 +18,7 @@ from chavanni.core.ledger.models import (
     normalize_currency,
 )
 from chavanni.core.ledger.quality import UNMATCHED_FOREIGN_SALE_NOTE, UNMATCHED_SALE_NOTE
+from chavanni.core.number_format import normalized_decimal
 
 ZERO = Decimal("0")
 
@@ -112,14 +113,6 @@ def _parse_dec(value: object, label: str) -> Decimal:
     return dec
 
 
-def _format_plain_decimal(value: Decimal) -> str:
-    norm = value.normalize()
-    text = format(norm, "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
-
-
 def employee_cost_basis(event_type: str, detail: Mapping[str, Any] | None) -> str | None:
     """How an RSU vest or ESPP purchase is valued for tax, or None for any other event.
 
@@ -198,11 +191,11 @@ class AwardLot:
     units: Decimal
 
     def __str__(self) -> str:
-        price = _format_plain_decimal(self.price)
+        price = normalized_decimal(self.price)
         if len(price.partition(".")[2]) < 2:
             price = f"{self.price:.2f}"
         return (
-            f"{_format_plain_decimal(self.units)} shares of award {self.grant}, vested "
+            f"{normalized_decimal(self.units)} shares of award {self.grant}, vested "
             f"{self.vested.isoformat()} at ${price}"
         )
 
@@ -360,38 +353,38 @@ def validate_rsu_detail(
             )
         if abs(expected_net - qty_abs) > Decimal("0.000001"):
             raise ValueError(
-                f"RSU vest quantity ({_format_plain_decimal(qty_abs)}) must equal "
-                f"vested_shares ({_format_plain_decimal(vested_dec)}) minus "
-                f"withheld_shares ({_format_plain_decimal(withheld_dec)})."
+                f"RSU vest quantity ({normalized_decimal(qty_abs)}) must equal "
+                f"vested_shares ({normalized_decimal(vested_dec)}) minus "
+                f"withheld_shares ({normalized_decimal(withheld_dec)})."
             )
-        out[RSU_VESTED_SHARES_KEY] = _format_plain_decimal(vested_dec)
+        out[RSU_VESTED_SHARES_KEY] = normalized_decimal(vested_dec)
         if withheld_dec > ZERO:
-            out[RSU_WITHHELD_SHARES_KEY] = _format_plain_decimal(withheld_dec)
+            out[RSU_WITHHELD_SHARES_KEY] = normalized_decimal(withheld_dec)
     elif withheld_dec is not None:
         if withheld_dec > ZERO:
             derived_vested = qty_abs + withheld_dec
-            out[RSU_VESTED_SHARES_KEY] = _format_plain_decimal(derived_vested)
-            out[RSU_WITHHELD_SHARES_KEY] = _format_plain_decimal(withheld_dec)
+            out[RSU_VESTED_SHARES_KEY] = normalized_decimal(derived_vested)
+            out[RSU_WITHHELD_SHARES_KEY] = normalized_decimal(withheld_dec)
     elif vested_dec is not None:
         if vested_dec < qty_abs - Decimal("0.000001"):
             raise ValueError("vested_shares cannot be less than shares received (quantity).")
         derived_withheld = vested_dec - qty_abs
-        out[RSU_VESTED_SHARES_KEY] = _format_plain_decimal(vested_dec)
+        out[RSU_VESTED_SHARES_KEY] = normalized_decimal(vested_dec)
         if derived_withheld > Decimal("0.000001"):
-            out[RSU_WITHHELD_SHARES_KEY] = _format_plain_decimal(derived_withheld)
+            out[RSU_WITHHELD_SHARES_KEY] = normalized_decimal(derived_withheld)
 
     if has_salary_tax:
         tax_dec = _parse_dec(raw_salary_tax, "salary_tax_withheld")
         if tax_dec < ZERO:
             raise ValueError("salary_tax_withheld cannot be negative.")
         if tax_dec > ZERO:
-            out[RSU_SALARY_TAX_WITHHELD_KEY] = _format_plain_decimal(tax_dec)
+            out[RSU_SALARY_TAX_WITHHELD_KEY] = normalized_decimal(tax_dec)
 
     if has_emp_inr:
         emp_dec = _parse_dec(raw_emp_inr, "employer_tax_inr_per_share")
         if emp_dec <= ZERO:
             raise ValueError("employer_tax_inr_per_share must be greater than zero.")
-        out[RSU_EMPLOYER_TAX_INR_KEY] = _format_plain_decimal(emp_dec)
+        out[RSU_EMPLOYER_TAX_INR_KEY] = normalized_decimal(emp_dec)
 
     return out
 

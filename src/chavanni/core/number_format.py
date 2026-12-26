@@ -52,6 +52,14 @@ def plain_decimal(value: Decimal) -> str:
     return text if text not in ("-0", "") else "0"
 
 
+def normalized_decimal(value: Decimal) -> str:
+    """Plain digits after rounding to the context's 28 digits. Saved dedup keys depend on this text."""
+    text = format(value.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
 def format_decimal_min_places(value: Decimal, min_places: int) -> str:
     """Exact decimal text with at least ``min_places`` decimals and no trailing noise beyond that."""
     if value == 0:

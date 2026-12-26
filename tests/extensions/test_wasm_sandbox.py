@@ -17,7 +17,6 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.extensions import wasm_runner
-from chavanni.core.extensions.contract import CONTRACT_SCHEMA_PATH
 from chavanni.core.extensions.plugins import BUNDLED_DIR, discover_bundled_plugins
 from chavanni.core.extensions.wasm_runner import (
     DEFAULT_FUEL_LIMIT,
@@ -264,7 +263,7 @@ def test_decimal_string_precision_round_trip() -> None:
 def test_bundled_artifacts_and_wheel_packaging(tmp_path: Path) -> None:
     """Bundled manifests match source templates and package includes contract + .wasm files."""
     repo_root = Path(__file__).resolve().parents[2]
-    assert CONTRACT_SCHEMA_PATH.is_file()
+    assert (BUNDLED_DIR.parent / "plugin-contract-v1.json").is_file()
     bundled = discover_bundled_plugins()
     assert {"asset_drift", "goal_projection"} <= set(bundled.keys())
 

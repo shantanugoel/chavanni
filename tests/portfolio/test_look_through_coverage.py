@@ -1668,8 +1668,16 @@ def test_scheme_name_drops_notes_and_descriptions_however_they_are_written() -> 
     )
 
 
+def _matched_entry(held: list[Any], feed: list[Any], *, latest_month: dict[str, str] | None = None, **maps: Any) -> dict[int, str]:
+    """The feed entry each held fund is read from, picked in the two steps the sync uses."""
+    from chavanni.core.feeds.mf_portfolios import _candidate_scheme_ids, _newest_entry
+
+    candidates = _candidate_scheme_ids(held, feed, **maps)
+    return {held_id: _newest_entry(entries, latest_month or {}) for held_id, entries in candidates.items()}
+
+
 def test_a_renamed_fund_is_matched_to_the_entry_that_still_gets_disclosures() -> None:
-    from chavanni.core.feeds.mf_portfolios import _candidate_scheme_ids, _match_held_to_scheme_id
+    from chavanni.core.feeds.mf_portfolios import _candidate_scheme_ids
 
     held: list[Any] = [
         {
@@ -1684,24 +1692,22 @@ def test_a_renamed_fund_is_matched_to_the_entry_that_still_gets_disclosures() ->
     ]
     assert _candidate_scheme_ids(held, feed, isin_map={}, amfi_map={}) == {1: ["MID", "NEW"]}
     months = {"OLD": "2025-05", "MID": "2025-06", "NEW": "2026-11"}
-    assert _match_held_to_scheme_id(held, feed, isin_map={}, amfi_map={}, latest_month=months) == {
+    assert _matched_entry(held, feed, isin_map={}, amfi_map={}, latest_month=months) == {
         1: "NEW"
     }
     # Level months, or months not known: the first entry listed, as before.
     level = {"MID": "2026-11", "NEW": "2026-11"}
-    assert _match_held_to_scheme_id(held, feed, isin_map={}, amfi_map={}, latest_month=level) == {
+    assert _matched_entry(held, feed, isin_map={}, amfi_map={}, latest_month=level) == {
         1: "MID"
     }
-    assert _match_held_to_scheme_id(held, feed, isin_map={}, amfi_map={}) == {1: "MID"}
+    assert _matched_entry(held, feed, isin_map={}, amfi_map={}) == {1: "MID"}
     # An entry with no readable month never wins over one that has a month.
-    assert _match_held_to_scheme_id(
+    assert _matched_entry(
         held, feed, isin_map={}, amfi_map={}, latest_month={"NEW": "2019-01"}
     ) == {1: "NEW"}
 
 
 def test_a_plan_word_that_is_part_of_another_funds_name_does_not_merge_the_two() -> None:
-    from chavanni.core.feeds.mf_portfolios import _match_held_to_scheme_id
-
     feed: list[Any] = [
         {"scheme_id": "REGSAV", "amc": "Sample AMC", "name": "Sample Regular Savings Fund"},
         {"scheme_id": "SAV", "amc": "Sample AMC", "name": "Sample Savings Fund"},
@@ -1715,7 +1721,7 @@ def test_a_plan_word_that_is_part_of_another_funds_name_does_not_merge_the_two()
     ]
     # The other fund has the newer month each time; the name still decides.
     months = {"REGSAV": "2026-11", "SAV": "2026-10", "MONTHLY": "2026-11", "ANNUAL": "2026-10"}
-    assert _match_held_to_scheme_id(held, feed, isin_map={}, amfi_map={}, latest_month=months) == {
+    assert _matched_entry(held, feed, isin_map={}, amfi_map={}, latest_month=months) == {
         1: "SAV",
         2: "REGSAV",
         3: "ANNUAL",
@@ -1834,8 +1840,6 @@ def test_scheme_name_drops_the_fund_houses_own_code_before_it() -> None:
 
 
 def test_entries_with_one_house_code_are_one_fund_even_when_the_name_is_shortened() -> None:
-    from chavanni.core.feeds.mf_portfolios import _match_held_to_scheme_id
-
     feed: list[Any] = [
         {"scheme_id": "FULL", "amc": "Sample AMC", "name": "IB21-Sample Non-Cyclical Consumer Fund"},
         {"scheme_id": "SHORT", "amc": "Sample AMC", "name": "IB21-Sample Non-Cycl Consumer Fund"},
@@ -1849,12 +1853,12 @@ def test_entries_with_one_house_code_are_one_fund_even_when_the_name_is_shortene
         }
     ]
     months = {"FULL": "2026-10", "SHORT": "2026-11", "OTHER_CODE": "2026-12", "OTHER_HOUSE": "2026-12"}
-    assert _match_held_to_scheme_id(held, feed, isin_map={}, amfi_map={}, latest_month=months) == {
+    assert _matched_entry(held, feed, isin_map={}, amfi_map={}, latest_month=months) == {
         1: "SHORT"
     }
     # With no fund house given, the same code could be another house's fund: only the name counts.
     no_house = [{**entry, "amc": ""} for entry in feed]
-    assert _match_held_to_scheme_id(held, no_house, isin_map={}, amfi_map={}, latest_month=months) == {
+    assert _matched_entry(held, no_house, isin_map={}, amfi_map={}, latest_month=months) == {
         1: "FULL"
     }
 
@@ -1908,8 +1912,6 @@ def test_sync_reads_the_entry_that_has_a_code_before_the_funds_name(tmp_path: Pa
     ],
 )
 def test_every_option_of_a_fund_is_matched_to_the_same_entry(option: str) -> None:
-    from chavanni.core.feeds.mf_portfolios import _match_held_to_scheme_id
-
     # The second fund's name shares words with the option, and must not be taken for it.
     feed: list[Any] = [
         {"scheme_id": "INCOME", "amc": "Sample AMC", "name": "Sample Large Cap Income Fund"},
@@ -1919,7 +1921,7 @@ def test_every_option_of_a_fund_is_matched_to_the_same_entry(option: str) -> Non
         {"id": 1, "isin": None, "amfi_code": None, "amc": "", "name": f"Sample Large Cap Fund - Direct Plan - {option}"},
         {"id": 2, "isin": None, "amfi_code": None, "amc": "", "name": f"Sample Large Cap Income Fund - Direct Plan - {option}"},
     ]
-    assert _match_held_to_scheme_id(held, feed, isin_map={}, amfi_map={}) == {1: "LARGE", 2: "INCOME"}
+    assert _matched_entry(held, feed, isin_map={}, amfi_map={}) == {1: "LARGE", 2: "INCOME"}
 
 
 def test_plan_audit_reads_a_direct_plan_with_a_regular_payout_as_direct(tmp_path: Path) -> None:

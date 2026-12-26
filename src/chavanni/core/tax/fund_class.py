@@ -76,9 +76,6 @@ class FundClass:
     def source_on(self, sale_date: date) -> str:
         return self.from_fy2025_source if sale_date >= SPECIFIED_FUND_NEW_DEFINITION_FROM else self.before_source
 
-    def guessed_on(self, sale_date: date) -> bool:
-        return self.source_on(sale_date) == SOURCE_GUESS
-
 
 def _amfi(before: str, after: str, note: str) -> FundClass:
     return FundClass(before, after, SOURCE_AMFI, SOURCE_AMFI, note)

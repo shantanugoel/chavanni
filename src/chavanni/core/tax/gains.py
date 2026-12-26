@@ -1171,14 +1171,6 @@ def set_off_losses(rows: list[RealizedGainRow], limit: Decimal) -> SetOff:
     return _set_off(_gain_groups(rows), limit)
 
 
-def estimate_capital_gains_tax(
-    rows: list[RealizedGainRow], limit: Decimal
-) -> tuple[Decimal, Decimal, Decimal]:
-    """Estimated tax `(111A, 112A, 112)` after loss set-off and the 112A exemption `limit`."""
-    so = set_off_losses(rows, limit)
-    return to_paisa(so.tax_111a), to_paisa(so.tax_112a), to_paisa(so.tax_112)
-
-
 def ltcg_112a_headroom(rows: list[RealizedGainRow], limit: Decimal, rate_pct: Decimal) -> Decimal:
     """Most new 112A gain, taxed at `rate_pct`, that can be realized without more tax.
 
