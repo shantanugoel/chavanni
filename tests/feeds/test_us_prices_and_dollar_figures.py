@@ -543,6 +543,44 @@ def test_foreign_day_change_gain_split_manual_price_mcp_parity_and_plugin_views(
     conn.close()
 
 
+def test_token_limited_to_one_person_gets_only_their_dollar_figures(tmp_path: Path) -> None:
+    cfg, conn = _make_env(tmp_path)
+    with write_tx(conn):
+        _add_fx(conn, "2026-01-15", "90.00")
+        _add_fx(conn, "2026-01-16", "90.00")
+        _, aapl_id = _add_us_holding(conn)
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) "
+            "VALUES (?, '2026-01-16', 'yahoo_us', '200', 'USD')",
+            (aapl_id,),
+        )
+        # Another person in the family owns 500 of the same share.
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) "
+            "VALUES ('FGHIJ5678K', 'Parent', 0, '2026-01-01')"
+        )
+        acc_b = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, status, created_at) "
+            "VALUES ('broker', 'IBKR', 'IB-B', 'FGHIJ5678K', 'active', '2026-01-01')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, "
+            "price, amount, fees, currency, source_kind, dedup_key, created_at) VALUES ('BUY', ?, ?, "
+            "'2026-01-15', '500', '180', '90000', '0', 'USD', 'manual', 't-b', '2026-01-01')",
+            (acc_b, aapl_id),
+        )
+    pan_id = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (PAN_A,)).fetchone()["pan_id"]
+    conn.close()
+
+    svc = create_ext_read_service(lambda: cfg, lambda: TokenScope(allowed_pan_ids=(pan_id,)))
+    row = svc.get_holdings(as_of="2026-01-16")["rows"][0]
+    assert row["units"] == "10.0000"
+    assert row["native_cost_basis"] == "1800.00"
+    assert row["native_market_value"] == "2000.00"
+    assert row["native_unrealized_gain"] == "200.00"
+    assert (row["share_gain_inr"], row["fx_gain_inr"]) == ("18000.00", "0.00")
+
+
 def test_sample_mode_includes_us_share_and_reopen_tops_up_rates(tmp_path: Path) -> None:
     """Sample Data includes a USD share with prices & rates, clean Data Health, and tops up later."""
     real_cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "config")

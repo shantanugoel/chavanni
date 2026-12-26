@@ -1450,7 +1450,7 @@ def create_ext_read_service(
         try:
             ledger = _ledger(conn, eff_date)
             native_ledger = (
-                load_ledger(conn, as_of=eff_date, basis="native")
+                _ledger(conn, eff_date, basis=LEDGER_BASIS_NATIVE)
                 if ledger.has_foreign_currency
                 else None
             )
