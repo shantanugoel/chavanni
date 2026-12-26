@@ -7635,19 +7635,29 @@ def _replay_core(
                         # Check every vest date that ever carried this key on or before the sale
                         # (including exhausted lots and carried lots), so exhausting a newer lot
                         # never causes an undated cover to fall back to an older vest date.
-                        all_key_dates = {
-                            other.trade_date
-                            for other in events_all
-                            if other.event_type == "RSU_VEST"
-                            and other.trade_date <= ev.trade_date
-                            and rsu_vest_key(other.detail) == linked_vest
-                        } | {
-                            cand_lot.acq_date
-                            for cand in linked_search_aids
-                            for cand_lot in lots_by_acc[cand]
-                            if cand_lot.rsu_vest_key == linked_vest
-                            and cand_lot.remaining_units > ZERO
-                        }
+                        all_key_dates = (
+                            {
+                                other.trade_date
+                                for other in events_all
+                                if other.event_type == "RSU_VEST"
+                                and other.trade_date <= ev.trade_date
+                                and rsu_vest_key(other.detail) == linked_vest
+                            }
+                            | {
+                                cand_lot.acq_date
+                                for cand in linked_search_aids
+                                for cand_lot in lots_by_acc[cand]
+                                if cand_lot.rsu_vest_key == linked_vest
+                                and cand_lot.remaining_units > ZERO
+                            }
+                            | {
+                                m.acq_date
+                                for m in closed_matches
+                                if m.rsu_vest_key == linked_vest
+                                and m.instrument_id == instrument_id
+                                and m.acq_date <= ev.trade_date
+                            }
+                        )
                         # Match on key alone whenever only one vest date uses this key; use
                         # `vest_date` solely as a tie-breaker when multiple vest dates share a key.
                         if len(all_key_dates) > 1:

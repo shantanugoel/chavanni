@@ -812,7 +812,7 @@ def test_manual_cover_sale_delete_edit_and_change_set_guards(tmp_path: Path) -> 
     """Manual cover sale save/retry, vest-delete expansion, edit validation, and change-set guards."""
     cfg, conn = _make_env(tmp_path)
     with write_tx(conn):
-        for d in ("2025-05-15", "2025-05-16"):
+        for d in ("2025-05-15", "2025-05-16", "2025-05-22", "2025-05-23"):
             _add_fx(conn, d, "85.00")
     client = _client(cfg, conn)
 
@@ -1157,7 +1157,7 @@ def test_cross_owner_isolation_and_multi_tranche_delete(tmp_path: Path) -> None:
     pan_b = "FGHIJ5678K"
     cfg, conn = _make_env(tmp_path)
     with write_tx(conn):
-        for d in ("2025-05-15", "2025-05-16"):
+        for d in ("2025-05-15", "2025-05-16", "2025-05-22", "2025-05-23"):
             _add_fx(conn, d, "85.00")
         conn.execute(
             "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Spouse', 0, '2025-01-01')",
@@ -1291,7 +1291,7 @@ def test_quantity_edit_no_invented_withholding_double_withholding_and_pricing_gu
     and save_key omitted-qty collisions are all refused."""
     cfg, conn = _make_env(tmp_path)
     with write_tx(conn):
-        for d in ("2025-05-15", "2025-05-16"):
+        for d in ("2025-05-15", "2025-05-16", "2025-05-22", "2025-05-23"):
             _add_fx(conn, d, "85.00")
     client = _client(cfg, conn)
 
@@ -1912,7 +1912,7 @@ def test_cross_file_withholding_zero_cover_prices_and_multi_tranche_change_sets(
 
     cfg, conn = _make_env(tmp_path)
     with write_tx(conn):
-        for d in ("2025-05-15", "2025-05-16"):
+        for d in ("2025-05-15", "2025-05-16", "2025-05-22", "2025-05-23"):
             _add_fx(conn, d, "85.00")
     client = _client(cfg, conn)
 
@@ -2194,4 +2194,185 @@ def test_cross_file_withholding_zero_cover_prices_and_multi_tranche_change_sets(
     prev_relink = preview_review_item(conn, cfg, item_relink)
     assert prev_relink["change_set_preview"]["can_apply"] is False
     assert any("link transaction" in e.lower() for e in prev_relink["change_set_preview"]["blocking_errors"])
+
+    # 5. Two pre-generated previews for withheld vest + linked cover: second commit MUST be refused!
+    f_conc_wh = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,RSU_VEST,2025-05-22,USD,26,100,2600,0,K-CONC,,40,14\n"
+    ).encode()
+    f_conc_cov = (
+        header
+        + f"ET-1,{PAN_A},E*TRADE,equity,US0000010001,ACME,Acme Corp,SELL,2025-05-23,USD,14,102,1428,0,,K-CONC,,\n"
+    ).encode()
+    p_c_wh = preview_statement(conn, parse_chavanni_csv(f_conc_wh), _sha(f_conc_wh), "c_wh.csv")
+    p_c_cov = preview_statement(conn, parse_chavanni_csv(f_conc_cov), _sha(f_conc_cov), "c_cov.csv")
+    assert p_c_wh.diff_events[0].status == "new"
+    assert p_c_cov.diff_events[0].status == "new"
+    c_wh_res = commit_import(conn, cfg, p_c_wh, f_conc_wh)
+    assert c_wh_res.inserted_events == 1
+    with pytest.raises(IngestionError, match="withheld"):
+        commit_import(conn, cfg, p_c_cov, f_conc_cov)
+
+    # 6. Deleting instrument A's vest does NOT block relinking instrument B's sale with the same key!
+    with write_tx(conn):
+        inst_b = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                "VALUES ('equity', 'US0000010088', 'OTHR', 'NASDAQ', 'Other Corp', 'USD', '{}')"
+            ).lastrowid
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_b,
+            event_type="RSU_VEST",
+            trade_date="2025-05-15",
+            quantity="10",
+            price="50.00",
+            amount="500.00",
+            dedup_key="instb-vest",
+            detail={"rsu_vest_key": f"tranche:{PAN_A}"},
+        )
+        sell_b = _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=inst_b,
+            event_type="SELL",
+            trade_date="2025-05-16",
+            quantity="3",
+            price="52.00",
+            amount="156.00",
+            dedup_key="instb-sell",
+        )
+    rec_cross_inst = enqueue_transaction_change_set(
+        conn,
+        producer="mcp_stdio",
+        producer_label="Test",
+        title="Relink B sale while deleting A vests",
+        changes=[
+            {
+                "op": "transaction_edit",
+                "event_id": sell_b,
+                "expected": {
+                    "event_type": "SELL",
+                    "trade_date": "2025-05-16",
+                    "quantity": "3",
+                    "price": "52.00",
+                    "amount": "156.00",
+                    "fees": "0",
+                },
+                "changes": {"linked_vest_key": f"tranche:{PAN_A}"},
+            },
+            {
+                "op": "transaction_delete",
+                "event_id": t1,
+                "expected": {
+                    "event_type": "RSU_VEST",
+                    "trade_date": "2025-05-15",
+                    "quantity": "10",
+                    "price": "100.00",
+                    "amount": "1000.00",
+                    "fees": "0",
+                },
+            },
+            {
+                "op": "transaction_delete",
+                "event_id": t2,
+                "expected": {
+                    "event_type": "RSU_VEST",
+                    "trade_date": "2025-05-15",
+                    "quantity": "20",
+                    "price": "100.00",
+                    "amount": "2000.00",
+                    "fees": "0",
+                },
+            },
+        ],
+    )
+    item_ci = int(
+        conn.execute(
+            "SELECT review_item_id FROM review_submissions WHERE id = ?",
+            (rec_cross_inst.submission_id,),
+        ).fetchone()[0]
+    )
+    prev_ci = preview_review_item(conn, cfg, item_ci)
+    assert prev_ci["change_set_preview"]["can_apply"] is True
+    assert not prev_ci["change_set_preview"]["blocking_errors"]
+
+    # 7. After a 1:1 merger, exhausting May's carried vest still marks undated cover as ambiguous
+    with write_tx(conn):
+        for d in ("2025-04-15", "2025-05-15", "2025-06-01", "2025-06-02", "2025-06-03"):
+            _add_fx(conn, d, "85.00")
+        m_src = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency, metadata) "
+                "VALUES ('equity', 'US0000010077', 'MSRC', 'NASDAQ', 'Merge Src Corp', 'USD', '{}')"
+            ).lastrowid
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=m_src,
+            event_type="RSU_VEST",
+            trade_date="2025-04-15",
+            quantity="20",
+            price="50.00",
+            amount="1000.00",
+            dedup_key="mamb-apr",
+            detail={"rsu_vest_key": "K-MAMB"},
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=m_src,
+            event_type="RSU_VEST",
+            trade_date="2025-05-15",
+            quantity="10",
+            price="100.00",
+            amount="1000.00",
+            dedup_key="mamb-may",
+            detail={"rsu_vest_key": "K-MAMB"},
+        )
+        create_action(
+            conn,
+            parse_draft(
+                action_kind="MERGER",
+                instrument_id=m_src,
+                ex_date="2025-06-01",
+                ratio_num="1",
+                ratio_den="1",
+                new_isin="US0000010099",
+                new_name="Merge Tgt Corp",
+            ),
+        )
+        m_tgt = int(
+            conn.execute("SELECT id FROM instruments WHERE isin = 'US0000010099'").fetchone()[0]
+        )
+        _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=m_tgt,
+            event_type="SELL",
+            trade_date="2025-06-02",
+            quantity="10",
+            price="105.00",
+            amount="1050.00",
+            dedup_key="mamb-c1",
+            detail={"linked_vest_key": "K-MAMB", "vest_date": "2025-05-15"},
+        )
+        c_mamb2 = _insert_ev(
+            conn,
+            acc_id=acc_id,
+            inst_id=m_tgt,
+            event_type="SELL",
+            trade_date="2025-06-03",
+            quantity="5",
+            price="106.00",
+            amount="530.00",
+            dedup_key="mamb-c2",
+            detail={"linked_vest_key": "K-MAMB"},
+        )
+    rep_mamb = replay_lots(load_ledger(conn, as_of=date(2025, 6, 10), basis="native"))
+    ud_mamb = next(ud for ud in rep_mamb.unmatched_disposals if ud.event_id == c_mamb2)
+    assert ud_mamb.unmatched_reason == UNMATCHED_REASON_VEST_AMBIGUOUS
     conn.close()

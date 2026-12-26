@@ -1207,6 +1207,41 @@ def _import_transaction(
             )
         )
 
+    # Re-validate cross-file RSU integrity inside the commit transaction after owner PANs and
+    # instruments are resolved, so concurrent previews or commit-time PAN picks cannot slip past.
+    if not force_reparse and not dry_run:
+        from chavanni.core.rsu import (
+            rsu_linked_vest_key,
+            rsu_vest_key,
+            validate_rsu_cross_file_event,
+        )
+
+        excl_rsu_ids = set(replaced_ids)
+        for row in incoming_rows:
+            ev = row.event
+            if row.instrument_id is None:
+                continue
+            if ev.event_type == "SELL":
+                if not rsu_linked_vest_key(ev.detail):
+                    continue
+            elif ev.event_type == "RSU_VEST":
+                if not rsu_vest_key(ev.detail):
+                    continue
+            else:
+                continue
+            try:
+                validate_rsu_cross_file_event(
+                    conn,
+                    instrument_id=int(row.instrument_id),
+                    owner_pan=row.pan,
+                    event_type=ev.event_type,
+                    trade_date=ev.trade_date,
+                    detail=ev.detail,
+                    exclude_event_ids=excl_rsu_ids,
+                )
+            except ValueError as exc:
+                raise IngestionError(str(exc)) from exc
+
     instrument_id_list = sorted(
         {int(row.instrument_id) for row in incoming_rows if row.instrument_id is not None}
     )

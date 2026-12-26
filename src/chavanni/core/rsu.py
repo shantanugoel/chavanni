@@ -419,3 +419,87 @@ def active_vest_for_key(
         account_id=account_id,
     )
     return matches[0] if matches else None
+
+
+def validate_rsu_cross_file_event(
+    conn: sqlite3.Connection,
+    *,
+    instrument_id: int,
+    owner_pan: str | None,
+    event_type: str,
+    trade_date: date,
+    detail: Mapping[str, Any] | None,
+    exclude_event_ids: set[int] | None = None,
+) -> None:
+    """Validate an incoming RSU_VEST or linked SELL against active ledger rows for the same
+    owner and instrument group. Raises ValueError on cross-file conflicts."""
+    if event_type == "SELL":
+        lkey = rsu_linked_vest_key(detail)
+        if not lkey:
+            return
+        target_vests = active_vests_for_key(
+            conn,
+            instrument_id=instrument_id,
+            vest_key=lkey,
+            owner_pan=owner_pan,
+            exclude_event_ids=exclude_event_ids,
+        )
+        for tv in target_vests:
+            vest_d = date.fromisoformat(str(tv["trade_date"])[:10])
+            if trade_date < vest_d:
+                raise ValueError(
+                    f"Cover sale on {trade_date.isoformat()} cannot be before its "
+                    f"linked RSU vest on {vest_d.isoformat()}."
+                )
+            tv_det = _parse_detail_json(tv["detail"])
+            if (
+                tv_det.get(RSU_WITHHELD_SHARES_KEY) not in (None, "")
+                and Decimal(str(tv_det[RSU_WITHHELD_SHARES_KEY])) > ZERO
+            ):
+                raise ValueError(
+                    "Cannot import a linked cover sale for an RSU vest that already "
+                    "uses shares withheld for tax."
+                )
+    elif event_type == "RSU_VEST":
+        vkey = rsu_vest_key(detail)
+        if not vkey:
+            return
+        existing_vests = active_vests_for_key(
+            conn,
+            instrument_id=instrument_id,
+            vest_key=vkey,
+            owner_pan=owner_pan,
+            exclude_event_ids=exclude_event_ids,
+        )
+        for ev_row in existing_vests:
+            if str(ev_row["trade_date"])[:10] != trade_date.isoformat():
+                raise ValueError(
+                    f"Another RSU vest on {str(ev_row['trade_date'])[:10]} already uses "
+                    "this vest key. Give each vest date its own key."
+                )
+        excluded = exclude_event_ids or set()
+        existing_covers = [
+            c
+            for c in active_linked_cover_sales(
+                conn,
+                instrument_id=instrument_id,
+                vest_key=vkey,
+                owner_pan=owner_pan,
+            )
+            if int(c["id"]) not in excluded
+        ]
+        if existing_covers:
+            raw_wh = detail.get(RSU_WITHHELD_SHARES_KEY) if isinstance(detail, Mapping) else None
+            if raw_wh not in (None, "") and Decimal(str(raw_wh)) > ZERO:
+                raise ValueError(
+                    "Cannot import an RSU vest with withheld shares when linked cover "
+                    "sales already exist for that vest."
+                )
+            earliest_cover = min(
+                date.fromisoformat(str(c["trade_date"])[:10]) for c in existing_covers
+            )
+            if trade_date > earliest_cover:
+                raise ValueError(
+                    f"RSU vest on {trade_date.isoformat()} cannot be after its linked "
+                    f"cover sale on {earliest_cover.isoformat()}."
+                )

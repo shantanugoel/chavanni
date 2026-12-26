@@ -1766,7 +1766,7 @@ def _preview_transaction_change_set(
 
     # Phase 1: Evaluate expected values and NPS/RSU group links on ALL rows (ticked and unticked).
     from chavanni.core.ledger.mutations import expanded_rsu_cover_sales_for_event
-    from chavanni.core.rsu import active_vests_for_key
+    from chavanni.core.rsu import _related_instrument_ids, active_vests_for_key
 
     all_delete_ids = {
         int(op["event_id"]) for op in ops if op.get("op") == "transaction_delete"
@@ -1779,7 +1779,7 @@ def _preview_transaction_change_set(
     delete_ticked_by_eid: dict[int, bool] = {}
     edit_ops_by_eid: dict[int, bool] = {}
     rsu_vest_delete_covers: list[tuple[int, str, list[int]]] = []
-    deleted_vest_keys_all_gone: set[tuple[str, str]] = set()
+    deleted_vest_keys_all_gone: set[tuple[str, int, str]] = set()
     for idx, op in enumerate(ops):
         eid = int(op["event_id"])
         if op.get("op") == "transaction_delete":
@@ -1827,9 +1827,9 @@ def _preview_transaction_change_set(
                         exclude_event_ids=ticked_delete_ids,
                     )
                     if not surviving_after_ticked:
-                        deleted_vest_keys_all_gone.add(
-                            (str(row["owner_pan"] or "").strip().upper(), vkey_eff)
-                        )
+                        owner_key = str(row["owner_pan"] or "").strip().upper()
+                        for rid in _related_instrument_ids(conn, int(row["instrument_id"])):
+                            deleted_vest_keys_all_gone.add((owner_key, rid, vkey_eff))
                 if vkey_eff and covers_eff:
                     cid = f"rsu:{redact_text(vkey_eff)}"
                     sibling_ids = sorted(int(c["id"]) for c in covers_eff)
@@ -1898,7 +1898,15 @@ def _preview_transaction_change_set(
         if row is None:
             continue
         new_lkey = str((op.get("changes") or {}).get("linked_vest_key") or "").strip()
-        if new_lkey and (str(row["owner_pan"] or "").strip().upper(), new_lkey) in deleted_vest_keys_all_gone:
+        if (
+            new_lkey
+            and (
+                str(row["owner_pan"] or "").strip().upper(),
+                int(row["instrument_id"]),
+                new_lkey,
+            )
+            in deleted_vest_keys_all_gone
+        ):
             blocking_errors.append(
                 f"Cannot link transaction #{int(op['event_id'])} to an RSU vest being deleted "
                 "in the same change set."
@@ -2341,7 +2349,7 @@ def _apply_transaction_change_set(
 
     # Pre-verify NPS group consistency, active status, expected match, and frozen NPS expansion.
     from chavanni.core.ledger.mutations import expanded_rsu_cover_sales_for_event
-    from chavanni.core.rsu import active_vests_for_key
+    from chavanni.core.rsu import _related_instrument_ids, active_vests_for_key
 
     all_delete_ids = {
         int(op["event_id"]) for op in ops if op.get("op") == "transaction_delete"
@@ -2355,7 +2363,7 @@ def _apply_transaction_change_set(
     delete_ticked_by_eid: dict[int, bool] = {}
     edit_ops_by_eid: dict[int, bool] = {}
     rsu_vest_delete_covers: list[tuple[int, str, list[int]]] = []
-    deleted_vest_keys_all_gone: set[tuple[str, str]] = set()
+    deleted_vest_keys_all_gone: set[tuple[str, int, str]] = set()
     pre_rows: dict[int, sqlite3.Row] = {}
     touched_inst_ids: set[int] = set()
     for idx, op in enumerate(ops):
@@ -2383,9 +2391,9 @@ def _apply_transaction_change_set(
                         exclude_event_ids=ticked_delete_ids,
                     )
                     if not surviving_after_ticked:
-                        deleted_vest_keys_all_gone.add(
-                            (str(row["owner_pan"] or "").strip().upper(), vkey_eff)
-                        )
+                        owner_key = str(row["owner_pan"] or "").strip().upper()
+                        for rid in _related_instrument_ids(conn, int(row["instrument_id"])):
+                            deleted_vest_keys_all_gone.add((owner_key, rid, vkey_eff))
                 if vkey_eff and covers_eff:
                     rsu_vest_delete_covers.append(
                         (eid, vkey_eff, sorted(int(c["id"]) for c in covers_eff))
@@ -2470,7 +2478,15 @@ def _apply_transaction_change_set(
             continue
         row = pre_rows[idx]
         new_lkey = str((op.get("changes") or {}).get("linked_vest_key") or "").strip()
-        if new_lkey and (str(row["owner_pan"] or "").strip().upper(), new_lkey) in deleted_vest_keys_all_gone:
+        if (
+            new_lkey
+            and (
+                str(row["owner_pan"] or "").strip().upper(),
+                int(row["instrument_id"]),
+                new_lkey,
+            )
+            in deleted_vest_keys_all_gone
+        ):
             raise ChangeSetValidationError(
                 f"Cannot link transaction #{int(op['event_id'])} to an RSU vest being deleted "
                 "in the same change set."
