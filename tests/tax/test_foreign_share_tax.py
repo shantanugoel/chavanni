@@ -268,7 +268,7 @@ def test_sale_fees_are_unknown_without_a_rate_to_convert_them(
     inst = book.share(currency="CHF")
     book.add(inst, "BUY", "2024-01-15", "10", "150", currency="CHF")
     book.add(inst, "SELL", "2026-05-12", "15", "220", fees=fees, currency="CHF")
-    book.add(inst, "BUY", "2026-06-10", "10", "150", currency="CHF")
+    book.add(inst, "RSU_VEST", "2026-06-10", "10", "150", currency="CHF")
     book.add(inst, "SELL", "2026-07-10", "4", "220", fees=fees, currency="CHF")
     book.resident(answer)
 

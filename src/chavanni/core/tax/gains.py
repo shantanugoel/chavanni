@@ -324,7 +324,7 @@ class IncompleteGainRow:
     units: Decimal | None
     actual_cost: Decimal | None
     sale_consideration: Decimal | None
-    # None when the sale has fees and no exchange rate to turn them into rupees.
+    # None when the sale isn't recorded, or has fees and no exchange rate to turn them into rupees.
     transfer_expenses: Decimal | None
     stt: Decimal
     term: str | None
@@ -1444,7 +1444,7 @@ def _unrecorded_sale_rows(
                     units=units,
                     actual_cost=None,
                     sale_consideration=None,
-                    transfer_expenses=ZERO,
+                    transfer_expenses=None,
                     stt=ZERO,
                     term=None,
                     section=None,

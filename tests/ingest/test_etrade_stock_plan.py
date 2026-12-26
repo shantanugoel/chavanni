@@ -1829,6 +1829,7 @@ def test_an_unrecorded_sale_is_missing_from_its_own_tax_year(plan: _StockPlan) -
         date(2026, 1, 14),
         Decimal("60"),
     )
+    assert row.transfer_expenses is None
     assert not rep.totals_complete and rep.excluded_sales_count == 1
     assert rep.other_method is not None and rep.other_method.short_gain is None
     pack = plan.pack()
